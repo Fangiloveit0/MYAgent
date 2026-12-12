@@ -1,4 +1,4 @@
-"""Step 43A/44：sv_ai_v2 操作 UI（PyQt6，繁體中文，深色主題）。
+"""Step 43A/44/45：sv_ai_v2 操作 UI（PyQt6，繁體中文，淺色 iOS 風主題）。
 
 分頁：
   (a) 匯入現使用牌組：貼上文字牌表或選檔、填名稱、匯入並設為
@@ -66,50 +66,64 @@ except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
 
 
 
-# Step44：深色主題（QSS 純字串，可單測；不依賴外部檔案）
-DARK_THEME_QSS = """
-QWidget { background:#1e2128; color:#e6e9ef; font-size:14px;
+# Step45：淺色 iOS 風主題（QSS 純字串，可單測；不依賴外部檔案）
+# 白/淺灰底、iOS 藍主色 #007aff、圓角 10-16px、膠囊分頁、
+# 基準字體 15px（Step44 深色版 14px，Nai 反饋文字太小而放大）。
+LIGHT_THEME_QSS = """
+QWidget { background:#f2f2f7; color:#1c1c1e; font-size:15px;
   font-family:"Microsoft JhengHei UI","Noto Sans TC",sans-serif; }
-QLabel#titleLabel { font-size:20px; font-weight:700; color:#ffffff; }
-QLabel#summaryLabel { color:#9fb3c8; font-size:13px; }
-QLabel#hintLabel { color:#9fb3c8; }
-QTabWidget::pane { border:1px solid #343a45; border-radius:8px; top:-1px; }
-QTabBar::tab { background:#262b34; color:#c7d0dc; padding:9px 18px;
-  border:1px solid #343a45; border-bottom:none;
-  border-top-left-radius:8px; border-top-right-radius:8px; margin-right:3px; }
-QTabBar::tab:selected { background:#2f6fed; color:#ffffff; font-weight:600; }
-QTabBar::tab:hover:!selected { background:#313845; }
-QLineEdit, QTextEdit { background:#171a20; color:#e6e9ef;
-  border:1px solid #3a4250; border-radius:6px; padding:7px; }
-QLineEdit:focus, QTextEdit:focus { border:1px solid #2f6fed; }
+QLabel#titleLabel { font-size:24px; font-weight:700; color:#1c1c1e; }
+QLabel#summaryLabel { color:#636366; font-size:14px; }
+QLabel#hintLabel { color:#636366; font-size:14px; }
+QTabWidget::pane { background:#ffffff; border:1px solid #e5e5ea;
+  border-radius:16px; top:-1px; padding:6px; }
+QTabBar::tab { background:#e9e9ee; color:#3a3a3c; padding:10px 22px;
+  border:none; border-radius:12px; margin:4px 3px; font-size:15px; }
+QTabBar::tab:selected { background:#007aff; color:#ffffff; font-weight:600; }
+QTabBar::tab:hover:!selected { background:#dcdce2; }
+QLineEdit, QTextEdit { background:#ffffff; color:#1c1c1e;
+  border:1px solid #d1d1d6; border-radius:12px; padding:10px 12px;
+  font-size:15px; selection-background-color:#007aff; }
+QLineEdit:focus, QTextEdit:focus { border:2px solid #007aff; }
 QTextEdit#logBox { font-family:Consolas,"Cascadia Mono",monospace;
-  font-size:13px; }
-QPushButton { background:#313845; color:#e6e9ef; border:1px solid #454f5f;
-  border-radius:6px; padding:8px 16px; }
-QPushButton:hover { background:#3b4454; }
-QPushButton:pressed { background:#262c37; }
-QPushButton:disabled { background:#23272f; color:#6b7686; }
-QPushButton#primaryButton { background:#2f6fed; border-color:#2f6fed;
-  color:#ffffff; font-weight:600; }
-QPushButton#primaryButton:hover { background:#3d7bff; }
-QPushButton#primaryButton:disabled { background:#274069; color:#8fa8c8; }
-QTableWidget { background:#171a20; alternate-background-color:#1d2129;
-  gridline-color:#2c333f; border:1px solid #343a45; border-radius:6px;
-  selection-background-color:#2f6fed; selection-color:#ffffff; }
-QHeaderView::section { background:#262b34; color:#c7d0dc; padding:7px;
-  border:none; border-right:1px solid #343a45; font-weight:600; }
-QProgressBar { background:#171a20; border:1px solid #3a4250;
-  border-radius:6px; height:14px; text-align:center; color:#c7d0dc; }
-QProgressBar::chunk { background:#2f6fed; border-radius:5px; }
-QScrollBar:vertical { background:#1e2128; width:12px; }
-QScrollBar::handle:vertical { background:#3a4250; border-radius:6px; }
-QFrame#headerFrame { background:#262b34; border:1px solid #343a45;
-  border-radius:8px; }
+  font-size:14px; background:#fbfbfd; }
+QPushButton { background:#e9e9ee; color:#1c1c1e; border:none;
+  border-radius:12px; padding:11px 22px; font-size:15px; }
+QPushButton:hover { background:#dcdce2; }
+QPushButton:pressed { background:#c7c7cc; }
+QPushButton:disabled { background:#e5e5ea; color:#aeaeb2; }
+QPushButton#primaryButton { background:#007aff; color:#ffffff;
+  font-weight:600; }
+QPushButton#primaryButton:hover { background:#0a84ff; }
+QPushButton#primaryButton:pressed { background:#0066d6; }
+QPushButton#primaryButton:disabled { background:#bcd9ff; color:#ffffff; }
+QTableWidget { background:#ffffff; alternate-background-color:#f2f2f7;
+  gridline-color:#e5e5ea; border:1px solid #e5e5ea; border-radius:12px;
+  font-size:15px; selection-background-color:#007aff;
+  selection-color:#ffffff; }
+QTableWidget::item { padding:8px 6px; }
+QHeaderView::section { background:#f2f2f7; color:#3a3a3c; padding:10px;
+  border:none; border-right:1px solid #e5e5ea; font-weight:600;
+  font-size:15px; }
+QProgressBar { background:#e5e5ea; border:none; border-radius:8px;
+  height:16px; text-align:center; color:#3a3a3c; font-size:13px; }
+QProgressBar::chunk { background:#007aff; border-radius:8px; }
+QScrollBar:vertical { background:#f2f2f7; width:12px; border:none; }
+QScrollBar::handle:vertical { background:#c7c7cc; border-radius:6px;
+  min-height:32px; }
+QScrollBar::handle:vertical:hover { background:#aeaeb2; }
+QFrame#headerFrame { background:#ffffff; border:1px solid #e5e5ea;
+  border-radius:16px; }
 """
+# 相容別名（舊測試/外部引用）；主題已改淺色，名稱保留不代表深色
+THEME_QSS = LIGHT_THEME_QSS
+DARK_THEME_QSS = LIGHT_THEME_QSS
 
-WINDOW_SIZE = (1100, 760)
-WINDOW_MIN_SIZE = (900, 600)
-TABLE_COLUMN_WIDTHS = (90, 260, 240, 80, 420)
+WINDOW_SIZE = (1180, 820)
+WINDOW_MIN_SIZE = (960, 640)
+TABLE_COLUMN_WIDTHS = (100, 280, 260, 90, 440)
+TABLE_ROW_HEIGHT = 38
+BASE_FONT_SIZE = 15
 
 
 def format_status_summary(status, summary=None, active_deck_name=None):
@@ -736,7 +750,7 @@ class ControlPanel(QWidget):
             self.setMinimumSize(*WINDOW_MIN_SIZE)
         except Exception:
             pass
-        self.setStyleSheet(DARK_THEME_QSS)
+        self.setStyleSheet(LIGHT_THEME_QSS)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_import_tab(), "匯入現使用牌組")
@@ -745,12 +759,12 @@ class ControlPanel(QWidget):
         self.tabs.addTab(self._build_status_tab(), "訓練進度與準確度")
         self.tabs.addTab(self._build_evolution_tab(), "自我演進")
         layout = QVBoxLayout()
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(18, 18, 18, 18)
+        layout.setSpacing(12)
         header = QFrame() if QFrame is not None else QWidget()
         header.setObjectName("headerFrame")
         header_layout = QVBoxLayout()
-        header_layout.setContentsMargins(14, 10, 14, 10)
+        header_layout.setContentsMargins(18, 14, 18, 14)
         title = QLabel("sv_ai_v2 操作面板")
         title.setObjectName("titleLabel")
         header_layout.addWidget(title)
@@ -796,7 +810,7 @@ class ControlPanel(QWidget):
         box.setPlaceholderText(placeholder)
         if QFont is not None:
             try:
-                box.setFont(QFont("Consolas", 10))
+                box.setFont(QFont("Consolas", 11))
             except Exception:
                 pass
         return box
@@ -982,6 +996,11 @@ class ControlPanel(QWidget):
             self.database_table.setAlternatingRowColors(True)
             self.database_table.setSelectionBehavior(
                 self.database_table.SelectionBehavior.SelectRows)
+        except Exception:
+            pass
+        try:  # Step45 列高加大（獨立 try，stub 缺元件不影響其他設定）
+            self.database_table.verticalHeader().setDefaultSectionSize(
+                TABLE_ROW_HEIGHT)
         except Exception:
             pass
         for col, width in enumerate(TABLE_COLUMN_WIDTHS):
