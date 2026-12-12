@@ -50,13 +50,15 @@ def run_roi_diagnostic(perception: ScreenPerception):
         cv2.putText(vis, name, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
         if read_ocr:
             crop = frame[y1:y2, x1:x2]
-            res, _ = perception.ocr(crop)
-            text = res[0][1] if res else "[未讀到文字]"
+            # 與感知層共用前處理（放大）與多段合併，避免兩處分歧
+            text = perception._ocr_text(crop) or "[未讀到文字]"
             print(f"  - {name:16s} | 像素框: ({x1},{y1})-({x2},{y2}) | OCR結果: {text}")
 
     draw_and_log("opp_hp", ROI_MAP["opp_hp"], (0, 0, 255))
     draw_and_log("my_hp", ROI_MAP["my_hp"], (255, 128, 0))
     draw_and_log("my_pp", ROI_MAP["my_pp"], (0, 255, 255))
+    if "opp_pp" in ROI_MAP:
+        draw_and_log("opp_pp", ROI_MAP["opp_pp"], (0, 255, 255))
     draw_and_log("extra_pp_btn", ROI_MAP["extra_pp_btn"], (0, 165, 255), read_ocr=False)
     draw_and_log("end_turn_btn", ROI_MAP["end_turn_btn"], (255, 255, 0), read_ocr=False)
 
@@ -65,13 +67,17 @@ def run_roi_diagnostic(perception: ScreenPerception):
     for idx, box in enumerate(ROI_MAP["opp_board_slots"]):
         draw_and_log(f"opp_board_{idx}", box, (255, 0, 255), read_ocr=False)
 
-    # Step 1 新增 ROI（佔位座標，TODO 以本圖 roi_debug_preview.png 校準）
-    print("  [Step 1 新增 ROI，佔位座標待校準]")
-    for name in UNCALIBRATED_ROIS:
+    # 資源 ROI（2026-12-12 實機校準；UNCALIBRATED 者語意/閾值待確認）
+    print("  [資源 ROI]")
+    for name in ("my_graveyard", "opp_graveyard", "ep_orbs", "sep_orbs",
+                 "opp_ep_orbs", "opp_sep_orbs", "opp_class_icon"):
         box = ROI_MAP.get(name)
         if box:
+            suffix = "（語意待確認）" if name in UNCALIBRATED_ROIS else ""
             draw_and_log(name, box, (0, 255, 128),
                          read_ocr=name.endswith("graveyard"))
+            if suffix:
+                print(f"    ^ {name}{suffix}")
     if hasattr(perception, "_read_orb_count"):
         for roi_key, hsv, key in (
             ("ep_orbs", HSV_EP_ORB, "ep"), ("sep_orbs", HSV_SEP_ORB, "sep"),
@@ -79,7 +85,7 @@ def run_roi_diagnostic(perception: ScreenPerception):
             ("opp_sep_orbs", HSV_SEP_ORB, "opp_sep"),
         ):
             count, ok = perception._read_orb_count(frame, roi_key, hsv, key)
-            print(f"  - {roi_key:16s} | 亮起圓球: {count} | "
+            print(f"  - {roi_key:16s} | 亮起菱形: {count} | "
                   f"信心: {'ok' if ok else '低（全暗/未對準，回退 last-known）'}")
     if hasattr(perception, "_extract_opp_class_icon"):
         info = perception._extract_opp_class_icon(frame)

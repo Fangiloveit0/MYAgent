@@ -1,10 +1,11 @@
 from enum import Enum, auto
+import re
 import cv2
 import numpy as np
 from rapidocr_onnxruntime import RapidOCR
 from config import (
     ROI_MAP, HSV_GREEN_GLOW, HSV_RED_COST, HSV_PURPLE_SEVO,
-    HSV_EP_ORB, HSV_SEP_ORB,
+    HSV_EP_ORB, HSV_SEP_ORB, HSV_END_TURN_BLUE,
 )
 from module_1_database import CardDatabase
 from module_2_simulator import SVHeadlessEnv, Follower
@@ -35,6 +36,62 @@ def parse_ocr_int(text, fallback: int, lo: int, hi: int) -> tuple[int, bool]:
     if not digits:
         return clamp_int(fallback, lo, hi), False
     return clamp_int(int(digits), lo, hi), True
+
+
+def prepare_ocr_image(img: np.ndarray, min_height: int = 90,
+                      scale: int = 3) -> np.ndarray:
+    """數字 ROI 送 OCR 前的前處理：小圖放大 scale 倍（共用邏輯）。
+
+    實機校準圖驗證：HP/PP/墓地等小數字裁切放大 3 倍後 RapidOCR
+    可穩定讀出；calibrator 與感知層共用此函式，避免兩處分歧。
+    """
+    if img is None or getattr(img, "size", 0) == 0:
+        return img
+    h, w = img.shape[:2]
+    if h >= min_height or h == 0 or w == 0:
+        return img
+    try:
+        return cv2.resize(img, (w * scale, h * scale),
+                          interpolation=cv2.INTER_CUBIC)
+    except (AttributeError, TypeError):
+        return cv2.resize(img, (w * scale, h * scale))
+
+
+def join_ocr_segments(res) -> str | None:
+    """合併 RapidOCR 多段結果（依文字框左緣 x 排序）。
+
+    PP 牌常被切成「1」「/1」兩段，只取第一段會遺失 max PP；
+    合併後得到「1/1」供 parse_pp_text 解析。空結果回 None。
+    """
+    if not res:
+        return None
+    segments = []
+    for item in res:
+        try:
+            box, text = item[0], item[1]
+            x = min(float(pt[0]) for pt in box)
+        except (IndexError, TypeError, ValueError):
+            continue
+        if text:
+            segments.append((x, str(text)))
+    if not segments:
+        return None
+    segments.sort(key=lambda t: t[0])
+    return "".join(text for _, text in segments)
+
+
+def parse_pp_text(text) -> tuple[int, int, bool]:
+    """解析 PP OCR 文字為 (cur_pp, max_pp, ok)。
+
+    容忍斜線被誤讀為其他字元（如「0D/1」）：取文字中前兩個整數。
+    無法取得兩個整數時回 (0, 0, False)。
+    """
+    nums = [int(n) for n in re.findall(r"\d+", str(text or ""))]
+    if len(nums) < 2:
+        return 0, 0, False
+    cur = clamp_int(nums[0], 0, 10)
+    max_pp = clamp_int(nums[1], 0, 10)
+    return cur, max_pp, True
 
 
 def count_lit_orbs(color_ratios: list[float], threshold: float = 0.08) -> int:
@@ -374,19 +431,14 @@ class ScreenPerception:
         return frame[int(norm_box[1]*h):int(norm_box[3]*h), int(norm_box[0]*w):int(norm_box[2]*w)]
 
     def _ocr_text(self, img: np.ndarray) -> str | None:
-        """執行 OCR 並回傳第一段文字；任何例外/空結果回 None，不崩潰。"""
+        """前處理後執行 OCR 並合併多段文字；例外/空結果回 None。"""
         if img is None or getattr(img, "size", 0) == 0:
             return None
         try:
-            res, _ = self.ocr(img)
+            res, _ = self.ocr(prepare_ocr_image(img))
         except Exception:
             return None
-        if not res:
-            return None
-        try:
-            return res[0][1]
-        except (IndexError, TypeError):
-            return None
+        return join_ocr_segments(res)
 
     def _read_int_safe(self, img: np.ndarray, key: str, default: int,
                        lo: int, hi: int) -> tuple[int, bool]:
@@ -404,10 +456,10 @@ class ScreenPerception:
     def _read_orb_count(self, frame: np.ndarray, roi_key: str,
                         hsv_range: tuple, key: str,
                         max_orbs: int = 2) -> tuple[int, bool]:
-        """以色彩比例計算 ROI 內亮起的 EP/SEP 圓球數。
+        """以色彩比例計算 ROI 內亮起的 EP/SEP 菱形點數。
 
-        ROI 為佔位座標（TODO 待 roi_debug_preview.png 校準），且 EP/SEP
-        可能同區域狀態轉換；ROI 缺漏/裁切為空時回 last-known 並標低信心。
+        ROI 為主戰者下方金/紫徽章底部的兩顆菱形（2026-12-12 校準）；
+        SEP 未解鎖時菱形呈灰色，亮起數 0 標低信心並回退 last-known。
         """
         fallback = clamp_int(self.last_known.get(key, max_orbs), 0, max_orbs)
         box = ROI_MAP.get(roi_key)
@@ -436,8 +488,7 @@ class ScreenPerception:
             return {"opp_class_id": "unknown", "icon_shape": None}
         img = self._crop(frame, box)
         shape = tuple(img.shape) if img is not None and img.size else None
-        # TODO (Step 1 之後): 以 roi_debug_preview.png 校準座標後，
-        # 在此加入職業徽章模板/pHash 分類；分類完成前不臆測職業。
+        # 座標已校準至對手頭像；職業模板/pHash 分類未實作前不臆測。
         return {"opp_class_id": "unknown", "icon_shape": shape}
 
     def _color_ratio(self, img: np.ndarray, hsv_range: tuple) -> float:
@@ -509,15 +560,13 @@ class ScreenPerception:
         if change_ratio < 0.012:
             return f"對局 #{self.fsm.match_id} | Turn {self.fsm.turn} | 對手: {self.belief.get_top_prediction_label()}"
 
-        pp_res, _ = self.ocr(self._crop(frame, ROI_MAP["my_pp"]))
-        my_max_pp = 0
-        my_cur_pp = 0
-        if pp_res and "/" in pp_res[0][1]:
-            parts = pp_res[0][1].split("/")
-            my_cur_pp = int("".join(c for c in parts[0] if c.isdigit()) or 0)
-            my_max_pp = int("".join(c for c in parts[1] if c.isdigit()) or 0)
+        my_cur_pp, my_max_pp, _pp_ok = parse_pp_text(
+            self._ocr_text(self._crop(frame, ROI_MAP["my_pp"])))
 
-        is_my_turn = self._color_ratio(self._crop(frame, ROI_MAP["end_turn_btn"]), HSV_GREEN_GLOW) > 0.04
+        # 回合結束鈕在我方回合為藍色圓鈕（實機校準），非綠色
+        is_my_turn = self._color_ratio(
+            self._crop(frame, ROI_MAP["end_turn_btn"]),
+            HSV_END_TURN_BLUE) > 0.04
 
         # Step 2: 觀測手牌 id 供 seen_self_cards 差分與記牌器面板；
         # 擷取失敗時 hand_ids=None（未觀測），不以空清單誤判全手離手。
@@ -572,8 +621,7 @@ class ScreenPerception:
         earth_sigils（掃描我方場地護符）、graveyard（雙方 OCR）、
         has_super_evolved（FSM 記錄 + 場上紫框偵測）皆填入 env，
         不再使用預設值；讀不到的欄位回退 last-known 並記入
-        self.last_snapshot_meta 標記低信心。新增 ROI 為佔位座標，
-        TODO 待 roi_debug_preview.png 實機校準。
+        self.last_snapshot_meta 標記低信心。ROI 已依 2026-12-12 實機截圖校準（SEP 語意仍待確認）。
         """
         if self.camera is None:
             return None, []
@@ -598,14 +646,11 @@ class ScreenPerception:
             self._crop(frame, ROI_MAP["my_hp"]), "my_hp", 20, 0, 20)
         note("my_hp", ok, env.hp[0])
 
-        pp_text = self._ocr_text(self._crop(frame, ROI_MAP["my_pp"]))
-        if pp_text and "/" in pp_text:
-            parts = pp_text.split("/")
-            env.cur_pp[0], ok_cur = parse_ocr_int(parts[0], env.cur_pp[0], 0, 10)
-            env.max_pp[0], ok_max = parse_ocr_int(parts[1], env.max_pp[0], 0, 10)
-            note("my_pp", ok_cur and ok_max, (env.cur_pp[0], env.max_pp[0]))
-        else:
-            note("my_pp", False, (env.cur_pp[0], env.max_pp[0]))
+        cur_pp, max_pp, pp_ok = parse_pp_text(
+            self._ocr_text(self._crop(frame, ROI_MAP["my_pp"])))
+        if pp_ok:
+            env.cur_pp[0], env.max_pp[0] = cur_pp, max_pp
+        note("my_pp", pp_ok, (env.cur_pp[0], env.max_pp[0]))
 
         hand_cards, hand_boxes = self.extract_all_hand_cards(frame, env.cur_pp[0])
         env.hands[0] = hand_cards

@@ -83,7 +83,7 @@ from module_3_belief_tracker import OpponentBeliefTracker  # noqa: E402
 from module_5_perception import (  # noqa: E402
     MatchLifecycleTracker, MatchPhase, ScreenPerception,
     apply_snapshot_state, clamp_int, count_earth_sigils, count_lit_orbs,
-    parse_ocr_int,
+    join_ocr_segments, parse_ocr_int, parse_pp_text, prepare_ocr_image,
 )
 from module_7_calibrator import label_position  # noqa: E402
 
@@ -106,10 +106,34 @@ class TestConfigContract(unittest.TestCase):
 
     def test_new_rois_present_and_valid(self):
         for name in ("ep_orbs", "sep_orbs", "opp_ep_orbs", "opp_sep_orbs",
-                     "my_graveyard", "opp_graveyard", "opp_class_icon"):
+                     "my_graveyard", "opp_graveyard", "opp_class_icon",
+                     "opp_pp"):
             self.assertIn(name, config.ROI_MAP)
+        # 2026-12-12 實機校準後：HP/PP/墓地已校準，不再列為未校準；
+        # EP/SEP 語意與職業分類仍待確認，保留標記。
+        for name in ("opp_hp", "my_hp", "my_pp", "opp_pp",
+                     "my_graveyard", "opp_graveyard"):
+            self.assertNotIn(name, config.UNCALIBRATED_ROIS)
+        for name in ("ep_orbs", "sep_orbs", "opp_class_icon"):
             self.assertIn(name, config.UNCALIBRATED_ROIS)
         config.validate_roi_map()  # 不應 raise
+
+    def test_parse_pp_text(self):
+        self.assertEqual(parse_pp_text("1/1"), (1, 1, True))
+        self.assertEqual(parse_pp_text("0D/1"), (0, 1, True))
+        self.assertEqual(parse_pp_text("10/10"), (10, 10, True))
+        self.assertEqual(parse_pp_text("1"), (0, 0, False))
+        self.assertEqual(parse_pp_text(None), (0, 0, False))
+
+    def test_join_ocr_segments_and_prepare(self):
+        res = [([[50, 0], [80, 0], [80, 20], [50, 20]], "/1", 0.99),
+               ([[0, 0], [30, 0], [30, 20], [0, 20]], "1", 0.99)]
+        self.assertEqual(join_ocr_segments(res), "1/1")
+        self.assertIsNone(join_ocr_segments(None))
+        small = np.zeros((50, 70, 3), dtype=np.uint8)
+        self.assertEqual(prepare_ocr_image(small).shape, (150, 210, 3))
+        big = np.zeros((120, 70, 3), dtype=np.uint8)
+        self.assertEqual(prepare_ocr_image(big).shape, (120, 70, 3))
 
     def test_validate_rejects_bad_roi(self):
         with self.assertRaises(ValueError):
