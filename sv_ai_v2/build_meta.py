@@ -34,9 +34,10 @@ from collections import Counter
 from config import DATA_DIR, META_ARCHETYPES_PATH
 from module_1_database import (
     CARD_LIST_API_PAGE_SIZE, CRAWL_MAX_RETRIES, CRAWL_PAGE_DELAY_SEC,
-    CardDatabase, api_page_offsets, build_card_list_api_url,
-    deck_copy_cap, is_deck_card, normalize_card_name,
-    should_continue_api_pagination, try_parse_card_payload,
+    CardDatabase, _edit_distance, api_page_offsets,
+    build_card_list_api_url, deck_copy_cap, is_deck_card,
+    normalize_card_name, should_continue_api_pagination,
+    try_parse_card_payload,
 )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -73,12 +74,16 @@ def build_name_index(cards: dict, name_keys=("name_ja", "name")):
     return index
 
 
-def pick_card_id(candidate_ids, cards: dict, class_id=None):
+def pick_card_id(candidate_ids, cards: dict, class_id=None,
+                 cost=None):
     """同名多版本消歧（純函式），回傳 (card_id|None, ambiguous)。
 
-    優先序：可組牌（非衍生物）> 職業相符（同職業或中立）>
-    deck_enabled_num 大者。最高分不只一張時 ambiguous=True，
-    仍回傳排序第一張並由呼叫端警告（不靜默猜測）。
+    優先序：可組牌（非衍生物）> 職業完全相符 > 中立 >
+    其他職業 > 費用相符（有提供 cost 時）>
+    deck_enabled_num 大者。Step 13：職業完全相符與中立分開
+    計分（實機「ストームブラスト」候選跨職業時舊版同分
+    暫選）。最高分不只一張時 ambiguous=True，仍回傳排序
+    第一張並由呼叫端警告（不靜默猜測）。
     """
     cands = [str(c) for c in (candidate_ids or [])]
     if not cands:
@@ -89,14 +94,45 @@ def pick_card_id(candidate_ids, cards: dict, class_id=None):
     def rank(cid):
         card = (cards or {}).get(cid) or {}
         cls = card.get("class_id", card.get("raw_class"))
-        class_ok = (class_id is None or cls in (0, class_id))
+        try:
+            cls = int(cls)
+        except (TypeError, ValueError):
+            cls = None
+        class_rank = (2 if class_id is not None and cls == class_id
+                      else 1 if cls == 0 else 0)
+        cost_ok = (cost is not None
+                   and card.get("cost") is not None
+                   and int(card["cost"]) == int(cost))
         return (1 if is_deck_card(card) else 0,
-                1 if class_ok else 0,
+                class_rank,
+                1 if cost_ok else 0,
                 deck_copy_cap(card))
 
     ranked = sorted(cands, key=rank, reverse=True)
     ambiguous = rank(ranked[0]) == rank(ranked[1])
     return ranked[0], ambiguous
+
+
+def fuzzy_name_candidates(name, name_index: dict, max_dist=2):
+    """正規化後編輯距離最接近的卡名候選（純函式，Step 13）。
+
+    回傳 [(distance, normalized_key, [card_id])] 依距離排序，
+    只含距離 <= max_dist 且距離 < 卡名長度 1/3 者（避免短名
+    誤配）。呼叫端僅在最佳距離唯一時自動採用並標記，
+    否則列候選請人工確認，不臆測。
+    """
+    key = normalize_card_name(name)
+    if not key:
+        return []
+    scored = []
+    for cand_key, ids in (name_index or {}).items():
+        if abs(len(cand_key) - len(key)) > max_dist:
+            continue
+        dist = _edit_distance(key, cand_key)
+        if dist <= max_dist and dist * 3 < max(len(key), 3):
+            scored.append((dist, cand_key, list(ids)))
+    scored.sort(key=lambda t: (t[0], t[1]))
+    return scored
 
 
 def map_draft(draft: dict, name_index: dict, cards: dict):
@@ -115,22 +151,40 @@ def map_draft(draft: dict, name_index: dict, cards: dict):
         except (TypeError, ValueError):
             class_id = None
         for arch in archs or []:
-            deck_ids, unresolved, ambiguous = [], [], []
+            deck_ids, unresolved, ambiguous, fuzzy = [], [], [], []
+            suggestions = {}
             for entry in arch.get("deck_cards", []) or []:
                 name_ja = entry.get("name_ja") or entry.get("name")
                 count = int(entry.get("count") or 0)
                 cands = name_index.get(normalize_card_name(name_ja),
                                        [])
-                cid, amb = pick_card_id(cands, cards,
-                                        class_id=class_id)
+                fuzzy_key = None
+                if not cands:
+                    # Step 13：正規化後仍對應不到時以編輯距離
+                    # 找最接近候選；最佳距離唯一才自動採用並
+                    # 標記，否則列候選請人工確認，不臆測。
+                    near = fuzzy_name_candidates(name_ja, name_index)
+                    if near:
+                        suggestions[name_ja] = [
+                            (d, k, ids) for d, k, ids in near[:3]]
+                        if len(near) == 1 or near[0][0] < near[1][0]:
+                            fuzzy_key = near[0][1]
+                            cands = near[0][2]
+                cid, amb = pick_card_id(
+                    cands, cards, class_id=class_id,
+                    cost=entry.get("cost"))
                 if cid is None:
                     entry["card_id"] = None
                     entry["status"] = "對應不到 card_id"
                     unresolved.append(name_ja)
                     continue
                 entry["card_id"] = cid
-                entry["status"] = ("已對應（同名多版本，待確認）"
-                                   if amb else "已對應")
+                if fuzzy_key is not None:
+                    entry["status"] = "已對應（模糊比對，待確認）"
+                    fuzzy.append((name_ja, fuzzy_key, cid))
+                else:
+                    entry["status"] = ("已對應（同名多版本，待確認）"
+                                       if amb else "已對應")
                 if amb:
                     ambiguous.append((name_ja, cands, cid))
                 deck_ids.extend([cid] * count)
@@ -141,6 +195,7 @@ def map_draft(draft: dict, name_index: dict, cards: dict):
                 "expected": sum(int(e.get("count") or 0)
                                 for e in arch.get("deck_cards", [])),
                 "unresolved": unresolved, "ambiguous": ambiguous,
+                "fuzzy": fuzzy, "suggestions": suggestions,
             })
     return mapped, report
 
@@ -319,6 +374,7 @@ def build_meta(offline: bool = False, draft_path: str = DRAFT_PATH,
                 # API 卡片併入驗證用卡池（不寫回 cards.json）
                 cards.setdefault(cid, {
                     "id": cid, "name": item.get("name"),
+                    "cost": item.get("cost"),
                     "class_id": item.get("class",
                                          item.get("class_id", 0)),
                     "deck_enabled_num": item.get(
@@ -339,6 +395,13 @@ def build_meta(offline: bool = False, draft_path: str = DRAFT_PATH,
               f"{r['class_id']}）：對應 {r['total']}/{r['expected']} 張")
         for name_ja in r["unresolved"]:
             print(f"[BuildMeta]   對應不到：{name_ja}")
+            for dist, key, ids in r.get("suggestions", {}).get(
+                    name_ja, []):
+                print(f"[BuildMeta]     接近候選（距離 {dist}）："
+                      f"{key} {ids}，請人工確認後改牌表卡名")
+        for name_ja, key, chosen in r.get("fuzzy", []):
+            print(f"[BuildMeta]   模糊比對採用：{name_ja} -> "
+                  f"{key}（{chosen}），請人工確認")
         for name_ja, cands, chosen in r["ambiguous"]:
             print(f"[BuildMeta]   同名多版本：{name_ja} 候選 "
                   f"{cands}，暫選 {chosen}，請人工確認")
@@ -370,10 +433,24 @@ def build_meta(offline: bool = False, draft_path: str = DRAFT_PATH,
     with open(cache_path, "w", encoding="utf-8") as f:
         json.dump(cache, f, ensure_ascii=False, indent=2)
     ok = not problems
+    partial = [r for r in report if r["total"] < r["expected"]]
     print(f"[BuildMeta] 已寫入 {out_path}"
           f"（{'全部驗證通過' if ok else '有驗證問題，見上'}）；"
-          f"日文名快取 {cache_path} 共 {len(cache)} 筆。"
-          "重啟 live 後 belief 將使用主流構築推斷對手。")
+          f"日文名快取 {cache_path} 共 {len(cache)} 筆。")
+    if partial:
+        # Step 13：未滿 40 不是全失敗——已對應部分仍寫入，
+        # belief 以 completeness 降權使用，缺失質量以同職業
+        # 組牌池補抽（sanitize_archetypes 行為）。
+        detail = "、".join(
+            f"{r['name']} {r['total']}/{r['expected']} 張"
+            for r in partial)
+        print(f"[BuildMeta] 注意：{detail} 未完全對應，但已"
+              "對應部分仍會寫入並供 belief 使用（依完整度"
+              "降權、缺失以同職業卡池補抽），不是全失敗；"
+              "補齊上方對應不到的卡名後重跑即可升級為完整"
+              "構築。")
+    print("[BuildMeta] 重啟 live 後 belief 將使用主流構築"
+          "推斷對手。")
     return {"ok": ok, "report": report, "problems": problems,
             "out_path": out_path, "cache_path": cache_path}
 
