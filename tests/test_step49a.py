@@ -316,9 +316,12 @@ class WorkerTaskEquivalenceTest(unittest.TestCase):
             for part, ref_part in zip(state, ref_state):
                 np.testing.assert_allclose(part, ref_part)
             np.testing.assert_allclose(pi, ref_pi)
-            z = 1.0 if env.winner == player else -1.0
+            # Step55：零和獎勵 target（勝+1/敗-1/和0 +
+            # shaping + 回合效率），單程序/worker 一致
+            from reward_system import value_target
             self.assertAlmostEqual(
-                target, float(max(-1.0, min(1.0, z + shaping))))
+                target, value_target(env.winner, player,
+                                     shaping, env.turn))
 
 
 class ParallelCollectorTest(unittest.TestCase):
@@ -470,12 +473,13 @@ class TrainWorkersIntegrationTest(unittest.TestCase):
             4, targeted=True, episodes=4)
         stats = model._targeted_stats
         self.assertEqual(stats["episodes"], 4)
-        # fake 搜尋永遠結束回合 -> 後攻方（winner=1）勝；
-        # 主方先/後各半，每位對手 1 勝 1 敗。
+        # fake 搜尋永遠結束回合 -> 回合上限和局（Step55：
+        # 超時不再判後攻勝，正反方對稱）；每位對手 2 和。
         for name in ("oppA", "oppB"):
             entry = stats["per_opponent"][name]
             self.assertEqual(entry["games"], 2)
-            self.assertEqual((entry["wins"], entry["losses"]), (1, 1))
+            self.assertEqual((entry["wins"], entry["losses"],
+                              entry["draws"]), (0, 0, 2))
             self.assertEqual(entry["winrate"], 0.5)
         self.assertEqual(stats["winrate"], 0.5)
 

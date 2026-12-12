@@ -230,8 +230,10 @@ def empty_targeted_stats(opponent_names, main_name) -> dict:
     Step54：附 league 統計（對手最新/歷史快照局數與勝負）。
     """
     from league_training import empty_league_stats
+    from reward_system import empty_reward_stats
     return {"ok": True, "main_name": main_name, "episodes": 0,
             "league": empty_league_stats(),
+            "reward": empty_reward_stats(),
             "wins": 0, "losses": 0, "draws": 0, "winrate": None,
             "per_opponent": {
                 name: {"games": 0, "wins": 0, "losses": 0,
@@ -266,6 +268,10 @@ def update_targeted_stats(stats, result) -> dict:
     if isinstance(stats.get("league"), dict):
         from league_training import update_league_stats
         update_league_stats(stats["league"], result)
+    # Step55：正反方獎勵統計（舊結果無 reward 時跳過）
+    if isinstance(stats.get("reward"), dict):
+        from reward_system import update_reward_stats
+        update_reward_stats(stats["reward"], result)
     return stats
 
 
@@ -478,10 +484,11 @@ def collect_episode_task(task) -> dict:
         opponent_evaluator = _worker_opponent_evaluator(
             task.get("opponent_state_dict"))
     from module_2_simulator import SVHeadlessEnv
-    from module_4_brain import (reward_shaping,
+    from module_4_brain import (episode_reward, reward_shaping,
                                 run_single_determinized_tree,
                                 sample_action_from_pi,
                                 temperature_for_step)
+    from reward_system import value_target
     env = SVHeadlessEnv(decks[task["i0"]], decks[task["i1"]])
     traj = []
     while not env.done:
@@ -511,8 +518,10 @@ def collect_episode_task(task) -> dict:
         if main_side is not None and player != main_side:
             skipped_opponent += 1
             continue
-        z = 1.0 if env.winner == player else -1.0
-        target = float(max(-1.0, min(1.0, z + shaping)))
+        # Step55：零和獎勵 target（勝+1/敗-1/和0+shaping
+        # +回合效率），與單程序完全一致
+        target = value_target(env.winner, player, shaping,
+                              env.turn)
         samples.append((state_tuple, pi, target))
     return {"episode": task["episode"], "i0": task["i0"],
             "i1": task["i1"], "opp_idx": task.get("opp_idx"),
@@ -523,6 +532,7 @@ def collect_episode_task(task) -> dict:
             "samples_trained": len(samples),
             "samples_skipped_opponent": skipped_opponent,
             "winner": env.winner, "steps": len(samples),
+            "turn": env.turn, "reward": episode_reward(env),
             "samples": samples,
             "elapsed_sec": time.monotonic() - start,
             "pid": os.getpid()}

@@ -21,6 +21,15 @@ Step54 對手同步變強 + league：訓練本來就是 self-play
 
 誠實標示：綜合勝率為貪婪策略自我對局相對指標，
 非實戰勝率；局數少時波動大，UI 顯示局數供判讀。
+
+Step55 正反方獎勵 + 防過擬合：訓練 value target 為
+零和對稱獎勵（勝+1/敗-1/和0 + 血量/場面 shaping +
+回合效率，總 shaping 上限 ±0.20）；防過擬合含
+weight decay、dropout（僅梯度更新）、驗證保留對手
+早停（驗證勝率連續回落停並還原最佳）、對手多樣性
+指標。結果顯示獎勵統計與過擬合指標（泛化差距/
+驗證回落/有效對手數/風險分級）；機制降低並偵測
+過擬合，不假裝絕對保證。
 """
 import json
 import os
@@ -178,6 +187,19 @@ def format_targeted_result(result: dict) -> str:
     lines.append(
         "註：訓練前/後評估雙方皆用當時最新模型（對手也同步"
         "變強），勝率變化為相對指標，持平不代表沒進步。")
+    reward = stats.get("reward") or result.get("reward_info")
+    if reward:
+        from reward_system import format_reward_summary
+        reward_text = format_reward_summary(reward)
+        if reward_text:
+            lines.append(reward_text)
+    anti = stats.get("anti_overfit") or result.get(
+        "anti_overfit_info")
+    if anti:
+        from anti_overfit import format_anti_overfit_summary
+        anti_text = format_anti_overfit_summary(anti)
+        if anti_text:
+            lines.append(anti_text)
     if stats.get("winrate") is not None:
         lines.append(
             f"訓練中主方勝率：{pct(stats['winrate'])}"
@@ -203,7 +225,9 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                           progress_callback=None, seed=None,
                           train_fn=None, evaluate_fn=None,
                           archetypes_path=None, workers=0,
-                          opponent_league=True) -> dict:
+                          opponent_league=True,
+                          weight_decay=None, dropout_rate=None,
+                          early_stopping=True) -> dict:
     """針對性訓練完整流程：前評估 -> targeted 訓練 -> 後評估。
 
     train_fn/evaluate_fn 可注入（測試用）。失敗明示不假裝成功；
@@ -215,7 +239,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
               "training_stats": None, "warnings": [], "error": None,
               "guidance": None, "workers": workers,
               "opponent_league": bool(opponent_league),
-              "league_info": None,
+              "league_info": None, "reward_info": None,
+              "anti_overfit_info": None,
               "episodes_per_sec": None}
     main_ids = [str(c) for c in (main_deck_ids or [])]
     if len(main_ids) != 40:
@@ -264,6 +289,11 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                 extra["workers"] = workers
             if "opponent_league" in params:
                 extra["opponent_league"] = bool(opponent_league)
+            for _k, _v in (("weight_decay", weight_decay),
+                           ("dropout_rate", dropout_rate),
+                           ("early_stopping", early_stopping)):
+                if _v is not None and _k in params:
+                    extra[_k] = _v
             stats = train_fn(main_ids, result["main_name"],
                              result["episodes"], progress_callback,
                              **extra)
@@ -274,10 +304,19 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                 targeted=True, targeted_main_deck_ids=main_ids,
                 targeted_main_name=result["main_name"],
                 progress_callback=progress_callback, workers=workers,
-                opponent_league=bool(opponent_league))
+                opponent_league=bool(opponent_league),
+                **{k: v for k, v in (
+                    ("weight_decay", weight_decay),
+                    ("dropout_rate", dropout_rate))
+                   if v is not None},
+                early_stopping=bool(early_stopping))
             stats = getattr(model, "_targeted_stats", None)
             result["league_info"] = getattr(
                 model, "_league_info", None)
+            result["reward_info"] = getattr(
+                model, "_reward_stats", None)
+            result["anti_overfit_info"] = getattr(
+                model, "_anti_overfit_info", None)
             parallel = getattr(model, "_parallel_info", None)
             if isinstance(parallel, dict):
                 result["parallel_info"] = parallel
@@ -315,6 +354,11 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
             "opponent_league": result["opponent_league"],
             "league": (result.get("training_stats") or {}).get(
                 "league"),
+            "reward": (result.get("training_stats") or {}).get(
+                "reward_summary") or result.get("reward_info"),
+            "anti_overfit": (result.get("training_stats")
+                             or {}).get("anti_overfit")
+            or result.get("anti_overfit_info"),
         }
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
