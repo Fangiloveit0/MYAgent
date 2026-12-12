@@ -1314,12 +1314,20 @@ def extract_episodes_per_sec(result):
 
 
 # Step54：對手機制明示（反方同步變強 + league 快照池）
+# Step55：正反方零和獎勵 + 防過擬合明示
+try:
+    from anti_overfit import ANTI_OVERFIT_HINT as _ANTI_HINT
+    from reward_system import REWARD_MECHANISM_HINT as _REWARD_HINT
+except Exception:  # 模組缺席時明示文字仍完整（不假裝功能）
+    _ANTI_HINT = "防過擬合機制載入失敗，請更新程式。"
+    _REWARD_HINT = "獎勵機制載入失敗，請更新程式。"
 TARGETED_MECHANISM_HINT = (
     "對手機制：反方會同步變強（self-play 共用模型，約半數"
     "對局對手用最新權重、雙方樣本都訓練）+ league 歷史"
     "快照池（其餘對局輪替初始/歷史快照，防策略循環與"
     "遺忘舊策略；歷史局只訓練主方樣本）。訓練前/後勝率"
-    "為相對指標（對手也變強，持平不代表沒進步）。")
+    "為相對指標（對手也變強，持平不代表沒進步）。"
+    + _REWARD_HINT + _ANTI_HINT)
 
 
 def start_targeted_training(manager=None, episodes=200,

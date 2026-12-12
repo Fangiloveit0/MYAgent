@@ -14,6 +14,21 @@ from config import (ACTION_SIZE, ITEM_DIM, GLOBAL_DIM,
 from module_1_database import CardDatabase, deck_copy_cap, is_deck_card
 from module_2_simulator import SVHeadlessEnv
 from module_3_belief_tracker import OpponentBeliefTracker
+from anti_overfit import (DEFAULT_DROPOUT_RATE,
+                          DEFAULT_EARLY_STOP_MIN_DELTA,
+                          DEFAULT_EARLY_STOP_PATIENCE,
+                          DEFAULT_VAL_GAMES, DEFAULT_WEIGHT_DECAY,
+                          EarlyStopper, clamp_dropout,
+                          clamp_weight_decay,
+                          format_anti_overfit_summary,
+                          holdout_opponent_indices,
+                          opponent_diversity, overfit_indicators,
+                          validation_interval)
+from reward_system import (SHAPING_CAP, empty_reward_stats,
+                           episode_rewards, format_reward_summary,
+                           outcome_reward, reward_stats_summary,
+                           state_shaping, update_reward_stats,
+                           value_target)
 
 
 class SetEncoder(nn.Module):
@@ -37,27 +52,43 @@ class SetEncoder(nn.Module):
         return self.rho(torch.cat([mean_pool, max_pool], dim=-1))
 
 
+def _make_dropout(rate: float):
+    """Dropout 層（Step55 防過擬合）；stub torch 無 Dropout
+    時退回 GELU 佔位（測試 Sequential 忽略參數），真實
+    torch 一律真 Dropout。Dropout 無參數，state_dict
+    鍵名/形狀不變，舊權重可直接載入。"""
+    cls = getattr(nn, "Dropout", None)
+    return cls(rate) if cls is not None else nn.GELU()
+
+
 class ResBlock(nn.Module):
-    def __init__(self, dim: int):
+    def __init__(self, dim: int,
+                 dropout_rate: float = DEFAULT_DROPOUT_RATE):
         super().__init__()
         self.block = nn.Sequential(
             nn.Linear(dim, dim), nn.LayerNorm(dim), nn.GELU(),
             nn.Linear(dim, dim), nn.LayerNorm(dim)
         )
+        # Step55：dropout 為獨立屬性（不插入 Sequential，
+        # 避免既有層索引位移使舊權重鍵名對不上）；僅
+        # train mode 生效，eval（蒐集/MCTS/live）自動關閉。
+        self.dropout = _make_dropout(clamp_dropout(dropout_rate))
 
     def forward(self, x):
-        return F.gelu(x + self.block(x))
+        return F.gelu(x + self.dropout(self.block(x)))
 
 
 class SVAlphaNetV2(nn.Module):
-    def __init__(self, hidden_dim: int = 256):
+    def __init__(self, hidden_dim: int = 256,
+                 dropout_rate: float = DEFAULT_DROPOUT_RATE):
+        self.dropout_rate = clamp_dropout(dropout_rate)
         super().__init__()
         self.hand_enc = SetEncoder(ITEM_DIM, 64)
         self.my_board_enc = SetEncoder(ITEM_DIM, 64)
         self.opp_board_enc = SetEncoder(ITEM_DIM, 64)
         in_dim = GLOBAL_DIM + 64 * 3
         self.stem = nn.Sequential(nn.Linear(in_dim, hidden_dim), nn.LayerNorm(hidden_dim), nn.GELU())
-        self.res = nn.Sequential(ResBlock(hidden_dim), ResBlock(hidden_dim), ResBlock(hidden_dim))
+        self.res = nn.Sequential(ResBlock(hidden_dim, self.dropout_rate), ResBlock(hidden_dim, self.dropout_rate), ResBlock(hidden_dim, self.dropout_rate))
         self.policy_head = nn.Linear(hidden_dim, ACTION_SIZE)
         self.value_head = nn.Sequential(nn.Linear(hidden_dim, 64), nn.GELU(), nn.Linear(64, 1), nn.Tanh())
 
@@ -68,6 +99,21 @@ class SVAlphaNetV2(nn.Module):
         x = torch.cat([g_vec, h_hand, h_my_b, h_opp_b], dim=-1)
         feat = self.res(self.stem(x))
         return self.policy_head(feat), self.value_head(feat).squeeze(-1)
+
+
+def _set_model_mode(model, training: bool):
+    """切換 train/eval（Step55 dropout 開關，stub 相容）。
+
+    梯度更新時 train（dropout 生效）；自我對局蒐集、
+    MCTS、評估、live 推論時 eval（dropout 關閉，pi/value
+    確定性，單程序與平行 worker 行為一致）。
+    """
+    fn = getattr(model, "train" if training else "eval", None)
+    if callable(fn):
+        try:
+            fn()
+        except Exception:
+            pass
 
 
 class MCTSNode:
@@ -401,7 +447,8 @@ class _DeterminizedTree:
                 node = child
                 path.append((node, mover))
             if sim.done:
-                leaf_val = 1.0 if sim.winner == sim.active else -1.0
+                # Step55：終局值零和對稱，勝+1/敗-1/和0
+                leaf_val = outcome_reward(sim.winner, sim.active)
                 self._backprop(path, leaf_val, sim.active)
                 self.sims_done += 1
                 continue
@@ -979,21 +1026,28 @@ def board_value(env: SVHeadlessEnv, side: int) -> float:
 
 
 def reward_shaping(env: SVHeadlessEnv, player: int) -> float:
-    """輕量 shaping：血量差與場面攻防差，夾在 ±0.15。
+    """狀態 shaping：血量差（±0.10）+場面差（±0.05），夾 ±0.15。
 
-    僅作 value target 的小幅修正加速收斂，不改變勝負語意：
-    shaped_return 仍保證勝局 target > 敗局 target。
+    Step55 起委派 reward_system.state_shaping（正反方
+    對稱：shaping(player) = -shaping(對手)）；量級與
+    Step3 相同，不翻轉勝負語意。
     """
-    opp = 1 - player
-    hp_term = 0.10 * (env.hp[player] - env.hp[opp]) / 20.0
-    board_term = 0.05 * (board_value(env, player)
-                         - board_value(env, opp)) / 20.0
-    return float(max(-0.15, min(0.15, hp_term + board_term)))
+    return state_shaping(env.hp,
+                         [board_value(env, 0), board_value(env, 1)],
+                         player)
 
 
 def shaped_return(z: float, env: SVHeadlessEnv, player: int) -> float:
-    """value 訓練目標 = 勝負 z 加 shaping，夾在 [-1, 1]。"""
+    """value 訓練目標 = 勝負 z 加 shaping，夾在 [-1, 1]（相容介面）。"""
     return float(max(-1.0, min(1.0, z + reward_shaping(env, player))))
+
+
+def episode_reward(env: SVHeadlessEnv) -> dict:
+    """一局雙方終局獎勵分解（Step55 零和對稱，統計/UI 用）。"""
+    return episode_rewards(env.winner, env.hp,
+                           [board_value(env, 0),
+                            board_value(env, 1)],
+                           env.turn)
 
 
 def _load_weights(model, path, device) -> bool:
@@ -1310,7 +1364,17 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      opponent_league: bool = True,
                      league_size: int = 8,
                      league_current_ratio: float = 0.5,
-                     league_snapshot_every: int = None):
+                     league_snapshot_every: int = None,
+                     weight_decay: float = DEFAULT_WEIGHT_DECAY,
+                     dropout_rate: float = DEFAULT_DROPOUT_RATE,
+                     early_stopping: bool = True,
+                     val_every: int = None,
+                     val_games: int = DEFAULT_VAL_GAMES,
+                     early_stop_patience: int = (
+                         DEFAULT_EARLY_STOP_PATIENCE),
+                     early_stop_min_delta: float = (
+                         DEFAULT_EARLY_STOP_MIN_DELTA),
+                     validation_fn=None):
     """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
 
     value target 加入 reward shaping（血量差/場面價值，±0.15）。
@@ -1355,14 +1419,33 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     最新局雙方樣本都訓練。opponent_league=False 退回
     純最新 self-play。統計見 _targeted_stats["league"]
     與 model._league_info。非 targeted 維持雙方最新共用。
+    Step55 正反方獎勵 + 防過擬合：value target =
+    勝+1/敗-1/和0 + 血量/場面 shaping(±0.15) + 回合
+    效率(±0.05)，clamp [-1,1]，正反方互為相反數
+    （reward_system）；同歸於盡/回合上限為和局。
+    防過擬合：AdamW weight_decay（預設 1e-4）、
+    dropout_rate（預設 0.10，僅梯度更新 train mode
+    生效，蒐集/MCTS eval 關閉）、驗證集早停
+    （early_stopping 預設啟用：targeted 保留約 20%
+    對手本輪不訓練、保留集依累計 episodes 輪替，
+    每 val_every 集以目前模型 vs 訓練前凍結模型在
+    保留集打 val_games 局貪婪驗證，勝率低於最佳
+    超過 early_stop_min_delta 連續 patience 次即停
+    並還原最佳快照；validation_fn(model, episode)
+    可注入回傳勝率/None）；對手多樣性與過擬合指標
+    見 model._anti_overfit_info / _reward_stats 與
+    targeted_stats["reward"]/["anti_overfit"]。
+    無真實 torch（stub）時驗證早停明示未執行。
     """
     if seed is not None:
         random.seed(seed)
         np.random.seed(seed % (2 ** 32))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = SVAlphaNetV2().to(device)
+    weight_decay = clamp_weight_decay(weight_decay)
+    dropout_rate = clamp_dropout(dropout_rate)
+    model = SVAlphaNetV2(dropout_rate=dropout_rate).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr,
-                                  weight_decay=1e-4)
+                                  weight_decay=weight_decay)
     start_episode = 0
     if resume:
         start_episode = load_checkpoint(model, optimizer)
@@ -1431,6 +1514,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 enabled=opponent_league,
                 current_ratio=league_current_ratio),
             "wins": 0, "losses": 0, "draws": 0, "winrate": None,
+            "reward": empty_reward_stats(),
             "per_opponent": {
                 name: {"games": 0, "wins": 0, "losses": 0,
                        "draws": 0, "winrate": None}
@@ -1476,6 +1560,160 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             targeted_stats["league"]["snapshots"] = \
                 _league_pool.summary()["snapshots"]
             targeted_stats["league"]["pool_size"] = len(_league_pool)
+    # Step55：正反方獎勵統計 + 防過擬合（驗證早停/保留集）。
+    _reward_stats = empty_reward_stats()
+    _episodes_done = [0]
+    _early_stop_flag = [False]
+    _deck_pair_counts = [0] * len(decks)
+    _initial_state = copy.deepcopy(model.state_dict())
+    _best_state = [copy.deepcopy(_initial_state)]
+    _val_every = validation_interval(episodes, val_every)
+    _val_games = max(1, int(val_games or DEFAULT_VAL_GAMES))
+    _stopper = EarlyStopper(patience=early_stop_patience,
+                            min_delta=early_stop_min_delta,
+                            enabled=early_stopping)
+    _validation_skipped_reason = None
+    _validation_active = bool(early_stopping)
+    if _validation_active and validation_fn is None:
+        from parallel_training import torch_parallel_ready
+        _torch_ok, _torch_reason = torch_parallel_ready()
+        if not _torch_ok:
+            _validation_active = False
+            _validation_skipped_reason = (
+                f"無真實 torch（{_torch_reason}），"
+                "stub 環境不跑驗證對局")
+    elif not early_stopping:
+        _validation_skipped_reason = "early_stopping=False 已停用"
+    _holdout_indices = []
+    _training_opponent_indices = None
+    if targeted:
+        if _validation_active:
+            _holdout_indices = holdout_opponent_indices(
+                len(opponent_names), offset=start_episode)
+        _training_opponent_indices = [
+            i for i in range(len(opponent_names))
+            if i not in set(_holdout_indices)]
+        if not _training_opponent_indices:
+            _training_opponent_indices = list(
+                range(len(opponent_names)))
+            _holdout_indices = []
+    _validation_model = [None]
+
+    def _run_validation(ep):
+        """驗證勝率：目前模型 vs 訓練前凍結模型（貪婪）。
+
+        targeted：主方牌組 vs 保留對手（無保留集時全部
+        對手，明示於 anti_overfit_info）；一般訓練：同牌組
+        鏡像對局輪替全部牌組，消除牌組對位偏差。先後手
+        交替、seed 依 episode 固定可重現。失敗回 None
+        不計早停（不假裝驗證通過）。
+        """
+        if validation_fn is not None:
+            try:
+                value = validation_fn(model, ep)
+                return None if value is None else float(value)
+            except Exception as e:
+                print(f"[Brain V2] 警告：驗證函式失敗（{e}），"
+                      "本次不計早停。", flush=True)
+                return None
+        try:
+            from train_eval import make_greedy_policy
+            if _validation_model[0] is None:
+                _vm = SVAlphaNetV2(dropout_rate=0.0).to(device)
+                _vm.load_state_dict(copy.deepcopy(_initial_state))
+                _set_model_mode(_vm, False)
+                _validation_model[0] = _vm
+            _set_model_mode(model, False)
+            current_policy = make_greedy_policy(
+                make_torch_evaluator(model, device), db)
+            initial_policy = make_greedy_policy(
+                make_torch_evaluator(_validation_model[0], device),
+                db)
+            rng = random.Random(
+                (int(seed or 0) * 1000003 + ep * 7919) % (2 ** 31))
+            wins = draws = 0
+            for g in range(_val_games):
+                if targeted:
+                    pool = _holdout_indices or list(
+                        range(len(opponent_names)))
+                    opp_deck = decks[pool[g % len(pool)] + 1]
+                    main_deck = decks[0]
+                else:
+                    main_deck = opp_deck = decks[g % len(decks)]
+                current_is_first = (g % 2 == 0)
+                deck_first, deck_second = (
+                    (main_deck, opp_deck) if current_is_first
+                    else (opp_deck, main_deck))
+                state = random.getstate()
+                random.seed(rng.randrange(2 ** 31))
+                try:
+                    env = SVHeadlessEnv(list(deck_first),
+                                        list(deck_second),
+                                        seed=rng.randrange(2 ** 31))
+                finally:
+                    random.setstate(state)
+                policies = ([current_policy, initial_policy]
+                            if current_is_first
+                            else [initial_policy, current_policy])
+                steps = 0
+                while not env.done and steps < 600:
+                    action = int(policies[env.active](
+                        env, env.active))
+                    if not env.step(action):
+                        env.step(158)
+                    steps += 1
+                current_player = 0 if current_is_first else 1
+                if env.winner == current_player:
+                    wins += 1
+                elif env.winner not in (0, 1):
+                    draws += 1
+            return (wins + 0.5 * draws) / _val_games
+        except Exception as e:
+            print(f"[Brain V2] 警告：驗證對局失敗（{e}），"
+                  "本次不計早停。", flush=True)
+            return None
+
+    def _anti_overfit_info():
+        if targeted and targeted_stats is not None:
+            counts = [targeted_stats["per_opponent"][name]["games"]
+                      for name in opponent_names]
+            train_winrate = targeted_stats.get("winrate")
+        else:
+            counts = list(_deck_pair_counts)
+            main_side = _reward_stats.get("main") or {}
+            games = main_side.get("games") or 0
+            train_winrate = (
+                (main_side.get("wins", 0)
+                 + 0.5 * main_side.get("draws", 0)) / games
+                if games else None)
+        diversity = opponent_diversity(counts)
+        validation = _stopper.summary()
+        indicators = overfit_indicators(
+            train_winrate=train_winrate, validation=validation,
+            diversity=diversity, shaping_cap=SHAPING_CAP)
+        return {
+            "weight_decay": weight_decay,
+            "dropout_rate": dropout_rate,
+            "shaping_cap": SHAPING_CAP,
+            "early_stopping": bool(early_stopping),
+            "val_every": _val_every, "val_games": _val_games,
+            "holdout_opponents": [opponent_names[i]
+                                  for i in _holdout_indices]
+            if targeted else [],
+            "validation_note": (
+                "對手池過小未保留驗證集，驗證以全部對手計"
+                if targeted and _validation_active
+                and not _holdout_indices else None),
+            "validation_skipped_reason":
+                _validation_skipped_reason,
+            "validation": validation,
+            "diversity": diversity,
+            "indicators": indicators,
+            "episodes_done": _episodes_done[0],
+            "episodes_requested": int(episodes or 0),
+            "early_stopped": bool(_stopper.stopped),
+        }
+
     buffer = []
     print(f"[Brain V2] 開始 DeepSets 置換不變網路自我對弈訓練 "
           f"(裝置: {device}, GLOBAL_DIM: {GLOBAL_DIM}, "
@@ -1531,6 +1769,21 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
           f"每 episode 更新 "
           f"{updates_per_episode if updates_per_episode is not None else 'auto(上限' + str(MAX_UPDATES_PER_EPISODE) + ')'} 次",
           flush=True)
+    print(f"[Brain V2] Step55 獎勵機制：正反方零和對稱 "
+          "勝+1/敗-1/和0 + 血量差 shaping(±0.10) + 場面 "
+          "shaping(±0.05) + 回合效率(±0.05，越早分勝負"
+          "幅度越大)，總 shaping 上限 ±0.20，value target "
+          "clamp [-1,1]。", flush=True)
+    print(f"[Brain V2] Step55 防過擬合：weight decay "
+          f"{weight_decay:g}、dropout {dropout_rate:g}"
+          "（僅梯度更新開啟，蒐集/MCTS 關閉）、"
+          + (f"驗證集早停（每 {_val_every} episodes 驗證 "
+             f"{_val_games} 局 vs 訓練前模型，保留對手 "
+             f"{len(_holdout_indices)} 套，連續 "
+             f"{_stopper.patience} 次回落即停還原最佳）"
+             if _validation_active else
+             f"驗證集早停未執行（{_validation_skipped_reason}）")
+          + "、對手多樣性（主流+變體+league）。", flush=True)
     if str(device) == "cpu":
         print("[Brain V2] 提示：CPU 訓練較慢，每個 episode 含多次 "
               "MCTS 搜尋，可能需數十秒至數分鐘；進度會逐 episode "
@@ -1582,9 +1835,17 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         # Step49A：配對一律在主程序決定，worker 只執行
         # 指定對局，targeted 輪替/課程統計才正確。
         if targeted:
-            i0, i1, opp_idx, main_is_first = targeted_pair_indices(
-                ep, len(opponent_names))
-            return i0, i1, opp_idx, opponent_names[opp_idx], main_is_first
+            # Step55：保留驗證對手本輪不進訓練輪替
+            _pool = _training_opponent_indices or list(
+                range(len(opponent_names)))
+            _i0, _i1, _slot, main_is_first = targeted_pair_indices(
+                ep, len(_pool))
+            opp_idx = _pool[_slot]
+            if main_is_first:
+                return 0, opp_idx + 1, opp_idx, \
+                    opponent_names[opp_idx], True
+            return opp_idx + 1, 0, opp_idx, \
+                opponent_names[opp_idx], False
         i0, i1 = curriculum_pair_indices(
             ep, episodes, len(decks),
             user_index=user_deck_index,
@@ -1641,6 +1902,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             opponent_evaluator = _load_opponent_evaluator(assignment)
         traj = []
         last_heartbeat = time.monotonic()
+        _set_model_mode(model, False)  # 蒐集關 dropout
         while not env.done:
             hidden_pool = env.hands[1 - env.active] + env.decks[1 - env.active]
             _is_opponent_turn = (
@@ -1679,8 +1941,10 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             if main_side is not None and player != main_side:
                 skipped_opponent += 1
                 continue
-            z = 1.0 if env.winner == player else -1.0
-            target = float(max(-1.0, min(1.0, z + shaping)))
+            # Step55：零和獎勵 target（勝+1/敗-1/和0 +
+            # shaping + 回合效率，正反方對稱）
+            target = value_target(env.winner, player, shaping,
+                                  env.turn)
             samples.append((state_tuple, pi, target))
         return {"episode": ep, "i0": i0, "i1": i1,
                 "opp_idx": opp_idx, "opp_name": opp_name,
@@ -1690,6 +1954,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 "samples_trained": len(samples),
                 "samples_skipped_opponent": skipped_opponent,
                 "winner": env.winner, "steps": len(samples),
+                "turn": env.turn, "reward": episode_reward(env),
                 "samples": samples}
 
     def _collect_single_task(task):
@@ -1713,7 +1978,15 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         單程序與平行共用此路徑；平行結果依 episode 排序後
         逐局 ingest，中途 targeted 統計與單程序一致。
         """
+        if _early_stop_flag[0]:
+            return  # 早停後同輪剩餘結果不再訓練/計數
         ep = result["episode"]
+        _episodes_done[0] = max(_episodes_done[0], ep)
+        for _di in (result.get("i0"), result.get("i1")):
+            if isinstance(_di, int) and 0 <= _di < len(
+                    _deck_pair_counts):
+                _deck_pair_counts[_di] += 1
+        update_reward_stats(_reward_stats, result)
         for group in optimizer.param_groups:
             group["lr"] = lr_for_episode(lr, ep, episodes)
         if targeted_stats is not None:
@@ -1730,6 +2003,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         n_updates = gradient_updates_for_episode(
             result["steps"], updates_per_episode)
         episode_loss = None
+        _set_model_mode(model, True)  # 梯度更新開 dropout
         if len(buffer) >= 128:
             for _ in range(n_updates):
                 batch = random.sample(buffer, 128)
@@ -1746,8 +2020,41 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 clip_gradients(model, grad_clip_norm)
                 optimizer.step()
                 episode_loss = float(loss.detach())
+        _set_model_mode(model, False)
+        # Step55：驗證集早停（驗證勝率連續回落停+還原最佳）
+        if (_validation_active and not _early_stop_flag[0]
+                and ep % _val_every == 0):
+            _val = _run_validation(ep)
+            if _val is not None:
+                _decision = _stopper.update(ep, _val)
+                print(f"[Brain V2] 驗證 ep{ep}：勝率 "
+                      f"{_val * 100:.1f}%（最佳 "
+                      f"{_stopper.best_winrate * 100:.1f}% "
+                      f"@ep{_stopper.best_episode}，回落計數 "
+                      f"{_stopper.bad_count}/{_stopper.patience}）",
+                      flush=True)
+                if _decision["is_best"]:
+                    _best_state[0] = copy.deepcopy(
+                        model.state_dict())
+                if _decision["should_stop"] and ep < episodes:
+                    _early_stop_flag[0] = True
+                    try:
+                        model.load_state_dict(copy.deepcopy(
+                            _best_state[0]))
+                        save_checkpoint(model, optimizer,
+                                        start_episode + ep)
+                        print(f"[Brain V2] 早停：驗證勝率連續 "
+                              f"{_stopper.bad_count} 次回落，"
+                              f"停於 ep{ep} 並還原最佳快照 "
+                              f"(ep{_stopper.best_episode})。",
+                              flush=True)
+                    except Exception as e:
+                        print(f"[Brain V2] 警告：早停還原最佳"
+                              f"快照失敗（{e}）。", flush=True)
         if ep % checkpoint_every == 0 or ep == episodes:
-            save_checkpoint(model, optimizer, start_episode + ep)
+            if not _early_stop_flag[0]:
+                save_checkpoint(model, optimizer,
+                                start_episode + ep)
         # Step54：定期把目前權重加入 league 池（平行時本輪
         # assignment 已決定，下一輪起才抽得到新快照）。
         if (_league_pool is not None and opponent_league
@@ -1803,6 +2110,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     try:
         if _collector is None:
             for ep in range(1, episodes + 1):
+                if _early_stop_flag[0]:
+                    break
                 for group in optimizer.param_groups:
                     group["lr"] = lr_for_episode(lr, ep, episodes)
                 _ingest_result(_collect_single(
@@ -1811,6 +2120,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         else:
             for _round_eps in plan_episode_rounds(
                     episodes, _effective_workers):
+                if _early_stop_flag[0]:
+                    break
                 _round_start = time.monotonic()
                 _snapshot = snapshot_state_dict(model.state_dict())
                 _tasks = []
@@ -1849,6 +2160,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 if _collector.fallback_reason and not _fallback_reason:
                     _fallback_reason = _collector.fallback_reason
                 for _result in _results:
+                    if _early_stop_flag[0]:
+                        break
                     if _collector.mode == "parallel":
                         _problems = validate_episode_result(_result)
                         if _problems:
@@ -1889,6 +2202,20 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
           f"（{format_throughput(episodes, _train_elapsed, _effective_workers)}"
           f"，模式 {_mode}），"
           f"權重已存至 {MODEL_WEIGHTS_PATH}", flush=True)
+    # Step55：獎勵/防過擬合統計彙總與顯示
+    _set_model_mode(model, False)
+    model._reward_stats = reward_stats_summary(_reward_stats)
+    model._anti_overfit_info = _anti_overfit_info()
+    if targeted_stats is not None:
+        targeted_stats["reward_summary"] = model._reward_stats
+        targeted_stats["anti_overfit"] = model._anti_overfit_info
+    _reward_text = format_reward_summary(_reward_stats)
+    if _reward_text:
+        print(f"[Brain V2] {_reward_text}", flush=True)
+    _anti_text = format_anti_overfit_summary(
+        model._anti_overfit_info)
+    if _anti_text:
+        print(f"[Brain V2] {_anti_text}", flush=True)
     if _league_pool is not None:
         _league_summary = _league_pool.summary()
         _league_summary["snapshot_every"] = _league_every

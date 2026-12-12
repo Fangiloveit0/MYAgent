@@ -265,6 +265,16 @@ if __name__ == "__main__":
                         help="train --targeted: 停用 league 歷史"
                              "快照池（對手全程用最新權重，仍是"
                              "self-play 同步變強）")
+    parser.add_argument("--weight-decay", type=float, default=None,
+                        help="train: AdamW weight decay 防過擬合"
+                             "（預設 0.0001）")
+    parser.add_argument("--dropout", type=float, default=None,
+                        help="train: dropout 率防過擬合（預設 "
+                             "0.10，僅梯度更新開啟、推論關閉）")
+    parser.add_argument("--no-early-stopping", action="store_true",
+                        help="train: 停用驗證集早停（預設啟用："
+                             "保留驗證對手、驗證勝率連續回落"
+                             "即停並還原最佳快照）")
     parser.add_argument("--episodes", type=int, default=400)
     parser.add_argument("--resume", action="store_true",
                         help="train: 自 checkpoint 續訓（含 optimizer 狀態）")
@@ -413,7 +423,10 @@ if __name__ == "__main__":
             _targeted_train_fn = None
             if _train_workers != 0:
                 def _targeted_train_fn(main_ids, main_name,
-                                       episodes_, progress_cb):
+                                       episodes_, progress_cb,
+                                       weight_decay=None,
+                                       dropout_rate=None,
+                                       early_stopping=True):
                     _model = train_offline_v2(
                         db, episodes=episodes_, resume=True,
                         targeted=True,
@@ -421,13 +434,21 @@ if __name__ == "__main__":
                         targeted_main_name=main_name,
                         progress_callback=progress_cb,
                         workers=_train_workers,
-                        opponent_league=not args.no_opponent_league)
+                        opponent_league=not args.no_opponent_league,
+                        early_stopping=early_stopping,
+                        **{k: v for k, v in (
+                            ("weight_decay", weight_decay),
+                            ("dropout_rate", dropout_rate))
+                           if v is not None})
                     return getattr(_model, "_targeted_stats", None)
             result = run_targeted_training(
                 list(mgr.active_deck_ids or []),
                 main_name=mgr.active_deck_name or "使用中牌組",
                 db=db, episodes=args.episodes,
                 opponent_league=not args.no_opponent_league,
+                weight_decay=args.weight_decay,
+                dropout_rate=args.dropout,
+                early_stopping=not args.no_early_stopping,
                 log_callback=print, train_fn=_targeted_train_fn,
                 progress_callback=lambda info: print(
                     f"[Targeted] {info.get('episode')}/"
@@ -445,7 +466,12 @@ if __name__ == "__main__":
                          # Step49A：未指定維持單程序（0）
                          workers=(args.workers
                                   if args.workers is not None
-                                  else 0))
+                                  else 0),
+                         early_stopping=not args.no_early_stopping,
+                         **{k: v for k, v in (
+                             ("weight_decay", args.weight_decay),
+                             ("dropout_rate", args.dropout))
+                            if v is not None})
     elif args.mode == "calibrate":
         # Step 32：自我對局蒐集 (value, 勝負) 擬合校準；
         # 無權重/樣本不足時 calibration 印中文原因並回失敗，

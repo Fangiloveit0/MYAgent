@@ -1943,7 +1943,18 @@ class SVHeadlessEnv:
 
         if self.hp[0] <= 0 or self.hp[1] <= 0 or self.turn > 25:
             self.done = True
-            self.winner = 0 if self.hp[1] <= 0 else 1
+            # Step55 正反方對稱終局：同歸於盡（雙方血量<=0）
+            # 與回合上限未分勝負皆和局（winner=-1，done=True
+            # 區分未結束）；舊版同歸於盡判 player0 勝、超時
+            # 判 player1 勝，獎勵不對稱且和局不存在。
+            if self.hp[0] <= 0 and self.hp[1] <= 0:
+                self.winner = -1
+            elif self.hp[1] <= 0:
+                self.winner = 0
+            elif self.hp[0] <= 0:
+                self.winner = 1
+            else:  # turn > 25 未分勝負
+                self.winner = -1
         return True
 
     def encode_structured_state(self, db: CardDatabase) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:

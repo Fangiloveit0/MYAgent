@@ -1,0 +1,306 @@
+"""Step55：正反方勝利獎勵機制（零和、雙方對稱）。
+
+Nai 要求建立正反方勝利獎勵機制。本模組為純邏輯
+（不 import torch/brain/simulator），定義訓練 value
+target 的獎勵組成，正方（主方）與反方（對手）用同一
+套公式、各自視角計算：
+
+- 勝負獎勵：勝 +1、敗 -1、和 0（winner 不在 (0, 1)
+  視為和局；模擬器同歸於盡/回合上限即和局）。
+- 血量差 shaping：0.10 * clamp((我方血量-對方血量)/20,
+  -1, 1)，領先血量小幅加分、落後扣分。
+- 場面 shaping：0.05 * clamp((我方場面攻防總和-對方)/20,
+  -1, 1)（沿用 Step3 場面價值 shaping）。
+- 回合效率獎勵：勝負符號 * 0.05 * clamp(1 - 終局回合/25,
+  0, 1)；越早分勝負幅度越大（快勝多得、快敗多扣、
+  拖到上限趨近 0），和局為 0（不獎勵拖和/速和）。
+
+零和對稱性：每一分量對雙方恰好互為相反數
+（outcome/hp/board/efficiency 皆然），故 raw 總獎勵
+r(正方) = -r(反方) 恆成立；value target 再以奇函數
+clamp(raw, -1, 1) 夾入 value head 的 tanh 值域，
+clamp 後仍保持對稱。shaping 總幅度上限 0.20，遠小於
+勝負 ±1：勝局 target 必大於和局、和局必大於敗局，
+shaping 只在同勝負內區分贏得乾淨/輸得接近，不翻轉
+勝負語意（勝局最差 1-0.20=0.80 > 和局最好 0.15，
+因和局 efficiency=0；敗局最好 -0.80 < 和局最差 -0.15）。
+
+統計：empty_reward_stats/update_reward_stats 累計
+正/反方各分量與總獎勵平均、零和檢查（雙方平均總和
+應約 0），format_reward_summary 供 UI/訓練 log 顯示。
+"""
+import math
+
+WIN_REWARD = 1.0
+LOSS_REWARD = -1.0
+DRAW_REWARD = 0.0
+HP_SHAPING_WEIGHT = 0.10
+BOARD_SHAPING_WEIGHT = 0.05
+TURN_EFFICIENCY_WEIGHT = 0.05
+MAX_TURNS = 25
+# state shaping（血量+場面）上限，沿用 Step3 的 ±0.15
+STATE_SHAPING_CAP = round(HP_SHAPING_WEIGHT + BOARD_SHAPING_WEIGHT, 10)
+# 全部 shaping（再加回合效率）上限 ±0.20
+SHAPING_CAP = round(STATE_SHAPING_CAP + TURN_EFFICIENCY_WEIGHT, 10)
+
+REWARD_MECHANISM_HINT = (
+    "獎勵機制（正反方零和對稱）：勝+1／敗-1／和0，"
+    "加血量差 shaping（±0.10）、場面 shaping（±0.05）"
+    "與回合效率獎勵（越早分勝負幅度越大，上限±0.05）；"
+    "正方獎勵恰為反方相反數，雙方用同一套公式學習。")
+
+
+def _clamp(value, lo=-1.0, hi=1.0) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if math.isnan(v):
+        return 0.0
+    return max(lo, min(hi, v))
+
+
+def outcome_reward(winner, player) -> float:
+    """勝負獎勵（純函式）：勝 +1、敗 -1、和 0。
+
+    winner 不在 (0, 1)（同歸於盡/回合上限/未分勝負）
+    一律和局 0，不把未分勝負誤判為敗（舊版 z 計算
+    winner != player 即 -1，和局會被當敗局訓練）。
+    """
+    if winner == player and winner in (0, 1):
+        return WIN_REWARD
+    if winner in (0, 1):
+        return LOSS_REWARD
+    return DRAW_REWARD
+
+
+def hp_shaping(hp, player) -> float:
+    """血量差 shaping：0.10 * clamp(血量差/20)（對稱）。"""
+    try:
+        diff = float(hp[player]) - float(hp[1 - player])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return 0.0
+    return HP_SHAPING_WEIGHT * _clamp(diff / 20.0)
+
+
+def board_shaping(board_values, player) -> float:
+    """場面 shaping：0.05 * clamp(場面攻防差/20)（對稱）。"""
+    try:
+        diff = (float(board_values[player])
+                - float(board_values[1 - player]))
+    except (TypeError, ValueError, IndexError, KeyError):
+        return 0.0
+    return BOARD_SHAPING_WEIGHT * _clamp(diff / 20.0)
+
+
+def state_shaping(hp, board_values, player) -> float:
+    """狀態 shaping（血量+場面，±0.15，沿用 Step3 量級）。"""
+    return _clamp(hp_shaping(hp, player)
+                  + board_shaping(board_values, player),
+                  -STATE_SHAPING_CAP, STATE_SHAPING_CAP)
+
+
+def turn_efficiency(winner, player, turn,
+                    max_turns=MAX_TURNS) -> float:
+    """回合效率獎勵（對稱）：勝負符號 * 0.05 * 剩餘回合比。
+
+    快勝多得、快敗多扣、拖到回合上限趨近 0；和局 0。
+    幅度上限 0.05，遠小於勝負 ±1，不會為了效率獎勵
+    放棄勝負（落後拖延最多省 0.05，贏下仍差約 2）。
+    """
+    outcome = outcome_reward(winner, player)
+    if outcome == 0.0:
+        return 0.0
+    try:
+        t = float(turn)
+        cap = float(max_turns)
+    except (TypeError, ValueError):
+        return 0.0
+    if cap <= 0 or math.isnan(t):
+        return 0.0
+    remaining = _clamp(1.0 - t / cap, 0.0, 1.0)
+    return outcome * TURN_EFFICIENCY_WEIGHT * remaining
+
+
+def reward_breakdown(winner, player, hp, board_values, turn,
+                     shaping=None) -> dict:
+    """單方終局獎勵分解（純函式）。
+
+    shaping 明確給定時用之（訓練樣本以該狀態當下的
+    血量/場面 shaping 計，hp/board 分量仍以終局值
+    呈現供統計對照）；未給定以終局 hp/board 計。
+    回傳 {outcome, hp_shaping, board_shaping, efficiency,
+    shaping, raw, target}；raw 為零和總獎勵（雙方互為
+    相反數），target = clamp(raw, -1, 1) 為 value
+    訓練目標（tanh 值域，clamp 為奇函數仍對稱）。
+    """
+    outcome = outcome_reward(winner, player)
+    hp_term = hp_shaping(hp, player)
+    board_term = board_shaping(board_values, player)
+    efficiency = turn_efficiency(winner, player, turn)
+    if shaping is None:
+        shaping_value = _clamp(hp_term + board_term,
+                               -STATE_SHAPING_CAP,
+                               STATE_SHAPING_CAP)
+    else:
+        shaping_value = _clamp(shaping, -STATE_SHAPING_CAP,
+                               STATE_SHAPING_CAP)
+    raw = outcome + shaping_value + efficiency
+    return {"outcome": outcome, "hp_shaping": hp_term,
+            "board_shaping": board_term,
+            "efficiency": efficiency,
+            "shaping": shaping_value,
+            "raw": raw, "target": _clamp(raw)}
+
+
+def value_target(winner, player, shaping, turn) -> float:
+    """訓練樣本 value target（純函式）。
+
+    outcome(+1/-1/0) + 狀態 shaping(±0.15) + 回合效率
+    (±0.05)，clamp 至 [-1, 1]。雙方同狀態樣本 target
+    互為相反數（shaping 對稱前提下）。
+    """
+    raw = (outcome_reward(winner, player)
+           + _clamp(shaping, -STATE_SHAPING_CAP,
+                    STATE_SHAPING_CAP)
+           + turn_efficiency(winner, player, turn))
+    return _clamp(raw)
+
+
+def episode_rewards(winner, hp, board_values, turn) -> dict:
+    """一局雙方終局獎勵分解 {"0": ..., "1": ...}（零和）。
+
+    以終局血量/場面計 shaping；雙方 raw/target 互為
+    相反數，統計與 UI 顯示用。
+    """
+    return {str(p): reward_breakdown(winner, p, hp,
+                                     board_values, turn)
+            for p in (0, 1)}
+
+
+def empty_reward_stats() -> dict:
+    """獎勵統計初始結構（正方=主方、反方=對手）。"""
+    side = lambda: {  # noqa: E731
+        "games": 0, "wins": 0, "losses": 0, "draws": 0,
+        "outcome_sum": 0.0, "hp_shaping_sum": 0.0,
+        "board_shaping_sum": 0.0, "efficiency_sum": 0.0,
+        "raw_sum": 0.0, "target_sum": 0.0}
+    return {"games": 0, "main": side(), "opponent": side(),
+            "avg_turn": None, "_turn_sum": 0.0}
+
+
+def _update_side(stats_side, breakdown):
+    stats_side["games"] += 1
+    outcome = breakdown.get("outcome", 0.0)
+    key = ("wins" if outcome > 0 else
+           "losses" if outcome < 0 else "draws")
+    stats_side[key] += 1
+    for field in ("outcome", "hp_shaping", "board_shaping",
+                  "efficiency", "raw", "target"):
+        stats_side[f"{field}_sum"] += float(
+            breakdown.get(field) or 0.0)
+
+
+def update_reward_stats(stats, result) -> dict:
+    """以一局結果更新獎勵統計（就地修改；stats 可為 None）。
+
+    result 須含 reward（episode_rewards 格式，鍵 "0"/"1"）
+    與 main_is_first（targeted 主方視角；缺省主方為
+    player 0）；turn 若有則累計平均終局回合。舊結果
+    無 reward 欄位時跳過不捏造（相容既有呼叫端）。
+    """
+    if not isinstance(stats, dict):
+        return stats
+    reward = (result or {}).get("reward")
+    if not isinstance(reward, dict):
+        return stats
+    main_player = 0 if result.get("main_is_first", True) else 1
+    main = reward.get(str(main_player)) or reward.get(main_player)
+    opp = reward.get(str(1 - main_player)) or reward.get(
+        1 - main_player)
+    if not isinstance(main, dict) or not isinstance(opp, dict):
+        return stats
+    stats["games"] = stats.get("games", 0) + 1
+    _update_side(stats.setdefault("main", empty_reward_stats()["main"]),
+                 main)
+    _update_side(stats.setdefault(
+        "opponent", empty_reward_stats()["opponent"]), opp)
+    turn = result.get("turn")
+    if turn is not None:
+        try:
+            stats["_turn_sum"] = stats.get("_turn_sum", 0.0) \
+                + float(turn)
+            stats["avg_turn"] = round(
+                stats["_turn_sum"] / stats["games"], 2)
+        except (TypeError, ValueError):
+            pass
+    return stats
+
+
+def _side_averages(side) -> dict:
+    games = int((side or {}).get("games") or 0)
+    if not games:
+        return {"games": 0}
+    avg = {"games": games,
+           "wins": side.get("wins", 0),
+           "losses": side.get("losses", 0),
+           "draws": side.get("draws", 0)}
+    for field in ("outcome", "hp_shaping", "board_shaping",
+                  "efficiency", "raw", "target"):
+        avg[f"avg_{field}"] = round(
+            float(side.get(f"{field}_sum") or 0.0) / games, 4)
+    return avg
+
+
+def reward_stats_summary(stats) -> dict:
+    """可序列化摘要：雙方各分量平均 + 零和檢查。"""
+    if not isinstance(stats, dict) or not stats.get("games"):
+        return {"games": 0}
+    main = _side_averages(stats.get("main"))
+    opponent = _side_averages(stats.get("opponent"))
+    zero_sum = None
+    if main.get("avg_raw") is not None \
+            and opponent.get("avg_raw") is not None:
+        zero_sum = round(main["avg_raw"] + opponent["avg_raw"], 4)
+    return {"games": stats["games"], "main": main,
+            "opponent": opponent, "avg_turn": stats.get("avg_turn"),
+            "zero_sum_check": zero_sum}
+
+
+def format_reward_summary(stats) -> str:
+    """獎勵統計顯示文字（純函式）；無資料回空字串不捏造。
+
+    stats 可為累計結構（empty_reward_stats）或摘要
+    （reward_stats_summary），兩者皆可。
+    """
+    if not isinstance(stats, dict) or not stats.get("games"):
+        return ""
+    summary = stats if "zero_sum_check" in stats \
+        else reward_stats_summary(stats)
+    main = summary.get("main") or {}
+    opponent = summary.get("opponent") or {}
+    if main.get("avg_raw") is None:
+        return ""
+    text = (
+        f"獎勵統計（零和對稱，{summary['games']} 局）："
+        f"正方平均總獎勵 {main['avg_raw']:+.3f}"
+        f"（勝負 {main['avg_outcome']:+.3f}、"
+        f"血量 {main['avg_hp_shaping']:+.3f}、"
+        f"場面 {main['avg_board_shaping']:+.3f}、"
+        f"回合效率 {main['avg_efficiency']:+.3f}；"
+        f"{main.get('wins', 0)}勝{main.get('losses', 0)}敗"
+        f"{main.get('draws', 0)}和），"
+        f"反方平均總獎勵 {opponent['avg_raw']:+.3f}"
+        f"（勝負 {opponent['avg_outcome']:+.3f}、"
+        f"血量 {opponent['avg_hp_shaping']:+.3f}、"
+        f"場面 {opponent['avg_board_shaping']:+.3f}、"
+        f"回合效率 {opponent['avg_efficiency']:+.3f}；"
+        f"{opponent.get('wins', 0)}勝"
+        f"{opponent.get('losses', 0)}敗"
+        f"{opponent.get('draws', 0)}和）")
+    if summary.get("avg_turn") is not None:
+        text += f"；平均終局回合 {summary['avg_turn']:.1f}"
+    if summary.get("zero_sum_check") is not None:
+        text += (f"；零和檢查（雙方平均總和）"
+                 f"{summary['zero_sum_check']:+.3f}（應約 0）")
+    return text
