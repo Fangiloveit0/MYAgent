@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 42）
+# sv_ai_v2 狀態總覽（Step 43）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -68,3 +68,6 @@ Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防�
 
 ## Step42
 清理多餘資料：本機舊 step1-step40、baseline、根目錄歷史報告/paths/校準預覽圖/舊 meta_decks/user_decks 全刪（約80.6MB，根目錄只留 PROJECT_BRIEF+step41+step42）；step42 刪 __pycache__、needs_llm 生成物、STEP41_REPORT、effects_inventory 生成結果/歷史報告（保留 corpus.json+inventory.py，測試引用 corpus）。28模組全有引用、md5零重複、無未引用模組可刪。.gitignore 補 data/*.txt、class_icons、*.log/*.tmp、dist/build、STEP*_REPORT/GEMINI review/archive。55檔1012項unittest+step19全過，核心契約未變。詳見STEP42_REPORT.md。未推送。
+
+## Step43
+操作UI（control_panel.py PyQt6五分頁、--mode ui/start_ui.bat）：匯入使用牌組、新增訓練牌組（data/training_decks/，brain load_training_decks加入train輪替）與主流對弈綜合勝率、訓練資料庫清單（13主流+28變體+使用者/訓練）、訓練進度與準確度（權重/calibration綁定/match_log/train_eval）、自我演進。evolution.py演化算法：母體13+28、突變/交叉/合法性修復、貪婪自我對局評估、菁英保留，勝率>=0.5最佳變體寫variants/<slug>/evolved_*.txt不覆蓋（明示演化產物、相對勝率非實戰），build-meta合併後進belief/訓練閉環。Gemini審查429額度用盡待補審。57檔測試全過（43a 19+43b 23）。詳見STEP43_REPORT.md。

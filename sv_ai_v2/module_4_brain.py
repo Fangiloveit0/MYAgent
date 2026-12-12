@@ -883,6 +883,47 @@ def load_user_deck(db: CardDatabase, path: str = None):
     return cards, []
 
 
+def load_training_decks(db: CardDatabase, dir_path: str = None):
+    """Step 43：載入 UI 新增的訓練牌組（data/training_decks/*.txt）。
+
+    回 (牌組清單, 警告清單)；目錄不存在回 ([], [])（尚未新增
+    不算警告）。解析不完整者略過並警告，不臆測補卡。
+    """
+    import glob as _glob
+    if dir_path is None:
+        from config import DATA_DIR
+        dir_path = os.path.join(DATA_DIR, "training_decks")
+    if not os.path.isdir(dir_path):
+        return [], []
+    try:
+        from build_meta import load_name_ja_cache
+        alias = load_name_ja_cache()
+    except Exception:
+        alias = {}
+    from module_3_belief_tracker import parse_deck_text
+    decks, warnings = [], []
+    for path in sorted(_glob.glob(os.path.join(dir_path, "*.txt"))):
+        name = os.path.splitext(os.path.basename(path))[0]
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+        except Exception as e:
+            warnings.append(f"[訓練牌組 {name}] 讀取失敗（{e}），略過")
+            continue
+        result = parse_deck_text(text, db.cards, alias_index=alias)
+        if not result["ok"]:
+            warnings.append(
+                f"[訓練牌組 {name}] 解析未完整（{result['error']}），略過")
+            continue
+        cards = [db.cards[cid] for cid in result["deck_ids"]
+                 if cid in db.cards]
+        if len(cards) < 20:
+            warnings.append(f"[訓練牌組 {name}] 合法卡不足，略過")
+            continue
+        decks.append(cards)
+    return decks, warnings
+
+
 def build_random_decks(db: CardDatabase, num_decks: int = 10,
                        rng: random.Random = None) -> list:
     """隨機組牌（fallback），遵守同名上限 3 張。"""
@@ -1300,6 +1341,13 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     if user_deck:
         decks = [user_deck] + decks
         source += f" + {USER_DECK_NAME}"
+    # Step 43：UI 新增的訓練牌組加入配對輪替（解析失敗僅警告）
+    training_decks, td_warns = load_training_decks(db)
+    for w in td_warns:
+        print(f"[Brain V2] 構築警告：{w}")
+    if training_decks:
+        decks = decks + training_decks
+        source += f" + 訓練牌組 x{len(training_decks)}"
     if len(decks) < 2:
         decks = build_random_decks(db, num_decks=10)
         source = "隨機牌組（fallback）"

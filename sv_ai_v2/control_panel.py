@@ -1,0 +1,969 @@
+"""Step 43A：sv_ai_v2 操作 UI（PyQt6，繁體中文）。
+
+分頁：
+  (a) 匯入現使用牌組：貼上文字牌表或選檔、填名稱、匯入並設為
+      使用中（PlayerDeckManager.import_deck_text），顯示結果/警告。
+  (b) 新增訓練牌組：貼上/選檔加入訓練池 data/training_decks/，
+      「與主流對弈評估」呼叫 evolution.evaluate_deck_vs_meta
+      （子任務 B 提供；不存在時顯示未就緒，不 crash）。
+  (c) 訓練資料庫牌組清單：meta_decks/ 主流 + variants/ 變體 +
+      data/decks/ 使用者牌組 + data/training_decks/ 訓練牌組表格。
+  (d) 訓練進度與準確度：權重檔時間/大小、calibration 狀態、
+      match_log 統計、train_eval 最新結果。
+  (e) 自我演進：背景執行緒啟動 evolution.run_evolution，
+      log 區顯示進度，不阻塞 UI（不存在時顯示未就緒）。
+
+後端純函式與 UI 分離（list_training_database / training_status /
+add_training_deck / import_active_deck / evaluate_deck_vs_meta /
+start_evolution 等），不需 Qt 顯示即可單測；PyQt6 import 失敗時
+後端仍可用，只有建 UI 會明確報錯。main.py 接線：
+    from control_panel import run_control_panel
+    run_control_panel()   # --mode ui
+"""
+import hashlib
+import inspect
+import json
+import os
+import queue
+import re
+import sys
+import threading
+import time
+
+try:
+    from config import BASE_DIR as _CONFIG_BASE_DIR
+except Exception:  # config 不可用時退回本檔所在目錄
+    _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+BASE_DIR = _CONFIG_BASE_DIR
+TRAINING_DECKS_SUBDIR = os.path.join("data", "training_decks")
+WEIGHTS_REL = os.path.join("data", "sv_eval_model_v2.pt")
+CALIBRATION_REL = os.path.join("data", "calibration.json")
+MATCH_LOG_REL = os.path.join("data", "match_log.jsonl")
+TRAIN_EVAL_REL = os.path.join("data", "train_eval.jsonl")
+
+try:
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import (
+        QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+        QPushButton, QTabWidget, QTableWidget, QTableWidgetItem,
+        QTextEdit, QVBoxLayout, QWidget,
+    )
+    _QT_AVAILABLE = True
+    _QT_ERROR = None
+except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
+    _QT_AVAILABLE = False
+    _QT_ERROR = _e
+    QWidget = object  # type: ignore
+    QTimer = QApplication = QFileDialog = None  # type: ignore
+
+
+# ---------------------------------------------------------------------------
+# 後端純函式
+# ---------------------------------------------------------------------------
+
+def _base(base_dir=None) -> str:
+    return os.path.abspath(base_dir) if base_dir else BASE_DIR
+
+
+def _safe_name(name, fallback="custom_deck") -> str:
+    safe = re.sub(r'[\\/*?:"<>|]', "_", str(name or "")).strip()
+    return safe or fallback
+
+
+def count_deck_text_cards(text) -> int:
+    """粗估文字牌表總張數（純函式，不驗證卡名）。
+
+    支援 `卡名 x3` / `卡名 ×3` / `3x 卡名` / `卡名 3張`；
+    無數量標記者以 1 張計；註解與空行不計。
+    """
+    total = 0
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if re.match(r"^(牌組名稱|deck\s*name)\s*[:：]", line, re.I):
+            continue
+        m = (re.search(r"[x×]\s*(\d+)\s*$", line, re.I)
+             or re.match(r"^(\d+)\s*[x×]\s+", line, re.I)
+             or re.search(r"(\d+)\s*張\s*$", line))
+        total += int(m.group(1)) if m else 1
+    return total
+
+
+def _read_text(path) -> str:
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def _deck_entry(path, source, archetype=None) -> dict:
+    name = os.path.splitext(os.path.basename(path))[0]
+    count, error = None, None
+    try:
+        if path.endswith(".json"):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                name = str(data.get("name") or name)
+                ids = data.get("deck_ids")
+                count = len(ids) if isinstance(ids, list) else None
+            else:
+                error = "格式不符（應為 dict）"
+        else:
+            count = count_deck_text_cards(_read_text(path))
+    except Exception as e:  # 損壞檔明示，不讓清單 crash
+        error = str(e)
+    return {"name": name, "path": path, "count": count,
+            "source": source, "archetype": archetype, "error": error}
+
+
+def _list_dir_decks(directory, source, archetype=None,
+                    extensions=(".txt", ".json")) -> list:
+    try:
+        fnames = sorted(os.listdir(directory))
+    except OSError:
+        return []
+    return [_deck_entry(os.path.join(directory, fn), source, archetype)
+            for fn in fnames
+            if fn.lower().endswith(extensions)
+            and os.path.isfile(os.path.join(directory, fn))]
+
+
+def list_training_database(base_dir=None) -> dict:
+    """訓練資料庫牌組清單（純函式，只讀檔案系統）。
+
+    回傳 {meta, variants, user_decks, training_decks, summary}；
+    每筆 {name, path, count, source, archetype, error}，meta 另含
+    variant_count。count 為文字牌表粗估張數 / json deck_ids 長度，
+    讀不到時為 None 並在 error 明示（不捏造）。
+    """
+    base = _base(base_dir)
+    meta_dir = os.path.join(base, "meta_decks")
+    variants_dir = os.path.join(meta_dir, "variants")
+    variants = []
+    try:
+        arch_dirs = sorted(os.listdir(variants_dir))
+    except OSError:
+        arch_dirs = []
+    for arch in arch_dirs:
+        sub = os.path.join(variants_dir, arch)
+        if os.path.isdir(sub):
+            variants.extend(_list_dir_decks(sub, "variant", arch))
+    # 主流只計 .txt 牌表（meta_archetypes_draft.json 不是牌組）
+    meta = _list_dir_decks(meta_dir, "meta", extensions=(".txt",))
+    # meta 檔名如 01_combo_forestcraft -> archetype combo_forestcraft
+    for entry in meta:
+        arch = re.sub(r"^\d+_", "", entry["name"])
+        entry["archetype"] = arch
+        entry["variant_count"] = sum(
+            1 for v in variants if v["archetype"] == arch)
+    user_decks = _list_dir_decks(
+        os.path.join(base, "data", "decks"), "user")
+    training_decks = _list_dir_decks(
+        os.path.join(base, TRAINING_DECKS_SUBDIR), "training")
+    summary = {
+        "meta_count": len(meta),
+        "variant_count": len(variants),
+        "user_count": len(user_decks),
+        "training_count": len(training_decks),
+        "total": len(meta) + len(variants) + len(user_decks)
+                 + len(training_decks),
+    }
+    return {"meta": meta, "variants": variants,
+            "user_decks": user_decks,
+            "training_decks": training_decks, "summary": summary}
+
+
+def _file_info(path) -> dict:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {"exists": False, "path": path, "size_bytes": None,
+                "mtime": None, "mtime_str": None}
+    return {"exists": True, "path": path, "size_bytes": st.st_size,
+            "mtime": st.st_mtime,
+            "mtime_str": time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))}
+
+
+def _read_jsonl(path):
+    records, bad = [], 0
+    try:
+        lines = _read_text(path).splitlines()
+    except OSError:
+        return records, bad
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+            if not isinstance(rec, dict):
+                raise ValueError("not dict")
+            records.append(rec)
+        except Exception:
+            bad += 1
+    return records, bad
+
+
+def _sha256(path):
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def training_status(base_dir=None) -> dict:
+    """訓練進度與準確度狀態（純函式，只讀檔案系統）。
+
+    回傳 {weights, calibration, match_log, train_eval}：
+    - weights: exists/path/size_bytes/mtime/mtime_str
+    - calibration: exists/path/method/n_samples/brier_before/
+      brier_after/fitted_at/weights_match（綁定 hash 與現權重比對；
+      無綁定為 None）/error
+    - match_log: exists/total/win/lose/unknown/winrate/bad_lines
+    - train_eval: exists/records/latest（最後一筆 dict 或 None）/bad_lines
+    缺檔一律 exists=False，不捏造數值。
+    """
+    base = _base(base_dir)
+    weights = _file_info(os.path.join(base, WEIGHTS_REL))
+
+    calib_path = os.path.join(base, CALIBRATION_REL)
+    calibration = {"exists": os.path.exists(calib_path),
+                   "path": calib_path, "method": None,
+                   "n_samples": None, "brier_before": None,
+                   "brier_after": None, "fitted_at": None,
+                   "weights_match": None, "error": None}
+    if calibration["exists"]:
+        try:
+            with open(calib_path, "r", encoding="utf-8") as f:
+                calib = json.load(f)
+            if not isinstance(calib, dict):
+                raise ValueError("格式不符（應為 dict）")
+            for key in ("method", "n_samples", "brier_before",
+                        "brier_after", "fitted_at"):
+                calibration[key] = calib.get(key)
+            bound = calib.get("weights_sha256")
+            if bound:
+                calibration["weights_match"] = (
+                    _sha256(weights["path"]) == bound)
+        except Exception as e:
+            calibration["error"] = str(e)
+
+    match_path = os.path.join(base, MATCH_LOG_REL)
+    records, bad = _read_jsonl(match_path)
+    win = sum(1 for r in records if r.get("result") == "win")
+    lose = sum(1 for r in records if r.get("result") == "lose")
+    decided = win + lose
+    match_log = {
+        "exists": os.path.exists(match_path), "path": match_path,
+        "total": len(records), "win": win, "lose": lose,
+        "unknown": len(records) - decided,
+        "winrate": round(win / decided, 4) if decided else None,
+        "bad_lines": bad,
+    }
+
+    eval_path = os.path.join(base, TRAIN_EVAL_REL)
+    eval_records, eval_bad = _read_jsonl(eval_path)
+    train_eval = {
+        "exists": os.path.exists(eval_path), "path": eval_path,
+        "records": len(eval_records),
+        "latest": eval_records[-1] if eval_records else None,
+        "bad_lines": eval_bad,
+    }
+    return {"weights": weights, "calibration": calibration,
+            "match_log": match_log, "train_eval": train_eval}
+
+
+def _make_deck_manager():
+    """建立 CardDatabase + PlayerDeckManager（lazy import 重依賴）。"""
+    from module_1_database import CardDatabase
+    from module_3_belief_tracker import PlayerDeckManager
+    return PlayerDeckManager(CardDatabase())
+
+
+def import_active_deck(text, name=None, manager=None) -> dict:
+    """匯入現使用牌組並設為使用中。
+
+    manager 可注入（測試用）；未注入時自行建立。回傳正規化 dict
+    {ok, name, count, warnings, unknown, error}，任何失敗都不拋
+    例外（UI 直接顯示 error）。
+    """
+    result = {"ok": False, "name": None, "count": 0,
+              "warnings": [], "unknown": [], "error": None}
+    if not str(text or "").strip():
+        result["error"] = "牌表內容為空，請貼上文字牌表或選檔"
+        return result
+    try:
+        mgr = manager if manager is not None else _make_deck_manager()
+        raw = mgr.import_deck_text(text, name=name or None)
+    except Exception as e:
+        result["error"] = f"匯入失敗：{e}"
+        return result
+    if not isinstance(raw, dict):
+        result["error"] = f"匯入回傳格式異常：{raw!r}"
+        return result
+    result.update({
+        "ok": bool(raw.get("ok")),
+        "name": raw.get("name"),
+        "count": raw.get("count") or 0,
+        "warnings": list(raw.get("warnings") or []),
+        "unknown": list(raw.get("unknown") or []),
+        "error": raw.get("error"),
+    })
+    if not result["ok"] and not result["error"]:
+        result["error"] = "匯入未成功（原因未明，請檢查牌表）"
+    return result
+
+
+def add_training_deck(text, name=None, base_dir=None, cards=None,
+                      alias_index=None) -> dict:
+    """把牌表加入訓練池 data/training_decks/<名稱>.txt。
+
+    cards 提供時先以 parse_deck_text 驗證（不通過不存檔）；
+    未提供時只粗估張數存檔並在 warnings 明示未驗證卡名。
+    回傳 {ok, name, path, count, warnings, unknown, error}。
+    """
+    result = {"ok": False, "name": None, "path": None, "count": 0,
+              "warnings": [], "unknown": [], "error": None}
+    if not str(text or "").strip():
+        result["error"] = "牌表內容為空，請貼上文字牌表或選檔"
+        return result
+    deck_name = _safe_name(name, fallback="")
+    if cards:
+        try:
+            from module_3_belief_tracker import parse_deck_text
+            parsed = parse_deck_text(text, cards,
+                                     alias_index=alias_index)
+        except Exception as e:
+            result["error"] = f"牌表驗證失敗：{e}"
+            return result
+        result["count"] = parsed.get("count") or 0
+        result["warnings"] = list(parsed.get("warnings") or [])
+        result["unknown"] = list(parsed.get("unknown") or [])
+        if not parsed.get("ok"):
+            result["error"] = parsed.get("error") or "牌表驗證未通過"
+            return result
+        deck_name = deck_name or _safe_name(parsed.get("name"),
+                                            fallback="")
+    else:
+        result["count"] = count_deck_text_cards(text)
+        result["warnings"].append(
+            "未驗證卡名（卡片資料庫未載入），僅粗估張數存檔")
+        if result["count"] != 40:
+            result["warnings"].append(
+                f"粗估張數 {result['count']}，不是 40 張")
+    deck_name = deck_name or f"training_{int(time.time()) % 100000}"
+    directory = os.path.join(_base(base_dir), TRAINING_DECKS_SUBDIR)
+    path = os.path.join(directory, f"{deck_name}.txt")
+    try:
+        os.makedirs(directory, exist_ok=True)
+        if os.path.exists(path):
+            result["warnings"].append(f"覆寫既有訓練牌組：{deck_name}")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(str(text).rstrip() + "\n")
+    except OSError as e:
+        result["error"] = f"存檔失敗：{e}"
+        return result
+    result.update({"ok": True, "name": deck_name, "path": path})
+    return result
+
+
+def _call_with_supported_kwargs(func, candidates: dict):
+    """依函式簽名只傳它接受的參數（evolution 介面由子任務 B 定義，
+    此處容忍參數命名差異，不盲猜位置參數）。"""
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return func()
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD
+           for p in params.values()):
+        return func(**candidates)
+    kwargs = {k: v for k, v in candidates.items() if k in params}
+    return func(**kwargs)
+
+
+def _evolution_func(attr):
+    """try import evolution.<attr>；不存在回 (None, 原因)。"""
+    try:
+        import evolution
+    except Exception as e:
+        return None, f"evolution 模組未就緒（{e}）"
+    func = getattr(evolution, attr, None)
+    if not callable(func):
+        return None, f"evolution.{attr} 未就緒（函式不存在）"
+    return func, None
+
+
+def evaluate_deck_vs_meta(deck_path=None, deck_text=None, name=None,
+                          base_dir=None, log_callback=None,
+                          db=None, deck_ids=None, games=None) -> dict:
+    """與主流對弈評估（呼叫 evolution.evaluate_deck_vs_meta）。
+
+    evolution 未就緒時回 {ok: False, ready: False, message}，
+    不 crash。成功回 {ok: True, ready: True, result}。
+    實際介面（子任務 B）：evaluate_deck_vs_meta(deck_ids, db, ...)
+    -> {winrate, games, wins, losses, draws, per_archetype, ...}；
+    本 wrapper 負責把牌表文字/檔案解析成 deck_ids 並載入 db。
+    """
+    func, reason = _evolution_func("evaluate_deck_vs_meta")
+    if func is None:
+        return {"ok": False, "ready": False, "result": None,
+                "message": f"評估功能未就緒：{reason}，"
+                           "請等自我演進模組完成後再試"}
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "deck_ids" in params:
+        return _evaluate_with_deck_ids(
+            func, params, deck_path=deck_path, deck_text=deck_text,
+            db=db, deck_ids=deck_ids, games=games)
+    candidates = {
+        "deck_path": deck_path, "path": deck_path,
+        "deck_text": deck_text, "text": deck_text,
+        "name": name, "deck_name": name,
+        "base_dir": _base(base_dir),
+        "log_callback": log_callback, "callback": log_callback,
+        "on_log": log_callback,
+    }
+    try:
+        result = _call_with_supported_kwargs(func, candidates)
+    except Exception as e:
+        return {"ok": False, "ready": True, "result": None,
+                "message": f"評估執行失敗：{e}"}
+    return {"ok": True, "ready": True, "result": result,
+            "message": "評估完成"}
+
+
+def _evaluate_with_deck_ids(func, params, deck_path=None,
+                            deck_text=None, db=None, deck_ids=None,
+                            games=None) -> dict:
+    """evolution 實際介面路徑：解析牌表 -> deck_ids，載入 db 後評估。"""
+    try:
+        if db is None:
+            from module_1_database import CardDatabase
+            db = CardDatabase()
+        cards = getattr(db, "cards", db)
+        if not cards:
+            return {"ok": False, "ready": True, "result": None,
+                    "message": "評估失敗：卡片資料庫為空，"
+                               "請先跑 crawl / build-meta"}
+        if deck_ids is None:
+            text = deck_text
+            if not str(text or "").strip() and deck_path:
+                text = _read_text(deck_path)
+            if not str(text or "").strip():
+                return {"ok": False, "ready": True, "result": None,
+                        "message": "評估失敗：沒有牌表內容，"
+                                   "請先貼上牌表並加入訓練池"}
+            try:
+                from build_meta import load_name_ja_cache
+                alias_index = load_name_ja_cache()
+            except Exception:
+                alias_index = {}
+            from module_3_belief_tracker import parse_deck_text
+            parsed = parse_deck_text(text, cards,
+                                     alias_index=alias_index)
+            if not parsed.get("ok"):
+                detail = parsed.get("error") or "牌表解析未通過"
+                unknown = parsed.get("unknown") or []
+                if unknown:
+                    detail += "；未知卡名：" + "、".join(
+                        str(u) for u in unknown[:10])
+                return {"ok": False, "ready": True, "result": None,
+                        "message": f"評估失敗：{detail}"}
+            deck_ids = parsed["deck_ids"]
+        kwargs = {}
+        if games is not None and "games" in params:
+            kwargs["games"] = games
+        result = func(deck_ids, db, **kwargs)
+    except Exception as e:
+        return {"ok": False, "ready": True, "result": None,
+                "message": f"評估執行失敗：{e}"}
+    return {"ok": True, "ready": True, "result": result,
+            "message": "評估完成"}
+
+
+def start_evolution(log_callback=None, base_dir=None, **kwargs) -> dict:
+    """同步呼叫 evolution.run_evolution（UI 會放背景執行緒跑）。
+
+    未就緒回 {ok: False, ready: False, message}，不 crash。
+    log_callback 若 run_evolution 接受 log_callback/callback/on_log
+    參數會傳入，供 UI log 區即時顯示。
+    """
+    func, reason = _evolution_func("run_evolution")
+    if func is None:
+        return {"ok": False, "ready": False, "result": None,
+                "message": f"自我演進未就緒：{reason}，"
+                           "請等自我演進模組完成後再試"}
+    candidates = {
+        "base_dir": _base(base_dir),
+        "log_callback": log_callback, "callback": log_callback,
+        "on_log": log_callback, "progress_callback": log_callback,
+        **kwargs,
+    }
+    try:
+        result = _call_with_supported_kwargs(func, candidates)
+    except Exception as e:
+        return {"ok": False, "ready": True, "result": None,
+                "message": f"自我演進執行失敗：{e}"}
+    return {"ok": True, "ready": True, "result": result,
+            "message": "自我演進完成"}
+
+
+# ---------------------------------------------------------------------------
+# 顯示格式化（純函式）
+# ---------------------------------------------------------------------------
+
+def format_import_result(result: dict) -> str:
+    lines = []
+    if result.get("ok"):
+        lines.append(f"匯入成功：{result.get('name')}，"
+                     f"{result.get('count')} 張，已設為使用中牌組")
+    else:
+        lines.append(f"匯入失敗：{result.get('error') or '原因未明'}")
+        if result.get("count"):
+            lines.append(f"已辨識 {result['count']} 張")
+    for unknown in result.get("unknown") or []:
+        lines.append(f"未知卡名：{unknown}")
+    for warning in result.get("warnings") or []:
+        lines.append(f"警告：{warning}")
+    return "\n".join(lines)
+
+
+def format_training_deck_result(result: dict) -> str:
+    lines = []
+    if result.get("ok"):
+        lines.append(f"已加入訓練池：{result.get('name')}，"
+                     f"{result.get('count')} 張")
+        lines.append(f"存檔位置：{result.get('path')}")
+    else:
+        lines.append(f"加入失敗：{result.get('error') or '原因未明'}")
+    for unknown in result.get("unknown") or []:
+        lines.append(f"未知卡名：{unknown}")
+    for warning in result.get("warnings") or []:
+        lines.append(f"警告：{warning}")
+    return "\n".join(lines)
+
+
+def format_evaluation_result(outcome: dict) -> str:
+    if not outcome.get("ready"):
+        return outcome.get("message") or "評估功能未就緒"
+    if not outcome.get("ok"):
+        return outcome.get("message") or "評估執行失敗"
+    result = outcome.get("result")
+    if isinstance(result, dict):
+        lines = ["與主流對弈評估結果："]
+        winrate = result.get("winrate")
+        if winrate is None:
+            lines.append("  綜合勝率：無法評估（主流池為空或無對局）")
+        else:
+            lines.append(
+                f"  綜合勝率：{winrate * 100:.1f}%"
+                f"（{result.get('wins', 0)}勝{result.get('losses', 0)}敗"
+                f"{result.get('draws', 0)}和，共 {result.get('games', 0)} 局）")
+        if result.get("repaired"):
+            lines.append("  注意：牌組不合法，已自動修復後評估"
+                         "（結果不完全代表原牌表）")
+        per_arch = result.get("per_archetype") or {}
+        if isinstance(per_arch, dict) and per_arch:
+            lines.append("  各主流構築：")
+            for slug, stat in per_arch.items():
+                if not isinstance(stat, dict):
+                    continue
+                wr = stat.get("winrate")
+                wr_text = f"{wr * 100:.1f}%" if wr is not None else "未評估"
+                lines.append(
+                    f"    {stat.get('name') or slug}：{wr_text}"
+                    f"（{stat.get('games', 0)} 局）")
+        for warning in result.get("warnings") or []:
+            lines.append(f"  警告：{warning}")
+        known = {"winrate", "games", "wins", "losses", "draws",
+                 "repaired", "per_archetype", "warnings", "class_id"}
+        for key, value in result.items():
+            if key not in known:
+                lines.append(f"  {key}: {value}")
+        return "\n".join(lines)
+    return f"與主流對弈評估結果：{result}"
+
+
+def format_training_status(status: dict) -> str:
+    w = status["weights"]
+    if w["exists"]:
+        size_mb = w["size_bytes"] / (1024 * 1024)
+        weights_line = (f"訓練權重：存在，{size_mb:.2f} MB，"
+                        f"更新時間 {w['mtime_str']}")
+    else:
+        weights_line = ("訓練權重：尚不存在"
+                        "（data/sv_eval_model_v2.pt），請先跑訓練")
+    c = status["calibration"]
+    if not c["exists"]:
+        calib_line = "勝率校準：尚無 calibration.json，請跑 calibrate"
+    elif c["error"]:
+        calib_line = f"勝率校準：檔案損壞（{c['error']}），請重跑 calibrate"
+    else:
+        calib_line = (f"勝率校準：方法 {c['method']}，"
+                      f"樣本 {c['n_samples']}，"
+                      f"Brier {c['brier_before']} -> {c['brier_after']}")
+        if c["fitted_at"]:
+            calib_line += f"，擬合時間 {c['fitted_at']}"
+        if c["weights_match"] is False:
+            calib_line += "（警告：權重已更新，校準已失效，請重跑 calibrate）"
+        elif c["weights_match"] is True:
+            calib_line += "（權重綁定相符）"
+    m = status["match_log"]
+    if not m["exists"] or not m["total"]:
+        match_line = "對局紀錄：尚無紀錄（data/match_log.jsonl）"
+    else:
+        wr = (f"{m['winrate'] * 100:.1f}%"
+              if m["winrate"] is not None else "無已判定局")
+        match_line = (f"對局紀錄：共 {m['total']} 局，勝 {m['win']} / "
+                      f"敗 {m['lose']} / 未判定 {m['unknown']}，"
+                      f"已判定勝率 {wr}")
+        if m["bad_lines"]:
+            match_line += f"（跳過 {m['bad_lines']} 行損壞紀錄）"
+    t = status["train_eval"]
+    if not t["exists"] or not t["records"]:
+        eval_line = "訓練評估：尚無 train_eval 紀錄"
+    else:
+        eval_line = (f"訓練評估：共 {t['records']} 筆，"
+                     f"最新一筆 {json.dumps(t['latest'], ensure_ascii=False)}")
+    return "\n".join([weights_line, calib_line, match_line, eval_line])
+
+
+# ---------------------------------------------------------------------------
+# PyQt6 UI
+# ---------------------------------------------------------------------------
+
+class ControlPanel(QWidget):
+    """操作 UI 主視窗。deck_manager 可注入（測試 / main 共用）。"""
+
+    def __init__(self, base_dir=None, deck_manager=None, parent=None):
+        if not _QT_AVAILABLE:
+            raise RuntimeError(f"PyQt6 未安裝，無法開啟操作 UI：{_QT_ERROR}")
+        super().__init__(parent)
+        self.base_dir = _base(base_dir)
+        self._deck_manager = deck_manager
+        self._msg_queue = queue.Queue()
+        self._evolution_thread = None
+        self._evaluate_thread = None
+        self._last_training_deck = None  # {name, path, text}
+        self.setWindowTitle("sv_ai_v2 操作面板")
+        self.resize(900, 640)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_import_tab(), "匯入現使用牌組")
+        self.tabs.addTab(self._build_training_tab(), "新增訓練牌組")
+        self.tabs.addTab(self._build_database_tab(), "訓練資料庫")
+        self.tabs.addTab(self._build_status_tab(), "訓練進度與準確度")
+        self.tabs.addTab(self._build_evolution_tab(), "自我演進")
+        layout = QVBoxLayout()
+        layout.addWidget(self.tabs)
+        self.setLayout(layout)
+
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._poll_queue)
+        self._timer.start(200)
+        self.refresh_database()
+        self.refresh_status()
+
+    # -- 共用小工具 ---------------------------------------------------
+    def _manager(self):
+        if self._deck_manager is None:
+            self._deck_manager = _make_deck_manager()
+        return self._deck_manager
+
+    def _pick_file_into(self, text_edit):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "選擇牌表檔", self.base_dir,
+            "牌表檔 (*.txt);;所有檔案 (*)")
+        if not path:
+            return None
+        try:
+            text_edit.setPlainText(_read_text(path))
+        except OSError as e:
+            text_edit.setPlainText(f"讀檔失敗：{e}")
+            return None
+        return path
+
+    @staticmethod
+    def _result_box():
+        box = QTextEdit()
+        box.setReadOnly(True)
+        box.setPlaceholderText("結果將顯示在這裡")
+        return box
+
+    # -- (a) 匯入現使用牌組 -------------------------------------------
+    def _build_import_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout()
+        layout.addWidget(QLabel(
+            "貼上文字牌表（每行：卡名 x數量，共 40 張），或選檔讀入。"))
+        self.import_name_edit = QLineEdit()
+        self.import_name_edit.setPlaceholderText("牌組名稱（可留空）")
+        layout.addWidget(self.import_name_edit)
+        self.import_text_edit = QTextEdit()
+        self.import_text_edit.setPlaceholderText("在此貼上牌表…")
+        layout.addWidget(self.import_text_edit)
+        row = QHBoxLayout()
+        self.import_file_btn = QPushButton("選檔讀入")
+        self.import_file_btn.clicked.connect(
+            lambda: self._pick_file_into(self.import_text_edit))
+        row.addWidget(self.import_file_btn)
+        self.import_btn = QPushButton("匯入並設為使用中")
+        self.import_btn.clicked.connect(self._on_import_active)
+        row.addWidget(self.import_btn)
+        layout.addLayout(row)
+        self.import_result_box = self._result_box()
+        layout.addWidget(self.import_result_box)
+        tab.setLayout(layout)
+        return tab
+
+    def _on_import_active(self):
+        try:
+            manager = self._manager()
+        except Exception as e:
+            self.import_result_box.setPlainText(
+                f"匯入失敗：卡片資料庫載入失敗（{e}），"
+                "請先跑 crawl / build-meta")
+            return
+        result = import_active_deck(
+            self.import_text_edit.toPlainText(),
+            name=self.import_name_edit.text().strip() or None,
+            manager=manager)
+        self.import_result_box.setPlainText(format_import_result(result))
+        if result["ok"]:
+            self.refresh_database()
+
+    # -- (b) 新增訓練牌組 ---------------------------------------------
+    def _build_training_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout()
+        layout.addWidget(QLabel(
+            "貼上文字牌表或選檔，加入訓練池 data/training_decks/。"))
+        self.training_name_edit = QLineEdit()
+        self.training_name_edit.setPlaceholderText("訓練牌組名稱（可留空）")
+        layout.addWidget(self.training_name_edit)
+        self.training_text_edit = QTextEdit()
+        self.training_text_edit.setPlaceholderText("在此貼上牌表…")
+        layout.addWidget(self.training_text_edit)
+        row = QHBoxLayout()
+        self.training_file_btn = QPushButton("選檔讀入")
+        self.training_file_btn.clicked.connect(
+            lambda: self._pick_file_into(self.training_text_edit))
+        row.addWidget(self.training_file_btn)
+        self.training_add_btn = QPushButton("加入訓練池")
+        self.training_add_btn.clicked.connect(self._on_add_training)
+        row.addWidget(self.training_add_btn)
+        self.training_eval_btn = QPushButton("與主流對弈評估")
+        self.training_eval_btn.clicked.connect(self._on_evaluate)
+        row.addWidget(self.training_eval_btn)
+        layout.addLayout(row)
+        self.training_result_box = self._result_box()
+        layout.addWidget(self.training_result_box)
+        tab.setLayout(layout)
+        return tab
+
+    def _on_add_training(self):
+        text = self.training_text_edit.toPlainText()
+        cards = None
+        try:
+            mgr = self._manager()
+            cards = getattr(getattr(mgr, "db", None), "cards", None)
+        except Exception:
+            cards = None  # 無卡池時存檔但明示未驗證
+        result = add_training_deck(
+            text,
+            name=self.training_name_edit.text().strip() or None,
+            base_dir=self.base_dir, cards=cards or None)
+        self.training_result_box.setPlainText(
+            format_training_deck_result(result))
+        if result["ok"]:
+            self._last_training_deck = {
+                "name": result["name"], "path": result["path"],
+                "text": text}
+            self.refresh_database()
+        return result
+
+    def _on_evaluate(self):
+        deck = self._last_training_deck or {}
+        text = self.training_text_edit.toPlainText()
+        if not deck and not text.strip():
+            self.training_result_box.setPlainText(
+                "請先貼上牌表並加入訓練池，再進行評估")
+            return
+        self.training_result_box.setPlainText("評估進行中（背景執行）…")
+        self.training_eval_btn.setEnabled(False)
+
+        def work():
+            mgr = self._deck_manager
+            outcome = evaluate_deck_vs_meta(
+                deck_path=deck.get("path"),
+                deck_text=text or deck.get("text"),
+                name=deck.get("name")
+                     or self.training_name_edit.text().strip() or None,
+                base_dir=self.base_dir,
+                db=getattr(mgr, "db", None),
+                log_callback=lambda msg: self._msg_queue.put(
+                    ("eval_log", str(msg))))
+            self._msg_queue.put(("eval_done", outcome))
+
+        self._evaluate_thread = threading.Thread(
+            target=work, daemon=True, name="evaluate-deck")
+        self._evaluate_thread.start()
+
+    # -- (c) 訓練資料庫 -----------------------------------------------
+    def _build_database_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout()
+        self.database_summary_label = QLabel("")
+        layout.addWidget(self.database_summary_label)
+        self.database_table = QTableWidget()
+        self.database_table.setColumnCount(5)
+        self.database_table.setHorizontalHeaderLabels(
+            ["類別", "名稱", "構築/原型", "張數", "路徑"])
+        layout.addWidget(self.database_table)
+        self.database_refresh_btn = QPushButton("重新整理")
+        self.database_refresh_btn.clicked.connect(self.refresh_database)
+        layout.addWidget(self.database_refresh_btn)
+        tab.setLayout(layout)
+        return tab
+
+    def refresh_database(self):
+        db = list_training_database(self.base_dir)
+        s = db["summary"]
+        self.database_summary_label.setText(
+            f"主流 {s['meta_count']} 套、變體 {s['variant_count']} 份、"
+            f"使用者牌組 {s['user_count']} 套、"
+            f"訓練牌組 {s['training_count']} 套，共 {s['total']} 套")
+        rows = []
+        for e in db["meta"]:
+            rows.append(("主流", e["name"],
+                         f"{e['archetype']}（變體 {e['variant_count']} 份）",
+                         e))
+        for e in db["variants"]:
+            rows.append(("變體", e["name"], e["archetype"] or "", e))
+        for e in db["user_decks"]:
+            rows.append(("使用者", e["name"], "", e))
+        for e in db["training_decks"]:
+            rows.append(("訓練池", e["name"], "", e))
+        self.database_table.setRowCount(len(rows))
+        for i, (kind, name, arch, entry) in enumerate(rows):
+            count = (str(entry["count"]) if entry["count"] is not None
+                     else f"讀取失敗：{entry['error']}")
+            for j, value in enumerate(
+                    (kind, name, arch, count, entry["path"])):
+                self.database_table.setItem(
+                    i, j, QTableWidgetItem(str(value)))
+        try:
+            self.database_table.resizeColumnsToContents()
+        except Exception:
+            pass
+        return db
+
+    # -- (d) 訓練進度與準確度 -----------------------------------------
+    def _build_status_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout()
+        self.status_box = self._result_box()
+        layout.addWidget(self.status_box)
+        self.status_refresh_btn = QPushButton("重新整理")
+        self.status_refresh_btn.clicked.connect(self.refresh_status)
+        layout.addWidget(self.status_refresh_btn)
+        tab.setLayout(layout)
+        return tab
+
+    def refresh_status(self):
+        status = training_status(self.base_dir)
+        self.status_box.setPlainText(format_training_status(status))
+        return status
+
+    # -- (e) 自我演進 ---------------------------------------------------
+    def _build_evolution_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout()
+        layout.addWidget(QLabel(
+            "啟動自我演進（evolution.run_evolution）在背景執行，"
+            "進度顯示於下方 log，不會卡住介面。"))
+        self.evolution_btn = QPushButton("啟動自我演進")
+        self.evolution_btn.clicked.connect(self._on_start_evolution)
+        layout.addWidget(self.evolution_btn)
+        self.evolution_log_box = self._result_box()
+        layout.addWidget(self.evolution_log_box)
+        tab.setLayout(layout)
+        return tab
+
+    def _on_start_evolution(self):
+        if (self._evolution_thread is not None
+                and self._evolution_thread.is_alive()):
+            self._append_evolution_log("自我演進已在執行中，請等它完成")
+            return
+        self.evolution_btn.setEnabled(False)
+        self._append_evolution_log("啟動自我演進（背景執行）…")
+
+        def work():
+            outcome = start_evolution(
+                log_callback=lambda msg: self._msg_queue.put(
+                    ("evo_log", str(msg))),
+                base_dir=self.base_dir)
+            self._msg_queue.put(("evo_done", outcome))
+
+        self._evolution_thread = threading.Thread(
+            target=work, daemon=True, name="evolution")
+        self._evolution_thread.start()
+
+    def _append_evolution_log(self, message):
+        self.evolution_log_box.append(str(message))
+
+    # -- 背景訊息輪詢（QTimer，主執行緒更新 UI） ----------------------
+    def _poll_queue(self):
+        while True:
+            try:
+                kind, payload = self._msg_queue.get_nowait()
+            except queue.Empty:
+                return
+            if kind == "evo_log":
+                self._append_evolution_log(payload)
+            elif kind == "evo_done":
+                self._append_evolution_log(
+                    payload.get("message") or "自我演進結束")
+                if payload.get("ok") and payload.get("result") is not None:
+                    text = str(payload["result"])
+                    if len(text) > 2000:
+                        text = text[:2000] + "…（截斷）"
+                    self._append_evolution_log(f"結果：{text}")
+                self.evolution_btn.setEnabled(True)
+                self.refresh_database()
+                self.refresh_status()
+            elif kind == "eval_log":
+                self.training_result_box.append(payload)
+            elif kind == "eval_done":
+                self.training_result_box.setPlainText(
+                    format_evaluation_result(payload))
+                self.training_eval_btn.setEnabled(True)
+
+
+def run_control_panel(argv=None, base_dir=None, deck_manager=None) -> int:
+    """開啟操作 UI 並跑 Qt 主迴圈；回傳 exit code（main --mode ui）。"""
+    if not _QT_AVAILABLE:
+        print(f"[UI] PyQt6 未安裝，無法開啟操作面板：{_QT_ERROR}")
+        print("[UI] 請先執行 pip install -r requirements.txt")
+        return 1
+    app = QApplication.instance() or QApplication(
+        list(argv) if argv is not None else sys.argv)
+    window = ControlPanel(base_dir=base_dir, deck_manager=deck_manager)
+    window.show()
+    return app.exec()
+
+
+# main.py 接線別名
+launch_control_panel = run_control_panel
+main = run_control_panel
+
+if __name__ == "__main__":
+    raise SystemExit(run_control_panel())
