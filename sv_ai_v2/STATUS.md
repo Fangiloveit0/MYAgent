@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 44）
+# sv_ai_v2 狀態總覽（Step 46）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -77,3 +77,6 @@ Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防�
 
 ## Step45
 操作UI淺色iOS風主題（僅control_panel.py，功能不變）：LIGHT_THEME_QSS取代深色（DARK_THEME_QSS/THEME_QSS保留相容別名），底#f2f2f7/卡片白/主色iOS藍#007aff/文字#1c1c1e/分隔#e5e5ea；圓角按鈕/輸入/表格12px、標題卡/面板16px、次要按鈕無邊框淺灰；分頁改圓角膠囊（無邊框、選中藍底白字）；字體放大基準14→15px（BASE_FONT_SIZE）、標題24px、摘要/log 14px；視窗1180x820/最小960x640、邊距間距加大、表格欄寬加大+列高TABLE_ROW_HEIGHT=38。59檔1071項test method全過（新增test_step45 8項、test_step44同步淺色期望）。詳見STEP45_REPORT.md。未推送。待實機：start_ui.bat淺色渲染/字體/膠囊分頁截圖。
+
+## Step46
+牌組代碼/分享連結/QR匯入（新deck_import.py+control_panel匯入分頁）：parse_deck_hash驗證{format}.{class}.{40個4字元token}（class1-7、token數/長度，format語意與token→card_id解碼未驗證不臆造）、parse_share_url驗證shadowverse-wb.com/web/Deck/share?hash=、classify_qr_content分類（share_url/url/hash/4碼/未知）、decode_qr_image以opencv QRCodeDetector（既有依賴）優先+pyzbar選用備援、缺席友善提示。UI新增代碼輸入+分享連結貼上+QR選檔（背景執行緒）：4碼/QR解出4碼明示WB API未驗證並引導Deck Portal取得分享連結/文字牌表；hash/分享連結顯示format/class/40張並嘗試既有card_id頁面掃描備援（推廣至share端點，恰好40個可組牌id才匯入，失敗明示+引導，不匯入錯牌）；其他官網URL走既有import_from_text、非官網不抓取。spec hiddenimports補deck_import。60檔1107項全過（新增test_step46 36項）。詳見STEP46_REPORT.md。未推送。待實機：真實QR圖片解碼、分享頁掃描是否含40個card_id、UI渲染。
