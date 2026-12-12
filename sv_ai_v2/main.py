@@ -54,11 +54,20 @@ def run_live_suite(db: CardDatabase, sims: int = None):
     atexit.register(match_log.finish_current)
 
     def emit_tracker(hand_ids=None):
-        """組裝記牌器面板並經 signal 送往 overlay（背景執行緒安全）。"""
+        """組裝記牌器面板並經 signal 送往 overlay（背景執行緒安全）。
+
+        Step 20: 非對局畫面只送等待面板，不殘留上一局記牌/推斷；
+        手牌尚未觀測時 hand_ids=None，面板標示未扣手牌。
+        """
+        if not perception.in_match_snapshot():
+            bridge.sig_tracker.emit({"waiting": True})
+            return
+        if hand_ids is None:
+            hand_ids = (perception.hand_ids_snapshot()
+                        if perception.hand_observed_snapshot() else None)
         panel = build_from_managers(
             deck_mgr, belief,
-            hand_ids=(perception.hand_ids_snapshot()
-                      if hand_ids is None else hand_ids),
+            hand_ids=hand_ids,
             seen_ids=perception.seen_self_cards_snapshot(),
         )
         bridge.sig_tracker.emit(panel)
@@ -103,6 +112,11 @@ def run_live_suite(db: CardDatabase, sims: int = None):
                 bridge.sig_toggle_tracker.emit()
             if keyboard.is_pressed("alt+s") and (time.time() - last_trigger) > 0.45:
                 last_trigger = time.time()
+                # Step 20: 非對局不分析選單畫面
+                if not perception.in_match_snapshot():
+                    bridge.sig_full_hud.emit(
+                        [], "等待對局（進入對局後按 Alt+S 分析）")
+                    continue
                 bridge.sig_status.emit("⚡ 正在進行 8 樹平行 ISMCTS 推演...")
                 t0 = time.perf_counter()
                 live_env, hand_boxes = perception.capture_full_snapshot()

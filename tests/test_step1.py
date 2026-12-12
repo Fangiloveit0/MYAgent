@@ -335,7 +335,11 @@ class TestBeliefUnknown(unittest.TestCase):
         belief.known_hand_tokens = []
         belief.reset_for_new_match("unknown")
         self.assertEqual(belief.active_class_id, "unknown")
-        self.assertEqual(belief.get_posteriors(), [])
+        # Step 20: unknown 跨職業聚合 prior（不再回空清單；
+        # 真實 13 套構築下 top 僅為 prior 占比，不顯示 100%）
+        posts = belief.get_posteriors()
+        self.assertEqual(len(posts), 1)
+        self.assertAlmostEqual(posts[0][1], 1.0)  # 測試庫僅一套構築
         self.assertTrue(belief.sample_hidden_pool())  # fallback 不崩潰
 
 

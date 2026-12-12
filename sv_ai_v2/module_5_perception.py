@@ -421,6 +421,77 @@ def detect_gameover(obs: dict) -> bool:
             or _dead(obs.get("opp_hp"), obs.get("opp_hp_ok")))
 
 
+def detect_in_match(obs: dict) -> dict:
+    """對局畫面偵測（Step 20 純函式）：多訊號計分。
+
+    訊號：雙方血量 OCR 皆成功且合理（0~20、至少一方 >0）2 分、
+    PP OCR 成功且 1<=max_pp<=10 且 cur<=max 2 分、結束回合鈕
+    藍色比例 >0.04（我方回合）1 分、手牌張數/錨點觀測到
+    1~9 張 1 分。總分 >=4 且血量/PP 兩項核心訊號皆成立才
+    認定對局中；換牌階段（detect_mulligan_phase）直接認定。
+    選單/結算畫面血量與 PP ROI 通常 OCR 失敗或數值不合理，
+    不會誤判。回傳 {"in_match", "score", "signals"}。
+    """
+    obs = obs or {}
+    signals = {}
+    my_hp, opp_hp = obs.get("my_hp"), obs.get("opp_hp")
+    signals["hp_pair"] = bool(
+        obs.get("my_hp_ok") and obs.get("opp_hp_ok")
+        and isinstance(my_hp, (int, float))
+        and isinstance(opp_hp, (int, float))
+        and 0 <= my_hp <= 20 and 0 <= opp_hp <= 20
+        and (my_hp > 0 or opp_hp > 0))
+    cur_pp, max_pp = obs.get("my_cur_pp"), obs.get("my_max_pp")
+    signals["pp"] = bool(
+        obs.get("pp_ok")
+        and isinstance(max_pp, (int, float)) and 1 <= max_pp <= 10
+        and isinstance(cur_pp, (int, float)) and 0 <= cur_pp <= max_pp)
+    ratio = obs.get("end_turn_blue_ratio")
+    signals["end_turn_btn"] = bool(
+        isinstance(ratio, (int, float)) and ratio > 0.04)
+    hand_count = obs.get("hand_count")
+    signals["hand"] = bool(
+        obs.get("hand_count_ok")
+        and isinstance(hand_count, (int, float))
+        and 1 <= hand_count <= 9)
+    score = (2 * signals["hp_pair"] + 2 * signals["pp"]
+             + signals["end_turn_btn"] + signals["hand"])
+    in_match = bool(obs.get("is_mulligan")) or (
+        score >= 4 and signals["hp_pair"] and signals["pp"])
+    return {"in_match": in_match, "score": score, "signals": signals}
+
+
+class InMatchDebouncer:
+    """對局畫面去抖（Step 20）：連續 enter_ticks 次陽性才進入、
+    連續 exit_ticks 次陰性才離開，避免單 tick OCR 閃爍造成
+    FSM 反覆重置或選單殘留。初始為非對局（等待對局）。"""
+
+    def __init__(self, enter_ticks: int = 2, exit_ticks: int = 3):
+        self.enter_ticks = max(1, int(enter_ticks))
+        self.exit_ticks = max(1, int(exit_ticks))
+        self.confirmed = False
+        self._pos = 0
+        self._neg = 0
+
+    def update(self, raw_in_match: bool) -> bool:
+        if raw_in_match:
+            self._pos += 1
+            self._neg = 0
+            if self._pos >= self.enter_ticks:
+                self.confirmed = True
+        else:
+            self._neg += 1
+            self._pos = 0
+            if self._neg >= self.exit_ticks:
+                self.confirmed = False
+        return self.confirmed
+
+    def reset(self):
+        self.confirmed = False
+        self._pos = 0
+        self._neg = 0
+
+
 class ZeroDiskRingBuffer:
     """純記憶體 2 槽位環形緩衝區：零硬碟寫入，降採樣計算畫面變動率"""
     def __init__(self, height: int = 1080, width: int = 1920):
@@ -462,6 +533,7 @@ class MatchLifecycleTracker:
         self.turn = 1
         self.last_max_pp = 0
         self.match_id = 0
+        self._match_active = False  # Step 20: 是否已進入對局畫面
         self.seen_self_cards: list[str] = []
         self._reset_resource_state()
 
@@ -484,14 +556,15 @@ class MatchLifecycleTracker:
         self._prev_hand_counter = None
 
     def reset_match(self, reason: str):
+        self._match_active = True
         self.match_id += 1
         self.turn = 1
         self.last_max_pp = 0
         self.seen_self_cards.clear()
         self._reset_resource_state()
-        # 維持既有行為：belief 仍以預設職業 "2" 重置，待 opp_class_icon
-        # 分類器完成後再改以辨識結果切換（見 STEP1_REPORT 已知缺口）。
-        self.belief.reset_for_new_match("2")
+        # Step 20: 職業未辨識以 unknown 重置（跨職業 prior 聚合），
+        # 不再預設皇家造成選單顯示 Clue Swordcraft 100%。
+        self.belief.reset_for_new_match("unknown")
         print(f"[FSM] 新對局 #{self.match_id} 重置完成 ({reason})")
 
     # --- Step 1 純邏輯方法（不依賴擷取流程，可單元測試）---
@@ -625,6 +698,23 @@ class MatchLifecycleTracker:
         }
 
     def update(self, obs: dict):
+        # Step 20: 明確非對局畫面時回 IDLE 且不更新 belief/seen/
+        # combo（選單 OCR 垃圾值不可污染狀態）；obs 未含 in_match
+        # 為舊呼叫端/測試，維持既有行為視為對局中。
+        if obs.get("in_match") is False:
+            self.phase = MatchPhase.IDLE
+            self._match_active = False
+            self.last_hand_count = None
+            self._prev_hand_counter = None
+            return
+        entered_match = False
+        if obs.get("in_match") is True and not getattr(
+                self, "_match_active", False) \
+                and not obs.get("is_mulligan"):
+            # 自選單/結算進入新對局：正確重置（match_id+1、
+            # seen/belief 清空），不殘留上一局狀態。
+            self.reset_match("進入對局畫面")
+            entered_match = True
         if obs.get("is_gameover"):
             self.phase = MatchPhase.GAME_OVER
             return
@@ -636,7 +726,9 @@ class MatchLifecycleTracker:
                 self.phase = MatchPhase.MULLIGAN
             return
 
-        if self.last_max_pp >= 2 and cur_max_pp in (0, 1):
+        if entered_match:
+            pass  # 本 tick 已重置，避免 match_id 重複 +1
+        elif self.last_max_pp >= 2 and cur_max_pp in (0, 1):
             self.reset_match(f"最大 PP 不可逆回退 ({self.last_max_pp}->{cur_max_pp})")
         elif self.phase in (MatchPhase.IDLE, MatchPhase.GAME_OVER) and cur_max_pp in (0, 1):
             self.reset_match("進入 Turn 1")
@@ -704,6 +796,12 @@ class ScreenPerception:
         self.last_hand_cards: list[dict] = []
         self.last_hp = {"my_hp": 20, "opp_hp": 20,
                         "my_hp_ok": False, "opp_hp_ok": False}
+        # Step 20: 對局畫面偵測去抖與手牌是否已觀測
+        self._in_match_debouncer = InMatchDebouncer()
+        self.in_match = False
+        self.last_in_match_detail = {"in_match": False, "score": 0,
+                                     "signals": {}}
+        self.hand_observed = False
         self._lock = threading.RLock()
         self.ocr = RapidOCR()
         self.camera = None
@@ -1252,68 +1350,108 @@ class ScreenPerception:
             return "未偵測到顯示擷取介面"
         raw = self.camera.grab()
         if raw is None:
-            return f"對局 #{self.fsm.match_id} | 等待畫面更新"
+            return ("等待對局（等待畫面更新）"
+                    if not getattr(self, "in_match", False)
+                    else f"對局 #{self.fsm.match_id} | 等待畫面更新")
 
         frame, change_ratio = self.ring_buffer.push(raw)
-        if change_ratio < 0.012:
-            return f"對局 #{self.fsm.match_id} | Turn {self.fsm.turn} | 對手: {self.belief.get_top_prediction_label()}"
 
-        my_cur_pp, my_max_pp, _pp_ok = parse_pp_text(
+        # Step 20: 每 tick 先做輕量對局畫面偵測（血量/PP OCR、
+        # 結束回合鈕顏色、手牌張數策略），即使畫面靜止也執行，
+        # 否則切回選單後 change_ratio 歸零、永遠無法退出對局狀態
+        # （實機：單人選單仍顯示上一局 Turn/對手推斷）。
+        my_cur_pp, my_max_pp, pp_ok = parse_pp_text(
             self._ocr_text(self._crop(frame, ROI_MAP["my_pp"])))
-
-        # 回合結束鈕在我方回合為藍色圓鈕（實機校準），非綠色
-        is_my_turn = self._color_ratio(
+        end_turn_blue_ratio = self._color_ratio(
             self._crop(frame, ROI_MAP["end_turn_btn"]),
-            HSV_END_TURN_BLUE) > 0.04
-
-        # Step 2: 觀測手牌 id 供 seen_self_cards 差分與記牌器面板；
-        # 擷取失敗時 hand_ids=None（未觀測），不以空清單誤判全手離手。
-        hand_ids = None
-        try:
-            hand_cards, _ = self.extract_all_hand_cards(frame, my_cur_pp)
-            hand_ids = [c["id"] for c in hand_cards]
-            self.last_hand_ids = list(hand_ids)
-            self.last_hand_cards = list(hand_cards)
-        except Exception:
-            hand_ids = None
-        opp_board_boxes = self.detect_board_boxes(frame, "opp")
-        opp_board_ids = []
-        for box in opp_board_boxes:
-            # Step 18: 場上專用多假設 + 攻防 OCR 消歧
-            card, _atk, _hp = self.identify_board_slot(
-                self._crop(frame, box))
-            if card:
-                opp_board_ids.append(card["id"])
-
-        # Step 17：血量改 safe 讀取（保留 OCR 成功旗標），供換牌/
-        # 結束階段保守判定；先前 tick 從未餵 is_mulligan/is_gameover，
-        # FSM 該兩階段為死碼，換牌建議與對局紀錄皆無從觸發。
+            HSV_END_TURN_BLUE)
+        is_my_turn = end_turn_blue_ratio > 0.04
         my_hp, my_hp_ok = self._read_int_safe(
             self._crop(frame, ROI_MAP["my_hp"]), "my_hp", 20, 0, 20)
         opp_hp, opp_hp_ok = self._read_int_safe(
             self._crop(frame, ROI_MAP["opp_hp"]), "opp_hp", 20, 0, 20)
         self.last_hp = {"my_hp": my_hp, "opp_hp": opp_hp,
                         "my_hp_ok": my_hp_ok, "opp_hp_ok": opp_hp_ok}
+        try:
+            hc = self.hand_count_strategies(frame)
+            hand_count = hc.get("count")
+            hand_count_ok = bool(hc.get("ok"))
+        except Exception:
+            hand_count, hand_count_ok = None, False
+
         phase_obs = {
             "my_hp": my_hp, "opp_hp": opp_hp,
             "my_hp_ok": my_hp_ok, "opp_hp_ok": opp_hp_ok,
             "my_max_pp": my_max_pp, "is_my_turn": is_my_turn,
-            "hand_count": len(hand_ids) if hand_ids is not None else None,
-            "opp_board_count": len(opp_board_boxes),
+            "hand_count": hand_count,
+            "opp_board_count": None,
             "my_board_count": None,
             "mulligan_btn_text": None,
         }
-        # 僅在可能為換牌階段時才做我方場地偵測與按鈕 OCR，
-        # 避免每 tick 增加開銷；條件不符直接判定非換牌。
+        opp_board_boxes = None
+        # 僅在可能為換牌階段時才做場地偵測與按鈕 OCR
         if (my_hp_ok and opp_hp_ok and my_hp == 20 and opp_hp == 20
                 and my_max_pp <= 1 and not is_my_turn
-                and not opp_board_boxes
-                and phase_obs["hand_count"] in (4, 5)):
-            phase_obs["my_board_count"] = len(
-                self.detect_board_boxes(frame, "my"))
-            if not phase_obs["my_board_count"]:
-                phase_obs["mulligan_btn_text"] = self._ocr_text(
-                    self._crop(frame, ROI_MAP["mulligan_btn"]))
+                and hand_count in (4, 5)):
+            opp_board_boxes = self.detect_board_boxes(frame, "opp")
+            phase_obs["opp_board_count"] = len(opp_board_boxes)
+            if not opp_board_boxes:
+                phase_obs["my_board_count"] = len(
+                    self.detect_board_boxes(frame, "my"))
+                if not phase_obs["my_board_count"]:
+                    phase_obs["mulligan_btn_text"] = self._ocr_text(
+                        self._crop(frame, ROI_MAP["mulligan_btn"]))
+        is_mulligan = detect_mulligan_phase(phase_obs)
+
+        detail = detect_in_match({
+            "my_hp": my_hp, "opp_hp": opp_hp,
+            "my_hp_ok": my_hp_ok, "opp_hp_ok": opp_hp_ok,
+            "my_cur_pp": my_cur_pp, "my_max_pp": my_max_pp,
+            "pp_ok": pp_ok,
+            "end_turn_blue_ratio": end_turn_blue_ratio,
+            "hand_count": hand_count,
+            "hand_count_ok": hand_count_ok,
+            "is_mulligan": is_mulligan,
+        })
+        self.last_in_match_detail = detail
+        debouncer = getattr(self, "_in_match_debouncer", None)
+        if debouncer is None:
+            debouncer = self._in_match_debouncer = InMatchDebouncer()
+        was_in_match = getattr(self, "in_match", False)
+        self.in_match = debouncer.update(detail["in_match"])
+        if not self.in_match:
+            # 非對局：FSM 回 IDLE、不更新 belief/seen/記牌，
+            # 清除手牌觀測，overlay 顯示等待對局。
+            self.hand_observed = False
+            self.last_hand_ids = []
+            self.last_hand_cards = []
+            self.fsm.update({"in_match": False})
+            return "等待對局（進入對局後自動開始記牌與推斷）"
+        if not was_in_match:
+            self.hand_observed = False
+
+        if change_ratio < 0.012 and was_in_match:
+            return (f"對局 #{self.fsm.match_id} | Turn {self.fsm.turn} "
+                    f"| 對手: {self.belief.get_top_prediction_label()}")
+
+        # 對局中且畫面有變化：完整觀測（手牌/場上/資源）
+        hand_ids = None
+        try:
+            hand_cards, _ = self.extract_all_hand_cards(frame, my_cur_pp)
+            hand_ids = [c["id"] for c in hand_cards]
+            self.last_hand_ids = list(hand_ids)
+            self.last_hand_cards = list(hand_cards)
+            self.hand_observed = True
+        except Exception:
+            hand_ids = None
+        if opp_board_boxes is None:
+            opp_board_boxes = self.detect_board_boxes(frame, "opp")
+        opp_board_ids = []
+        for box in opp_board_boxes:
+            card, _atk, _hp = self.identify_board_slot(
+                self._crop(frame, box))
+            if card:
+                opp_board_ids.append(card["id"])
 
         ep, ep_ok = self._read_orb_count(frame, "ep_orbs", HSV_EP_ORB, "ep")
         sep, sep_ok = self._read_orb_count(frame, "sep_orbs", HSV_SEP_ORB, "sep")
@@ -1329,9 +1467,10 @@ class ScreenPerception:
             "opp_graveyard", 0, 0, MAX_GRAVEYARD)
 
         self.fsm.update({
+            "in_match": True,
             "my_hp": my_hp,
             "opp_hp": opp_hp,
-            "is_mulligan": detect_mulligan_phase(phase_obs),
+            "is_mulligan": is_mulligan,
             "is_gameover": detect_gameover(phase_obs),
             "my_max_pp": my_max_pp,
             "is_my_turn": is_my_turn,
@@ -1393,6 +1532,7 @@ class ScreenPerception:
         env.hands[0] = hand_cards
         # Step 2: 以手牌 id 差分推估 combo 並填入 seen_self_cards
         self.last_hand_ids = [c["id"] for c in hand_cards]
+        self.hand_observed = True
         self.fsm.observe_hand_cards(self.last_hand_ids, is_my_turn=True)
 
         my_board_cards: list[dict] = []
@@ -1513,6 +1653,14 @@ class ScreenPerception:
         with self._perception_lock():
             return {k: list(v) for k, v in
                     (getattr(self, "last_board_boxes", {}) or {}).items()}
+
+    def in_match_snapshot(self) -> bool:
+        with self._perception_lock():
+            return bool(getattr(self, "in_match", False))
+
+    def hand_observed_snapshot(self) -> bool:
+        with self._perception_lock():
+            return bool(getattr(self, "hand_observed", False))
 
     def hand_ids_snapshot(self) -> list:
         with self._perception_lock():

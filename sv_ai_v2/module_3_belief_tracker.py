@@ -377,7 +377,7 @@ class OpponentBeliefTracker:
     def __init__(self, card_db: CardDatabase):
         self.db = card_db
         self.all_archetypes: dict[str, list[dict]] = {}
-        self.active_class_id: str = "2"
+        self.active_class_id: str = "unknown"  # Step 20: 未辨識不預設皇家
         self.exposed_cards = Counter()
         self.known_hand_tokens: list[str] = []
         # Step 2: 上一 tick 對手場上卡計數，供曝光去重差分（見
@@ -393,13 +393,15 @@ class OpponentBeliefTracker:
             for w in self.archetype_warnings:
                 print(f"[Belief] 構築清理：{w}")
 
-    def _reset_for_new_match_locked(self, opp_class_id: str = "2"):
+    def _reset_for_new_match_locked(self, opp_class_id: str = "unknown"):
         # Step 1: 接受 "unknown"（職業未辨識）並保留，不臆測、不 KeyError；
         # get_posteriors 對未知職業回空清單、sample_hidden_pool 走 fallback。
+        # Step 20: 無效/未辨識職業一律 unknown，不再預設 "2"（皇家）。
+        # 舊預設使選單畫面也顯示 Clue Swordcraft 且單構築後驗=100%。
         if opp_class_id == "unknown" or opp_class_id in self.all_archetypes:
             self.active_class_id = opp_class_id
         else:
-            self.active_class_id = "2"
+            self.active_class_id = "unknown"
         self.exposed_cards.clear()
         self.known_hand_tokens.clear()
         # getattr 防禦:以 __new__ 建構的舊測試物件可能缺此欄位
@@ -483,7 +485,16 @@ class OpponentBeliefTracker:
         return counter
 
     def _get_posteriors_locked(self) -> list[tuple[dict, float]]:
-        candidates = self.all_archetypes.get(self.active_class_id, [])
+        # Step 20: 職業 unknown 時跨職業聚合全部構築（prior 正規化），
+        # 無曝光證據時 top 僅為 prior 占比（約 prior/職業數），
+        # 不再因單一候選顯示 100%；曝光卡似然會自然收斂到正確職業。
+        if self.active_class_id == "unknown":
+            candidates = [arch for archs in
+                          self.all_archetypes.values()
+                          for arch in (archs or [])]
+        else:
+            candidates = self.all_archetypes.get(
+                self.active_class_id, [])
         if not candidates:
             return []
         weights = []
@@ -498,7 +509,7 @@ class OpponentBeliefTracker:
         return [(arch, w / total) for arch, w in zip(candidates, weights)]
 
     # Step 14: 公開方法加鎖，背景 tick 與 Alt+S 推演不競態
-    def reset_for_new_match(self, opp_class_id: str = "2"):
+    def reset_for_new_match(self, opp_class_id: str = "unknown"):
         with _obj_lock(self):
             return self._reset_for_new_match_locked(opp_class_id)
 
@@ -544,6 +555,9 @@ class OpponentBeliefTracker:
         if not posts:
             return "未知構築"
         top_arch, prob = max(posts, key=lambda x: x[1])
+        if not sum(self.exposed_cards.values()):
+            return (f"{top_arch['name']} "
+                    f"(prior {round(prob * 100, 1)}%，未曝光)")
         return f"{top_arch['name']} ({round(prob * 100, 1)}%)"
 
     def _sample_hidden_pool_locked(self, posts=None) -> list[dict]:

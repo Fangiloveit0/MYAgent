@@ -29,12 +29,42 @@ DEFAULT_MAX_SELF_ROWS = 18
 DEFAULT_MAX_OPP_ROWS = 12
 
 
+def _has_kana(text):
+    return any("\u3040" <= c <= "\u30ff" for c in str(text or ""))
+
+
+def _display_name(info, cid):
+    """顯示名優先中文（Step 20）：cards.json 部分卡 name 為日文
+    （crawl 語言混雜），若任一欄位有非假名名稱優先使用；
+    只有日文名時才顯示日文，不捏造中文譯名。"""
+    candidates = []
+    for key in ("name_zh", "name_cht", "name_tw", "card_name",
+                "name", "name_ja"):
+        value = (info or {}).get(key)
+        if value and str(value) not in candidates:
+            candidates.append(str(value))
+    for name in candidates:
+        if not _has_kana(name):
+            return name
+    return candidates[0] if candidates else f"卡片{cid}"
+
+
 def _card_name_cost(cid, card, card_lookup):
     info = card if isinstance(card, dict) else None
-    if info is None and card_lookup:
-        info = card_lookup.get(cid)
+    lookup_info = card_lookup.get(cid) if card_lookup else None
+    # 代表卡與 lookup 皆檢查，中文名優先（Step 20）
+    merged = {}
+    if isinstance(lookup_info, dict):
+        merged.update(lookup_info)
     if isinstance(info, dict):
-        name = info.get("name") or f"卡片{cid}"
+        merged.update(info)
+        # info 的日文名不可蓋掉 lookup 的中文名
+        if _has_kana(info.get("name")) and isinstance(lookup_info, dict) \
+                and not _has_kana(lookup_info.get("name")):
+            merged["name"] = lookup_info.get("name")
+    info = merged or None
+    if isinstance(info, dict):
+        name = _display_name(info, cid)
         try:
             cost = int(info.get("cost", 0))
         except (TypeError, ValueError):
@@ -44,7 +74,7 @@ def _card_name_cost(cid, card, card_lookup):
 
 
 def _build_self_section(remaining_cards, card_lookup, max_rows,
-                        deck_imported=True):
+                        deck_imported=True, hand_observed=True):
     """remaining_cards: 剩餘牌庫的卡片 dict 清單（每張一筆）或 id 清單。"""
     cards = list(remaining_cards or [])
     total = len(cards)
@@ -82,6 +112,8 @@ def _build_self_section(remaining_cards, card_lookup, max_rows,
         # Step 7: 未匯入牌組時 remaining 為組牌池推估，面板須標示
         "deck_imported": bool(deck_imported),
         "estimated": not deck_imported,
+        # Step 20: 手牌尚未辨識時剩餘未扣手牌，面板須標示
+        "hand_observed": bool(hand_observed),
     }
 
 
@@ -132,6 +164,7 @@ def _build_opponent_section(posteriors, exposed_cards, card_lookup,
             "total_remaining": 0,
             "exposed_total": exposed_total,
             "truncated_kinds": 0,
+            "has_evidence": exposed_total > 0,
         }
 
     top_arch, confidence = max(posts, key=lambda x: x[1])
@@ -175,6 +208,8 @@ def _build_opponent_section(posteriors, exposed_cards, card_lookup,
         "total_remaining": total_remaining,
         "exposed_total": exposed_total,
         "truncated_kinds": len(truncated),
+        # Step 20: 無曝光時 confidence 僅為 prior，面板須標示
+        "has_evidence": exposed_total > 0,
     }
 
 
@@ -183,7 +218,8 @@ def build_tracker_panel_data(remaining_cards=None, posteriors=None,
                              key_card_ids=None,
                              max_self_rows=DEFAULT_MAX_SELF_ROWS,
                              max_opp_rows=DEFAULT_MAX_OPP_ROWS,
-                             deck_imported=True) -> dict:
+                             deck_imported=True,
+                             hand_observed=True) -> dict:
     """組裝記牌器面板資料（純函式）。
 
     remaining_cards: 我方剩餘牌庫（卡片 dict 或 id 清單，每張一筆）。
@@ -197,7 +233,8 @@ def build_tracker_panel_data(remaining_cards=None, posteriors=None,
     return {
         "self": _build_self_section(remaining_cards, card_lookup,
                                     max_self_rows,
-                                    deck_imported=deck_imported),
+                                    deck_imported=deck_imported,
+                                    hand_observed=hand_observed),
         "opponent": _build_opponent_section(posteriors, exposed_cards,
                                             card_lookup, key_card_ids,
                                             max_opp_rows),
@@ -211,6 +248,7 @@ def build_from_managers(deck_mgr, belief, hand_ids=None, seen_ids=None,
     任一來源缺漏或例外時以空資料降級顯示，不讓背景執行緒崩潰。
     """
     remaining = []
+    hand_observed = hand_ids is not None
     try:
         if deck_mgr is not None:
             remaining = deck_mgr.get_remaining_self_deck(
@@ -244,4 +282,5 @@ def build_from_managers(deck_mgr, belief, hand_ids=None, seen_ids=None,
         card_lookup=card_lookup,
         key_card_ids=key_card_ids,
         deck_imported=bool(deck_imported),
+        hand_observed=hand_observed,
     )
