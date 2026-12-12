@@ -208,7 +208,7 @@ if __name__ == "__main__":
                              "牌組對弈評估/訓練資料庫與進度/"
                              "自我演進變體/天梯沙盒，雙擊 "
                              "start_ui.bat）；"
-                             "sandbox: 天梯沙盒（每職業10名AI拿"
+                             "sandbox: 天梯沙盒（每職業AI數量可調、預設10名，拿"
                              "主流/變體構築依CR配對，CR<1500淘汰"
                              "填補新變體，整夜推演看排行榜）")
     # Step 35B：check-meta 指定「今天」以便重現檢查結果
@@ -285,8 +285,11 @@ if __name__ == "__main__":
                         help="sandbox: 最大輪數（未指定依 --hours "
                              "時長運行，睡覺整夜推演）")
     parser.add_argument("--sandbox-games", type=int, default=6,
-                        help="sandbox: 每輪每名 AI 局數（預設 6，"
-                             "70 名 AI 每輪共 210 局）")
+                        help="sandbox: 每輪每名 AI 局數（預設 6）")
+    parser.add_argument("--sandbox-agents", type=int, default=10,
+                        help="sandbox: 每職業 AI 數量（預設 10，"
+                             "範圍 1-30；既有沙盒調大補新 AI、"
+                             "調小保留高 CR）")
     parser.add_argument("--sandbox-reset", action="store_true",
                         help="sandbox: 封存舊沙盒狀態（不刪除）"
                              "並重新建立族群")
@@ -521,6 +524,7 @@ if __name__ == "__main__":
             db=db, hours=args.hours,
             max_rounds=args.sandbox_rounds,
             games_per_agent=max(1, args.sandbox_games),
+            agents_per_class=args.sandbox_agents,
             reset=args.sandbox_reset, log_callback=print,
             record_replays=args.sandbox_record_replays)
         print(format_sandbox_summary(result))
