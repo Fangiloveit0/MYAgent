@@ -1,0 +1,562 @@
+"""Step60：天梯沙盒對局回放（sandbox replay）。
+
+Nai 選加沙盒對局回放：沙盒推演時記錄冠軍/精選對局的
+逐回合動作，UI 可選對局逐步回放，看冠軍構築怎麼打。
+
+設計要點：
+- 只錄精選對局（任一方為該職業目前第 1 名的對局），
+  每輪依精選分數（冠軍參與/爆冷/接近/局長/雙方 CR）
+  只保留前幾局，避免整夜 210 局/輪全錄造成檔案膨脹
+  與推演變慢；快照只存顯示所需欄位（手牌/場面/血量/
+  PP/EP/SEP/牌庫與墓地數/計數器），不存完整 env。
+- 回放檔與沙盒狀態分開存 data/sandbox_replays.json
+  （原子寫入、上限 30 局、id 去重），沙盒 checkpoint
+  不被回放拖慢；重置沙盒時回放一併封存不刪除。
+- 錄製走與 evolution._play_one_game 完全相同的對局
+  迴圈（同種子建 env、同 policy、非法動作強制結束
+  回合），錄製不改變勝負結果；逐步快照為動作執行
+  「後」的狀態，另存開局快照，UI 以 -1=開局、
+  0..n-1=第 n 步逐步播放並顯示與上一步的血量/PP
+  等變化。
+- 動作標籤明示卡名與目標（打出 X → 敵方從者 Y /
+  攻擊者 → 主戰者 / 進化/超進化從者名），不只給
+  動作編號；卡名查不到時明示位置不捏造。
+
+誠實標示：回放為貪婪策略自我對局的模擬過程，雙方
+手牌全公開（上帝視角供學習構築打法），非實戰錄影；
+精選分數為挑選啟發式，不代表對局品質保證。
+
+核心契約不變：ACTION_SIZE=160、GLOBAL_DIM=18、
+hand (9,16)、board (5,16)；本模組只讀 env 狀態。
+"""
+import hashlib
+import json
+import os
+import random
+import time
+
+try:
+    from config import BASE_DIR as _CONFIG_BASE_DIR
+except Exception:
+    _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+REPLAY_REL = os.path.join("data", "sandbox_replays.json")
+REPLAY_STORE_LIMIT = 30
+REPLAYS_PER_ROUND = 5
+END_TURN_ACTION = 158
+MAX_REPLAY_STEPS = 600
+
+REPLAY_HINT = (
+    "對局回放：沙盒自動記錄冠軍/精選對局（每輪保留"
+    "前 5 局、總上限 30 局），選對局後用上一步/下一步"
+    "逐步看手牌、場面、血量與 PP 變化（雙方手牌全"
+    "公開的上帝視角，模擬對局非實戰錄影）。")
+
+_KEYWORD_LABELS = (
+    ("ward", "守護"), ("bane", "必殺"), ("drain", "吸血"),
+    ("ambush", "潛行"), ("intimidate", "威壓"),
+    ("untargetable", "不可指定"), ("immune_damage", "免傷"),
+    ("cannot_attack", "不能攻擊"), ("double_attack", "二回攻擊"),
+)
+
+
+# ------------------------------------------------------------------
+# 快照與動作標籤
+# ------------------------------------------------------------------
+
+def _card_name(card) -> str:
+    card = card or {}
+    return str(card.get("name") or card.get("card_name")
+               or card.get("name_ja") or card.get("id")
+               or "未知卡")
+
+
+def _int(value, default=0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def snapshot_hand_card(card) -> dict:
+    card = card or {}
+    return {"card_id": str(card.get("id") or ""),
+            "name": _card_name(card),
+            "cost": _int(card.get("cost")),
+            "atk": _int(card.get("atk")),
+            "hp": _int(card.get("hp")),
+            "type": _int(card.get("type"))}
+
+
+def snapshot_follower(follower) -> dict:
+    keywords = [label for attr, label in _KEYWORD_LABELS
+                if getattr(follower, attr, False)]
+    if getattr(follower, "super_evolved", False):
+        keywords.append("超進化")
+    elif getattr(follower, "evolved", False):
+        keywords.append("進化")
+    return {"card_id": str(getattr(follower, "card_id", "") or ""),
+            "name": str(getattr(follower, "name", "") or "從者"),
+            "atk": _int(getattr(follower, "atk", 0)),
+            "hp": _int(getattr(follower, "hp", 0)),
+            "max_hp": _int(getattr(follower, "max_hp", 0)),
+            "can_attack": bool(getattr(follower, "can_attack", False)),
+            "can_face": bool(getattr(follower, "can_face", False)),
+            "keywords": keywords}
+
+
+def _pair(env, attr, default=0):
+    values = getattr(env, attr, None) or [default, default]
+    return [_int(values[0], default), _int(values[1], default)]
+
+
+def snapshot_env(env) -> dict:
+    """env 顯示快照（JSON 可序列化，雙方全公開）。"""
+    players = []
+    hp = _pair(env, "hp", 20)
+    cur_pp, max_pp = _pair(env, "cur_pp"), _pair(env, "max_pp")
+    ep, sep = _pair(env, "ep"), _pair(env, "sep")
+    combo = _pair(env, "combo_count")
+    earth = _pair(env, "earth_sigils")
+    graveyard = _pair(env, "graveyard")
+    evidence = _pair(env, "evidence_count")
+    rally = _pair(env, "rally_count")
+    fusion = _pair(env, "fusion_count")
+    for player in (0, 1):
+        hand = (getattr(env, "hands", None) or [[], []])[player]
+        board = (getattr(env, "boards", None) or [[], []])[player]
+        deck = (getattr(env, "decks", None) or [[], []])[player]
+        players.append({
+            "hp": hp[player],
+            "cur_pp": cur_pp[player], "max_pp": max_pp[player],
+            "ep": ep[player], "sep": sep[player],
+            "hand": [snapshot_hand_card(c) for c in hand],
+            "hand_count": len(hand),
+            "board": [snapshot_follower(f) for f in board],
+            "deck_count": len(deck),
+            "graveyard": graveyard[player],
+            "combo": combo[player], "earth_sigils": earth[player],
+            "evidence": evidence[player], "rally": rally[player],
+            "fusion": fusion[player],
+        })
+    return {"turn": _int(getattr(env, "turn", 1), 1),
+            "active": _int(getattr(env, "active", 0)),
+            "done": bool(getattr(env, "done", False)),
+            "winner": _int(getattr(env, "winner", -1), -1),
+            "players": players}
+
+
+def _board_name(env, player, index) -> str:
+    board = (getattr(env, "boards", None) or [[], []])[player]
+    if 0 <= index < len(board):
+        return str(getattr(board[index], "name", "") or "從者")
+    return f"第{index + 1}格從者"
+
+
+def describe_replay_action(env, action) -> str:
+    """動作編碼 -> 明示卡名/目標的標籤（執行前呼叫）。"""
+    action = _int(action, END_TURN_ACTION)
+    actor = _int(getattr(env, "active", 0))
+    opp = 1 - actor
+    if 0 <= action < 117:
+        hand_idx, target_idx = action // 13, action % 13
+        hand = (getattr(env, "hands", None) or [[], []])[actor]
+        if hand_idx < len(hand):
+            card = hand[hand_idx]
+            label = (f"打出：{_card_name(card)}"
+                     f"（{_int(card.get('cost'))}費）")
+        else:
+            label = f"打出：手牌{hand_idx + 1}"
+        if target_idx == 1:
+            label += " → 敵方主戰者"
+        elif 2 <= target_idx <= 6:
+            label += f" → 敵方{_board_name(env, opp, target_idx - 2)}"
+        elif target_idx == 7:
+            label += " → 我方主戰者"
+        elif 8 <= target_idx <= 12:
+            label += f" → 我方{_board_name(env, actor, target_idx - 8)}"
+        return label
+    if 117 <= action <= 121:
+        return f"進化：{_board_name(env, actor, action - 117)}"
+    if 122 <= action <= 126:
+        return f"超進化：{_board_name(env, actor, action - 122)}"
+    if 127 <= action <= 156:
+        rel = action - 127
+        attacker = _board_name(env, actor, rel // 6)
+        target_idx = rel % 6
+        if target_idx == 0:
+            return f"攻擊：{attacker} → 敵方主戰者"
+        return (f"攻擊：{attacker} → "
+                f"敵方{_board_name(env, opp, target_idx - 1)}")
+    if action == 157:
+        return "啟動額外 PP（+1）"
+    if action == END_TURN_ACTION:
+        return "結束回合"
+    return f"保留動作（{action}）"
+
+
+# ------------------------------------------------------------------
+# 錄製一局
+# ------------------------------------------------------------------
+
+def record_game(deck_ids_a, deck_ids_b, cards, policy,
+                a_is_first=True, seed=0,
+                max_steps=MAX_REPLAY_STEPS, meta=None):
+    """打一局並錄製逐步回放；回傳 (outcome, replay)。
+
+    outcome 1=A 勝 / 0=和 / -1=A 敗，與
+    evolution._play_one_game 同種子同 policy 結果一致。
+    meta 供沙盒填入雙方 AI 名稱/職業/CR 等，併入 replay。
+    """
+    from module_2_simulator import SVHeadlessEnv
+    deck_a = [cards[cid] for cid in deck_ids_a]
+    deck_b = [cards[cid] for cid in deck_ids_b]
+    first, second = (deck_a, deck_b) if a_is_first else (deck_b, deck_a)
+    state = random.getstate()
+    random.seed(seed)
+    try:
+        env = SVHeadlessEnv(list(first), list(second), seed=seed)
+    finally:
+        random.setstate(state)
+    a_player = 0 if a_is_first else 1
+    meta = dict(meta or {})
+    player_names = meta.get("player_names") or ["玩家1", "玩家2"]
+    replay = {
+        "version": 1,
+        "seed": seed,
+        "a_is_first": bool(a_is_first),
+        "player_names": list(player_names),
+        "initial": snapshot_env(env),
+        "steps": [],
+        "outcome": 0,
+        "winner_name": None,
+        "turns": _int(getattr(env, "turn", 1), 1),
+        "meta": meta,
+    }
+
+    def append_step(action, label, actor, illegal=False):
+        replay["steps"].append({
+            "index": len(replay["steps"]),
+            "turn": _int(getattr(env, "turn", 1), 1),
+            "actor": int(actor),
+            "actor_name": (player_names[actor]
+                           if actor < len(player_names)
+                           else f"玩家{actor + 1}"),
+            "action": int(action),
+            "label": label,
+            "illegal": bool(illegal),
+            "snapshot": snapshot_env(env),
+        })
+
+    steps = 0
+    while not env.done and steps < int(max_steps):
+        actor = _int(getattr(env, "active", 0))
+        action = int(policy(env, env.active))
+        label = describe_replay_action(env, action)
+        if not env.step(action):
+            append_step(action, label + "（非法，未執行）",
+                        actor, illegal=True)
+            env.step(END_TURN_ACTION)  # 同 _play_one_game 強制結束
+            append_step(END_TURN_ACTION,
+                        "強制結束回合（非法動作）", actor)
+        else:
+            append_step(action, label, actor)
+        steps += 1
+    if not env.done or env.winner not in (0, 1):
+        outcome = 0
+    else:
+        outcome = 1 if env.winner == a_player else -1
+        replay["winner_name"] = player_names[env.winner]
+    replay["outcome"] = outcome
+    replay["turns"] = _int(getattr(env, "turn", 1), 1)
+    replay["final"] = (replay["steps"][-1]["snapshot"]
+                       if replay["steps"] else replay["initial"])
+    return outcome, replay
+
+
+# ------------------------------------------------------------------
+# 精選評分與保存
+# ------------------------------------------------------------------
+
+def replay_id(replay) -> str:
+    meta = (replay or {}).get("meta") or {}
+    key = "|".join(str(x) for x in (
+        meta.get("round"), meta.get("agent_a_id"),
+        meta.get("agent_b_id"), (replay or {}).get("seed"),
+        (replay or {}).get("outcome"),
+        len((replay or {}).get("steps") or [])))
+    return "replay_" + hashlib.sha1(
+        key.encode("utf-8")).hexdigest()[:12]
+
+
+def score_replay(replay) -> float:
+    """精選分數（挑選啟發式）：冠軍參與/爆冷/接近/局長。
+
+    meta 需含 cr_a/cr_b/featured（冠軍參與）/
+    overall_champion（全體第 1 名參與）才有對應加分，
+    缺席不捏造。分數只供每輪保留前幾局排序。
+    """
+    replay = replay or {}
+    meta = replay.get("meta") or {}
+    score = 0.0
+    if meta.get("featured"):
+        score += 40.0
+    if meta.get("overall_champion"):
+        score += 25.0
+    cr_a, cr_b = meta.get("cr_a"), meta.get("cr_b")
+    if cr_a is not None and cr_b is not None:
+        score += max(0.0, (float(cr_a) + float(cr_b) - 2000.0)
+                     / 50.0)  # 雙方 CR 越高越精選
+        outcome = _int(replay.get("outcome"))
+        if outcome != 0:
+            winner_cr = float(cr_a) if outcome > 0 else float(cr_b)
+            loser_cr = float(cr_b) if outcome > 0 else float(cr_a)
+            if winner_cr < loser_cr:
+                score += min(20.0, (loser_cr - winner_cr) / 10.0)
+    final = replay.get("final") or {}
+    players = final.get("players") or []
+    if len(players) == 2:
+        hp_diff = abs(_int(players[0].get("hp"))
+                      - _int(players[1].get("hp")))
+        score += max(0.0, 15.0 - hp_diff)  # 越接近越精彩
+    score += min(15.0, _int(replay.get("turns")) * 1.0)
+    return round(score, 2)
+
+
+def format_replay_label(replay) -> str:
+    replay = replay or {}
+    meta = replay.get("meta") or {}
+    names = replay.get("player_names") or ["玩家1", "玩家2"]
+    winner = replay.get("winner_name") or "和局"
+    round_text = (f"第{meta['round']}輪 "
+                  if meta.get("round") is not None else "")
+    return (f"{round_text}{names[0]} vs {names[1]}"
+            f"（勝者：{winner}，{_int(replay.get('turns'))} 回合，"
+            f"{len(replay.get('steps') or [])} 步）")
+
+
+def replay_summary(replay) -> dict:
+    """輕量摘要（UI 清單用，不含逐步快照）。"""
+    replay = replay or {}
+    meta = replay.get("meta") or {}
+    names = replay.get("player_names") or ["玩家1", "玩家2"]
+    return {
+        "id": replay.get("id") or replay_id(replay),
+        "round": meta.get("round"),
+        "player_names": list(names),
+        "agent_a_name": meta.get("agent_a_name"),
+        "agent_b_name": meta.get("agent_b_name"),
+        "class_a_name": meta.get("class_a_name"),
+        "class_b_name": meta.get("class_b_name"),
+        "cr_a": meta.get("cr_a"), "cr_b": meta.get("cr_b"),
+        "a_is_first": bool(replay.get("a_is_first")),
+        "outcome": _int(replay.get("outcome")),
+        "winner_name": replay.get("winner_name") or "和局",
+        "turns": _int(replay.get("turns")),
+        "steps": len(replay.get("steps") or []),
+        "score": replay.get("score", score_replay(replay)),
+        "featured_reason": meta.get("featured_reason"),
+        "recorded_at": replay.get("recorded_at"),
+        "label": format_replay_label(replay),
+    }
+
+
+def replay_path(base_dir=None) -> str:
+    return os.path.join(base_dir or _CONFIG_BASE_DIR, REPLAY_REL)
+
+
+def load_replays(base_dir=None) -> list:
+    """讀回放清單（新到舊）；不存在/損壞回 [] 不假裝有回放。"""
+    try:
+        with open(replay_path(base_dir), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    replays = data.get("replays") if isinstance(data, dict) else data
+    if not isinstance(replays, list):
+        return []
+    replays = [r for r in replays if isinstance(r, dict)
+               and isinstance(r.get("steps"), list)]
+    replays.sort(key=lambda r: _int(r.get("seq")), reverse=True)
+    return replays
+
+
+def save_replays(replays, base_dir=None,
+                 limit=REPLAY_STORE_LIMIT) -> str:
+    path = replay_path(base_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    kept = list(replays or [])[:max(0, int(limit))]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"version": 1, "replays": kept}, f,
+                  ensure_ascii=False)
+    os.replace(tmp, path)
+    return path
+
+
+def append_replays(new_replays, base_dir=None,
+                   limit=REPLAY_STORE_LIMIT) -> list:
+    """加入新回放（id 去重、新局優先），上限 limit 局。
+
+    回傳保存後的完整清單（新到舊）。每局補 id/score/
+    recorded_at/seq（seq 遞增供新舊排序）。
+    """
+    existing = load_replays(base_dir)
+    max_seq = max([_int(r.get("seq")) for r in existing] or [0])
+    prepared = []
+    for replay in new_replays or []:
+        if not isinstance(replay, dict):
+            continue
+        item = dict(replay)
+        item["id"] = item.get("id") or replay_id(item)
+        item["score"] = item.get("score", score_replay(item))
+        item.setdefault("recorded_at",
+                        time.strftime("%Y-%m-%dT%H:%M:%S"))
+        max_seq += 1
+        item["seq"] = max_seq
+        prepared.append(item)
+    seen = set()
+    merged = []
+    for item in prepared[::-1] + existing:  # 新局在前
+        rid = item.get("id") or replay_id(item)
+        if rid in seen:
+            continue
+        seen.add(rid)
+        merged.append(item)
+    merged = merged[:max(0, int(limit))]
+    save_replays(merged, base_dir=base_dir, limit=limit)
+    return merged
+
+
+def archive_replays(base_dir=None):
+    """封存回放檔（改名 .bak-時間戳，不刪除）；無檔案回 None。"""
+    path = replay_path(base_dir)
+    if not os.path.exists(path):
+        return None
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    backup = f"{path}.bak-{stamp}"
+    suffix = 2
+    while os.path.exists(backup):
+        backup = f"{path}.bak-{stamp}-{suffix}"
+        suffix += 1
+    os.replace(path, backup)
+    return backup
+
+
+# ------------------------------------------------------------------
+# 逐步顯示（UI 純函式）
+# ------------------------------------------------------------------
+
+def _format_board(board) -> str:
+    if not board:
+        return "（空場）"
+    parts = []
+    for follower in board:
+        text = (f"{follower.get('name')} "
+                f"{follower.get('atk')}/{follower.get('hp')}")
+        if follower.get("keywords"):
+            text += "（" + "、".join(follower["keywords"]) + "）"
+        parts.append(text)
+    return "、".join(parts)
+
+
+def _format_hand(hand) -> str:
+    if not hand:
+        return "（無手牌）"
+    return "、".join(f"{c.get('cost')}費{c.get('name')}"
+                      for c in hand)
+
+
+def _snapshot_lines(replay, snapshot) -> list:
+    names = (replay or {}).get("player_names") or ["玩家1", "玩家2"]
+    lines = []
+    for player, info in enumerate(snapshot.get("players") or []):
+        name = names[player] if player < len(names) else f"玩家{player + 1}"
+        active = "【行動中】" if snapshot.get("active") == player else ""
+        lines.append(
+            f"{name}{active}：血量 {info.get('hp')}，"
+            f"PP {info.get('cur_pp')}/{info.get('max_pp')}，"
+            f"EP {info.get('ep')} / SEP {info.get('sep')}，"
+            f"牌庫 {info.get('deck_count')} 張，"
+            f"墓地 {info.get('graveyard')}")
+        lines.append(
+            f"  手牌（{info.get('hand_count')} 張）："
+            f"{_format_hand(info.get('hand') or [])}")
+        lines.append(
+            f"  場面：{_format_board(info.get('board') or [])}")
+        counters = []
+        for key, label in (("evidence", "證據"), ("rally", "連携"),
+                           ("fusion", "融合"), ("combo", "連擊"),
+                           ("earth_sigils", "土印")):
+            if info.get(key):
+                counters.append(f"{label} {info[key]}")
+        if counters:
+            lines.append("  計數器：" + "、".join(counters))
+    return lines
+
+
+def _delta_lines(replay, before, after) -> list:
+    if not before or not after:
+        return []
+    names = (replay or {}).get("player_names") or ["玩家1", "玩家2"]
+    changes = []
+    for player in (0, 1):
+        try:
+            old = before["players"][player]
+            new = after["players"][player]
+        except (KeyError, IndexError, TypeError):
+            continue
+        name = names[player] if player < len(names) else f"玩家{player + 1}"
+        for key, label in (("hp", "血量"), ("cur_pp", "PP"),
+                           ("hand_count", "手牌"),
+                           ("deck_count", "牌庫")):
+            if old.get(key) != new.get(key):
+                changes.append(
+                    f"{name}{label} {old.get(key)}→{new.get(key)}")
+        old_board = len(old.get("board") or [])
+        new_board = len(new.get("board") or [])
+        if old_board != new_board:
+            changes.append(f"{name}場面 {old_board}→{new_board} 隻")
+    return ["變化：" + "；".join(changes)] if changes else []
+
+
+def format_replay_step(replay, index=-1) -> str:
+    """回放第 index 步顯示（-1=開局，0..n-1=動作後狀態）。"""
+    replay = replay or {}
+    steps = replay.get("steps") or []
+    index = max(-1, min(_int(index, -1), len(steps) - 1))
+    lines = [format_replay_label(replay)]
+    meta = replay.get("meta") or {}
+    if meta.get("featured_reason"):
+        lines.append(f"精選原因：{meta['featured_reason']}")
+    if index < 0:
+        snapshot = replay.get("initial") or {}
+        lines.append(f"開局（共 {len(steps)} 步，按下一步開始回放）")
+        lines.append(f"回合 {snapshot.get('turn', 1)}")
+        lines.extend(_snapshot_lines(replay, snapshot))
+        return "\n".join(lines)
+    step = steps[index]
+    snapshot = step.get("snapshot") or {}
+    before = (replay.get("initial") if index == 0
+              else steps[index - 1].get("snapshot"))
+    lines.append(f"第 {index + 1}/{len(steps)} 步・"
+                 f"回合 {step.get('turn')}")
+    lines.append(f"{step.get('actor_name')}：{step.get('label')}")
+    lines.extend(_delta_lines(replay, before, snapshot))
+    lines.extend(_snapshot_lines(replay, snapshot))
+    if index == len(steps) - 1:
+        winner = replay.get("winner_name") or "和局"
+        lines.append(f"對局結束：勝者 {winner}"
+                     f"（{replay.get('turns')} 回合）")
+    return "\n".join(lines)
+
+
+def format_replay_list(replays) -> str:
+    replays = list(replays or [])
+    if not replays:
+        return ("尚無對局回放：啟動天梯沙盒推演後，冠軍/"
+                "精選對局會自動記錄在這裡。")
+    lines = [f"對局回放（{len(replays)} 局，新到舊）："]
+    for replay in replays:
+        lines.append("  " + format_replay_label(replay))
+    return "\n".join(lines)

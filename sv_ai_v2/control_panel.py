@@ -25,10 +25,12 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
       data/decks/ 使用者牌組 + data/training_decks/ 訓練牌組表格。
   5 訓練進度與準確度：權重檔時間/大小、calibration 狀態、
       match_log 統計、train_eval 最新結果。
-  6 天梯沙盒（Step59）：每職業 10 個 AI 拿主流/變體構築
-      依 CR 配對如真實天梯，CR<1000 淘汰並自動填補新
-      變體維持 10 名；排行榜表格 + 啟動/停止（睡眠整夜
-      運行）+ 淘汰填補紀錄，整合在同一 UI 不另開視窗。
+  6 天梯沙盒（Step59/60）：每職業 10 個 AI 拿主流/變體
+      構築依 CR 配對如真實天梯，CR<1000 淘汰並自動填補
+      新變體維持 10 名；排行榜表格 + 啟動/停止（睡眠整夜
+      運行）+ 淘汰填補紀錄 + 冠軍/精選對局回放（選對局
+      上一步/下一步逐步看手牌/場面/血量/PP 變化），
+      整合在同一 UI 不另開視窗。
 
 後端純函式與 UI 分離（list_training_database / training_status /
 add_training_deck / import_active_deck / evaluate_deck_vs_meta /
@@ -1792,15 +1794,35 @@ def load_sandbox_leaderboard(base_dir=None) -> dict:
 
 
 def reset_ladder_sandbox(base_dir=None) -> dict:
-    """重置沙盒：封存舊狀態（不刪除），下次啟動重新建立。"""
+    """重置沙盒：封存舊狀態與回放（不刪除），下次啟動重建。"""
     from ladder_sandbox import archive_state
     backup = archive_state(base_dir)
-    if backup is None:
+    replay_backup = None
+    try:
+        from sandbox_replay import archive_replays
+        replay_backup = archive_replays(base_dir)
+    except Exception:
+        pass
+    if backup is None and replay_backup is None:
         return {"ok": True, "archived": None,
                 "message": "尚無沙盒狀態，無需重置"}
+    parts = []
+    if backup:
+        parts.append(f"舊沙盒狀態已封存為 {backup}")
+    if replay_backup:
+        parts.append(f"舊對局回放已封存為 {replay_backup}")
     return {"ok": True, "archived": backup,
-            "message": f"舊沙盒狀態已封存為 {backup}，"
-                       "下次啟動將重新建立族群"}
+            "message": "，".join(parts) + "，下次啟動將重新建立族群"}
+
+
+def load_sandbox_replays(base_dir=None) -> dict:
+    """讀冠軍/精選對局回放清單（Step60，不建立新回放）。"""
+    from sandbox_replay import (format_replay_list, load_replays,
+                                replay_summary)
+    replays = load_replays(base_dir)
+    return {"exists": bool(replays), "replays": replays,
+            "summaries": [replay_summary(r) for r in replays],
+            "text": format_replay_list(replays)}
 
 
 # Step54：對手機制明示（反方同步變強 + league 快照池）
@@ -2078,6 +2100,10 @@ class ControlPanel(QWidget):
         self._sandbox_thread = None
         self._sandbox_stop = False
         self._sandbox_reset_armed = False
+        self._sandbox_replays = []  # Step60 冠軍/精選對局回放
+        self._sandbox_replay = None
+        self._sandbox_replay_index = -1  # -1=開局
+        self._populating_replays = False
         self._update_thread = None
         self._update_available = False
         self._update_checker = update_checker or (
@@ -3149,8 +3175,183 @@ class ControlPanel(QWidget):
         self.sandbox_reset_btn.clicked.connect(self._on_reset_sandbox)
         btn_row.addWidget(self.sandbox_reset_btn)
         layout.addLayout(btn_row)
+        # Step60 對局回放：選冠軍/精選對局逐步播放
+        replay_hint = QLabel(
+            "對局回放：沙盒自動記錄冠軍/精選對局（每輪保留"
+            "前 5 局、總上限 30 局），選對局後用上一步/"
+            "下一步逐步看手牌、場面、血量與 PP 變化"
+            "（雙方手牌全公開的上帝視角，模擬對局非實戰）。")
+        replay_hint.setObjectName("hintLabel")
+        layout.addWidget(replay_hint)
+        replay_row = QHBoxLayout()
+        replay_label = QLabel("精選對局")
+        replay_label.setObjectName("hintLabel")
+        replay_row.addWidget(replay_label)
+        self.sandbox_replay_selector = \
+            self._sandbox_replay_selector_widget()
+        replay_row.addWidget(self.sandbox_replay_selector)
+        self.sandbox_replay_refresh_btn = QPushButton("重新整理回放")
+        self.sandbox_replay_refresh_btn.clicked.connect(
+            self.refresh_sandbox_replays)
+        replay_row.addWidget(self.sandbox_replay_refresh_btn)
+        layout.addLayout(replay_row)
+        step_row = QHBoxLayout()
+        self.sandbox_replay_start_btn = QPushButton("回到開局")
+        self.sandbox_replay_start_btn.clicked.connect(
+            lambda: self._on_sandbox_replay_step(-10 ** 9))
+        step_row.addWidget(self.sandbox_replay_start_btn)
+        self.sandbox_replay_prev_btn = QPushButton("上一步")
+        self.sandbox_replay_prev_btn.clicked.connect(
+            lambda: self._on_sandbox_replay_step(-1))
+        step_row.addWidget(self.sandbox_replay_prev_btn)
+        self.sandbox_replay_next_btn = QPushButton("下一步")
+        self.sandbox_replay_next_btn.clicked.connect(
+            lambda: self._on_sandbox_replay_step(1))
+        step_row.addWidget(self._primary(
+            self.sandbox_replay_next_btn))
+        self.sandbox_replay_end_btn = QPushButton("跳到結局")
+        self.sandbox_replay_end_btn.clicked.connect(
+            lambda: self._on_sandbox_replay_step(10 ** 9))
+        step_row.addWidget(self.sandbox_replay_end_btn)
+        self.sandbox_replay_position_label = QLabel("尚無回放")
+        self.sandbox_replay_position_label.setObjectName("hintLabel")
+        step_row.addWidget(self.sandbox_replay_position_label)
+        layout.addLayout(step_row)
+        self.sandbox_replay_box = self._result_box(
+            "選取精選對局後，逐步回放（手牌/場面/血量/PP）"
+            "將顯示在這裡")
+        layout.addWidget(self.sandbox_replay_box)
         tab.setLayout(layout)
         return tab
+
+    def _sandbox_replay_selector_widget(self):
+        """回放選取元件：QComboBox 下拉；缺席退回 QLineEdit。"""
+        if QComboBox is not None:
+            combo = QComboBox()
+            try:
+                combo.currentIndexChanged.connect(
+                    self._on_sandbox_replay_selected)
+            except Exception:
+                pass  # stub/舊環境無此訊號時靠重新整理按鈕
+            return combo
+        edit = QLineEdit()
+        edit.setPlaceholderText("輸入回放編號後按重新整理回放")
+        return edit
+
+    def refresh_sandbox_replays(self):
+        """重新整理精選對局清單並選最新一局顯示開局。"""
+        try:
+            info = load_sandbox_replays(self.base_dir)
+        except Exception as e:
+            info = {"exists": False, "replays": [],
+                    "text": f"對局回放讀取失敗：{e}"}
+        replays = info.get("replays") or []
+        self._sandbox_replays = replays
+        selector = getattr(self, "sandbox_replay_selector", None)
+        if selector is not None and QComboBox is not None:
+            self._populating_replays = True
+            try:
+                selector.clear()
+                if not replays:
+                    selector.addItem(
+                        "（尚無回放，先啟動沙盒推演）", -1)
+                for index, replay in enumerate(replays):
+                    from sandbox_replay import format_replay_label
+                    label = format_replay_label(replay)
+                    try:
+                        selector.addItem(label, index)
+                    except Exception:
+                        selector.addItem(label)
+                try:
+                    selector.setCurrentIndex(0)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            finally:
+                self._populating_replays = False
+        self._sandbox_replay = replays[0] if replays else None
+        self._sandbox_replay_index = -1
+        self._show_sandbox_replay_step()
+        return info
+
+    def _selected_sandbox_replay(self):
+        selector = getattr(self, "sandbox_replay_selector", None)
+        replays = getattr(self, "_sandbox_replays", []) or []
+        if selector is not None and QComboBox is not None:
+            index = None
+            current_data = getattr(selector, "currentData", None)
+            if callable(current_data):
+                try:
+                    index = current_data()
+                except Exception:
+                    index = None
+            if not isinstance(index, int) or isinstance(index, bool):
+                current_index = getattr(selector, "currentIndex", None)
+                if callable(current_index):
+                    try:
+                        index = current_index()
+                    except Exception:
+                        index = None
+            if isinstance(index, int) and 0 <= index < len(replays):
+                return replays[index]
+            return None
+        text = selector.text().strip() if selector is not None else ""
+        for replay in replays:
+            if replay.get("id") == text:
+                return replay
+        return replays[0] if replays else None
+
+    def _on_sandbox_replay_selected(self, *_args):
+        if getattr(self, "_populating_replays", False):
+            return
+        replay = self._selected_sandbox_replay()
+        if replay is None:
+            return
+        self._sandbox_replay = replay
+        self._sandbox_replay_index = -1
+        self._show_sandbox_replay_step()
+
+    def _on_sandbox_replay_step(self, delta):
+        """逐步回放：delta -1/+1 上/下一步，極值跳開局/結局。"""
+        replay = getattr(self, "_sandbox_replay", None)
+        if replay is None:
+            replay = self._selected_sandbox_replay()
+            self._sandbox_replay = replay
+        if replay is None:
+            self.sandbox_replay_box.setPlainText(
+                "尚無對局回放：啟動天梯沙盒推演後，冠軍/"
+                "精選對局會自動記錄，再回來逐步回放。")
+            return None
+        steps = replay.get("steps") or []
+        index = int(getattr(self, "_sandbox_replay_index", -1))
+        index = max(-1, min(index + int(delta), len(steps) - 1))
+        self._sandbox_replay_index = index
+        return self._show_sandbox_replay_step()
+
+    def _show_sandbox_replay_step(self):
+        replay = getattr(self, "_sandbox_replay", None)
+        box = getattr(self, "sandbox_replay_box", None)
+        label = getattr(self, "sandbox_replay_position_label", None)
+        if replay is None:
+            if box is not None:
+                box.setPlainText(
+                    "尚無對局回放：啟動天梯沙盒推演後，冠軍/"
+                    "精選對局會自動記錄（每輪前 5 局），"
+                    "再選對局逐步回放。")
+            if label is not None:
+                label.setText("尚無回放")
+            return None
+        from sandbox_replay import format_replay_step
+        index = int(getattr(self, "_sandbox_replay_index", -1))
+        text = format_replay_step(replay, index)
+        if box is not None:
+            box.setPlainText(text)
+        if label is not None:
+            total = len(replay.get("steps") or [])
+            label.setText("開局" if index < 0
+                          else f"第 {index + 1}/{total} 步")
+        return text
 
     def refresh_sandbox(self):
         """重新整理沙盒排行榜表格（讀既有狀態，不建立新族群）。"""
@@ -3183,6 +3384,11 @@ class ControlPanel(QWidget):
             for j, value in enumerate(values):
                 self.sandbox_table.setItem(
                     i, j, QTableWidgetItem(str(value)))
+        # Step60：排行榜刷新時同步刷新精選對局回放清單
+        try:
+            self.refresh_sandbox_replays()
+        except Exception:
+            pass
         return info
 
     def _on_show_sandbox_champions(self):
