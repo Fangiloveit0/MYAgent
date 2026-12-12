@@ -98,7 +98,7 @@ def run_live_suite(db: CardDatabase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "train", "live", "diag"],
+    parser.add_argument("--mode", choices=["crawl", "train", "live", "diag", "import-deck"],
                         default="live",
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
                              "並印出 pHash 候選距離")
@@ -111,6 +111,11 @@ if __name__ == "__main__":
                              "耗時長，可中斷續跑）")
     parser.add_argument("--max-pages", type=int, default=30,
                         help="crawl 分頁上限（預設 30，每頁 30 張）")
+    parser.add_argument("--file", default=None,
+                        help="import-deck: 文字牌表檔案路徑"
+                             "（格式見 examples/deck_example.txt）")
+    parser.add_argument("--deck-name", default=None,
+                        help="import-deck: 牌組名稱（覆蓋牌表內名稱）")
     args = parser.parse_args()
 
     db = CardDatabase()
@@ -129,6 +134,29 @@ if __name__ == "__main__":
         belief = OpponentBeliefTracker(db)
         perception = ScreenPerception(db, deck_mgr, belief)
         run_identify_diagnostic(perception)
+    elif args.mode == "import-deck":
+        if not db.cards:
+            db.create_starter_seed()
+        if not args.file:
+            print("[Deck] 請以 --file 指定文字牌表檔案，"
+                  "格式見 examples/deck_example.txt")
+            sys.exit(2)
+        with open(args.file, "r", encoding="utf-8") as f:
+            deck_text = f.read()
+        deck_mgr = PlayerDeckManager(db)
+        result = deck_mgr.import_deck_text(deck_text,
+                                           name=args.deck_name)
+        for w in result["warnings"]:
+            print(f"[Deck] 警告：{w}")
+        if result["ok"]:
+            print(f"[Deck] 匯入成功：{result['name']}，"
+                  f"共 {result['count']} 張，已設為使用中牌組。"
+                  "live 記牌器將顯示真實剩餘牌庫。")
+        else:
+            print(f"[Deck] 匯入失敗：{result['error']}")
+            for line in result["unknown"]:
+                print(f"[Deck]   無法辨識：{line}")
+            sys.exit(1)
     elif args.mode == "live":
         if not db.cards:
             db.create_starter_seed()

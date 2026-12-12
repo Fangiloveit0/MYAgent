@@ -143,7 +143,8 @@ def format_identify_entry(entry: dict) -> list:
         margin = candidates[1]["dist"] - candidates[0]["dist"]
         lines.append(f"    margin（次佳-最佳）: {margin}")
     # Step 8：卡名 OCR 為主要辨識，pHash 候選為輔助對照
-    lines.append(f"    OCR 卡名: {entry.get('ocr_name')!r}")
+    lines.append(f"    OCR 卡名: {entry.get('ocr_name')!r} "
+                 f"OCR 費用: {entry.get('ocr_cost')}")
     nm = entry.get("name_match")
     if nm:
         lines.append(

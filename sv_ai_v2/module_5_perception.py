@@ -41,6 +41,20 @@ def parse_ocr_int(text, fallback: int, lo: int, hi: int) -> tuple[int, bool]:
     return clamp_int(int(digits), lo, hi), True
 
 
+def parse_hand_cost_text(text) -> int | None:
+    """解析費用圓圈 OCR 文字為 0..10 的費用（Step 11，純函式）。
+
+    只接受 1-2 位數字且值 <=10；「30」等誤讀（牌庫數混入）
+    或無數字回 None，不猜測。費用僅供卡名歧義消歧，讀不到
+    時辨識退回純卡名比對，不影響既有路徑。
+    """
+    digits = "".join(c for c in str(text or "") if c.isdigit())
+    if not digits or len(digits) > 2:
+        return None
+    value = int(digits)
+    return value if 0 <= value <= 10 else None
+
+
 def prepare_ocr_image(img: np.ndarray, min_height: int = 90,
                       scale: int = 3) -> np.ndarray:
     """數字 ROI 送 OCR 前的前處理：小圖放大 scale 倍（共用邏輯）。
@@ -788,6 +802,32 @@ class ScreenPerception:
             return None
         return join_ocr_segments(res)
 
+    # 費用圓圈在手牌框內的相對位置（Step 10 量測）：圓圈中心
+    # x=卡中心-77（框寬 190，中心 95）→ 框內約 9.5%；
+    # y 約 865（框 y 825-1080）→ 約 16%。裁切取左上區域，
+    # 避開卡名橫幅文字（x>=16%）與鄰卡圓圈（右側）。
+    HAND_COST_ORB = (0.0, 0.0, 0.26, 0.32)
+
+    def _ocr_hand_cost(self, slot_img: np.ndarray) -> int | None:
+        """OCR 手牌費用圓圈數字（Step 11 消歧用），失敗回 None。"""
+        if slot_img is None or getattr(slot_img, "size", 0) == 0:
+            return None
+        h, w = slot_img.shape[:2]
+        fx1, fy1, fx2, fy2 = self.HAND_COST_ORB
+        orb = slot_img[int(h * fy1):int(h * fy2),
+                       int(w * fx1):int(w * fx2)]
+        if orb.size == 0:
+            return None
+        for variant in hand_count_ocr_variants(orb):
+            try:
+                res, _ = self.ocr(variant)
+                cost = parse_hand_cost_text(join_ocr_segments(res))
+            except Exception:
+                cost = None
+            if cost is not None:
+                return cost
+        return None
+
     def identify_hand_slot(self, slot_img: np.ndarray,
                            hand_count: int | None = None) -> dict:
         """單張手牌辨識（Step 8 卡名優先 + Step 9 雙證據）。
@@ -809,7 +849,9 @@ class ScreenPerception:
         皆失敗 card=None（unknown 佔位，不亂猜）。
         """
         ocr_name = self._ocr_hand_name(slot_img, hand_count)
-        name_match = (self.db.match_card_name(ocr_name)
+        ocr_cost = self._ocr_hand_cost(slot_img)
+        name_match = (self.db.match_card_name(ocr_name,
+                                              ocr_cost=ocr_cost)
                       if ocr_name else None)
         phash = self.db.identify_crop_detailed(slot_img)
         ranked = self.db.rank_crop_candidates(slot_img, top_n=3)
@@ -823,6 +865,7 @@ class ScreenPerception:
             card["id_method"] = method
             return {"card": card, "method": method,
                     "confidence": confidence, "ocr_name": ocr_name,
+                    "ocr_cost": ocr_cost,
                     "name_match": name_match, "phash": phash,
                     "phash_best": phash_best, "conflict": conflict}
 
@@ -856,6 +899,7 @@ class ScreenPerception:
             return _result(phash["card"], "phash", "medium")
         return {"card": None, "method": "unknown",
                 "confidence": "low", "ocr_name": ocr_name,
+                "ocr_cost": ocr_cost,
                 "name_match": None, "phash": phash,
                 "phash_best": phash_best, "conflict": False}
 
@@ -1062,6 +1106,7 @@ class ScreenPerception:
                 "candidates": candidates,
                 "identified": result["phash"],
                 "ocr_name": result["ocr_name"],
+                "ocr_cost": result.get("ocr_cost"),
                 "name_match": result["name_match"],
                 "method": result["method"],
                 "confidence": result["confidence"],

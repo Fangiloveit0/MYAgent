@@ -8,7 +8,9 @@ import httpx
 import numpy as np
 from PyQt6.QtWidgets import QApplication
 from config import DECKS_DIR, META_ARCHETYPES_PATH
-from module_1_database import CardDatabase, deck_copy_cap, is_deck_card
+from module_1_database import (
+    CardDatabase, deck_copy_cap, is_deck_card, normalize_card_name,
+)
 
 
 def sanitize_archetypes(raw, db: CardDatabase):
@@ -59,6 +61,129 @@ def sanitize_archetypes(raw, db: CardDatabase):
     return clean, warnings
 
 
+# --- 文字牌表匯入（Step 11）---
+# 官網牌組代碼/連結的正式 API 尚未查證（Deck Portal 連結
+# 結構與代碼格式未定版），不臆測端點：連結走既有剪貼簿
+# 頁面掃描（未驗證、可能失效），代碼直接回報未支援並請
+# 使用者改貼文字牌表。文字牌表為可靠路徑，格式見
+# examples/deck_example.txt。
+
+_DECK_LINE_PATTERNS = [
+    # 卡名 x3 / 卡名 ×3 / 卡名 *3 / 卡名 3張 / 卡名 3
+    re.compile(r"^(.+?)\s*[x×*]\s*(\d{1,2})\s*張?$", re.I),
+    re.compile(r"^(.+?)\s+(\d{1,2})\s*張$"),
+    # 3x 卡名 / 3 卡名
+    re.compile(r"^(\d{1,2})\s*[x×*]\s*(.+)$", re.I),
+    re.compile(r"^(\d{1,2})\s+(.+)$"),
+]
+
+
+def _deck_name_index(cards: dict) -> dict:
+    """正規化卡名 -> 最佳 card_id（中文名、非 token、可組牌優先）。"""
+    index = {}
+    for cid, info in (cards or {}).items():
+        info = info or {}
+        if not is_deck_card(info):
+            continue
+        key = normalize_card_name(info.get("name"))
+        if not key:
+            continue
+        kana = any("぀" <= c <= "ヿ" for c in str(info.get("name") or ""))
+        rank = (0 if kana else 1, 0 if info.get("is_token") else 1)
+        if key not in index or rank > index[key][0]:
+            index[key] = (rank, str(cid))
+    return {k: v[1] for k, v in index.items()}
+
+
+def parse_deck_text(text: str, cards: dict) -> dict:
+    """解析文字牌表（純函式），回傳匯入結果 dict。
+
+    支援每行：`卡名 x3`、`卡名 ×3`、`3x 卡名`、`卡名 3張`、
+    `card_id x3`、純 card_id 列表（空白/逗號分隔）、
+    `# 註解`、`牌組名稱: xxx`。卡名以正規化精確比對
+    （不模糊猜測，避免匯入錯卡）；同名多版本取中文名/
+    非衍生物版本。
+    回傳 {"ok", "name", "deck_ids", "count", "unknown": [行],
+    "warnings": [...], "error": str|None}。總數須為 40 且
+    無未知行、同名不超上限才 ok。
+    """
+    result = {"ok": False, "name": None, "deck_ids": [],
+              "count": 0, "unknown": [], "warnings": [],
+              "error": None}
+    if not text or not str(text).strip():
+        result["error"] = "牌表內容為空"
+        return result
+    if re.search(r"https?://", str(text)):
+        result["error"] = ("偵測到連結：官網牌組連結 API 未驗證，"
+                           "請改貼文字牌表（卡名 x數量）")
+        return result
+    name_index = _deck_name_index(cards)
+    deck_ids, counts = [], Counter()
+
+    def _add(cid, qty, line):
+        card = (cards or {}).get(cid)
+        if card is None or not is_deck_card(card):
+            result["unknown"].append(line)
+            return
+        cap = deck_copy_cap(card)
+        if counts[cid] + qty > cap:
+            result["warnings"].append(
+                f"{card.get('name')} 超過同名上限 {cap}，已截斷")
+            qty = max(0, cap - counts[cid])
+        counts[cid] += qty
+        deck_ids.extend([cid] * qty)
+
+    for raw_line in str(text).splitlines():
+        line = raw_line.strip().strip(",，")
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^(?:牌組名稱|deck(?:\s*name)?)\s*[:：]\s*(.+)$",
+                     line, re.I)
+        if m:
+            result["name"] = m.group(1).strip()
+            continue
+        # 純 id 列表行（多個 id 以空白/逗號分隔）
+        tokens = [t for t in re.split(r"[\s,，;；]+", line) if t]
+        if tokens and all(t.isdigit() and len(t) >= 4 for t in tokens):
+            for tok in tokens:
+                _add(tok, 1, line)
+            continue
+        matched = False
+        for i, pat in enumerate(_DECK_LINE_PATTERNS):
+            m = pat.match(line)
+            if not m:
+                continue
+            if i < 2:
+                key, qty = m.group(1).strip(), int(m.group(2))
+            else:
+                qty, key = int(m.group(1)), m.group(2).strip()
+            cid = key if key.isdigit() else name_index.get(
+                normalize_card_name(key))
+            if cid:
+                _add(str(cid), qty, line)
+                matched = True
+            break
+        if matched:
+            continue
+        # 無數量寫法：整行卡名或 id，視為 1 張
+        cid = line if line.isdigit() else name_index.get(
+            normalize_card_name(line))
+        if cid:
+            _add(str(cid), 1, line)
+        else:
+            result["unknown"].append(line)
+
+    result["deck_ids"] = deck_ids
+    result["count"] = len(deck_ids)
+    if result["unknown"]:
+        result["error"] = f"有 {len(result['unknown'])} 行無法辨識"
+    elif result["count"] != 40:
+        result["error"] = f"牌組共 {result['count']} 張，需為 40 張"
+    else:
+        result["ok"] = True
+    return result
+
+
 class PlayerDeckManager:
     """管理我方 40 張確定性牌庫：支援剪貼簿自動匯入、開局自動切換與已抽扣除"""
     def __init__(self, card_db: CardDatabase):
@@ -101,12 +226,39 @@ class PlayerDeckManager:
         """
         return bool(self.active_deck_ids)
 
+    def import_deck_text(self, text: str,
+                         name: str | None = None) -> dict:
+        """匯入文字牌表並設為使用中牌組（Step 11）。
+
+        回傳 parse_deck_text 結果；ok 時寫入 data/decks/<名稱>.json
+        並 set_active_deck，記牌器即顯示真實剩餘牌庫。
+        """
+        result = parse_deck_text(text, self.db.cards)
+        if result["ok"]:
+            deck_name = name or result.get("name") or \
+                f"imported_{int(time.time()) % 10000}"
+            self.save_deck(deck_name, result["deck_ids"])
+            result["name"] = self.active_deck_name
+        return result
+
     def import_from_text(self, text: str) -> bool:
+        """剪貼簿匯入：文字牌表優先，官網連結為未驗證備援。
+
+        連結路徑掃描頁面 HTML 中的 card_id，官網正式牌組 API
+        未查證、頁面結構改變即失效；失敗時請使用者改用文字
+        牌表（--mode import-deck）。牌組代碼格式未驗證，不支援。
+        """
+        if text and "shadowverse-wb.com" not in text:
+            if self.import_deck_text(text)["ok"]:
+                return True
         url_match = re.search(r"https?://shadowverse-wb\.com/[^\s]+/deck/[^\s]+", text.strip())
         if url_match:
             try:
                 resp = httpx.get(url_match.group(0), timeout=10.0, follow_redirects=True)
                 found_ids = re.findall(r'"card_id"\s*:\s*"?(\d{6,10})"?', resp.text)
+                found_ids = [cid for cid in found_ids
+                             if cid in self.db.cards
+                             and is_deck_card(self.db.cards[cid])]
                 if len(found_ids) >= 30:
                     self.save_deck(f"web_deck_{int(time.time()) % 10000}", found_ids[:40])
                     return True
