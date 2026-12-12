@@ -4,12 +4,22 @@ import argparse
 import cv2
 from PIL import Image
 import keyboard
-from config import DATA_DIR, ROI_MAP
+from config import DATA_DIR, ROI_MAP, UNCALIBRATED_ROIS, HSV_EP_ORB, HSV_SEP_ORB
 from module_1_database import CardDatabase, compute_art_phash
 from module_5_perception import ScreenPerception
 from module_3_belief_tracker import PlayerDeckManager, OpponentBeliefTracker
 
 DEBUG_IMG_PATH = os.path.join(DATA_DIR, "roi_debug_preview.png")
+
+
+def label_position(x1: int, y1: int, img_w: int, img_h: int,
+                   label_w: int = 150, label_h: int = 16) -> tuple[int, int]:
+    """計算 ROI 標籤繪製位置，避免貼邊截斷（純函式，可測試）。"""
+    x = max(0, min(x1, max(0, img_w - label_w)))
+    y = y1 - 6
+    if y < label_h:  # 上方空間不足時改畫在框內下方
+        y = min(img_h - 2, y1 + label_h + 2)
+    return x, max(label_h, min(y, img_h - 2))
 
 
 def run_roi_diagnostic(perception: ScreenPerception):
@@ -36,7 +46,8 @@ def run_roi_diagnostic(perception: ScreenPerception):
     def draw_and_log(name: str, box: tuple, color: tuple, read_ocr: bool = True):
         x1, y1, x2, y2 = int(box[0]*w), int(box[1]*h), int(box[2]*w), int(box[3]*h)
         cv2.rectangle(vis, (x1, y1), (x2, y2), color, 2)
-        cv2.putText(vis, name, (x1, max(15, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+        lx, ly = label_position(x1, y1, w, h)
+        cv2.putText(vis, name, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
         if read_ocr:
             crop = frame[y1:y2, x1:x2]
             res, _ = perception.ocr(crop)
@@ -53,6 +64,27 @@ def run_roi_diagnostic(perception: ScreenPerception):
         draw_and_log(f"my_board_{idx}", box, (0, 255, 0), read_ocr=False)
     for idx, box in enumerate(ROI_MAP["opp_board_slots"]):
         draw_and_log(f"opp_board_{idx}", box, (255, 0, 255), read_ocr=False)
+
+    # Step 1 新增 ROI（佔位座標，TODO 以本圖 roi_debug_preview.png 校準）
+    print("  [Step 1 新增 ROI，佔位座標待校準]")
+    for name in UNCALIBRATED_ROIS:
+        box = ROI_MAP.get(name)
+        if box:
+            draw_and_log(name, box, (0, 255, 128),
+                         read_ocr=name.endswith("graveyard"))
+    if hasattr(perception, "_read_orb_count"):
+        for roi_key, hsv, key in (
+            ("ep_orbs", HSV_EP_ORB, "ep"), ("sep_orbs", HSV_SEP_ORB, "sep"),
+            ("opp_ep_orbs", HSV_EP_ORB, "opp_ep"),
+            ("opp_sep_orbs", HSV_SEP_ORB, "opp_sep"),
+        ):
+            count, ok = perception._read_orb_count(frame, roi_key, hsv, key)
+            print(f"  - {roi_key:16s} | 亮起圓球: {count} | "
+                  f"信心: {'ok' if ok else '低（全暗/未對準，回退 last-known）'}")
+    if hasattr(perception, "_extract_opp_class_icon"):
+        info = perception._extract_opp_class_icon(frame)
+        print(f"  - opp_class_icon   | 擷取形狀: {info['icon_shape']} | "
+              f"職業: {info['opp_class_id']}（分類器未完成，不臆測）")
 
     cv2.imwrite(DEBUG_IMG_PATH, vis)
     print(f"\n[Calibrator] 視覺化對位圖已儲存至：{DEBUG_IMG_PATH}")
