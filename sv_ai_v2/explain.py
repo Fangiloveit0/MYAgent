@@ -4,7 +4,46 @@
 不臆測未模擬的效果。標籤集合：斬殺 / 解場 / 鋪場 / 打臉 /
 抽牌 / 進化 / 超進化 / 守護 / 回復 / 額外PP / 結束回合。
 overlay 顯示簡潔版 reason（如「解場·打臉 勝率62.0%(+3.5)」）。
+Step 24：勝率顯示下限/上限與未校準標記——value 飽和時
+曾顯示「勝率0.0%」誤導使用者；改顯示 <1% / >99% 並標記
+未校準，不把模型飽和值呈現為確定事實。
 """
+
+
+def value_to_win_prob(value: float) -> float:
+    """value [-1,1] -> 勝率 % [0,100]（夾值防異常輸入）。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        v = 0.0
+    v = max(-1.0, min(1.0, v))
+    return round((v + 1.0) * 50.0, 1)
+
+
+def is_value_saturated(value: float) -> bool:
+    """|value|>=0.999 視為飽和（未校準，不可信為 0%/100%）。"""
+    try:
+        return abs(float(value)) >= 0.999
+    except (TypeError, ValueError):
+        return False
+
+
+def format_win_prob(win_prob: float, uncalibrated: bool = False) -> str:
+    """勝率顯示（Step 24）：<1% / >99% 下限上限 + 未校準標記。"""
+    try:
+        prob = float(win_prob)
+    except (TypeError, ValueError):
+        prob = 50.0
+    prob = max(0.0, min(100.0, prob))
+    if prob < 1.0:
+        text = "<1%"
+    elif prob > 99.0:
+        text = ">99%"
+    else:
+        text = f"{prob:.1f}%"
+    if uncalibrated:
+        text += "（未校準）"
+    return text
 
 
 def _board_stats(env, side: int) -> tuple:
@@ -59,12 +98,13 @@ def tag_action(env_before, action: int, env_after) -> list:
 
 
 def format_reason(tags: list, win_prob: float,
-                  win_prob_delta: float = None) -> str:
+                  win_prob_delta: float = None,
+                  uncalibrated: bool = False) -> str:
     """簡潔理由字串：標籤 + 勝率（+ 與上一步的變化）。"""
     parts = []
     if tags:
         parts.append("·".join(tags))
-    prob = f"勝率{win_prob:.1f}%"
+    prob = f"勝率{format_win_prob(win_prob, uncalibrated)}"
     if win_prob_delta is not None and abs(win_prob_delta) >= 0.05:
         prob += f"({win_prob_delta:+.1f})"
     parts.append(prob)
@@ -72,13 +112,17 @@ def format_reason(tags: list, win_prob: float,
 
 
 def annotate_action(info: dict, env_before, action: int, env_after,
-                    win_prob: float, prev_win_prob: float = None) -> dict:
+                    win_prob: float, prev_win_prob: float = None,
+                    uncalibrated: bool = False) -> dict:
     """把 tags/win_prob/reason 寫入 describe_action 的 info dict。"""
     tags = tag_action(env_before, action, env_after)
     delta = (round(win_prob - prev_win_prob, 1)
              if prev_win_prob is not None else None)
     info["tags"] = tags
     info["win_prob"] = round(float(win_prob), 1)
+    info["win_prob_display"] = format_win_prob(win_prob, uncalibrated)
+    info["win_prob_uncalibrated"] = bool(uncalibrated)
     info["win_prob_delta"] = delta
-    info["reason"] = format_reason(tags, win_prob, delta)
+    info["reason"] = format_reason(tags, win_prob, delta,
+                                   uncalibrated=uncalibrated)
     return info

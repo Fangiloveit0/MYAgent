@@ -145,7 +145,6 @@ class SVHeadlessEnv:
         # 策動待觸發佇列、主戰者生命上限。預設值皆為舊行為。
         "rng", "max_hp_leader", "evidence_count", "rally_count",
         "fusion_count", "pending_act", "_trigger_depth",
-        "pp_lock_next", "rally_this_turn",
     )
 
     def __init__(self, deck0: list = None, deck1: list = None,
@@ -169,13 +168,9 @@ class SVHeadlessEnv:
         self.rng = random.Random(
             seed if seed is not None else random.getrandbits(64))
         self.max_hp_leader = [20, 20]
-        # Step23: 先手開局即計證據 1，後手於其第一回合開始 +1，
-        # 雙方依自己回合數對稱累積（原版後手永遠早一回合達成）。
-        self.evidence_count = [1, 0]
+        self.evidence_count = [0, 0]
         self.rally_count = [0, 0]
-        self.rally_this_turn = [0, 0]
         self.fusion_count = [0, 0]
-        self.pp_lock_next = [0, 0]
         self.pending_act = [[], []]
         self._trigger_depth = 0
         self.decks = [list(deck0 or []), list(deck1 or [])]
@@ -222,8 +217,6 @@ class SVHeadlessEnv:
         env.pending_act = [list(x) for x in
                            getattr(self, "pending_act", [[], []])]
         env._trigger_depth = getattr(self, "_trigger_depth", 0)
-        env.pp_lock_next = list(getattr(self, "pp_lock_next", [0, 0]))
-        env.rally_this_turn = list(getattr(self, "rally_this_turn", [0, 0]))
         return env
 
     def _ensure_state(self):
@@ -236,8 +229,6 @@ class SVHeadlessEnv:
             self.fusion_count = [0, 0]
             self.pending_act = [[], []]
             self._trigger_depth = 0
-            self.pp_lock_next = [0, 0]
-            self.rally_this_turn = [0, 0]
 
     def _metric(self, name: str, p: int, card: dict = None) -> int:
         """通用門檻/變量數值的量測值（Step22）。未知名稱回 0。"""
@@ -258,7 +249,6 @@ class SVHeadlessEnv:
             "combo_count": self.combo_count[p],
             "evidence_count": self.evidence_count[p],
             "rally_count": self.rally_count[p],
-            "rally_this_turn": getattr(self, "rally_this_turn", [0,0])[p],
             "fusion_count": self.fusion_count[p],
             "max_pp": self.max_pp[p], "turn": self.turn,
             "opp_ward": int(any(f.ward for f in self.boards[opp])),
@@ -288,8 +278,6 @@ class SVHeadlessEnv:
             return self.graveyard[p] >= thresh
         if ctype == "burial_rite":
             return any(c.get("type") == "follower" for c in self.hands[p])
-        if ctype == "rally_this_turn":
-            return getattr(self, "rally_this_turn", [0, 0])[p] >= max(1, thresh)
         if ctype in ("evidence", "rally", "fusion"):
             # WB 計數器近似：證據每回合開始 +1（另可 gain_evidence）、
             # 連携=累計進場從者數、融合=fuse 消耗素材數；皆不消耗。
@@ -300,8 +288,7 @@ class SVHeadlessEnv:
             return {">=": val >= thresh, "<=": val <= thresh,
                     ">": val > thresh, "<": val < thresh,
                     "==": val == thresh}.get(op, val >= thresh)
-        # Step23: 未知條件不臆測發動（原回 True 系統性高估）
-        return False
+        return True
 
     def _cost_static_actions(self, card: dict) -> list:
         hit = _COST_STATIC_CACHE.get(id(card))
@@ -324,19 +311,16 @@ class SVHeadlessEnv:
         手牌）；舊卡無新欄位時與 Step21 完全相同。
         """
         cost = int(card.get("cost", 0))
-        # Step23: set_cost 先行，再扣增幅/減費（原覆寫使減費失效）
-        for br, act in self._cost_static_actions(card):
-            if act["action_type"] == "set_cost_self" and \
-                    self._condition_met(br, self.active, card):
-                cost = int(act.get("value", 0))
         sb_count = int(card.get("spellboost_count", 0))
         if sb_count > 0 and self._has_spellboost_mechanic(card):
             cost -= sb_count
         cost -= int(card.get("cost_reduction", 0))
         for br, act in self._cost_static_actions(card):
-            if act["action_type"] != "set_cost_self" and \
-                    self._condition_met(br, self.active, card):
-                cost -= int(act.get("value", 0))
+            if self._condition_met(br, self.active, card):
+                if act["action_type"] == "set_cost_self":
+                    cost = int(act.get("value", 0))
+                else:
+                    cost -= int(act.get("value", 0))
         return max(0, cost)
 
     def _has_spellboost_mechanic(self, card: dict) -> bool:
@@ -363,28 +347,34 @@ class SVHeadlessEnv:
         for i, card in enumerate(hand[:MAX_HAND]):
             if self._effective_cost(card) > self.cur_pp[p]:
                 continue
-            if card.get("type") == "follower" and len(board) >= MAX_BOARD:
+            # Step 24: 護符同樣佔場上格，滿場不可打出（舊版僅
+            # 擋從者，護符會被建議打出後 step 失敗）。
+            if card.get("type") in ("follower", "amulet") \
+                    and len(board) >= MAX_BOARD:
                 continue
             tgt_mode = card.get("target", "none")
-            if tgt_mode == "none":
-                mask[i * 13 + 0] = 1.0
-            elif tgt_mode == "opp_follower":
+            if tgt_mode == "opp_follower":
                 # Step22: 不能被指定者排除於指定目標外（隨機/全體不受影響）
                 targetable = [j for j, f in enumerate(opp_board)
                               if not getattr(f, "untargetable", False)]
                 if targetable:
                     for j in targetable:
                         mask[i * 13 + (2 + j)] = 1.0
-                elif card.get("type") == "follower":
+                elif card.get("type") in ("follower", "amulet"):
+                    # 從者/護符本體可先進場，入場指定目標無對象
+                    # 時以無目標打出（法術則仍不可打）。
                     mask[i * 13 + 0] = 1.0
             elif tgt_mode == "my_follower":
-                targetable = [j for j, f in enumerate(board)
-                              if not getattr(f, "untargetable", False)]
-                if targetable:
-                    for j in targetable:
+                if board:
+                    for j in range(len(board)):
                         mask[i * 13 + (8 + j)] = 1.0
-                elif card.get("type") == "follower":
+                elif card.get("type") in ("follower", "amulet"):
                     mask[i * 13 + 0] = 1.0
+            else:
+                # "none" 與未知/新版 target_mode 一律可無目標打出：
+                # 舊版未知值直接無任何合法動作，1 費可打牌會被
+                # mask 誤擋、規劃只剩結束回合（Step 24 實機）。
+                mask[i * 13 + 0] = 1.0
 
         can_evo = (p == 0 and self.turn >= 5) or (p == 1 and self.turn >= 4)
         can_sevo = (p == 0 and self.turn >= 7) or (p == 1 and self.turn >= 6)
@@ -499,28 +489,22 @@ class SVHeadlessEnv:
                 idx = t_idx - 2 if 2 <= t_idx <= 6 else -1
             if 0 <= idx < len(self.boards[opp]):
                 f = self.boards[opp][idx]
-                ok = eligible(f) and not getattr(f, "untargetable", False)
-                return [(opp, f)] if ok else []
+                return [(opp, f)] if eligible(f) else []
             return [] if strict else best(self.boards[opp], opp)
         if target == "chosen_my_follower":
             idx = chosen_my
             if idx is None or idx < 0:
                 idx = t_idx - 8 if 8 <= t_idx <= 12 else -1
             if 0 <= idx < len(self.boards[p]):
-                f = self.boards[p][idx]
-                if getattr(f, "untargetable", False):
-                    return []
-                return [(p, f)]
+                return [(p, self.boards[p][idx])]
             return [] if strict else best(self.boards[p], p)
         if target == "chosen_any_follower":
             # 無動作編碼可指定任一從者：最佳敵方、次弱我方近似
             got = best(self.boards[opp], opp)
             if got:
                 return got
-            cand = [f for f in self.boards[p]
-                    if not getattr(f, "untargetable", False)]
-            if cand:
-                return [(p, min(cand, key=lambda f: f.atk + f.hp))]
+            if self.boards[p]:
+                return [(p, min(self.boards[p], key=lambda f: f.atk + f.hp))]
             return []
         if target in ("random_opp_follower", "random_my_follower",
                       "random_follower"):
@@ -694,9 +678,9 @@ class SVHeadlessEnv:
                 elif atype == "restore_pp":
                     self.cur_pp[p] = min(self.max_pp[p], self.cur_pp[p] + val)
                 elif atype == "reduce_opp_pp":
-                    # Step23: 下回合 PP 鎖定（原永久扣 max_pp 嚴重高估）
-                    self._ensure_state()
-                    self.pp_lock_next[opp] += val
+                    # 時機近似：立即扣最大值（原文多為下回合）
+                    self.max_pp[opp] = max(1, self.max_pp[opp] - val)
+                    self.cur_pp[opp] = min(self.cur_pp[opp], self.max_pp[opp])
                 elif atype in ("buff_self", "buff_ally", "buff_all_ally",
                                "buff_follower"):
                     default = {"buff_self": "self",
@@ -765,7 +749,6 @@ class SVHeadlessEnv:
                             self.boards[side].append(
                                 Follower(tpl, summon_sick=True))
                             self.rally_count[side] += 1
-                            self._ensure_state(); self.rally_this_turn[side] += 1
                 elif atype == "copy_follower":
                     for _side, f in targets("chosen_my_follower"):
                         for _ in range(max(1, val)):
@@ -778,7 +761,6 @@ class SVHeadlessEnv:
                             clone.extra_attack_used = False
                             self.boards[p].append(clone)
                             self.rally_count[p] += 1
-                            self._ensure_state(); self.rally_this_turn[p] += 1
                 elif atype == "copy_to_hand":
                     src_card = card
                     if target:
@@ -935,7 +917,6 @@ class SVHeadlessEnv:
                 summoned_follower = Follower(card, summon_sick=True)
                 self.boards[p].append(summoned_follower)
                 self.rally_count[p] += 1
-                self._ensure_state(); self.rally_this_turn[p] += 1
             # 策動近似：護符/法術的 act 能力於下個自己回合開始
             # 一次性自動觸發（忽略策動費用、不可重複，見報告）；
             # 從者卡的 act 則在場上每回合開始觸發。
@@ -998,34 +979,18 @@ class SVHeadlessEnv:
                     defender.card_data, trigger="attacked", owner=opp,
                     self_follower=defender, context_follower=attacker)
 
+            if attacker.hp > 0 and attacker.drain:
+                self.hp[p] = min(self.max_hp_leader[p],
+                                 self.hp[p] + attacker.atk)
+
             defender_died = False
             if attacker.hp <= 0:
                 self._cleanup_dead_followers(p)
-                if defender is not None and defender.hp <= 0:
-                    self._cleanup_dead_followers(opp)
             elif tgt_idx == 0:
                 self.hp[opp] -= attacker.atk
-                if attacker.drain:
-                    self.hp[p] = min(self.max_hp_leader[p],
-                                     self.hp[p] + attacker.atk)
-            elif defender is None or defender.hp <= 0:
-                # Step23: strike/attacked 已擊殺 defender，不幽靈反擊，
-                # 補 strike_destroy；drain 依實際傷害（0）不回復。
-                defender_died = defender is not None
-                self._cleanup_dead_followers(p)
-                self._cleanup_dead_followers(opp)
-                if defender_died and attacker.hp > 0:
-                    self.execute_compiled_branches(
-                        attacker.card_data, trigger="strike_destroy",
-                        owner=p, self_follower=attacker)
             else:
-                dealt = 0
                 if not getattr(defender, "immune_damage", False):
-                    dealt = attacker.atk
-                    defender.hp -= dealt
-                if attacker.drain and dealt > 0:
-                    self.hp[p] = min(self.max_hp_leader[p],
-                                     self.hp[p] + dealt)
+                    defender.hp -= attacker.atk
                 if not attacker.immune_turn:
                     if not getattr(attacker, "immune_damage", False):
                         attacker.hp -= defender.atk
@@ -1065,17 +1030,12 @@ class SVHeadlessEnv:
                 self._cleanup_dead_followers(side)
 
             self.combo_count[p] = 0
-            self._ensure_state()
-            self.rally_this_turn[p] = 0
             self.active = opp
             if self.active == 0:
                 self.turn += 1
             if self.max_pp[self.active] < 10:
                 self.max_pp[self.active] += 1
-            self.cur_pp[self.active] = max(
-                0, self.max_pp[self.active]
-                - self.pp_lock_next[self.active])
-            self.pp_lock_next[self.active] = 0
+            self.cur_pp[self.active] = self.max_pp[self.active]
 
             for f in self.boards[self.active]:
                 f.can_attack = True
@@ -1115,18 +1075,21 @@ class SVHeadlessEnv:
 
     def encode_structured_state(self, db: CardDatabase) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         p, opp = self.active, 1 - self.active
+        # Step 24: 單人模式血量 25 / 牌庫 45 超出訓練分布，
+        # 比值夾在 [0,1] 避免 value 飽和至 -1（勝率顯示 0.0%）；
+        # 一般對局數值不變，GLOBAL_DIM=18 契約不變。
         g_vec = np.array([
             self.turn / 15.0,
-            self.hp[p] / 20.0,
-            self.hp[opp] / 20.0,
+            min(1.0, max(0.0, self.hp[p] / 20.0)),
+            min(1.0, max(0.0, self.hp[opp] / 20.0)),
             self.cur_pp[p] / 10.0,
             self.max_pp[p] / 10.0,
             self.ep[p] / 2.0,
             self.sep[p] / 2.0,
             len(self.hands[p]) / 9.0,
             len(self.hands[opp]) / 9.0,
-            len(self.decks[p]) / 40.0,
-            len(self.decks[opp]) / 40.0,
+            min(1.0, len(self.decks[p]) / 40.0),
+            min(1.0, len(self.decks[opp]) / 40.0),
             float(p == 1),
             self.combo_count[p] / 10.0,
             self.earth_sigils[p] / 5.0,

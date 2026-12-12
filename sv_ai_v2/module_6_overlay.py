@@ -81,6 +81,10 @@ def tracker_panel_lines(panel: dict | None,
         lines.append((f"我方牌庫剩餘 {total} 張", "header"))
         if self_sec.get("hand_observed") is False:
             lines.append(("手牌尚未辨識，剩餘未扣手牌", "muted"))
+    # Step 24: 單人/特殊模式差異標示（牌庫顯示 45、記牌以
+    # 40 張計），不誤扣也不放大剩餘總數。
+    if self_sec.get("mode_note"):
+        lines.append((str(self_sec["mode_note"]), "muted"))
     rows = self_sec.get("rows") or []
     if not rows:
         lines.append(("（無剩餘卡片資料）", "muted"))
@@ -101,6 +105,9 @@ def tracker_panel_lines(panel: dict | None,
 
     opp = panel.get("opponent") or {}
     lines.append(("對手構築推斷", "header"))
+    # Step 24: 對手職業與來源（徽章/曝光卡推斷、不確定標記）
+    if opp.get("class_label"):
+        lines.append((str(opp["class_label"]), "muted"))
     confidence = opp.get("confidence")
     if confidence is None:
         lines.append((str(opp.get("archetype_name") or "未知構築"), "row"))

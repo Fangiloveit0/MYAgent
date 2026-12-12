@@ -371,9 +371,9 @@ class TestBackgroundTickGate(unittest.TestCase):
         self.assertEqual(sum(perc.belief.exposed_cards.values()), 0)
 
         self.set_match(perc)
-        status = perc.background_tick()  # 去抖第 1 tick 仍等待
-        self.assertIn("等待對局", status)
-        status = perc.background_tick()  # 第 2 tick 進入對局
+        # Step 24: 多訊號齊全為強訊號，第 1 tick 即時進入
+        # （舊版去抖等待造成開局「等待對局」延遲）。
+        status = perc.background_tick()
         self.assertIn("對局 #", status)
         self.assertTrue(perc.in_match_snapshot())
         self.assertTrue(perc.hand_observed_snapshot())
