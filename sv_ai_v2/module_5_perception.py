@@ -1,4 +1,6 @@
 from enum import Enum, auto
+import threading
+from contextlib import nullcontext
 import re
 import cv2
 import numpy as np
@@ -644,6 +646,7 @@ class ScreenPerception:
         self.last_board_boxes: dict = {"my": [], "opp": []}
         # Step 9: 最近一次手牌張數三策略原始結果（diag 定版用）
         self.last_hand_count_strategies: dict = {}
+        self._lock = threading.RLock()
         self.ocr = RapidOCR()
         self.camera = None
         try:
@@ -1120,7 +1123,7 @@ class ScreenPerception:
             })
         return entries
 
-    def background_tick(self) -> str:
+    def _background_tick_locked(self) -> str:
         if self.camera is None:
             return "未偵測到顯示擷取介面"
         raw = self.camera.grab()
@@ -1185,7 +1188,7 @@ class ScreenPerception:
         })
         return f"對局 #{self.fsm.match_id} | Turn {self.fsm.turn} | 牌組: {self.deck_mgr.active_deck_name or '自動'} | 對手: {self.belief.get_top_prediction_label()}"
 
-    def capture_full_snapshot(self) -> tuple[SVHeadlessEnv | None, list[tuple]]:
+    def _capture_full_snapshot_locked(self) -> tuple[SVHeadlessEnv | None, list[tuple]]:
         """按下 Alt+S 時執行完整盤面解析並組裝可推演的 SVHeadlessEnv。
 
         Step 1: ep/sep（雙方圓球色彩計數）、combo_count（FSM 手牌數推估）、
@@ -1322,3 +1325,37 @@ class ScreenPerception:
         env.hands[1] = opp_pool[:5]
         env.decks[1] = opp_pool[5:]
         return env, hand_boxes
+
+    # Step 14: camera/OCR/FSM/last_* 共享狀態加鎖；背景 tick 與
+    # Alt+S 快照互斥，讀取端拿複本避免競態讀到半更新狀態。
+    def _perception_lock(self):
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            try:
+                lock = threading.RLock()
+                self._lock = lock
+            except Exception:
+                return nullcontext()
+        return lock
+
+    def background_tick(self) -> str:
+        with self._perception_lock():
+            return self._background_tick_locked()
+
+    def capture_full_snapshot(self):
+        with self._perception_lock():
+            env, hand_boxes = self._capture_full_snapshot_locked()
+            return env, list(hand_boxes or [])
+
+    def board_boxes_snapshot(self) -> dict:
+        with self._perception_lock():
+            return {k: list(v) for k, v in
+                    (getattr(self, "last_board_boxes", {}) or {}).items()}
+
+    def hand_ids_snapshot(self) -> list:
+        with self._perception_lock():
+            return list(getattr(self, "last_hand_ids", []) or [])
+
+    def seen_self_cards_snapshot(self) -> list:
+        with self._perception_lock():
+            return list(getattr(self.fsm, "seen_self_cards", []) or [])

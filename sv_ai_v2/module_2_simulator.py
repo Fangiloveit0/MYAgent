@@ -79,7 +79,8 @@ class SVHeadlessEnv:
     __slots__ = (
         "turn", "active", "hp", "max_pp", "cur_pp", "ep", "sep", "extra_pp_used",
         "combo_count", "earth_sigils", "graveyard", "has_super_evolved",
-        "hands", "decks", "boards", "done", "winner"
+        "hands", "decks", "boards", "done", "winner",
+        "last_illegal_action", "illegal_count"
     )
 
     def __init__(self, deck0: list = None, deck1: list = None):
@@ -107,6 +108,8 @@ class SVHeadlessEnv:
         self.boards: list[list[Follower]] = [[], []]
         self.done = False
         self.winner = -1
+        self.last_illegal_action = None
+        self.illegal_count = 0
 
     def clone(self) -> "SVHeadlessEnv":
         env = SVHeadlessEnv.__new__(SVHeadlessEnv)
@@ -125,6 +128,8 @@ class SVHeadlessEnv:
         env.hands = [list(self.hands[0]), list(self.hands[1])]
         env.boards = [[f.clone() for f in self.boards[0]], [f.clone() for f in self.boards[1]]]
         env.done, env.winner = self.done, self.winner
+        env.last_illegal_action = getattr(self, "last_illegal_action", None)
+        env.illegal_count = getattr(self, "illegal_count", 0)
         return env
 
     def _effective_cost(self, card: dict) -> int:
@@ -357,7 +362,34 @@ class SVHeadlessEnv:
             ally.hp += eff.get("buff_hp", 0)
             ally.max_hp += eff.get("buff_hp", 0)
 
-    def step(self, action: int):
+    def validate_action(self, action) -> tuple:
+        """合法性檢查（Step 14）：(ok, reason)，不改狀態。
+
+        以 get_legal_mask 為單一真相來源（費用/目標/攻擊/進化
+        門檻/守護限制皆含），另擋型別錯誤、越界與保留動作 159。
+        """
+        if isinstance(action, bool) or not isinstance(
+                action, (int, np.integer)):
+            return False, f"動作型別錯誤: {type(action).__name__}"
+        action = int(action)
+        if self.done:
+            return False, "對局已結束"
+        if not 0 <= action < ACTION_SIZE:
+            return False, f"動作越界: {action}"
+        if action == 159:
+            return False, "159 為保留動作"
+        if self.get_legal_mask()[action] <= 0:
+            return False, f"非法動作: {action}（費用/目標/攻擊限制不符）"
+        return True, ""
+
+    def step(self, action: int) -> bool:
+        """執行一步；非法動作安全 no-op 回 False，不崩潰不改狀態。"""
+        ok, reason = self.validate_action(action)
+        if not ok:
+            self.last_illegal_action = (action, reason)
+            self.illegal_count = getattr(self, "illegal_count", 0) + 1
+            return False
+        action = int(action)
         p, opp = self.active, 1 - self.active
 
         if action < 117:
@@ -464,6 +496,7 @@ class SVHeadlessEnv:
         if self.hp[0] <= 0 or self.hp[1] <= 0 or self.turn > 25:
             self.done = True
             self.winner = 0 if self.hp[1] <= 0 else 1
+        return True
 
     def encode_structured_state(self, db: CardDatabase) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         p, opp = self.active, 1 - self.active
@@ -547,7 +580,9 @@ class SVHeadlessEnv:
             c_idx, t_idx = action // 13, action % 13
             card_name = self.hands[p][c_idx]["name"] if c_idx < len(self.hands[p]) else f"手牌{c_idx+1}"
             src_box = hand_boxes[c_idx] if c_idx < len(hand_boxes) else ROI_MAP["my_hand_slots"][min(c_idx, 8)]
-            res = {"type": "play_card", "label": f"打出：{card_name}", "box": src_box, "color": "#00e676"}
+            res = {"type": "play_card", "label": f"打出：{card_name}",
+                   "box": src_box, "color": "#00e676",
+                   "hand_index": c_idx, "box_stale": False}
             if 2 <= t_idx <= 6:
                 res["label"] += f" → 敵第{t_idx-1}格"
                 res["target_box"] = self._board_box(

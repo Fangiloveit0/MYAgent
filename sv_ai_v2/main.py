@@ -47,9 +47,9 @@ def run_live_suite(db: CardDatabase):
         """組裝記牌器面板並經 signal 送往 overlay（背景執行緒安全）。"""
         panel = build_from_managers(
             deck_mgr, belief,
-            hand_ids=(perception.last_hand_ids
+            hand_ids=(perception.hand_ids_snapshot()
                       if hand_ids is None else hand_ids),
-            seen_ids=list(perception.fsm.seen_self_cards),
+            seen_ids=perception.seen_self_cards_snapshot(),
         )
         bridge.sig_tracker.emit(panel)
 
@@ -85,7 +85,7 @@ def run_live_suite(db: CardDatabase):
                 # Step 3: 傳入感知層偵測到的實際場上格子，overlay 框位對準從者
                 actions, win_prob = brain.plan_turn_safe(
                     live_env, belief, hand_boxes, num_trees=8,
-                    dynamic_board_boxes=perception.last_board_boxes)
+                    dynamic_board_boxes=perception.board_boxes_snapshot())
                 ms = round((time.perf_counter() - t0) * 1000, 1)
                 summary = f"預估勝率: {win_prob}% | 建議步驟: {len(actions)} | 耗時: {ms}ms | 對手: {belief.get_top_prediction_label()}"
                 bridge.sig_full_hud.emit(actions, summary)
@@ -103,6 +103,12 @@ if __name__ == "__main__":
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
                              "並印出 pHash 候選距離")
     parser.add_argument("--episodes", type=int, default=400)
+    parser.add_argument("--resume", action="store_true",
+                        help="train: 自 checkpoint 續訓（含 optimizer 狀態）")
+    parser.add_argument("--checkpoint-every", type=int, default=50,
+                        help="train: 每 N episodes 存 checkpoint（預設 50）")
+    parser.add_argument("--lr", type=float, default=1e-3,
+                        help="train: 初始學習率（cosine decay，預設 0.001）")
     # Step 5: crawl 優先走 CardList API（含完整數值/技能）；
     # --detail 僅在 API 未完整成功、改 DOM fallback 時逐張補詳情
     parser.add_argument("--detail", action="store_true",
@@ -132,7 +138,9 @@ if __name__ == "__main__":
     elif args.mode == "train":
         if not db.cards:
             db.create_starter_seed()
-        train_offline_v2(db, episodes=args.episodes)
+        train_offline_v2(db, episodes=args.episodes, resume=args.resume,
+                         checkpoint_every=args.checkpoint_every,
+                         lr=args.lr)
     elif args.mode == "diag":
         if not db.cards:
             db.create_starter_seed()

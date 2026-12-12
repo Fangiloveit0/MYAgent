@@ -136,7 +136,9 @@ _TRIGGER_MARKERS = [
     ("超進化時", "super_evolve"), ("進化時", "evolve"),
     ("入場曲", "fanfare"), ("謝幕曲", "last_words"),
     ("攻擊時", "strike"), ("自己回合結束時", "end_of_turn"),
-    ("回合結束時", "end_of_turn"), ("回合開始時", "end_of_turn"),
+    ("自己的回合結束時", "end_of_turn"), ("回合結束時", "end_of_turn"),
+    ("回合開始時", "end_of_turn"), ("自己回合開始時", "end_of_turn"),
+    ("進場時", "fanfare"), ("登場時", "fanfare"),
 ]
 
 # 規則式無法可靠處理的複雜語意（出現即標 needs_llm）
@@ -145,6 +147,8 @@ _COMPLEX_MARKERS = [
     "費用變為", "費用-","費用+", "不能攻擊", "免疫", "檢索",
     "加入手牌", "加入自己的手牌", "捨棄", "洗入牌組", "直到回合結束",
     "攻擊力變為", "生命值變為", "隨機棄", "奪取", "操控",
+    "手牌上限", "生命上限", "費用減少", "費用增加", "不能被指定",
+    "不會受到傷害", "攻擊次數", "再次攻擊", "額外回合",
 ]
 
 
@@ -153,68 +157,101 @@ def _act(action_type, value=0, secondary=0, keyword=""):
             "secondary_value": int(secondary), "keyword": keyword}
 
 
+_ZH_NUM = {"一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5,
+           "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_NUM = r"(\d+|[一二兩三四五六七八九十])"
+
+def _n(v):
+    return int(v) if str(v).isdigit() else _ZH_NUM.get(v, 0)
+
 def _extract_actions(segment: str):
-    """從一段中文效果文字抽原子動作，回傳 (actions, needs_llm)。"""
+    """Step 14 擴充中文句式：中文數字、對/造成句式、多重效果等。
+
+    無法以 effects_v2 schema 表達者（自傷、全體破壞、減益、
+    當回合 PP 回復、ATK!=HP 召喚）仍標 needs_llm，不臆測。
+    """
     acts, needs_llm = [], False
     seg = segment
-    # 抽牌
-    if m := re.search(r"(?:抽取|抽)(\d+)張", seg):
-        acts.append(_act("draw", m.group(1)))
-    # 傷害：全體 → 指定/隨機從者 → 主戰者（避免重複命中）
-    if m := re.search(r"(?:敵方全體從者|所有敵方從者|敵方所有從者)"
-                      r"[^。]*?(\d+)點傷害", seg):
-        acts.append(_act("dmg_all_opp", m.group(1)))
-    elif m := re.search(r"(?:1個敵方從者|隨機1個敵方從者|"
-                        r"指定1個敵方從者)[^。]*?(\d+)點傷害", seg):
-        acts.append(_act("dmg_follower", m.group(1)))
-    if m := re.search(r"敵方主戰者[^。]*?(\d+)點傷害", seg):
-        acts.append(_act("dmg_face", m.group(1)))
-    # 破壞
-    if re.search(r"破壞(?:敵方全體|所有敵方|全體敵方)", seg):
-        needs_llm = True  # 無對應原子動作
-    elif re.search(r"破壞(?:1個|隨機1個|指定1個)?敵方從者", seg):
-        acts.append(_act("destroy_opp_follower"))
-    # 回復
-    if m := re.search(r"回復(?:自己的)?主戰者(\d+)點", seg) or \
-            re.search(r"回復(\d+)點生命", seg):
-        acts.append(_act("heal", m.group(1)))
-    # 跳費
-    if m := re.search(r"PP(?:最大值|上限)\+(\d+)", seg):
-        acts.append(_act("ramp", m.group(1)))
-    # 增益：指定我方從者 / 全體 / 自身
-    if m := re.search(r"(?:1個自己的從者|自己的1個從者|指定1個自己的從者)"
-                      r"[^。]*?\+(\d+)/\+(\d+)", seg):
+    for m in re.finditer(r"(?:抽取|抽)" + _NUM + r"張(?:卡片|牌)?", seg):
+        acts.append(_act("draw", _n(m.group(1))))
+    dmg_all = False
+    for pat in (r"(?:敵方全體從者|所有敵方從者|敵方所有從者|敵方從者全體)"
+                r"[^。；;]*?" + _NUM + r"點傷害",
+                r"(?:給予|對|造成)[^。；;]*?(?:敵方全體|全體敵方)"
+                r"[^。；;]*?" + _NUM + r"點傷害"):
+        if m := re.search(pat, seg):
+            acts.append(_act("dmg_all_opp", _n(m.group(1))))
+            dmg_all = True
+            break
+    if not dmg_all:
+        if m := re.search(r"(?:所有從者|全體從者)[^。；;]*?" + _NUM + r"點傷害", seg):
+            acts.append(_act("dmg_all_opp", _n(m.group(1))))
+            needs_llm = True
+        else:
+            for m in re.finditer(
+                    r"(?:1個敵方從者|隨機1個敵方從者|指定1個敵方從者|"
+                    r"敵方1個從者)[^。；;]*?" + _NUM + r"點傷害", seg):
+                acts.append(_act("dmg_follower", _n(m.group(1))))
+    for m in re.finditer(r"敵方主戰者[^。；;]*?" + _NUM + r"點傷害", seg):
+        acts.append(_act("dmg_face", _n(m.group(1))))
+    if re.search(r"(?:自己的|我方)主戰者[^。；;]*?\d+點傷害", seg):
+        needs_llm = True
+    if re.search(r"破壞(?:敵方全體|所有敵方|全體敵方|所有從者|全體從者)", seg):
+        needs_llm = True
+    else:
+        for _ in re.finditer(r"破壞(?:1個|隨機1個|指定1個|隨機)?敵方從者", seg):
+            acts.append(_act("destroy_opp_follower"))
+    if re.search(r"破壞(?:1個|隨機1個)?自己的從者", seg):
+        needs_llm = True
+    for pat in (r"回復(?:自己的|我方)?主戰者" + _NUM + r"點",
+                r"(?:自己的|我方)主戰者回復" + _NUM + r"點",
+                r"回復" + _NUM + r"點生命"):
+        if m := re.search(pat, seg):
+            acts.append(_act("heal", _n(m.group(1))))
+            break
+    if m := re.search(r"PP(?:最大值|上限)(?:\+|增加)" + _NUM, seg) or \
+            re.search(r"(?:獲得|增加)" + _NUM + r"個PP(?:最大值|上限)", seg):
+        acts.append(_act("ramp", _n(m.group(1))))
+    elif re.search(r"(?:回復|獲得)\d+點PP", seg):
+        needs_llm = True
+    buff_found = False
+    for m in re.finditer(
+            r"(?:1個自己的從者|自己的1個從者|指定1個自己的從者|"
+            r"自己全體從者|自己的全體從者|所有自己的從者|自己的從者全體)"
+            r"[^。；;]*?\+(\d+)/\+(\d+)", seg):
         acts.append(_act("buff_ally", m.group(1), m.group(2)))
-    elif m := re.search(r"(?:自己全體從者|自己的全體從者|所有自己的從者)"
-                        r"[^。]*?\+(\d+)/\+(\d+)", seg):
-        acts.append(_act("buff_ally", m.group(1), m.group(2)))
-    elif m := re.search(r"(?:自身|此從者|這張卡)[^。]*?\+(\d+)/\+(\d+)", seg) \
-            or re.search(r"獲得\+(\d+)/\+(\d+)", seg):
+        buff_found = True
+    if not buff_found:
+        for m in re.finditer(r"(?:自身|此從者|這張卡|自己)[^。；;]*?\+(\d+)/\+(\d+)", seg):
+            acts.append(_act("buff_self", m.group(1), m.group(2)))
+            buff_found = True
+    if not buff_found and (m := re.search(r"獲得\+(\d+)/\+(\d+)", seg)):
         acts.append(_act("buff_self", m.group(1), m.group(2)))
-    # 召喚：召喚N個 a/b ... / 召喚1個「名稱」
-    if m := re.search(r"召喚(\d+)個[^。]*?(\d+)/(\d+)", seg):
-        count, atk, hp = (int(m.group(i)) for i in (1, 2, 3))
+    if re.search(r"-\d+/-\d+", seg):
+        needs_llm = True
+    summoned = False
+    for m in re.finditer(r"(?:召喚|叫出|特殊召喚)" + _NUM + r"個[^。；;]*?(\d+)/(\d+)", seg):
+        count, atk, hp = _n(m.group(1)), int(m.group(2)), int(m.group(3))
         acts.append(_act("summon_follower", atk, count))
+        summoned = True
         if atk != hp:
-            needs_llm = True  # schema 僅能表達 ATK=HP=value
-    elif m := re.search(r"召喚(\d+)個", seg):
-        acts.append(_act("summon_follower", 0, m.group(1)))
-        needs_llm = True  # 衍生物數值未知
-    # 獲得關鍵字
+            needs_llm = True
+    if not summoned and (m := re.search(r"(?:召喚|叫出|特殊召喚)" + _NUM + r"個", seg)):
+        acts.append(_act("summon_follower", 0, _n(m.group(1))))
+        needs_llm = True
     for zh, en in _KEYWORD_ZH.items():
-        if re.search(rf"獲得【?{zh}】?", seg):
+        if re.search(rf"(?:獲得|給予|賦予)[^。；;]{{0,12}}【?{zh}】?", seg):
             acts.append(_act("gain_keyword", keyword=en))
-    # 土之印 / 魔力增幅
-    if m := re.search(r"土之印\+(\d+)", seg) or \
-            re.search(r"(?:獲得|增加)(\d+)個土之印", seg):
-        acts.append(_act("add_earth_sigil", m.group(1)))
-    if m := re.search(r"魔力增幅\+(\d+)", seg) or \
-            re.search(r"手牌[^。]*魔力增幅(\d+)次", seg):
-        acts.append(_act("spellboost_hand", m.group(1)))
+    if m := re.search(r"土之印\+" + _NUM, seg) or \
+            re.search(r"(?:獲得|增加|召喚)" + _NUM + r"個土之印", seg):
+        acts.append(_act("add_earth_sigil", _n(m.group(1))))
+    if m := re.search(r"魔力增幅\+" + _NUM, seg) or \
+            re.search(r"手牌[^。；;]*魔力增幅" + _NUM + r"次", seg) or \
+            re.search(r"(?:進行|獲得)魔力增幅" + _NUM + r"次", seg):
+        acts.append(_act("spellboost_hand", _n(m.group(1))))
     if any(marker in seg for marker in _COMPLEX_MARKERS):
         needs_llm = True
     return acts, needs_llm
-
 
 def _segment_condition(segment: str):
     """段落條件（combo/土印/葬送/死靈/覺醒/超進化狀態）。"""
