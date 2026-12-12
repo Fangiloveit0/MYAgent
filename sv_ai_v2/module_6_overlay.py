@@ -109,6 +109,19 @@ def mulligan_panel_lines(advice: dict | None) -> list[tuple[str, str]]:
     return lines
 
 
+def action_label_lines(act: dict) -> list:
+    """建議框文字列（Step 18 純函式）：標籤 + 簡潔理由。
+
+    reason 由 explain.annotate_action 產生（標籤·勝率變化）；
+    無 reason 的舊資料只回標籤列，向後相容。
+    """
+    lines = [str(act.get("label", ""))]
+    reason = act.get("reason")
+    if reason:
+        lines.append(str(reason))
+    return lines
+
+
 class TacticalOverlay(QWidget):
     """全透明且滑鼠點擊完全穿透的戰術引導覆蓋層（含 Step 2 記牌器側邊欄）"""
     def __init__(self, width: int = 1920, height: int = 1080):
@@ -236,11 +249,20 @@ class TacticalOverlay(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(rect, 10, 10)
 
+            # Step 18: 標籤 + 理由兩列（無理由時單列，版面同舊）
+            lines = action_label_lines(act)
+            label_w = max(205, max(len(s) for s in lines) * 13 + 16)
+            label_h = 24 if len(lines) == 1 else 42
             p.setBrush(color)
-            p.drawRoundedRect(rect.x(), rect.y() - 26, 205, 24, 4, 4)
+            p.drawRoundedRect(rect.x(), rect.y() - label_h - 2,
+                              label_w, label_h, 4, 4)
             p.setPen(QColor("#000000"))
             p.setFont(QFont("Microsoft JhengHei", 9, QFont.Weight.Bold))
-            p.drawText(rect.x() + 6, rect.y() - 9, act["label"])
+            p.drawText(rect.x() + 6, rect.y() - label_h + 15, lines[0])
+            if len(lines) > 1:
+                p.setFont(QFont("Microsoft JhengHei", 8,
+                                QFont.Weight.Normal))
+                p.drawText(rect.x() + 6, rect.y() - 7, lines[1])
 
             if "target_box" in act:
                 tx1, ty1, tx2, ty2 = act["target_box"]

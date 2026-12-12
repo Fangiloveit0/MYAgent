@@ -27,7 +27,7 @@ class UIBridge(QObject):
     sig_mulligan = pyqtSignal(dict)
 
 
-def run_live_suite(db: CardDatabase):
+def run_live_suite(db: CardDatabase, sims: int = None):
     app = QApplication(sys.argv)
     geo = app.primaryScreen().geometry()
     overlay = TacticalOverlay(geo.width(), geo.height())
@@ -45,7 +45,8 @@ def run_live_suite(db: CardDatabase):
     deck_mgr.start_clipboard_watcher()
     belief = OpponentBeliefTracker(db)
     perception = ScreenPerception(db, deck_mgr, belief)
-    brain = TacticalBrainV2(db)
+    # Step 18: sims 手動覆寫優先，否則讀 ismcts_config.json
+    brain = TacticalBrainV2(db, sims=sims)
     # Step 17: 對局紀錄（data/match_log.jsonl），結束/新局自動寫入
     from match_log import MatchLogRecorder
     match_log = MatchLogRecorder()
@@ -117,7 +118,7 @@ def run_live_suite(db: CardDatabase):
                 ms = round((time.perf_counter() - t0) * 1000, 1)
                 # Step 17: 分析事件計入對局紀錄統計
                 match_log.record_analysis(win_prob, ms, len(actions))
-                summary = f"預估勝率: {win_prob}% | 建議步驟: {len(actions)} | 耗時: {ms}ms | 對手: {belief.get_top_prediction_label()}"
+                summary = f"預估勝率: {win_prob}% | 建議步驟: {len(actions)} | 耗時: {ms}ms | sims: {brain.sims} | 對手: {belief.get_top_prediction_label()}"
                 bridge.sig_full_hud.emit(actions, summary)
             time.sleep(0.05)
 
@@ -135,6 +136,16 @@ if __name__ == "__main__":
                              "bench: ISMCTS 延遲量測（合成狀態）")
     parser.add_argument("--bench-iters", type=int, default=10,
                         help="bench: Alt+S 分析量測次數（預設 10）")
+    parser.add_argument("--sims", type=int, default=None,
+                        help="live/bench: ISMCTS sims 手動覆寫"
+                             "（預設讀 data/ismcts_config.json，"
+                             "bench 推薦寫入；live 會依實測微調）")
+    parser.add_argument("--no-write-config", action="store_true",
+                        help="bench: 不寫入 ismcts_config.json")
+    parser.add_argument("--eval-games", type=int, default=20,
+                        help="train: 結束後評估局數"
+                             "（新 vs 舊/隨機各 N 局，預設 20；"
+                             "0 略過評估）")
     parser.add_argument("--episodes", type=int, default=400)
     parser.add_argument("--resume", action="store_true",
                         help="train: 自 checkpoint 續訓（含 optimizer 狀態）")
@@ -161,9 +172,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.mode == "bench":
-        # Step 17: 合成狀態量測，不讀寫 data/、不需卡片庫
+        # Step 17/18: 合成狀態量測，不需卡片庫；推薦 sims
+        # 寫入 ismcts_config.json（--no-write-config 略過）
         from bench import run_bench
-        run_bench(iters=args.bench_iters)
+        run_bench(iters=args.bench_iters, sims=args.sims,
+                  write_config=not args.no_write_config)
         sys.exit(0)
     db = CardDatabase()
     if args.mode == "build-meta":
@@ -178,7 +191,7 @@ if __name__ == "__main__":
             db.create_starter_seed()
         train_offline_v2(db, episodes=args.episodes, resume=args.resume,
                          checkpoint_every=args.checkpoint_every,
-                         lr=args.lr)
+                         lr=args.lr, eval_games=args.eval_games)
     elif args.mode == "diag":
         if not db.cards:
             db.create_starter_seed()
@@ -216,4 +229,4 @@ if __name__ == "__main__":
         run_startup_check()
         if not db.cards:
             db.create_starter_seed()
-        run_live_suite(db)
+        run_live_suite(db, sims=args.sims)

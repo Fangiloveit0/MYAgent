@@ -41,16 +41,17 @@ python main.py --mode train --episodes 500
 |---|---|
 | `python main.py --mode live` | 即時輔助 overlay（啟動時自我檢查資料是否就緒） |
 | `python main.py --mode diag` | 手牌辨識診斷，存 `data/hand_crop_*.png` 與職業徽章裁切 |
-| `python main.py --mode train --episodes N [--resume] [--lr X]` | 離線自我對弈訓練 |
+| `python main.py --mode train --episodes N [--resume] [--lr X] [--eval-games N]` | 離線自我對弈訓練（結束自動評估新 vs 舊/隨機，退步保留舊權重） |
 | `python main.py --mode crawl [--detail] [--max-pages N]` | 官網卡片資料庫爬取 |
 | `python compile_effects_llm.py --provider local` | 卡片效果規則式編譯 |
 | `python main.py --mode import-deck --file <牌表.txt>` | 文字牌表匯入（中/日文卡名，格式見 `examples/deck_example.txt`） |
 | `python main.py --mode build-meta [--offline]` | 主流構築日文卡名→card_id 對應 |
-| `python main.py --mode bench [--bench-iters N]` | ISMCTS 延遲量測（合成狀態，不需進遊戲） |
+| `python main.py --mode bench [--bench-iters N] [--sims N]` | ISMCTS 延遲量測（合成狀態）；推薦 sims 寫入 `data/ismcts_config.json` |
+| `python main.py --mode live [--sims N]` | sims 手動覆寫（預設讀 ismcts_config 並依實測微調，目標 Alt+S < 1 秒） |
 
 ## 快捷鍵（live 模式）
 
-- **Alt+S**：分析當前局面，顯示建議步驟與預估勝率
+- **Alt+S**：分析當前局面，顯示建議步驟、預估勝率與每步理由（解場/斬殺/鋪場等標籤 + 勝率變化）
 - **Alt+H**：記牌器側邊欄收合/展開（我方剩餘牌庫、對手構築推斷）
 - **換牌建議**：開局換牌階段自動顯示保留/換掉建議（規則式，依使用中牌組費用曲線；階段未確認時不顯示）
 - **對局紀錄**：每局自動寫入 `data/match_log.jsonl`（結果/對手推斷/辨識信心統計，不含截圖）
@@ -69,3 +70,7 @@ python main.py --mode train --episodes 500
 - **更新流程**：雙擊 `update.bat`，或手動 `git checkout main` → `git pull` →
   `cd sv_ai_v2` → `python main.py --mode build-meta`。
 - **訓練中斷**：`python main.py --mode train --episodes 500 --resume` 自 checkpoint 續訓。
+- **訓練後勝率退步**：舊權重備份在 `data/sv_eval_model_v2.pt.prev.pt` 並自動還原為正式權重，
+  新權重存 `.candidate.pt`；評估紀錄在 `data/train_eval.jsonl`。
+- **Alt+S 太慢**：跑 `python main.py --mode bench` 讓程式依實測推薦 sims，
+  或手動 `python main.py --mode live --sims 12`。

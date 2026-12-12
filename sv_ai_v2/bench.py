@@ -9,7 +9,9 @@ sims=20、最多 7 步規劃）的耗時，拆分：
   則載入，否則隨機初始化，forward 耗時相同）量測含推論的
   完整延遲。無 torch 時明確標示略過，不假裝量到。
 
-合成狀態不讀寫 data/、不碰使用者牌組與權重（唯讀載入）。
+合成狀態不碰使用者牌組與權重（唯讀載入）；Step 18 起
+bench 結束依實測耗時推薦 sims 並寫入 data/ismcts_config.json
+（--no-write-config 可略過），live 讀取該設定自適應。
 """
 import random
 import statistics
@@ -160,8 +162,13 @@ def summarize_ms(samples_ms: list) -> dict:
     }
 
 
-def bench_plan(iters: int = 10, evaluator=None, seed: int = 17) -> dict:
-    """量測 plan_turn_safe 單次分析耗時（合成狀態、8 樹）。"""
+def bench_plan(iters: int = 10, evaluator=None, seed: int = 17,
+               sims: int = 20) -> dict:
+    """量測 plan_turn_safe 單次分析耗時（合成狀態、8 樹）。
+
+    sims 固定傳入（Step 18）：量測期間不觸發自適應微調，
+    推薦值由 run_bench 依中位數計算。
+    """
     from module_4_brain import TacticalBrainV2
     db = synthetic_db()
     belief = _StubBelief(db)
@@ -169,22 +176,24 @@ def bench_plan(iters: int = 10, evaluator=None, seed: int = 17) -> dict:
     brain.db = db
     brain.model = None
     brain.device = None
+    brain.sims = sims
     evaluator = evaluator or make_stub_evaluator()
     # warmup（快取/首次 import 成本不計入）
     random.seed(seed)
     brain.plan_turn_safe(synthetic_env(db), belief, num_trees=8,
-                         evaluator=evaluator)
+                         evaluator=evaluator, sims=sims)
     samples, steps = [], []
     for i in range(max(1, iters)):
         random.seed(seed + i)
         env = synthetic_env(db)
         t0 = time.perf_counter()
         actions, _ = brain.plan_turn_safe(
-            env, belief, num_trees=8, evaluator=evaluator)
+            env, belief, num_trees=8, evaluator=evaluator, sims=sims)
         samples.append((time.perf_counter() - t0) * 1000.0)
         steps.append(len(actions))
     result = summarize_ms(samples)
     result["avg_steps"] = round(sum(steps) / len(steps), 2)
+    result["sims"] = sims
     return result
 
 
@@ -213,7 +222,7 @@ def bench_micro(iters: int = 2000) -> dict:
     return out
 
 
-def bench_real_model(iters: int = 5) -> dict | None:
+def bench_real_model(iters: int = 5, sims: int = 20) -> dict | None:
     """有 torch 時以真實網路量測含 forward 的完整延遲。
 
     無 torch / 建模失敗回 None（呼叫端標示略過）。權重檔存在
@@ -233,7 +242,7 @@ def bench_real_model(iters: int = 5) -> dict | None:
         loaded = _load_weights(model, MODEL_WEIGHTS_PATH, device)
         model.eval()
         evaluator = make_torch_evaluator(model, device)
-        result = bench_plan(iters=iters, evaluator=evaluator)
+        result = bench_plan(iters=iters, evaluator=evaluator, sims=sims)
         result["device"] = str(device)
         result["weights_loaded"] = bool(loaded)
         return result
@@ -241,22 +250,33 @@ def bench_real_model(iters: int = 5) -> dict | None:
         return None
 
 
-def run_bench(iters: int = 10) -> dict:
-    """執行全部量測並印出報告，回傳結果 dict（供測試/報告引用）。"""
+def run_bench(iters: int = 10, sims: int = None,
+              write_config: bool = True,
+              config_path: str = None) -> dict:
+    """執行全部量測並印出報告，回傳結果 dict（供測試/報告引用）。
+
+    Step 18: 依實測中位數（真實模型優先，否則 stub）推薦
+    sims 使 Alt+S < 1 秒，寫入 ismcts_config.json 供 live
+    讀取；sims 參數為量測基準（預設讀設定檔現值）。
+    """
+    from ismcts_config import (load_ismcts_config, recommend_sims,
+                               save_ismcts_config)
+    cfg = load_ismcts_config(config_path)
+    bench_sims = sims if sims is not None else cfg["sims"]
     print("[Bench] 合成中盤狀態（Turn 6、手牌 6、雙方場上各 3、"
-          "8 樹 x sims=20、最多 7 步規劃）")
+          f"8 樹 x sims={bench_sims}、最多 7 步規劃）")
     micro = bench_micro()
     print(f"[Bench] 微量測（每項 {micro['iters']} 次平均）: "
           f"clone {micro['clone_us']}us | "
           f"legal_mask {micro['legal_mask_us']}us | "
           f"encode {micro['encode_us']}us | "
           f"clone+step {micro['clone_step_us']}us")
-    stub = bench_plan(iters=iters)
+    stub = bench_plan(iters=iters, sims=bench_sims)
     print(f"[Bench] Alt+S 分析（stub evaluator，不含 NN forward）"
           f"x{stub['n']}: 中位數 {stub['median_ms']}ms | "
           f"p95 {stub['p95_ms']}ms | min {stub['min_ms']}ms | "
           f"max {stub['max_ms']}ms | 平均規劃 {stub['avg_steps']} 步")
-    real = bench_real_model(iters=max(3, iters // 2))
+    real = bench_real_model(iters=max(3, iters // 2), sims=bench_sims)
     if real is None:
         print("[Bench] 真實模型量測略過（此環境無 torch 或建模失敗）；"
               "請在 Windows 實機重跑 --mode bench 取得含 forward 數字。")
@@ -267,4 +287,21 @@ def run_bench(iters: int = 10) -> dict:
               f"p95 {real['p95_ms']}ms | 平均規劃 {real['avg_steps']} 步")
     print("[Bench] 目標：實機單次分析中位數 < 1000ms、p95 < 1500ms"
           "（回合時限內可多次 Alt+S 重算）。")
-    return {"micro": micro, "stub": stub, "real": real}
+    # Step 18: sims 推薦（真實模型中位數優先；stub 不含 forward，
+    # 推薦值偏樂觀，source 標明供判讀，live 仍會實測微調）
+    measured = real if real is not None else stub
+    source = "bench-real" if real is not None else "bench-stub"
+    recommended = recommend_sims(
+        measured["median_ms"], bench_sims, cfg["target_ms"])
+    print(f"[Bench] sims 推薦：目前 {bench_sims}（中位數 "
+          f"{measured['median_ms']}ms，{source}）→ 建議 {recommended}"
+          f"（目標 < {cfg['target_ms']:.0f}ms）")
+    if write_config:
+        path = save_ismcts_config(
+            {"sims": recommended, "target_ms": cfg["target_ms"],
+             "source": source, "measured_ms": measured["median_ms"]},
+            path=config_path)
+        print(f"[Bench] 已寫入 {path}，live 將自動採用"
+              "（--sims 可手動覆寫）。")
+    return {"micro": micro, "stub": stub, "real": real,
+            "recommended_sims": recommended, "bench_sims": bench_sims}

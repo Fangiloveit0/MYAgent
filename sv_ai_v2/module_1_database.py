@@ -131,16 +131,118 @@ def compute_art_phash(rgb_image: Image.Image) -> str:
     return str(imagehash.phash(crop_art_region(rgb_image), hash_size=8))
 
 
-def query_art_hashes(rgb_image: Image.Image) -> list:
+def query_art_hashes(rgb_image: Image.Image,
+                     fractions_list: list = None) -> list:
     """查詢裁切的多假設 pHash 清單（Step 7，見 art_query_fractions）。
 
     回傳 [(fractions, hash_obj), ...]；辨識時對每張 DB 卡取
     最小距離，容忍手牌底部裁切與扇形傾斜造成的窗位偏移。
+    fractions_list 可傳入場上專用假設（Step 18 board_query_fractions）。
     """
     return [(fractions,
              imagehash.phash(crop_art_region(rgb_image, fractions),
                              hash_size=8))
-            for fractions in art_query_fractions()]
+            for fractions in (fractions_list or art_query_fractions())]
+
+
+# Step 18 場上從者多假設裁切：場上格子（190x205/230px）與官網
+# 全卡圖比例不同，肖像在格內的位置/縮放與手牌假設不同：
+# 格內含攻防徽章（下半部左右）與卡框，插畫主體約在格內
+# 上半至中段。假設涵蓋：基準窗、y 上移（肖像偏上）、
+# 中心放大（肖像填滿格子）、x ±0.04 偏移（格位偵測誤差）。
+# 實際窗位未實機校準，以多假設取最小距離容忍；攻防 OCR
+# 消歧（score_board_candidates）為第二證據。
+BOARD_QUERY_FRACTIONS = (
+    (0.18, 0.22, 0.82, 0.76),   # 基準（同 ART_CROP_FRACTIONS）
+    (0.18, 0.10, 0.82, 0.62),   # 肖像偏上
+    (0.10, 0.08, 0.90, 0.68),   # 肖像填滿格寬
+    (0.24, 0.16, 0.76, 0.64),   # 中心放大
+    (0.14, 0.16, 0.78, 0.70),   # x 左移
+    (0.22, 0.16, 0.86, 0.70),   # x 右移
+    (0.18, 0.30, 0.82, 0.84),   # 肖像偏下
+)
+
+
+def board_query_fractions() -> list:
+    """場上查詢假設窗清單（去重）。"""
+    return list(dict.fromkeys(BOARD_QUERY_FRACTIONS))
+
+
+def _stat_variants(card: dict) -> list:
+    """卡片可能的 (atk, hp) 基準值：本體 + 進化後（evo_atk/evo_life）。"""
+    variants = []
+    try:
+        variants.append((int(card.get("atk", 0)), int(card.get("hp", 0))))
+    except (TypeError, ValueError):
+        pass
+    if card.get("evo_atk") is not None or card.get("evo_life") is not None:
+        try:
+            variants.append((int(card.get("evo_atk", 0)),
+                             int(card.get("evo_life", 0))))
+        except (TypeError, ValueError):
+            pass
+    return variants
+
+
+def stat_match_bonus(card: dict, ocr_atk=None, ocr_hp=None,
+                     ocr_cost=None) -> float:
+    """攻防/費用 OCR 對候選卡的距離修正（負=加分，純函式）。
+
+    - 攻防與本體或進化值完全相符：-6；僅攻相符 -3、僅血相符 -2。
+    - 增益/受傷容忍：攻>=基準且血<=基準血（受傷）視為可能，
+      給 -1.5 不重罰；攻血皆低於所有基準（無法解釋）+4。
+    - 費用相符 -2、不符 +3（場上通常不顯示費用，ocr_cost
+      多為 None，僅在呼叫端有費用證據時使用）。
+    - 無 OCR 證據（None）不修正。
+    """
+    bonus = 0.0
+    if ocr_atk is not None or ocr_hp is not None:
+        variants = _stat_variants(card)
+        best = None
+        for atk, hp in variants:
+            score = 0.0
+            atk_ok = ocr_atk is None or int(ocr_atk) == atk
+            hp_ok = ocr_hp is None or int(ocr_hp) == hp
+            if atk_ok and hp_ok:
+                score = -6.0
+            elif atk_ok and ocr_atk is not None:
+                score = -3.0
+            elif hp_ok and ocr_hp is not None:
+                score = -2.0
+            elif (ocr_atk is not None and ocr_hp is not None
+                  and int(ocr_atk) >= atk and 0 < int(ocr_hp) <= hp):
+                score = -1.5  # 增益+受傷可解釋
+            else:
+                score = 4.0
+            best = score if best is None else min(best, score)
+        bonus += best if best is not None else 0.0
+    if ocr_cost is not None:
+        try:
+            bonus += -2.0 if int(card.get("cost", -1)) == int(ocr_cost) \
+                else 3.0
+        except (TypeError, ValueError):
+            pass
+    return bonus
+
+
+def score_board_candidates(ranked: list, ocr_atk=None, ocr_hp=None,
+                           ocr_cost=None) -> list:
+    """場上候選重排：排除法術（場上只有從者/護符）+ 攻防消歧。
+
+    ranked 為 rank_crop_candidates 輸出；回傳新清單，每筆加
+    adj_dist（dist+bonus）與 stat_bonus，依 adj_dist 排序。
+    type 未知（unknown/缺欄位）保留，不臆測排除。
+    """
+    scored = []
+    for entry in ranked or []:
+        card = entry.get("card") or {}
+        if card.get("type") == "spell":
+            continue
+        bonus = stat_match_bonus(card, ocr_atk, ocr_hp, ocr_cost)
+        scored.append({**entry, "stat_bonus": bonus,
+                       "adj_dist": entry["dist"] + bonus})
+    scored.sort(key=lambda e: (e["adj_dist"], e["dist"], str(e["id"])))
+    return scored
 
 
 # --- 官網卡片資料解析（純函式，離線可測）---
@@ -1475,17 +1577,19 @@ class CardDatabase:
         print(f"[Database] 全卡池建庫完成，共 {len(self.cards)} 張卡片。")
 
     def rank_crop_candidates(self, bgr_crop: np.ndarray,
-                             top_n: int = 5) -> list:
+                             top_n: int = 5,
+                             fractions_list: list = None) -> list:
         """回傳 pHash 候選排名（無門檻，供診斷模式顯示）。
 
         每筆 {"id", "name", "dist", "fractions", "card"}，dist 為
         多假設裁切（Step 7）下的最小距離，fractions 為命中的
-        假設窗。無 hash_index/空裁切回空清單。
+        假設窗。fractions_list 可傳場上專用假設（Step 18）。
+        無 hash_index/空裁切回空清單。
         """
         if not self.hash_index or bgr_crop is None or bgr_crop.size == 0:
             return []
         pil_img = Image.fromarray(cv2.cvtColor(bgr_crop, cv2.COLOR_BGR2RGB))
-        query_hashes = query_art_hashes(pil_img)
+        query_hashes = query_art_hashes(pil_img, fractions_list)
         ranked = []
         for cid, db_hash, info in self.hash_index:
             dist, fractions = min(
@@ -1531,6 +1635,49 @@ class CardDatabase:
                       min_margin: int = 3) -> dict | None:
         found = self.identify_crop_detailed(
             bgr_crop, max_dist=max_dist, min_margin=min_margin)
+        return found["card"] if found else None
+
+    def identify_board_crop_detailed(
+            self, bgr_crop: np.ndarray, ocr_atk=None, ocr_hp=None,
+            ocr_cost=None, max_dist: int = 14,
+            min_margin: float = 3.0) -> dict | None:
+        """場上從者辨識（Step 18）：場上專用多假設裁切 + 攻防消歧。
+
+        場上無卡名可 OCR，pHash 為主證據；攻防徽章 OCR 為
+        第二證據（score_board_candidates 調整距離並排除法術）。
+        門檻以 adj_dist 判斷：原始距離上限放寬至 max_dist
+        （場上格子與全卡圖差異大於手牌），但須有攻防證據
+        支持（stat_bonus<0）才接受 dist>10 的候選，避免
+        純 pHash 弱證據亂猜。回傳含 card/dist/adj_dist/
+        margin/stat_bonus/fractions 或 None。
+        """
+        ranked = self.rank_crop_candidates(
+            bgr_crop, top_n=0, fractions_list=board_query_fractions())
+        scored = score_board_candidates(ranked, ocr_atk, ocr_hp, ocr_cost)
+        if not scored:
+            return None
+        best = scored[0]
+        if best["dist"] > max_dist:
+            return None
+        if best["dist"] > 10 and best["stat_bonus"] >= 0:
+            return None
+        second_adj = next(
+            (r["adj_dist"] for r in scored[1:] if r["id"] != best["id"]),
+            64.0)
+        margin = second_adj - best["adj_dist"]
+        if margin < min_margin and not (best["dist"] == 0 and margin >= 1):
+            return None
+        return {"card": best["card"], "dist": int(best["dist"]),
+                "adj_dist": float(best["adj_dist"]),
+                "second_adj_dist": float(second_adj),
+                "margin": float(margin),
+                "stat_bonus": float(best["stat_bonus"]),
+                "fractions": best["fractions"]}
+
+    def identify_board_crop(self, bgr_crop: np.ndarray, ocr_atk=None,
+                            ocr_hp=None, ocr_cost=None) -> dict | None:
+        found = self.identify_board_crop_detailed(
+            bgr_crop, ocr_atk=ocr_atk, ocr_hp=ocr_hp, ocr_cost=ocr_cost)
         return found["card"] if found else None
 
     def match_card_name(self, ocr_text,
