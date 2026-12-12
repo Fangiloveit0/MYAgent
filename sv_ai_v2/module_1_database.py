@@ -1508,10 +1508,11 @@ class CardDatabase:
         return found["card"] if found else None
 
     def match_card_name(self, ocr_text,
-                        min_score: float = 0.55) -> dict | None:
-        """OCR 卡名模糊比對（Step 8，手牌辨識主要路徑）。"""
+                        min_score: float = 0.55,
+                        ocr_cost: int | None = None) -> dict | None:
+        """OCR 卡名模糊比對（Step 8 主要路徑；Step 11 費用消歧）。"""
         return match_card_name(ocr_text, self.cards,
-                               min_score=min_score)
+                               min_score=min_score, ocr_cost=ocr_cost)
 
 
 # --- 卡名 OCR 模糊比對（Step 8）---
@@ -1612,46 +1613,69 @@ def _has_kana(text: str) -> bool:
 
 
 def match_card_name(ocr_text, cards: dict,
-                    min_score: float = 0.55) -> dict | None:
+                    min_score: float = 0.55,
+                    ocr_cost: int | None = None) -> dict | None:
     """以 OCR 卡名在卡池中模糊比對，回傳最佳候選或 None。
 
-    回傳 {"card", "id", "name", "score", "second_score", "margin",
-    "candidates", "cleaned"}。candidates 為達門檻的不同卡名
-    候選（每卡名取最佳一張，同分優先中文名、非衍生物），供
-    雙證據裁決：OCR 只讀到「神域」時多張神域卡同分，
-    margin=0 呈現歧義，由 pHash 候選在 candidates 中挑一致者。
-    門檻 min_score 以下視為未辨識（不亂猜）。
+    回傳 {"card", "id", "name", "score", "adj_score",
+    "second_score", "margin", "candidates", "cleaned",
+    "ocr_cost"}。candidates 為達門檻的不同卡名候選（每卡名
+    取最佳一張），供雙證據裁決。
+
+    Step 11 消歧：實機「奧夜花·釋鋼」（9 費）OCR 只讀到
+    「奧夜花」，被同前綴「奧夜花の開戰」以 score 0.89 對
+    0.874、margin 0.0157 誤判。故在低 margin 歧義窗
+    （raw score 距最佳 <=0.10）內調整排序分 adj_score：
+    - 費用相符 +0.06、費用不符 -0.12（ocr_cost 為費用圓圈
+      OCR 值；卡片費用未知時不調整）
+    - 含日文假名的卡名 -0.03（遊戲語言繁中，中文名優先）
+    歧義窗外不調整，避免費用 OCR 誤讀翻轉明確的卡名比對。
+    margin 以 adj_score 計算，呈現消歧後的信心差距。
     """
     cleaned = clean_ocr_card_name(ocr_text)
     if not cleaned or not cards:
         return None
     scored = []
     for cid, info in cards.items():
-        name = (info or {}).get("name") or ""
+        info = info or {}
+        name = info.get("name") or ""
         score = card_name_similarity(ocr_text, name)
         if score < min_score:
             continue
-        # 同分排序鍵：中文名優先、非 token 優先
         bonus = (0 if _has_kana(name) else 1,
-                 0 if (info or {}).get("is_token") else 1)
-        scored.append((score, bonus, str(cid), info))
+                 0 if info.get("is_token") else 1)
+        scored.append({"score": score, "bonus": bonus,
+                       "id": str(cid), "card": info, "name": name,
+                       "cost": info.get("cost")})
     if not scored:
         return None
-    scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    top_raw = max(t["score"] for t in scored)
+    for t in scored:
+        adj = t["score"]
+        if top_raw - t["score"] <= 0.10:
+            if _has_kana(t["name"]):
+                adj -= 0.03
+            if ocr_cost is not None and t["cost"] is not None:
+                adj += 0.06 if int(t["cost"]) == int(ocr_cost) else -0.12
+        t["adj_score"] = round(adj, 4)
+    scored.sort(key=lambda t: (t["adj_score"], t["bonus"]), reverse=True)
     # 每個不同卡名只留最佳一張（同名 token/異畫不佔候選位）
     candidates, seen_names = [], set()
-    for score, _bonus, cid, info in scored:
-        key = normalize_card_name(info.get("name"))
+    for t in scored:
+        key = normalize_card_name(t["name"])
         if key in seen_names:
             continue
         seen_names.add(key)
-        candidates.append({"card": info, "id": cid,
-                           "name": info.get("name", ""),
-                           "score": score})
+        candidates.append({"card": t["card"], "id": t["id"],
+                           "name": t["name"], "score": t["score"],
+                           "adj_score": t["adj_score"],
+                           "cost": t["cost"]})
     best = candidates[0]
-    second = candidates[1]["score"] if len(candidates) > 1 else 0.0
+    second = candidates[1]["adj_score"] if len(candidates) > 1 else 0.0
     return {"card": best["card"], "id": best["id"],
             "name": best["name"],
-            "score": best["score"], "second_score": second,
-            "margin": round(best["score"] - second, 4),
-            "candidates": candidates[:5], "cleaned": cleaned}
+            "score": best["score"], "adj_score": best["adj_score"],
+            "second_score": second,
+            "margin": round(best["adj_score"] - second, 4),
+            "candidates": candidates[:5], "cleaned": cleaned,
+            "ocr_cost": ocr_cost}
