@@ -1,8 +1,8 @@
-"""Step44 測試：UI 優化（深色主題/狀態摘要/進度條/表格/空狀態）。
+"""Step44/45 測試：UI 優化（淺色主題/狀態摘要/進度條/表格/空狀態）。
 
 沿用 test_step43a 的 PyQt6 stub 模式（缺 QProgressBar 等進階元件，
 驗證降級不 crash）；另以擴充 stub 驗證進度條建立。
-執行：python3 tests/test_step44.py（在 step44/ 目錄下）
+執行：python3 tests/test_step44.py（在 step45/ 目錄下）
 """
 import os
 import sys
@@ -150,17 +150,18 @@ import control_panel as cp  # noqa: E402
 
 
 class ThemeAndSummaryTest(unittest.TestCase):
-    def test_dark_theme_qss_covers_widgets(self):
-        qss = cp.DARK_THEME_QSS
+    def test_light_theme_qss_covers_widgets(self):
+        qss = cp.LIGHT_THEME_QSS
         for token in ("QWidget", "QTabBar::tab:selected",
                       "QPushButton#primaryButton", "QTableWidget",
                       "QProgressBar::chunk", "QTextEdit#logBox",
-                      "QLabel#titleLabel", "#1e2128", "#2f6fed"):
+                      "QLabel#titleLabel", "#f2f2f7", "#007aff"):
             self.assertIn(token, qss)
+        self.assertEqual(cp.DARK_THEME_QSS, qss)  # 相容別名
 
     def test_window_and_table_constants(self):
-        self.assertEqual(cp.WINDOW_SIZE, (1100, 760))
-        self.assertEqual(cp.WINDOW_MIN_SIZE, (900, 600))
+        self.assertEqual(cp.WINDOW_SIZE, (1180, 820))
+        self.assertEqual(cp.WINDOW_MIN_SIZE, (960, 640))
         self.assertEqual(len(cp.TABLE_COLUMN_WIDTHS), 5)
 
     def test_format_status_summary_full(self):
@@ -200,7 +201,7 @@ class UiConstructionTest(unittest.TestCase):
 
     def test_panel_applies_theme_and_summary(self):
         panel = self._panel()
-        self.assertEqual(panel.style_sheet, cp.DARK_THEME_QSS)
+        self.assertEqual(panel.style_sheet, cp.LIGHT_THEME_QSS)
         self.assertIn("使用中牌組", panel.summary_label.text())
         self.assertIn("主流 0 套", panel.summary_label.text())
         self.assertEqual(len(panel.tabs.tabs_added), 5)

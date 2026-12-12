@@ -74,3 +74,6 @@ Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防�
 
 ## Step44
 操作UI優化（僅control_panel.py，功能不變）：深色主題QSS（#1e2128底/#2f6fed主色、分頁選中藍底、主按鈕primaryButton、表格交替列色、logBox等寬字體）；頂部標題列+狀態摘要（使用中牌組/權重/校準四態/主流變體訓練池規模，format_status_summary純函式，未載入明示不捏造，匯入/加入訓練池後自動刷新）；資料庫表格欄寬常數+可排序（填表暫停防錯位）+整列選取+空狀態提示列；對弈評估/自我演進不確定進度條、狀態頁對局勝率determinate進度條；各分頁空狀態placeholder具體化；視窗1100x760/最小900x600。進階Qt元件獨立try import降級（舊stub相容）。58檔1063項test method全過（新增test_step44 9項）。詳見STEP44_REPORT.md。未推送。待實機：start_ui.bat深色渲染/摘要/排序/進度條截圖。
+
+## Step45
+操作UI淺色iOS風主題（僅control_panel.py，功能不變）：LIGHT_THEME_QSS取代深色（DARK_THEME_QSS/THEME_QSS保留相容別名），底#f2f2f7/卡片白/主色iOS藍#007aff/文字#1c1c1e/分隔#e5e5ea；圓角按鈕/輸入/表格12px、標題卡/面板16px、次要按鈕無邊框淺灰；分頁改圓角膠囊（無邊框、選中藍底白字）；字體放大基準14→15px（BASE_FONT_SIZE）、標題24px、摘要/log 14px；視窗1180x820/最小960x640、邊距間距加大、表格欄寬加大+列高TABLE_ROW_HEIGHT=38。59檔1071項test method全過（新增test_step45 8項、test_step44同步淺色期望）。詳見STEP45_REPORT.md。未推送。待實機：start_ui.bat淺色渲染/字體/膠囊分頁截圖。
