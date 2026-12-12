@@ -13,6 +13,7 @@
 
 已知但刻意不收（語料衝突或非從者）見 AMBIGUOUS_TOKEN_NAMES。
 """
+import copy
 import re
 
 # name -> {"atk", "hp", "cost"(None=未知), "keywords", "source"}
@@ -23,6 +24,28 @@ TOKEN_STAT_MAP = {
              "source": "corpus: summon 1x 1/1 skeleton"},
     "殭屍": {"atk": 2, "hp": 2, "cost": None, "keywords": [],
              "source": "corpus: summon 1x 2/2 zombie (consistent)"},
+    # Step71：Nai 截圖卡面（2費2/2突進；本場其他同名進場
+    # 5張以上時進場+3/+3）。被召喚亦觸發 self_entered。
+    "入神的實驗體": {
+        "atk": 2, "hp": 2, "cost": 2, "keywords": ["rush"],
+        "source": "card face: Sephie Runecraft token",
+        "effects_v2": {
+            "target_mode": "none", "keywords": ["rush"],
+            "is_earth_sigil": False,
+            "branches": [{
+                "trigger": "self_entered",
+                "condition_type": "threshold",
+                "condition_threshold": 5,
+                "condition_metric":
+                    "my_other_same_name_entered_count",
+                "condition_op": ">=",
+                "condition_card_name": "入神的實驗體",
+                "choose_group": 0,
+                "actions": [{
+                    "action_type": "buff_self", "value": 3,
+                    "secondary_value": 3, "keyword": "",
+                    "target": "self"}]}],
+            "needs_llm": False, "unparsed_segments": []}},
 }
 
 # 語料出現但身材衝突/未知，不收表（動態卡池若唯一可覆蓋）。
@@ -100,14 +123,23 @@ def build_token_stat_map(cards):
         raw_kw = card.get("keywords") or []
         if isinstance(raw_kw, str):
             raw_kw = [raw_kw]
-        kw = tuple(sorted(str(k) for k in raw_kw))
+        effects_v2 = card.get("effects_v2") or {}
+        # Step71：卡池 token 的常駐關鍵字可能只在 effects_v2；
+        # 召喚模板須一併保留，否則突進/進場效果會遺失。
+        kw = tuple(sorted({str(k) for k in raw_kw}
+                          | {str(k) for k in
+                             effects_v2.get("keywords") or []}))
         entry = {"atk": atk, "hp": hp, "cost": cost,
                  "keywords": list(kw), "source": "card_pool"}
+        if effects_v2:
+            entry["effects_v2"] = copy.deepcopy(effects_v2)
         prev = by_name.get(name)
         if prev is None:
             by_name[name] = entry
         elif (prev["atk"], prev["hp"], prev["cost"],
-              tuple(prev["keywords"])) != (atk, hp, cost, kw):
+              tuple(prev["keywords"]),
+              prev.get("effects_v2")) != (
+                  atk, hp, cost, kw, entry.get("effects_v2")):
             ambiguous.add(name)
     for name in ambiguous:
         by_name.pop(name, None)

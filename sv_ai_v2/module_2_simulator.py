@@ -4,6 +4,7 @@ from config import (ACTION_SIZE, ITEM_DIM, GLOBAL_DIM, MAX_HAND, MAX_BOARD,
                     ROI_MAP, board_slot_boxes)
 from module_1_database import CardDatabase
 from token_stats import lookup_token
+from mulligan import mulligan_replace_indices
 
 # Step 17：咒術增幅機制判定快取。_effective_cost 在 legal mask /
 # encode 熱路徑反覆呼叫，原本每次掃 effects_v2 branches。
@@ -125,6 +126,8 @@ class Follower:
         "barrier", "cannot_be_attacked",
         "cannot_be_destroyed_by_effects", "must_be_targeted",
         "temp_keywords", "temp_buffs",
+        # Step71：是否已計入本場同名進場歷史（排除自身用）
+        "entered_recorded",
     )
 
     def __init__(self, card: dict, summon_sick: bool = True):
@@ -161,6 +164,7 @@ class Follower:
         self.extra_attack_used = False
         self.temp_keywords = []
         self.temp_buffs = []
+        self.entered_recorded = False
 
         if "storm" in kw:
             self.can_attack, self.can_face = True, True
@@ -239,6 +243,7 @@ class Follower:
             f.cannot_be_destroyed_by_effects = \
                 self.cannot_be_destroyed_by_effects
             f.must_be_targeted = self.must_be_targeted
+            f.entered_recorded = self.entered_recorded
         except AttributeError:
             f.ambush = getattr(self, "ambush", False)
             f.intimidate = getattr(self, "intimidate", False)
@@ -258,6 +263,8 @@ class Follower:
             f.cannot_be_destroyed_by_effects = getattr(
                 self, "cannot_be_destroyed_by_effects", False)
             f.must_be_targeted = getattr(self, "must_be_targeted", False)
+            f.entered_recorded = getattr(
+                self, "entered_recorded", False)
         return f
 
     def remove_temp_effects(self):
@@ -381,6 +388,10 @@ class SVHeadlessEnv:
         # Step70 信仰/護符計數/墓地身分/進化次數
         "faith_count", "amulet_count", "graveyard_cards",
         "evolve_count",
+        # Step71：每方本場已進場卡名累計（離場仍保留）
+        "entered_name_counts",
+        # Step71：開局留換各方實際換掉張數（回放/診斷）
+        "mulligan_replaced",
         # Step28C：_ensure_state 已補齊旗標（熱路徑免逐欄 getattr）
         "_state_ready",
     )
@@ -418,25 +429,62 @@ class SVHeadlessEnv:
         self.amulet_count = [0, 0]
         self.graveyard_cards = [[], []]
         self.evolve_count = [0, 0]
+        self.entered_name_counts = [{}, {}]
+        self.mulligan_replaced = [0, 0]
         self.pending_act = [[], []]
         self._trigger_depth = 0
         self.decks = [list(deck0 or []), list(deck1 or [])]
         random.shuffle(self.decks[0])
         random.shuffle(self.decks[1])
-        # Step70 規則修正：雙方換牌起手皆 4 張；env 建立時已是
-        # 先攻第 1 回合，先攻在留換後還要抽回合牌，故先攻
-        # 5 張/牌庫 35、後攻 4 張/牌庫 36。後攻於自己第 1
-        # 回合開始時由結束回合流程抽牌至 5 張。
+        # Step71 開局留換：雙方先各抽 4 張，依 mulligan 策略
+        # （費用曲線/引擎/稀有卡/先後手，與 live 建議同一套）
+        # 決定保留/換掉；換掉的牌先置旁、抽等量替代牌後才
+        # 洗回牌庫，故不會立刻抽回同一張實體牌。留換完成後
+        # env 已是先攻第 1 回合，先攻再抽回合牌至 5 張；
+        # 後攻維持 4 張，於自己第 1 回合開始抽至 5 張。
         self.hands = [
-            [self.decks[0].pop() for _ in range(min(5, len(self.decks[0])))],
-            [self.decks[1].pop() for _ in range(min(4, len(self.decks[1])))],
+            [self.decks[0].pop()
+             for _ in range(min(4, len(self.decks[0])))],
+            [self.decks[1].pop()
+             for _ in range(min(4, len(self.decks[1])))],
         ]
+        self.mulligan_replaced = [
+            len(self._perform_opening_mulligan(0)),
+            len(self._perform_opening_mulligan(1)),
+        ]
+        if self.decks[0] and len(self.hands[0]) < MAX_HAND:
+            self.hands[0].append(self.decks[0].pop())
         self.boards: list[list[Follower]] = [[], []]
         self.done = False
         self.winner = -1
         self.last_illegal_action = None
         self.illegal_count = 0
         self._state_ready = True  # Step28C
+
+    def _perform_opening_mulligan(self, side: int) -> list:
+        """Step71 單方開局留換，回傳實際換掉的手牌 index。
+
+        策略由 mulligan.mulligan_replace_indices 決定（先攻
+        is_second=False、後攻 True）。替代牌先自剩餘牌庫抽，
+        換掉的牌之後才洗回，避免立刻抽回同一張；替代牌放回
+        原手牌位置，保留牌順序不變。牌庫不足以替代全部時
+        只換可替代的數量（合成小牌組防呆；正常 40 張牌組
+        剩餘 36 張必足夠）。
+        """
+        hand = self.hands[side]
+        deck = self.decks[side]
+        replace = mulligan_replace_indices(
+            hand, hand + deck, is_second=(side == 1))
+        replace = replace[:len(deck)]
+        if not replace:
+            return []
+        replaced_cards = [hand[idx] for idx in replace]
+        replacements = [deck.pop() for _ in replace]
+        for idx, card in zip(replace, replacements):
+            hand[idx] = card
+        deck.extend(replaced_cards)
+        random.shuffle(deck)
+        return replace
 
     def clone(self) -> "SVHeadlessEnv":
         env = SVHeadlessEnv.__new__(SVHeadlessEnv)
@@ -484,6 +532,11 @@ class SVHeadlessEnv:
         env.graveyard_cards = [list(x) for x in getattr(
             self, "graveyard_cards", [[], []])]
         env.evolve_count = list(getattr(self, "evolve_count", [0, 0]))
+        env.entered_name_counts = [
+            dict(x) for x in getattr(
+                self, "entered_name_counts", [{}, {}])]
+        env.mulligan_replaced = list(getattr(
+            self, "mulligan_replaced", [0, 0]))
         # Step28C：clone 已逐欄補齊 Step22/23 欄位（缺欄位用
         # 預設），故標記 ready；唯 rng 為 None 的手刻 env 例外，
         # 交 _ensure_state 補播種（與原版行為相同）。
@@ -515,13 +568,16 @@ class SVHeadlessEnv:
                 ("amulet_count", [0, 0]),
                 ("graveyard_cards", [[], []]),
                 ("evolve_count", [0, 0]),
+                ("entered_name_counts", [{}, {}]),
+                ("mulligan_replaced", [0, 0]),
                 ("_trigger_depth", 0)):
             if getattr(self, attr, None) is None:
                 setattr(self, attr, default)
         self._state_ready = True  # Step28C
 
     def _metric(self, name: str, p: int, card: dict = None,
-                self_follower: Follower | None = None) -> int:
+                self_follower: Follower | None = None,
+                condition_name: str = "") -> int:
         """通用門檻/變量數值的量測值（Step22）。未知名稱回 0。
 
         Step28C：原版每次建構 23 鍵 dict 並全量求值（含 ward
@@ -567,6 +623,20 @@ class SVHeadlessEnv:
             return int(any(f.ward for f in self.boards[opp]))
         if name == "my_ward":
             return int(any(f.ward for f in self.boards[p]))
+        if name == "my_other_same_name_entered_count":
+            # Step71：本場自己已進場的其他同名卡累計。進場時
+            # 先記錄自身再判定，故已記錄且同名者扣回 1；
+            # 手牌靜態評估（self_follower=None）不扣。
+            wanted = (condition_name
+                      or getattr(self_follower, "name", "")
+                      or (card or {}).get("name", ""))
+            counts = getattr(self, "entered_name_counts", [{}, {}])[p]
+            total = int(counts.get(wanted, 0)) if wanted else 0
+            if (self_follower is not None
+                    and getattr(self_follower, "entered_recorded", False)
+                    and self_follower.name == wanted):
+                total -= 1
+            return max(0, total)
         if name == "my_other_board":
             return sum(1 for f in self.boards[p]
                        if f is not self_follower)
@@ -654,8 +724,10 @@ class SVHeadlessEnv:
         if ctype == "skybound":
             return self._metric("skybound_count", p, card) >= thresh
         if ctype == "threshold":
-            val = self._metric(br.get("condition_metric", ""), p, card,
-                               self_follower=self_follower)
+            val = self._metric(
+                br.get("condition_metric", ""), p, card,
+                self_follower=self_follower,
+                condition_name=br.get("condition_card_name", ""))
             op = br.get("condition_op", ">=")
             return {">=": val >= thresh, "<=": val <= thresh,
                     ">": val > thresh, "<": val < thresh,
@@ -1160,17 +1232,18 @@ class SVHeadlessEnv:
                         self._trigger_depth -= 1
 
     def _token_template(self, act, val, kw, default_name) -> dict:
-        """召喚/變身 token 模板（Step26A）。
+        """召喚/變身 token 模板（Step26A/71）。
 
         明文身材（value 或 hp_value 非零）優先，不被查表覆寫
         （含 0 攻 token：value=0 但 hp_value>0 視為明文）；
-        兩者皆零且具名時查 TOKEN_STAT_MAP 用正確身材/關鍵字；
+        具名 token 查表補費用/關鍵字/effects_v2（Step71：
+        入神的實驗體被召喚時仍須保留進場歷史效果）；
         查不到維持 1/1 佔位（compile 端標 needs_llm）。
         """
         hp_value = int(act.get("hp_value", 0) or 0)
         name = act.get("token_name") or default_name
+        hit = lookup_token(act.get("token_name"))
         if val == 0 and hp_value == 0:
-            hit = lookup_token(act.get("token_name"))
             if hit:
                 kws = list(hit.get("keywords") or [])
                 if kw and kw not in kws:
@@ -1180,14 +1253,25 @@ class SVHeadlessEnv:
                        "keywords": kws}
                 if hit.get("cost") is not None:
                     tpl["cost"] = int(hit["cost"])
+                if hit.get("effects_v2"):
+                    tpl["effects_v2"] = hit["effects_v2"]
                 return tpl
             return {"id": "token", "name": name, "type": "follower",
                     "atk": 1, "hp": 1,
                     "keywords": [kw] if kw else []}
-        return {"id": "token", "name": name, "type": "follower",
-                "atk": max(0, val),
-                "hp": max(1, hp_value or val),
-                "keywords": [kw] if kw else []}
+        kws = list((hit or {}).get("keywords") or [])
+        if kw and kw not in kws:
+            kws.append(kw)
+        tpl = {"id": "token", "name": name, "type": "follower",
+               "atk": max(0, val),
+               "hp": max(1, hp_value or val),
+               "keywords": kws}
+        if hit:
+            if hit.get("cost") is not None:
+                tpl["cost"] = int(hit["cost"])
+            if hit.get("effects_v2"):
+                tpl["effects_v2"] = hit["effects_v2"]
+        return tpl
 
     def _generated_card(self, act) -> dict:
         """生成卡近似（Step22）：身分僅有名稱/類型/費用資訊時，
@@ -1216,13 +1300,24 @@ class SVHeadlessEnv:
                     cost = int(hit["cost"])
         if act.get("keyword") and act["keyword"] not in keywords:
             keywords.append(act["keyword"])
-        return {"id": "generated", "name": act.get("token_name") or "生成卡",
-                "type": ftype, "cost": cost if cost >= 0 else 1,
-                "atk": atk, "hp": hp, "target": "none",
-                "keywords": keywords,
-                "effects": {}, "effects_v2": {"target_mode": "none",
-                "keywords": list(keywords), "is_earth_sigil": False,
-                "branches": []}}
+        generated = {"id": "generated",
+                     "name": act.get("token_name") or "生成卡",
+                     "type": ftype, "cost": cost if cost >= 0 else 1,
+                     "atk": atk, "hp": hp, "target": "none",
+                     "keywords": keywords, "effects": {},
+                     "effects_v2": {"target_mode": "none",
+                                    "keywords": list(keywords),
+                                    "is_earth_sigil": False,
+                                    "branches": []}}
+        # Step71：具名生成卡保留查表 effects_v2（如實驗體加入
+        # 手牌後打出仍檢查同名進場歷史），關鍵字同步合併。
+        hit = lookup_token(act.get("token_name"))
+        if hit and hit.get("effects_v2"):
+            generated["effects_v2"] = hit["effects_v2"]
+            for token_kw in hit.get("keywords") or []:
+                if token_kw not in generated["keywords"]:
+                    generated["keywords"].append(token_kw)
+        return generated
 
     # --- Step25B 局面價值評估（choose-one / 策動閘門共用）---
     def _evaluate_state(self, p: int) -> float:
@@ -1522,6 +1617,30 @@ class SVHeadlessEnv:
                 self._trigger_depth -= 1
         return amount
 
+    def _record_follower_entered(self, side, entered,
+                                 fire_ally: bool = True):
+        """Step71 統一進場登記：同名歷史/連携計數與進場觸發。
+
+        先記錄自身（同名條件 metric 再扣回自身，得「其他」張數），
+        再執行自身 self_entered（打出/召喚/拉牌/復活/複製皆然，
+        與只在打出時觸發的 fanfare 入場曲分開），最後觸發場上
+        既有從者的 ally/opp entered。重複登記同一實例不重複計數。
+        """
+        if entered is None:
+            return
+        self._ensure_state()
+        if not getattr(entered, "entered_recorded", False):
+            entered.entered_recorded = True
+            counts = self.entered_name_counts[side]
+            counts[entered.name] = int(counts.get(entered.name, 0)) + 1
+            self.rally_count[side] += 1
+            self.rally_this_turn[side] += 1
+            self.execute_compiled_branches(
+                entered.card_data, trigger="self_entered",
+                owner=side, self_follower=entered)
+        if fire_ally:
+            self._fire_entered_triggers(side, entered)
+
     def _fire_entered_triggers(self, side, entered):
         """Step70 從者進場觸發：場上既有從者（排除進場者）。"""
         if entered is None or self._trigger_depth >= 8:
@@ -1796,9 +1915,7 @@ class SVHeadlessEnv:
                         if len(self.boards[side]) < MAX_BOARD:
                             new_f = Follower(tpl, summon_sick=True)
                             self.boards[side].append(new_f)
-                            self.rally_count[side] += 1
-                            self._ensure_state(); self.rally_this_turn[side] += 1
-                            self._fire_entered_triggers(side, new_f)
+                            self._record_follower_entered(side, new_f)
                 elif atype == "summon_from_deck":
                     # Step70 牌組/手牌拉怪（徒姬）：隨機抽符合
                     # 費用/職業過濾的從者；distinct_name 時本次
@@ -1840,9 +1957,7 @@ class SVHeadlessEnv:
                             self._reset_cost_mods(dict(chosen)),
                             summon_sick=True)
                         self.boards[p].append(new_f)
-                        self.rally_count[p] += 1
-                        self.rally_this_turn[p] += 1
-                        self._fire_entered_triggers(p, new_f)
+                        self._record_follower_entered(p, new_f)
                 elif atype == "copy_follower":
                     for _side, f in targets("chosen_my_follower"):
                         for _ in range(max(1, val)):
@@ -1853,9 +1968,11 @@ class SVHeadlessEnv:
                             clone.can_attack = "storm" in kws or "rush" in kws
                             clone.can_face = "storm" in kws
                             clone.extra_attack_used = False
+                            # Step71：複製體是新進場實例，不繼承
+                            # 原體的 entered_recorded 歷史登記。
+                            clone.entered_recorded = False
                             self.boards[p].append(clone)
-                            self.rally_count[p] += 1
-                            self._ensure_state(); self.rally_this_turn[p] += 1
+                            self._record_follower_entered(p, clone)
                 elif atype == "copy_to_hand":
                     src_card = card
                     if target:
@@ -2021,9 +2138,7 @@ class SVHeadlessEnv:
                                    "hp": max(1, val), "keywords": []}
                         new_f = Follower(tpl, summon_sick=True)
                         self.boards[p].append(new_f)
-                        self.rally_count[p] += 1
-                        self.rally_this_turn[p] += 1
-                        self._fire_entered_triggers(p, new_f)
+                        self._record_follower_entered(p, new_f)
                 elif atype == "destroy_amulet":
                     # 護符無完整實體：以 amulet_count/土之印計數近似
                     sides = ([p] if target in (
@@ -2141,8 +2256,11 @@ class SVHeadlessEnv:
             if c_type == "follower" and len(self.boards[p]) < MAX_BOARD:
                 summoned_follower = Follower(card, summon_sick=True)
                 self.boards[p].append(summoned_follower)
-                self.rally_count[p] += 1
-                self._ensure_state(); self.rally_this_turn[p] += 1
+                # Step71：先登記進場歷史並觸發 self_entered；
+                # fanfare 入場曲隨後執行，ally entered 維持
+                # fanfare 後觸發的既有順序。
+                self._record_follower_entered(
+                    p, summoned_follower, fire_ally=False)
             # 策動近似（Step25B）：護符/法術的 act 能力於下個自己
             # 回合開始自動觸發，扣 act_cost PP 且經價值閘門；
             # 未觸發/可重複者保留佇列。從者 act 在場每回合開始
