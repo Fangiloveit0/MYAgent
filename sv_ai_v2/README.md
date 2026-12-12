@@ -1,0 +1,68 @@
+# sv_ai_v2 — 《闇影詩章：凌越世界》即時戰術輔助
+
+零入侵、純視覺感知的即時戰術輔助與模擬引擎：擷取遊戲畫面辨識手牌/場面/資源，
+以貝葉斯對手構築推斷 + 8 樹平行 ISMCTS 推演建議，透過滑鼠穿透 overlay 顯示。
+不讀取遊戲記憶體、不注入、不自動操作。
+
+## 環境需求
+
+- Windows 10/11、Python 3.11、Git
+- 遊戲設定：**1920×1080、無邊框視窗模式**（ROI 座標依此校準）
+
+## 安裝
+
+```powershell
+git clone https://github.com/Fangiloveit0/MYAgent.git
+cd MYAgent\sv_ai_v2
+pip install -r requirements.txt
+python -m playwright install chromium
+```
+
+首次資料準備（依序執行）：
+
+```powershell
+python main.py --mode crawl        # 抓取官網卡片資料庫（約 993 張）
+python main.py --mode build-meta   # 8 套主流構築 card_id 對應
+python main.py --mode import-deck --file meta_decks\06_midrange_abysscraft.txt
+python main.py --mode train --episodes 500
+```
+
+## 一鍵啟動（雙擊即可）
+
+| 檔案 | 用途 |
+|---|---|
+| `start_live.bat` | 啟動即時輔助（live） |
+| `start_train.bat` | 離線訓練（可輸入局數，預設 500，自動續訓） |
+| `update.bat` | git pull + build-meta 更新 |
+
+## 模式指令表
+
+| 指令 | 說明 |
+|---|---|
+| `python main.py --mode live` | 即時輔助 overlay（啟動時自我檢查資料是否就緒） |
+| `python main.py --mode diag` | 手牌辨識診斷，存 `data/hand_crop_*.png` 與職業徽章裁切 |
+| `python main.py --mode train --episodes N [--resume] [--lr X]` | 離線自我對弈訓練 |
+| `python main.py --mode crawl [--detail] [--max-pages N]` | 官網卡片資料庫爬取 |
+| `python compile_effects_llm.py --provider local` | 卡片效果規則式編譯 |
+| `python main.py --mode import-deck --file <牌表.txt>` | 文字牌表匯入（中/日文卡名，格式見 `examples/deck_example.txt`） |
+| `python main.py --mode build-meta [--offline]` | 主流構築日文卡名→card_id 對應 |
+
+## 快捷鍵（live 模式）
+
+- **Alt+S**：分析當前局面，顯示建議步驟與預估勝率
+- **Alt+H**：記牌器側邊欄收合/展開（我方剩餘牌庫、對手構築推斷）
+- 停止 live：切到 PowerShell/啟動視窗按 **Ctrl+C**
+
+## 常見問題
+
+- **辨識不到手牌/拍到桌面**：擷取類指令（live/diag）必須讓**遊戲保持最前景**。
+  用 `Start-Sleep 5; python main.py --mode diag` 按 Enter 後立刻 Alt+Tab 切回遊戲。
+- **框位偏移**：確認遊戲為 1920×1080 無邊框視窗；其他解析度/全螢幕未校準。
+- **記牌器顯示「推估」**：尚未匯入自己的牌組，執行 import-deck 後即顯示真實剩餘。
+- **對手推斷不準**：執行 `update.bat` 或 build-meta 更新主流構築資料。
+- **對手職業顯示 unknown**：職業徽章需模板——跑 diag 後把
+  `data/opp_class_icon_crop.png` 確認職業，改名放入
+  `data/class_icons/<class_id>.png`（1精靈 2皇家 3巫師 4龍族 5夜魔 6主教 7超越者）。
+- **更新流程**：雙擊 `update.bat`，或手動 `git checkout main` → `git pull` →
+  `cd sv_ai_v2` → `python main.py --mode build-meta`。
+- **訓練中斷**：`python main.py --mode train --episodes 500 --resume` 自 checkpoint 續訓。

@@ -243,6 +243,24 @@ def run_identify_diagnostic(perception: ScreenPerception,
             print(f"  [警告] 存檔失敗 {crop_path}: {exc}")
         for line in format_identify_entry(entry):
             print(line)
+    # Step 15: 對手職業徽章 ROI 裁切存檔，供人工確認職業後
+    # 改名放入 data/class_icons/<class_id>.png 作為模板
+    try:
+        icon_info = perception._extract_opp_class_icon(frame)
+        crop = getattr(perception, "last_opp_class_crop", None)
+        if crop is not None and getattr(crop, "size", 0):
+            icon_path = os.path.join(out_dir, "opp_class_icon_crop.png")
+            cv2.imwrite(icon_path, crop)
+            print(f"[Diag] 對手職業徽章裁切已存: {icon_path} "
+                  f"（模板 {icon_info.get('templates', 0)} 個，"
+                  f"比對結果: {icon_info.get('opp_class_id')}，"
+                  f"score={icon_info.get('score')}）")
+            print("[Diag] 確認對手職業後，將裁切改名為 "
+                  "data/class_icons/<class_id>.png"
+                  "（1精靈 2皇家 3巫師 4龍族 5夜魔 6主教 7超越者）"
+                  "即可啟用自動辨識。")
+    except Exception as exc:
+        print(f"[Diag] 職業徽章裁切失敗: {exc}")
     for line in format_diag_summary(
             getattr(perception, "db", None),
             getattr(perception, "belief", None)):
