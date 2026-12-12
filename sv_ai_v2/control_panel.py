@@ -1,4 +1,4 @@
-"""Step 43A/44/45/46/48/49C/50：sv_ai_v2 操作 UI（PyQt6，繁中，淺色 iOS 主題）。
+"""Step 43A/44/45/46/48/49C/50/53：sv_ai_v2 操作 UI（PyQt6，繁中，淺色 iOS 主題）。
 
 Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
 針對匯入牌組開發變體自然演進；頂部流程指示依使用中牌組
@@ -39,6 +39,8 @@ import re
 import sys
 import threading
 import time
+import unicodedata
+from collections import Counter
 
 try:  # Step50 自動更新後端（缺席時 UI 明示不可用，不影響其他功能）
     import auto_update as _auto_update
@@ -56,6 +58,9 @@ WEIGHTS_REL = os.path.join("data", "sv_eval_model_v2.pt")
 CALIBRATION_REL = os.path.join("data", "calibration.json")
 MATCH_LOG_REL = os.path.join("data", "match_log.jsonl")
 TRAIN_EVAL_REL = os.path.join("data", "train_eval.jsonl")
+# Step53：匯入後核對用參考牌表（Nai 證據連携皇家，日文卡名）
+REFERENCE_DECK_REL = os.path.join("examples", "nai_deck.txt")
+REFERENCE_DECK_LABEL = "證據連携皇家（examples/nai_deck.txt）"
 
 try:
     from PyQt6.QtCore import QTimer
@@ -531,6 +536,11 @@ def import_active_deck(text, name=None, manager=None) -> dict:
     })
     if not result["ok"] and not result["error"]:
         result["error"] = "匯入未成功（原因未明，請檢查牌表）"
+    if result["ok"]:
+        result["deck_ids"] = list(
+            raw.get("deck_ids")
+            or getattr(mgr, "active_deck_ids", None) or [])
+        _attach_deck_content(result, manager=mgr)
     return result
 
 
@@ -551,9 +561,10 @@ def import_deck_code(code, manager=None, fetcher=None, name=None,
     不假裝成功。manager/fetcher 可注入（測試用）。
     """
     try:
-        return _deck_import_module().resolve_import_input(
-            code, manager=manager, fetcher=fetcher, name=name,
-            import_active=import_active)
+        return _attach_deck_content(
+            _deck_import_module().resolve_import_input(
+                code, manager=manager, fetcher=fetcher, name=name,
+                import_active=import_active), manager=manager)
     except Exception as e:
         return {"ok": False, "kind": "deck_code", "content": code,
                 "error": f"代碼匯入失敗：{e}", "guidance": None}
@@ -563,9 +574,10 @@ def import_share_link(link, manager=None, fetcher=None, name=None,
                       import_active=True) -> dict:
     """以分享連結（或裸 hash）匯入：解析 + 分享頁掃描備援。"""
     try:
-        return _deck_import_module().resolve_import_input(
-            link, manager=manager, fetcher=fetcher, name=name,
-            import_active=import_active)
+        return _attach_deck_content(
+            _deck_import_module().resolve_import_input(
+                link, manager=manager, fetcher=fetcher, name=name,
+                import_active=import_active), manager=manager)
     except Exception as e:
         return {"ok": False, "kind": "share_url", "content": link,
                 "error": f"分享連結匯入失敗：{e}", "guidance": None}
@@ -598,10 +610,239 @@ def import_qr_image_file(path, manager=None, fetcher=None,
         result["qr_contents"] = decoded["contents"]
         result["decoder"] = decoded["decoder"]
         if result["ok"]:
-            return result
+            return _attach_deck_content(result, manager=manager)
         if first is None:
             first = result
     return first
+
+
+# ---------------------------------------------------------------------------
+# Step53：匯入牌組內容顯示驗證（卡名清單 + 與 nai_deck.txt 比對）
+# ---------------------------------------------------------------------------
+
+def _normalize_card_name(name) -> str:
+    """卡名比對正規化：NFKC、去空白與連接符（＆/・等）。"""
+    text = unicodedata.normalize("NFKC", str(name or "")).lower()
+    return re.sub(r"[\s&・·.\-—_'\u2019\"「」『』()（）]+", "", text)
+
+
+def _card_display_name(card, card_id=None) -> str:
+    if isinstance(card, dict):
+        for field in ("name", "card_name", "name_ja"):
+            value = str(card.get(field) or "").strip()
+            if value:
+                return value
+    return f"（卡池查無 card_id {card_id}）" if card_id else "（未知卡）"
+
+
+def _card_cost(card):
+    if isinstance(card, dict):
+        try:
+            return int(card.get("cost"))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def deck_content_rows(deck_ids, cards=None) -> list:
+    """牌組內容列（純函式）：同卡合併張數，依費用→卡名排序。
+
+    每列 {card_id, name, cost, count, known}；卡池查無的 id
+    known=False、cost=None 排最後並明示，不捏造卡名。
+    """
+    cards = cards if isinstance(cards, dict) else {}
+    rows = []
+    for cid, count in Counter(str(i) for i in (deck_ids or [])).items():
+        card = cards.get(cid)
+        rows.append({
+            "card_id": cid,
+            "name": _card_display_name(card, cid),
+            "cost": _card_cost(card),
+            "count": count,
+            "known": isinstance(card, dict) and bool(
+                _card_display_name(card) != "（未知卡）"),
+        })
+    rows.sort(key=lambda r: (r["cost"] is None,
+                             r["cost"] if r["cost"] is not None else 0,
+                             r["name"], r["card_id"]))
+    return rows
+
+
+def format_deck_content(deck_ids, cards=None) -> str:
+    """匯入牌組內容清單（純函式）：總張數/種數 + 費用排序卡名×張數。"""
+    ids = [str(i) for i in (deck_ids or [])]
+    rows = deck_content_rows(ids, cards)
+    lines = [f"牌組內容（共 {len(ids)} 張、{len(rows)} 種，"
+             "依費用排序，請核對是否為你要的牌組）："]
+    if not rows:
+        lines.append("  （無 deck_ids，無法顯示內容）")
+        return "\n".join(lines)
+    if not cards:
+        lines.append("  注意：卡片資料庫未載入，只能顯示 card_id，"
+                     "無法顯示卡名核對")
+    for row in rows:
+        cost = f"{row['cost']}費" if row["cost"] is not None else "?費"
+        lines.append(f"  {cost} {row['name']} ×{row['count']}")
+    unknown = [r for r in rows if not r["known"]]
+    if unknown and cards:
+        lines.append(f"  注意：{len(unknown)} 種 card_id 在卡池查無卡名"
+                     "（卡池可能未更新），已在上方明示")
+    return "\n".join(lines)
+
+
+def parse_reference_deck_text(text) -> list:
+    """解析參考牌表文字 -> [(卡名, 張數)]（純函式）。
+
+    支援 `卡名 x3` / `卡名 ×3` / `3x 卡名` / `卡名 3張`，
+    註解與空行略過。
+    """
+    entries = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if re.match(r"^(牌組名稱|deck\s*name)\s*[:：]", line, re.I):
+            continue
+        m = re.search(r"^(.*?)\s*[x×]\s*(\d+)\s*$", line, re.I)
+        if m:
+            entries.append((m.group(1).strip(), int(m.group(2))))
+            continue
+        m = re.match(r"^(\d+)\s*[x×]\s+(.*)$", line, re.I)
+        if m:
+            entries.append((m.group(2).strip(), int(m.group(1))))
+            continue
+        m = re.search(r"^(.*?)\s*(\d+)\s*張\s*$", line)
+        if m:
+            entries.append((m.group(1).strip(), int(m.group(2))))
+            continue
+        entries.append((line, 1))
+    return [(name, count) for name, count in entries if name]
+
+
+def compare_deck_with_reference(deck_ids, cards=None,
+                                reference_text=None) -> dict:
+    """與參考牌表比對（純函式）。
+
+    參考卡名以卡池 name/card_name/name_ja 正規化對照 card_id；
+    對不到或同名多版本無法消歧者列入 unresolved，此時
+    comparable=False、identical=None（不判定相同/不同）。
+    全部對照成功才給 identical 與逐卡差異。
+    """
+    cards = cards if isinstance(cards, dict) else {}
+    imported = Counter(str(i) for i in (deck_ids or []))
+    name_index = {}
+    for cid, card in cards.items():
+        if not isinstance(card, dict):
+            continue
+        for field in ("name", "card_name", "name_ja"):
+            key = _normalize_card_name(card.get(field))
+            if key:
+                name_index.setdefault(key, set()).add(str(cid))
+    reference = Counter()
+    unresolved = []
+    reference_total = 0
+    for name, count in parse_reference_deck_text(reference_text):
+        reference_total += count
+        candidates = name_index.get(_normalize_card_name(name)) or set()
+        if len(candidates) == 1:
+            reference[next(iter(candidates))] += count
+        elif len(candidates) > 1:
+            in_deck = [c for c in candidates if c in imported]
+            if len(in_deck) == 1:
+                reference[in_deck[0]] += count
+            else:
+                unresolved.append(
+                    f"{name}（同名 {len(candidates)} 個版本無法消歧）")
+        else:
+            unresolved.append(name)
+    diffs = []
+    for cid in sorted(set(imported) | set(reference)):
+        if imported.get(cid, 0) != reference.get(cid, 0):
+            diffs.append({
+                "card_id": cid,
+                "name": _card_display_name(cards.get(cid), cid),
+                "cost": _card_cost(cards.get(cid)),
+                "imported": imported.get(cid, 0),
+                "reference": reference.get(cid, 0),
+            })
+    diffs.sort(key=lambda d: (d["cost"] is None,
+                              d["cost"] if d["cost"] is not None else 0,
+                              d["name"]))
+    comparable = not unresolved
+    return {
+        "comparable": comparable,
+        "identical": (not diffs) if comparable else None,
+        "unresolved": unresolved,
+        "diffs": diffs,
+        "imported_count": sum(imported.values()),
+        "reference_count": reference_total,
+    }
+
+
+def format_reference_comparison(comparison: dict,
+                                label=REFERENCE_DECK_LABEL) -> str:
+    """參考牌表比對結果顯示（純函式，誠實標示無法比對情形）。"""
+    comparison = comparison or {}
+    if not comparison.get("comparable"):
+        unresolved = comparison.get("unresolved") or []
+        lines = [f"與{label}比對：參考牌表有 {len(unresolved)} 種卡名"
+                 "在目前卡池對不到（可能尚未跑 build-meta 建立"
+                 "日文卡名對照），無法完整比對，"
+                 "不判定相同或不同。對不到的卡名："]
+        lines.extend(f"  {name}" for name in unresolved)
+        lines.append("請以上方牌組內容清單自行核對；"
+                     "跑過 build-meta 後重新匯入即可完整比對。")
+        return "\n".join(lines)
+    if comparison.get("identical"):
+        return (f"與{label}比對：完全相同"
+                f"（{comparison.get('imported_count')} 張一致）。")
+    lines = [f"與{label}比對：有差異"
+             f"（匯入 {comparison.get('imported_count')} 張 / "
+             f"參考 {comparison.get('reference_count')} 張）："]
+    for diff in comparison.get("diffs") or []:
+        cost = (f"{diff['cost']}費" if diff.get("cost") is not None
+                else "?費")
+        lines.append(f"  {cost} {diff['name']}：匯入 ×{diff['imported']}"
+                     f" / 參考 ×{diff['reference']}")
+    return "\n".join(lines)
+
+
+def _attach_deck_content(result, manager=None, base_dir=None) -> dict:
+    """匯入成功時附上牌組內容清單與參考比對（Step53）。
+
+    顯示失敗不影響匯入結果本身，明示原因；無 deck_ids 時
+    退回 manager.active_deck_ids。
+    """
+    if not isinstance(result, dict) or not result.get("ok"):
+        return result
+    try:
+        ids = list(result.get("deck_ids") or
+                   getattr(manager, "active_deck_ids", None) or [])
+        if not ids:
+            result["deck_content_text"] = (
+                "牌組內容：匯入結果未帶 deck_ids，無法顯示卡名清單核對")
+            return result
+        result["deck_ids"] = ids
+        cards = getattr(getattr(manager, "db", None), "cards", None)
+        result["deck_content"] = deck_content_rows(ids, cards)
+        result["deck_content_text"] = format_deck_content(ids, cards)
+        ref_path = os.path.join(_base(base_dir), REFERENCE_DECK_REL)
+        try:
+            reference_text = _read_text(ref_path)
+        except OSError:
+            result["reference_comparison_text"] = (
+                f"與{REFERENCE_DECK_LABEL}比對：找不到參考牌表檔，"
+                "無法比對，請以上方清單自行核對。")
+            return result
+        comparison = compare_deck_with_reference(
+            ids, cards, reference_text=reference_text)
+        result["reference_comparison"] = comparison
+        result["reference_comparison_text"] = \
+            format_reference_comparison(comparison)
+    except Exception as e:  # 顯示層失敗不推翻已成功的匯入
+        result["deck_content_text"] = (
+            f"牌組內容顯示失敗：{e}（匯入本身已成功）")
+    return result
 
 
 def format_deck_import_result(result: dict) -> str:
@@ -628,6 +869,10 @@ def format_deck_import_result(result: dict) -> str:
         lines.append(f"匯入未成功：{result.get('error') or '原因未明'}")
     if result.get("guidance"):
         lines.append(f"引導：{result['guidance']}")
+    if result.get("ok") and result.get("deck_content_text"):
+        lines.append(result["deck_content_text"])
+    if result.get("ok") and result.get("reference_comparison_text"):
+        lines.append(result["reference_comparison_text"])
     return "\n".join(lines)
 
 
@@ -715,7 +960,9 @@ def add_training_deck_from_official(content, name=None, base_dir=None,
                 "error": result.get("error") or "官方匯入未成功",
                 "guidance": result.get("guidance"),
                 "kind": result.get("kind")}
-    return _save_training_official(result, name, base_dir)
+    return _attach_deck_content(
+        _save_training_official(result, name, base_dir),
+        manager=manager, base_dir=base_dir)
 
 
 def add_training_deck_from_qr(path, name=None, base_dir=None,
@@ -732,7 +979,9 @@ def add_training_deck_from_qr(path, name=None, base_dir=None,
                 "kind": result.get("kind"),
                 "qr_contents": result.get("qr_contents") or [],
                 "decoder": result.get("decoder")}
-    saved = _save_training_official(result, name, base_dir)
+    saved = _attach_deck_content(
+        _save_training_official(result, name, base_dir),
+        manager=manager, base_dir=base_dir)
     saved["qr_contents"] = result.get("qr_contents") or []
     saved["decoder"] = result.get("decoder")
     return saved
@@ -1192,6 +1441,10 @@ def format_training_deck_result(result: dict) -> str:
         lines.append(f"警告：{warning}")
     if result.get("guidance"):
         lines.append(f"引導：{result['guidance']}")
+    if result.get("ok") and result.get("deck_content_text"):
+        lines.append(result["deck_content_text"])
+    if result.get("ok") and result.get("reference_comparison_text"):
+        lines.append(result["reference_comparison_text"])
     return "\n".join(lines)
 
 

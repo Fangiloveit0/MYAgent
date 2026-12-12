@@ -98,3 +98,6 @@ UI流程重整+平行訓練：分頁改「1匯入牌組→2針對性訓練→3�
 
 ## Step52
 牌組連結瀏覽器渲染抓取：Nai 實機 detail 連結解析正確（format1/class2/40張）但靜態掃描 0 個 card_id（JS 渲染）。deck_import 靜態掃描不等於40時改 Playwright 渲染 detail/share 頁：網路攔截 /web/ JSON 封包（extract_deck_ids_from_payload：dict card_id+張數展開、純 id 清單、{id:count}，deck_enabled_num 不當張數）+ 渲染後 DOM（extract_deck_ids_from_dom：card_id 掃描、卡圖 hash 對照次數/×N徽章、卡名×N徽章同名以職業消歧不猜）；候選經卡池過濾恰好40才匯入，結果 source=static/network/dom，UI 成功顯示來源。playwright/Chromium 缺席友善明示修復指令，SV_AI_NO_BROWSER_RENDER=1 可停用，renderer 可注入單測。68檔1219項全過（新增test_step52 17項，Playwright stub）。詳見STEP52_REPORT.md。未推送。待實機：重貼 Nai detail 連結看渲染匯入是否成功（來源標示），失敗回傳訊息再調整擷取策略。
+
+## Step53
+匯入牌組內容顯示驗證（Nai 問匯入是否正確）：control_panel 新增 deck_content_rows/format_deck_content（同卡合併張數、依費用排序、中文卡名優先、卡池查無 id 明示不捏造）、parse_reference_deck_text、compare_deck_with_reference/format_reference_comparison（參考牌表 examples/nai_deck.txt 證據連携皇家日文卡名以卡池 name/card_name/name_ja 正規化對照逐卡比對；完全相同/逐卡差異明示，卡名對不到（未 build-meta）或同名多版本無法消歧時 comparable=False 不判定相同或不同）。匯入三入口（代碼/連結/QR）、import_active_deck、訓練池官方/QR 加入成功後皆附 40 張清單與比對結果顯示；顯示失敗不推翻匯入。69檔1231項全過（新增test_step53 12項）。詳見STEP53_REPORT.md。未推送。待實機：重貼 detail 連結匯入，截圖確認清單與比對結果。
