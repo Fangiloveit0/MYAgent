@@ -26,10 +26,16 @@ build_exe.bat（檢查/自動安裝 PyInstaller 後呼叫本規格）。
   仍在使用者目錄，見 PACKAGING.md）、dxcam/keyboard 以
   collect_submodules 補齊。套件缺失時 collect 失敗不中斷，
   交由 Analysis 對直接 import 報錯，避免規格本身先崩。
+- Step 32 G8（防禦性）：onnxruntime 另以 collect_dynamic_libs
+  補 DLL（hooks-contrib 通常已帶，未實機驗證前低成本保險；
+  不 collect_all 以免體積/重複），缺套件不中斷打包。
+  最終以 Windows 實機 OCR 載入驗證為準。
 """
 import os
 
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+from PyInstaller.utils.hooks import (collect_all,
+                                     collect_dynamic_libs,
+                                     collect_submodules)
 
 block_cipher = None
 HERE = os.path.dirname(os.path.abspath(SPEC))
@@ -44,7 +50,8 @@ binaries = []
 
 hiddenimports = [
     # 本專案模組（main 為入口，其餘多為延遲 import）
-    "bench", "build_meta", "class_icon", "compile_effects_llm",
+    "bench", "build_meta", "calibration", "class_icon",
+    "compile_effects_llm",
     "config", "curriculum", "explain", "ismcts_config",
     "launcher", "match_log", "match_report",
     "module_1_database", "module_2_simulator",
@@ -74,6 +81,11 @@ for _pkg in ("dxcam", "keyboard"):
         hiddenimports += collect_submodules(_pkg)
     except Exception:
         pass
+# Step 32 G8：onnxruntime DLL 防禦性收集（缺套件不中斷）
+try:
+    binaries += collect_dynamic_libs("onnxruntime")
+except Exception:
+    pass
 hiddenimports = sorted(set(hiddenimports))
 
 a = Analysis(

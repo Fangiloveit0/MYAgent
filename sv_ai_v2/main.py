@@ -155,8 +155,9 @@ def run_live_suite(db: CardDatabase, sims: int = None):
                 # Step 17: 分析事件計入對局紀錄統計
                 match_log.record_analysis(win_prob, ms, len(actions))
                 # Step 24: 勝率顯示下限/未校準標記，不顯示 0.0%
+                # Step 32: 有校準時顯示校準後勝率與樣本數
                 from explain import format_win_prob
-                summary = f"預估勝率: {format_win_prob(win_prob, getattr(brain, 'last_win_prob_uncalibrated', False))} | 建議步驟: {len(actions)} | 耗時: {ms}ms | sims: {brain.sims} | {format_counter_state(perception.counter_state_snapshot())} | 對手: {belief.get_top_prediction_label()}"
+                summary = f"預估勝率: {format_win_prob(win_prob, getattr(brain, 'last_win_prob_uncalibrated', False), calibrated=getattr(brain, 'last_win_prob_calibrated', False), calibration_n=getattr(brain, 'last_calibration_n', None))} | 建議步驟: {len(actions)} | 耗時: {ms}ms | sims: {brain.sims} | {format_counter_state(perception.counter_state_snapshot())} | 對手: {belief.get_top_prediction_label()}"
                 bridge.sig_full_hud.emit(actions, summary)
             time.sleep(0.05)
 
@@ -167,11 +168,26 @@ def run_live_suite(db: CardDatabase, sims: int = None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "bench", "match-report"],
+    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "bench", "match-report", "calibrate"],
                         default="live",
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
                              "並印出 pHash 候選距離；"
-                             "bench: ISMCTS 延遲量測（合成狀態）")
+                             "bench: ISMCTS 延遲量測（合成狀態）；"
+                             "calibrate: 自我對局蒐集 value/勝負"
+                             "擬合勝率校準，存 data/calibration.json"
+                             "（需先 train 有權重）")
+    # Step 32：勝率校準蒐集參數
+    parser.add_argument("--games", type=int, default=60,
+                        help="calibrate: 自我對局局數（預設 60；"
+                             "樣本門檻 n>=200 且 >=20 局，"
+                             "不足時拒絕擬合不寫檔）")
+    parser.add_argument("--sample-every", type=int, default=10,
+                        help="calibrate: 每 N 步取樣一點 value"
+                             "（預設 10；同局樣本相關，"
+                             "調小不增加有效獨立樣本）")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="calibrate: 自我對局洗牌種子"
+                             "（預設隨機；指定可重現蒐集）")
     parser.add_argument("--bench-iters", type=int, default=10,
                         help="bench: Alt+S 分析量測次數（預設 10）")
     parser.add_argument("--sims", type=int, default=None,
@@ -232,15 +248,18 @@ if __name__ == "__main__":
                         default="local",
                         help="compile: 編譯引擎（預設 local 本機"
                              "規則式，不需 API 金鑰；gemini/openai"
-                             "無金鑰時自動退回 local）")
+                             "無金鑰時自動退回 local；直接執行 "
+                             "compile_effects_llm.py 預設 gemini）")
     parser.add_argument("--model", type=str, default="gemini-2.5-flash",
                         help="compile: LLM 模型名稱（local 時忽略）")
     parser.add_argument("--workers", type=int, default=6,
-                        help="compile: 平行編譯執行緒數（預設 6）")
+                        help="compile: 平行編譯執行緒數（預設 6；"
+                             "<=0 自動調整為 1）")
     parser.add_argument("--force", action="store_true",
                         help="compile: 強制重新編譯全部卡片")
     parser.add_argument("--save-interval", type=int, default=25,
-                        help="compile: 每編譯 N 張存檔一次（預設 25）")
+                        help="compile: 每編譯 N 張存檔一次（預設 25；"
+                             "<=0 自動調整為 1）")
     args = parser.parse_args()
 
     # Step 31：首次執行自動建立 data/、data/decks/、
@@ -299,6 +318,18 @@ if __name__ == "__main__":
                          curriculum=args.curriculum,
                          curriculum_split=args.curriculum_split,
                          user_deck_weight=args.user_deck_weight)
+    elif args.mode == "calibrate":
+        # Step 32：自我對局蒐集 (value, 勝負) 擬合校準；
+        # 無權重/樣本不足時 calibration 印中文原因並回失敗，
+        # 不寫檔、顯示維持未校準。
+        if not db.cards:
+            db.create_starter_seed()
+        from calibration import run_calibration
+        result = run_calibration(
+            games=max(1, args.games),
+            sample_every=max(1, args.sample_every),
+            seed=args.seed, db=db)
+        sys.exit(0 if result["ok"] else 1)
     elif args.mode == "diag":
         if not db.cards:
             db.create_starter_seed()

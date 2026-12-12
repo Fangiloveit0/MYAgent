@@ -11,6 +11,10 @@ Step 25C（Gemini 審查採納 8 修正版）：門檻一致——顯示
 <1%/>99% 必附未校準標記（format_win_prob 自行保證，不依賴
 呼叫端傳旗標）；is_value_saturated 對齊至 |value|>=0.98
 （prob <=1% 或 >=99%），value=+-0.99 不再漏標。
+Step 32：勝率校準顯示——calibrated=True（calibration.py
+擬合且樣本達門檻）時標示「校準 n=...」且不再附未校準
+標記（含 <1%/>99% 極端值，校準後極端機率為實測映射
+結果）；未傳 calibrated 時行為與 Step 25C 完全相同。
 """
 
 
@@ -41,11 +45,19 @@ def is_value_saturated(value: float) -> bool:
         return False
 
 
-def format_win_prob(win_prob: float, uncalibrated: bool = False) -> str:
-    """勝率顯示（Step 24/25C）：<1% / >99% 必附未校準標記。
+def format_win_prob(win_prob: float, uncalibrated: bool = False,
+                    calibrated: bool = False,
+                    calibration_n: int = None) -> str:
+    """勝率顯示（Step 24/25C/32）。
 
-    Step 25C：極端顯示自行附標記，不依賴呼叫端 uncalibrated
-    旗標是否正確傳入；一般區間僅在 uncalibrated=True 時附。
+    未校準（預設，向後相容）：<1% / >99% 必附未校準標記，
+    不依賴呼叫端 uncalibrated 旗標；一般區間僅在
+    uncalibrated=True 時附。
+    已校準（Step 32，calibrated=True）：附「校準 n=...」
+    （calibration_n 未知時僅「校準」），極端值仍顯示
+    <1%/>99% 但不附未校準標記。calibrated 與
+    uncalibrated 同時為 True 時以 calibrated 為準（呼叫端
+    brain 套用校準後即清除未校準旗標，見 module_4_brain）。
     """
     try:
         prob = float(win_prob)
@@ -59,7 +71,10 @@ def format_win_prob(win_prob: float, uncalibrated: bool = False) -> str:
         text = ">99%"
     else:
         text = f"{prob:.1f}%"
-    if uncalibrated or extreme:
+    if calibrated:
+        text += (f"（校準 n={int(calibration_n)}）"
+                 if calibration_n else "（校準）")
+    elif uncalibrated or extreme:
         text += "（未校準）"
     return text
 
@@ -117,12 +132,14 @@ def tag_action(env_before, action: int, env_after) -> list:
 
 def format_reason(tags: list, win_prob: float,
                   win_prob_delta: float = None,
-                  uncalibrated: bool = False) -> str:
+                  uncalibrated: bool = False,
+                  calibrated: bool = False,
+                  calibration_n: int = None) -> str:
     """簡潔理由字串：標籤 + 勝率（+ 與上一步的變化）。"""
     parts = []
     if tags:
         parts.append("·".join(tags))
-    prob = f"勝率{format_win_prob(win_prob, uncalibrated)}"
+    prob = (f"勝率{format_win_prob(win_prob, uncalibrated, calibrated, calibration_n)}")
     if win_prob_delta is not None and abs(win_prob_delta) >= 0.05:
         prob += f"({win_prob_delta:+.1f})"
     parts.append(prob)
@@ -131,18 +148,28 @@ def format_reason(tags: list, win_prob: float,
 
 def annotate_action(info: dict, env_before, action: int, env_after,
                     win_prob: float, prev_win_prob: float = None,
-                    uncalibrated: bool = False) -> dict:
+                    uncalibrated: bool = False,
+                    calibrated: bool = False,
+                    calibration_n: int = None) -> dict:
     """把 tags/win_prob/reason 寫入 describe_action 的 info dict。"""
     tags = tag_action(env_before, action, env_after)
     delta = (round(win_prob - prev_win_prob, 1)
              if prev_win_prob is not None else None)
     info["tags"] = tags
     info["win_prob"] = round(float(win_prob), 1)
-    info["win_prob_display"] = format_win_prob(win_prob, uncalibrated)
+    info["win_prob_display"] = format_win_prob(
+        win_prob, uncalibrated, calibrated, calibration_n)
+    # Step 32：已校準時極端值不再視為未校準
     info["win_prob_uncalibrated"] = bool(
-        uncalibrated or info["win_prob"] < 1.0
-        or info["win_prob"] > 99.0)
+        not calibrated and (uncalibrated
+                            or info["win_prob"] < 1.0
+                            or info["win_prob"] > 99.0))
+    info["win_prob_calibrated"] = bool(calibrated)
+    info["calibration_n"] = (int(calibration_n)
+                             if calibrated and calibration_n
+                             else None)
     info["win_prob_delta"] = delta
-    info["reason"] = format_reason(tags, win_prob, delta,
-                                   uncalibrated=uncalibrated)
+    info["reason"] = format_reason(
+        tags, win_prob, delta, uncalibrated=uncalibrated,
+        calibrated=calibrated, calibration_n=calibration_n)
     return info

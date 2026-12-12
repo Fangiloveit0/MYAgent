@@ -13,6 +13,13 @@ Step 31（打包完善）：
 - first_run_guide()：缺 cards/meta/使用中牌組時，依
   crawl -> compile -> build-meta -> import-deck 順序印出尚需
   執行的步驟（已就緒的步驟略過；全缺時即完整四步）。
+
+Step 32（Gemini 審查 Step31 G3）：cards.json 存在但效果未
+編譯（crawl 後未跑 compile，compiled_v2 缺）時，check_startup
+額外回 key="compile" 未就緒項、first_run_guide 只列 compile
+（不重列 crawl），避免 cards 顯示 OK 卻模擬/推論降級無提示。
+全數已編譯（或無可辨識卡片可抽檢）時不新增項目，維持既有
+四項結果格式。
 """
 import json
 import os
@@ -101,7 +108,9 @@ def _missing_keys(results: list) -> set:
         key = r.get("key")
         if not key:
             item = r.get("item", "")
-            if "cards.json" in item:
+            if "compiled_v2" in item or "效果編譯" in item:
+                key = "compile"
+            elif "cards.json" in item:
                 key = "cards"
             elif "meta" in item:
                 key = "meta"
@@ -120,8 +129,9 @@ def first_run_guide(results: list = None, frozen=None,
 
     依 crawl -> compile -> build-meta -> import-deck 順序，只列
     尚需執行的步驟：cards 缺失時連帶列 compile（新抓的卡池必須
-    編譯效果）；meta/deck 缺失各自列出。results=None 視為全缺
-    （完整四步，供打包腳本/文件對照）。
+    編譯效果）；cards 已存在但未編譯（key="compile"，Step 32
+    G3）只列 compile、不重列 crawl；meta/deck 缺失各自列出。
+    results=None 視為全缺（完整四步，供打包腳本/文件對照）。
     """
     if results is None:
         missing = {"cards", "meta", "deck"}
@@ -130,6 +140,8 @@ def first_run_guide(results: list = None, frozen=None,
     needed = set()
     if "cards" in missing:
         needed.update(("cards", "compile"))
+    if "compile" in missing:
+        needed.add("compile")
     if "meta" in missing:
         needed.add("meta")
     if "deck" in missing:
@@ -151,14 +163,47 @@ def first_run_guide(results: list = None, frozen=None,
     return lines
 
 
-def _json_len(path):
-    """回傳 JSON 頂層容器長度；不存在/損壞回 None。"""
+def _load_json(path):
+    """讀 JSON；不存在/損壞回 None。"""
     try:
         with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+            return json.load(f)
     except (OSError, ValueError):
         return None
+
+
+def _json_len(path):
+    """回傳 JSON 頂層容器長度；不存在/損壞回 None。"""
+    data = _load_json(path)
     return len(data) if isinstance(data, (dict, list)) else None
+
+
+def _compiled_coverage(cards_data):
+    """抽檢 compiled_v2 覆蓋率，回 (已編譯數, 可抽檢總數)。
+
+    可抽檢 = 具卡名/id/原文/編譯標記的卡片 dict；空殼條目
+    （無任何辨識欄位）不計入分母，避免把佔位資料誤判為未
+    編譯。cards_data 為 dict（{card_id: card}）或 list 皆可。
+    """
+    if isinstance(cards_data, dict):
+        infos = list(cards_data.values())
+    elif isinstance(cards_data, list):
+        infos = cards_data
+    else:
+        return 0, 0
+    total = 0
+    compiled = 0
+    for info in infos:
+        if not isinstance(info, dict):
+            continue
+        if not (info.get("name") or info.get("id")
+                or info.get("raw_text") or info.get("compiled_v2")
+                or info.get("effects_v2")):
+            continue
+        total += 1
+        if info.get("compiled_v2"):
+            compiled += 1
+    return compiled, total
 
 
 def check_startup(cards_path: str = None, meta_path: str = None,
@@ -167,6 +212,9 @@ def check_startup(cards_path: str = None, meta_path: str = None,
     """回傳檢查結果 list[dict]：key / item / ok / detail / fix。
 
     fix 指令依 frozen 自動切換 exe 版 / python 版（Step 31）。
+    cards 存在但 compiled_v2 未全數編譯時，於 cards 後額外
+    插入 key="compile" 未就緒項（Step 32 G3）；其餘情況維持
+    cards/meta/deck/weights 四項。
     """
     cards_path = cards_path or CARDS_DB_PATH
     meta_path = meta_path or META_ARCHETYPES_PATH
@@ -175,7 +223,9 @@ def check_startup(cards_path: str = None, meta_path: str = None,
     prefix = command_prefix(frozen=frozen, executable=executable)
     results = []
 
-    n_cards = _json_len(cards_path)
+    cards_data = _load_json(cards_path)
+    n_cards = (len(cards_data)
+               if isinstance(cards_data, (dict, list)) else None)
     results.append({
         "key": "cards",
         "item": "卡片資料庫 cards.json",
@@ -183,6 +233,22 @@ def check_startup(cards_path: str = None, meta_path: str = None,
         "detail": f"共 {n_cards} 張" if n_cards else "不存在或為空，將使用種子卡池（辨識/模擬受限）",
         "fix": f"{prefix} --mode crawl",
     })
+
+    # Step 32 G3：crawl 後未 compile 時 cards 本身 OK、但效果
+    # 未編譯會使模擬/推論降級；抽檢 compiled_v2 覆蓋率，
+    # 未全數編譯才新增 compile 未就緒項（guide 只列 compile）。
+    if n_cards:
+        compiled, sampled = _compiled_coverage(cards_data)
+        if sampled and compiled < sampled:
+            results.append({
+                "key": "compile",
+                "item": "卡片效果編譯 compiled_v2",
+                "ok": False,
+                "detail": (f"已編譯 {compiled}/{sampled} 張，尚有 "
+                           f"{sampled - compiled} 張未編譯，"
+                           "模擬/推論將降級"),
+                "fix": f"{prefix} --mode compile --provider local",
+            })
 
     n_meta = _json_len(meta_path)
     results.append({
@@ -239,8 +305,10 @@ def format_startup_report(results: list, frozen=None,
                                      executable=executable))
         # Step 16（Gemini 審查）：權重/meta 缺失時建議品質不可信，
         # 明確警示避免誤採納降級建議（記牌器仍可用）。
+        # Step 32 G3：效果未編譯（compile）同屬建議品質降級。
         critical = [r["item"] for r in results if not r["ok"] and
-                    ("權重" in r["item"] or "meta" in r["item"])]
+                    (r.get("key") in ("weights", "meta", "compile")
+                     or "權重" in r["item"] or "meta" in r["item"])]
         if critical:
             lines.append("[Startup] ⚠️ 降級模式：缺 " + "、".join(critical) +
                          "，Alt+S 戰術建議品質不可信，僅建議使用記牌器；"

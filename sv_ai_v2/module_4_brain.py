@@ -1181,6 +1181,30 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     return model
 
 
+def load_brain_calibration(path: str = None,
+                           weights_path: str = None):
+    """載入顯示用勝率校準（Step 32）；不可用回 None。
+
+    檔案不存在/損壞/樣本不足（calibration.MIN_SAMPLES）
+    或權重綁定不符（重訓更換權重、權重遺失）皆回 None，
+    顯示退回未校準標示，不以失效校準假裝已校準。
+    """
+    try:
+        from calibration import (calibration_matches_weights,
+                                 load_calibration)
+        calib = load_calibration(path)
+        if calib is None:
+            return None
+        if not calibration_matches_weights(calib, weights_path):
+            print("[Brain V2] 勝率校準與目前權重不符"
+                  "（已重訓或權重遺失），校準失效；"
+                  "請重跑 python main.py --mode calibrate。")
+            return None
+        return calib
+    except Exception:
+        return None
+
+
 class TacticalBrainV2:
     """實戰推論核心：8 樹獨立決定化投票 + 抽牌安全截斷（批次評估）"""
     def __init__(self, db: CardDatabase, sims: int = None,
@@ -1201,6 +1225,40 @@ class TacticalBrainV2:
             else cfg["target_ms"]
         self._adapt_sims = adapt_sims
         self.last_plan_ms = None
+        # Step 32：勝率校準（僅顯示層；搜尋 Q/value 不變）。
+        # 載入 data/calibration.json，權重綁定不符視失效；
+        # plan_turn_safe 依檔案 mtime 偵測更新（live 執行中
+        # 跑完 --mode calibrate 不需重啟即可生效）。
+        from calibration import default_calibration_path
+        self.calibration_path = default_calibration_path()
+        self.calibration = load_brain_calibration(
+            self.calibration_path)
+        self._calibration_mtime = self._calibration_file_mtime()
+        self.last_win_prob_uncalibrated = False
+        self.last_win_prob_calibrated = False
+        self.last_calibration_n = None
+
+    def _calibration_file_mtime(self):
+        try:
+            return os.path.getmtime(self.calibration_path)
+        except (OSError, AttributeError, TypeError):
+            return None
+
+    def _refresh_calibration(self):
+        """calibration.json 有更新時重載（Step 32）。
+
+        以 __new__ 建立、未經 __init__ 的測試替身無
+        calibration_path 屬性時不自動載入（維持未校準，
+        測試可直接設定 brain.calibration 注入）。
+        """
+        path = getattr(self, "calibration_path", None)
+        if not path:
+            return getattr(self, "calibration", None)
+        mtime = self._calibration_file_mtime()
+        if mtime != getattr(self, "_calibration_mtime", None):
+            self._calibration_mtime = mtime
+            self.calibration = load_brain_calibration(path)
+        return getattr(self, "calibration", None)
 
     def plan_turn_safe(
         self, live_env: SVHeadlessEnv, belief: OpponentBeliefTracker,
@@ -1216,6 +1274,8 @@ class TacticalBrainV2:
         每步附解釋標籤與勝率變化（explain.annotate_action）。
         Step 24: 結束回合防呆（choose_planned_action）與
         勝率未校準標記（value 飽和時不顯示 0.0%/100%）。
+        Step 32: 有可用 calibration.json 時顯示校準後勝率
+        並標示校準樣本數（僅顯示層，決策不變）。
         """
         from ismcts_config import DEFAULT_SIMS, adapt_sims, clamp_sims
         plan_start = time.perf_counter()
@@ -1269,11 +1329,33 @@ class TacticalBrainV2:
 
             from explain import is_value_saturated, value_to_win_prob
             mean_val = float(np.mean(vals)) if vals else 0.0
-            step_win_prob = value_to_win_prob(mean_val)
-            uncalibrated = is_value_saturated(mean_val)
+            # Step 32：校準僅改顯示層勝率，搜尋 Q/value 與
+            # 投票/防呆判定完全不變。有可用校準時取各樹
+            # 校準機率平均（未校準映射為線性，此式恰退化
+            # 為舊 value_to_win_prob(mean_val)）；無校準維持
+            # Step 24/25C 飽和未校準標記。
+            calib = self._refresh_calibration() \
+                if hasattr(self, "_refresh_calibration") else None
+            if calib is not None:
+                from calibration import apply_calibration
+                step_win_prob = round(
+                    100.0 * sum(apply_calibration(v, calib)
+                                for v in vals) / len(vals), 1) \
+                    if vals else 50.0
+                uncalibrated = False
+                calibrated = True
+                calibration_n = int(calib.get("n_samples") or 0) \
+                    or None
+            else:
+                step_win_prob = value_to_win_prob(mean_val)
+                uncalibrated = is_value_saturated(mean_val)
+                calibrated = False
+                calibration_n = None
             if step_idx == 1:
                 win_prob = step_win_prob
                 self.last_win_prob_uncalibrated = uncalibrated
+                self.last_win_prob_calibrated = calibrated
+                self.last_calibration_n = calibration_n
 
             # Step 24: 合法動作內選票 + 結束回合防呆（有合法
             # 出牌時不得只建議結束回合，除非 Q/票數明確證明）
@@ -1315,7 +1397,9 @@ class TacticalBrainV2:
             stepped = sim_env.step(best_act)
             annotate_action(info, env_before, best_act, sim_env,
                             step_win_prob, prev_win_prob,
-                            uncalibrated=uncalibrated)
+                            uncalibrated=uncalibrated,
+                            calibrated=calibrated,
+                            calibration_n=calibration_n)
             info["action"] = best_act
             info["guard"] = guard
             if guard.get("reason"):
