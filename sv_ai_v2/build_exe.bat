@@ -1,59 +1,64 @@
 @echo off
 chcp 65001 >nul
+rem Step37C: keep this file pure ASCII, no parentheses in echo
+rem or rem lines. See setup_all.bat header for the reason.
 cd /d "%~dp0"
 echo ============================================
-echo  sv_ai_v2 一鍵打包 (PyInstaller onedir)
+echo  sv_ai_v2 one-click packaging, PyInstaller onedir
 echo ============================================
-echo 注意：打包規格尚未實機驗證，詳見 PACKAGING.md
-echo 產出：dist\sv_ai_v2\sv_ai_v2.exe（連同同目錄 _internal\ 一起使用）
-echo 注意：重打包會先備份 dist 版累積的 data（卡片庫/牌組/權重/對局紀錄），打包後合併回，不會刪除。
+echo Note: packaging spec is not yet verified on a real machine, see PACKAGING.md
+echo Output: dist\sv_ai_v2\sv_ai_v2.exe, use it together with the _internal folder beside it
+echo Note: repackaging first backs up data accumulated in the dist copy, card library, decks, weights and match logs, then merges it back. Nothing is deleted.
 echo.
 where python >nul 2>nul
 if errorlevel 1 (
-  echo [錯誤] 找不到 python，請先安裝 Python 3.11 並勾選加入 PATH。
+  echo [ERROR] python not found. Install Python 3.11 and tick add to PATH.
   pause
   exit /b 1
 )
-echo [1/5] 檢查執行依賴（torch/PyQt6/opencv/rapidocr 等）...
+echo [1/5] Checking runtime dependencies: torch, PyQt6, opencv, rapidocr and more ...
 python -c "import torch, PyQt6, cv2, numpy, PIL, imagehash, rapidocr_onnxruntime, dxcam, keyboard, playwright, httpx, pydantic" >nul 2>nul
 if errorlevel 1 (
-  echo       依賴未齊全，自動安裝 requirements.txt（可能需數分鐘）...
+  echo       Dependencies incomplete, installing requirements.txt automatically, may take a few minutes ...
   python -m pip install -r requirements.txt
   if errorlevel 1 goto :fail
 ) else (
-  echo       執行依賴已齊全，略過安裝。
+  echo       Runtime dependencies already complete, skipping install.
 )
-echo [2/5] 檢查打包工具 PyInstaller...
+echo [2/5] Checking packaging tool PyInstaller ...
 python -m PyInstaller --version >nul 2>nul
 if errorlevel 1 (
-  echo       未安裝 PyInstaller，自動安裝（requirements-build.txt）...
+  echo       PyInstaller not installed, installing automatically from requirements-build.txt ...
   python -m pip install -r requirements-build.txt
   if errorlevel 1 goto :fail
   python -m PyInstaller --version >nul 2>nul
   if errorlevel 1 goto :fail
 ) else (
-  echo       PyInstaller 已安裝，略過安裝。
+  echo       PyInstaller already installed, skipping install.
 )
-echo [3/5] 執行 PyInstaller 打包（可能需數分鐘，請勿關閉視窗）...
-rem Step32 G1：--noconfirm 會整包取代 dist\sv_ai_v2\，使用者在 dist 版
-rem 累積的 data（cards/牌組/權重/對局紀錄）若未同步回原始碼會遺失；
-rem 打包前先備份到 dist_data_backup\，[5/5] 再合併回（較新者勝）。
-rem 用 robocopy：空目錄/無檔案可複製時不誤判失敗（exit 8 以上才失敗）。
-rem 備份不先刪舊 dist_data_backup：上次打包中途失敗時舊備份可能是
-rem 使用者資料唯一副本，故以 /XO 聯集合併（較新者勝）保留兩邊檔案。
+echo [3/5] Running PyInstaller packaging, may take a few minutes, do not close this window ...
+rem Step32 G1: --noconfirm replaces the whole dist\sv_ai_v2
+rem folder, so data accumulated in the dist copy, cards, decks,
+rem weights and match logs, would be lost if not synced back.
+rem Back it up to dist_data_backup first, merge back at step 5,
+rem newer file wins. robocopy is used so empty folders or no
+rem files to copy are not treated as failure, only exit code 8
+rem or higher fails. The old backup is not deleted first: if a
+rem previous packaging run died midway, that backup may be the
+rem only copy of user data, so /XO union-merges both sides.
 if exist "dist\sv_ai_v2\data\" (
-  echo       偵測到既有 dist data，先備份到 dist_data_backup\data（打包後合併回）...
+  echo       Existing dist data found, backing up to dist_data_backup\data first, merged back after packaging ...
   robocopy "dist\sv_ai_v2\data" "dist_data_backup\data" /E /XO /NFL /NDL /NJH /NJS /NP >nul
   if errorlevel 8 goto :fail
-  echo       dist data 已備份。
+  echo       dist data backed up.
 )
 python -m PyInstaller --noconfirm --clean sv_ai_v2.spec
 if errorlevel 1 goto :fail
 if not exist "dist\sv_ai_v2\sv_ai_v2.exe" (
-  echo [錯誤] 打包結束但找不到 dist\sv_ai_v2\sv_ai_v2.exe，請截圖上方訊息回報。
+  echo [ERROR] Packaging ended but dist\sv_ai_v2\sv_ai_v2.exe was not found. Please screenshot the output above and report it.
   goto :fail
 )
-echo [4/5] 複製唯讀資源到 exe 旁（meta_decks / examples / 說明文件）...
+echo [4/5] Copying read-only resources beside the exe: meta_decks, examples, docs ...
 xcopy /E /I /Y "meta_decks" "dist\sv_ai_v2\meta_decks" >nul
 if errorlevel 1 goto :fail
 xcopy /E /I /Y "examples" "dist\sv_ai_v2\examples" >nul
@@ -62,25 +67,26 @@ copy /Y "README.md" "dist\sv_ai_v2\README.md" >nul
 if errorlevel 1 goto :fail
 copy /Y "PACKAGING.md" "dist\sv_ai_v2\PACKAGING.md" >nul
 if errorlevel 1 goto :fail
-echo [5/5] 準備 data 目錄（卡片庫/權重/牌組寫在 exe 旁）...
+echo [5/5] Preparing data folder beside the exe for card library, weights and decks ...
 if not exist "dist\sv_ai_v2\data\decks" mkdir "dist\sv_ai_v2\data\decks"
 if not exist "dist\sv_ai_v2\data\class_icons" mkdir "dist\sv_ai_v2\data\class_icons"
 if exist "data\cards.json" (
-  echo       偵測到既有 data\，複製卡片庫/權重/牌組到 dist（不覆蓋較新檔）...
+  echo       Existing data folder found, copying card library, weights and decks to dist without overwriting newer files ...
   xcopy /E /I /Y /D "data" "dist\sv_ai_v2\data" >nul
 )
-rem Step32 G1：把打包前備份的 dist data 合併回（/XO 較新者勝，
-rem 原始碼 data 與 dist 累積資料何者較新就保留何者）；成功後清備份，
-rem 失敗 goto :fail 時保留 dist_data_backup\ 供手動還原。
+rem Step32 G1: merge the pre-packaging dist data backup back,
+rem /XO keeps whichever side is newer, source data or dist
+rem accumulated data. Clear the backup on success, keep
+rem dist_data_backup on failure for manual restore.
 if exist "dist_data_backup\data\" (
-  echo       合併回打包前備份的 dist data（較新者勝）...
+  echo       Merging back the dist data backed up before packaging, newer file wins ...
   robocopy "dist_data_backup\data" "dist\sv_ai_v2\data" /E /XO /NFL /NDL /NJH /NJS /NP >nul
   if errorlevel 8 goto :fail
   rmdir /s /q "dist_data_backup"
-  echo       dist data 已合併回，備份已清除。
+  echo       dist data merged back, backup cleared.
 )
 if not exist "dist\sv_ai_v2\data\cards.json" (
-  echo       未偵測到既有 data\cards.json，首次使用請依序執行：
+  echo       No existing data\cards.json found. For first use, run in order:
   echo         dist\sv_ai_v2\sv_ai_v2.exe --mode crawl
   echo         dist\sv_ai_v2\sv_ai_v2.exe --mode compile --provider local
   echo         dist\sv_ai_v2\sv_ai_v2.exe --mode build-meta
@@ -88,17 +94,17 @@ if not exist "dist\sv_ai_v2\data\cards.json" (
 )
 echo.
 echo ============================================
-echo  打包完成！
-echo  exe 路徑：%CD%\dist\sv_ai_v2\sv_ai_v2.exe
-echo  啟動 live：dist\sv_ai_v2\sv_ai_v2.exe --mode live
-echo  停止 live：切回主控台視窗按 Ctrl+C
-echo  注意：請整包複製 dist\sv_ai_v2\ 資料夾，不要只複製 exe。
+echo  Packaging complete.
+echo  exe path: %CD%\dist\sv_ai_v2\sv_ai_v2.exe
+echo  Start live: dist\sv_ai_v2\sv_ai_v2.exe --mode live
+echo  Stop live: switch back to the console window and press Ctrl+C
+echo  Note: copy the whole dist\sv_ai_v2 folder, not only the exe.
 echo ============================================
 pause
 exit /b 0
 
 :fail
 echo.
-echo [錯誤] 打包失敗，請截圖上方錯誤訊息回報。
+echo [ERROR] Packaging failed. Please screenshot the error above and report it.
 pause
 exit /b 1

@@ -1,22 +1,24 @@
 @echo off
 chcp 65001 >nul
+rem Step37C: keep this file pure ASCII, no parentheses in echo
+rem or rem lines. See setup_all.bat header for the reason.
 cd /d "%~dp0"
 echo ============================================
-echo  sv_ai_v2 即時戰術輔助 (live)
+echo  sv_ai_v2 live tactical assist
 echo ============================================
-echo 請先確認：
-echo   1. 遊戲已開啟，解析度 1920x1080、無邊框視窗模式
-echo   2. 進入對局後，讓遊戲保持在最前景
-echo 快捷鍵：Alt+S 分析建議 / Alt+H 記牌器開關
-echo 停止：切回本視窗按 Ctrl+C
+echo Please check first:
+echo   1. Game is open, resolution 1920x1080, borderless window
+echo   2. After entering a match, keep the game in the foreground
+echo Hotkeys: Alt+S analysis suggestion, Alt+H deck tracker toggle
+echo Stop: switch back to this window and press Ctrl+C
 echo.
 where python >nul 2>nul
 if errorlevel 1 (
-  echo [錯誤] 找不到 python，請先安裝 Python 3.11 並勾選加入 PATH。
+  echo [ERROR] python not found. Install Python 3.11 and tick add to PATH.
   pause
   exit /b 1
 )
 python main.py --mode live
 echo.
-echo 程式已結束。若上方有錯誤訊息，請截圖回報。
+echo Program ended. If there is an error above, please screenshot it and report it.
 pause

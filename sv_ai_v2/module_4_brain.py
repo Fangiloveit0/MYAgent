@@ -198,9 +198,17 @@ class _DeterminizedTree:
                              / (1 + cand.visits))
                     if best_score is None or score > best_score:
                         act, child, best_score = cand_act, cand, score
+                # Step37A：path 記錄「採取此動作的玩家」（mover），
+                # 不是到達節點後的 sim.active。節點 value_sum 恆為
+                # mover 視角，父節點選擇時 child.q 才是父玩家視角；
+                # 結束回合後 active 翻轉，舊版記到達後玩家使
+                # end-turn 子節點 Q 變成對手視角，落後時 Q 為正
+                # （對手領先）被誤判最佳，pi 教模型落後就跳過回合
+                # （訓練評估新 vs 隨機 0勝30敗根因）。
+                mover = sim.active
                 sim.step(act, skip_validation=True)  # 動作源自 legal mask
                 node = child
-                path.append((node, sim.active))
+                path.append((node, mover))
             if sim.done:
                 leaf_val = 1.0 if sim.winner == sim.active else -1.0
                 self._backprop(path, leaf_val, sim.active)
@@ -232,6 +240,9 @@ class _DeterminizedTree:
 
     @staticmethod
     def _backprop(path, leaf_val: float, leaf_player: int):
+        # leaf_val 為 leaf_player（葉狀態 active）視角；path 每
+        # 節點的 player 為 mover（root 為 root active），
+        # value_sum 累積 mover 視角值（Step37A，見 request_leaf）。
         for n, player in reversed(path):
             n.visits += 1
             n.value_sum += leaf_val if player == leaf_player else -leaf_val

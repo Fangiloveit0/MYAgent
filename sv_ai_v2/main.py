@@ -31,6 +31,9 @@ from module_4_brain import train_offline_v2, TacticalBrainV2
 from module_5_perception import ScreenPerception, format_counter_state
 from module_6_overlay import TacticalOverlay
 from tracker_panel import build_from_managers
+# Step37B：calibrate 預設局數單一來源（90 局；舊 60 局
+# 實測 175 樣本 <200 被拒），避免 main/calibration 漂移。
+from calibration import DEFAULT_GAMES, DEFAULT_SAMPLE_EVERY
 
 
 class UIBridge(QObject):
@@ -200,12 +203,15 @@ if __name__ == "__main__":
     parser.add_argument("--check-date", type=str, default=None,
                         help="check-meta: 指定今天 YYYY-MM-DD"
                              "（預設本機日期）")
-    # Step 32：勝率校準蒐集參數
-    parser.add_argument("--games", type=int, default=60,
-                        help="calibrate: 自我對局局數（預設 60；"
+    # Step 32：勝率校準蒐集參數（Step37B 預設 60->90 局：
+    # 60 局實測 175 樣本 <200 被拒，90 局預期約 260 點）
+    parser.add_argument("--games", type=int,
+                        default=DEFAULT_GAMES,
+                        help="calibrate: 自我對局局數（預設 90；"
                              "樣本門檻 n>=200 且 >=20 局，"
                              "不足時拒絕擬合不寫檔）")
-    parser.add_argument("--sample-every", type=int, default=10,
+    parser.add_argument("--sample-every", type=int,
+                        default=DEFAULT_SAMPLE_EVERY,
                         help="calibrate: 每 N 步取樣一點 value"
                              "（預設 10；同局樣本相關，"
                              "調小不增加有效獨立樣本）")

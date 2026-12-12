@@ -25,14 +25,14 @@ COMMANDS = [
     "python main.py --mode build-meta",
     "python main.py --mode bench",
     "python main.py --mode train --episodes 1000 --resume",
-    "python main.py --mode calibrate",
+    "python main.py --mode calibrate --games 90",  # Step37B
 ]
 # 致命停點指令：失敗必須 goto :fail，不得續行後續步驟
 FATAL = COMMANDS[:4] + [COMMANDS[5]]
 # 警告續行指令：失敗只設旗標，不 goto :fail
 WARN_ONLY = {
     "python main.py --mode bench": "WARN_BENCH",
-    "python main.py --mode calibrate": "WARN_CALIBRATE",
+    "python main.py --mode calibrate --games 90": "WARN_CALIBRATE",
 }
 
 
@@ -65,7 +65,7 @@ class TestSetupAllBat(unittest.TestCase):
 
     def test_exists_crlf_chcp_and_cd(self):
         self.assertTrue(os.path.isfile(self.path))
-        # 比照既有 .bat：CRLF、UTF-8 無 BOM、chcp 65001
+        # Step37C: CRLF、純 ASCII 無 BOM、chcp 65001，見 test_step37c.py
         self.assertEqual(self.raw.count(b"\n"),
                          self.raw.count(b"\r\n"))
         self.assertFalse(self.raw.startswith(b"\xef\xbb\xbf"))
@@ -96,9 +96,9 @@ class TestSetupAllBat(unittest.TestCase):
                 any("if errorlevel 1" in ln
                     for ln in self.lines[idx[0]:idx[0] + 3]),
                 tool)
-        self.assertIn("找不到 git", self.bat)
-        self.assertIn("找不到 python", self.bat)
-        self.assertIn("加入 PATH", self.bat)
+        self.assertIn("git not found", self.bat)
+        self.assertIn("python not found", self.bat)
+        self.assertIn("add to PATH", self.bat)
 
     def test_six_steps_in_order_with_progress(self):
         positions = [self._cmd_index(c) for c in COMMANDS]
@@ -132,9 +132,9 @@ class TestSetupAllBat(unittest.TestCase):
         # :fail 段：中文錯誤、停點說明、截圖回報、pause、結束碼 1
         fail_at = self.lines.index(":fail")
         fail_body = "\n".join(self.lines[fail_at:])
-        self.assertIn("[錯誤]", fail_body)
-        self.assertIn("不會執行後續步驟", fail_body)
-        self.assertIn("截圖", fail_body)
+        self.assertIn("[ERROR]", fail_body)
+        self.assertIn("Later steps will not run", fail_body)
+        self.assertIn("screenshot", fail_body)
         self.assertIn("pause", fail_body)
         self.assertIn("exit /b 1", fail_body)
 
@@ -148,36 +148,36 @@ class TestSetupAllBat(unittest.TestCase):
                 any("goto :fail" in ln for ln in segment),
                 f"{cmd} 為警告續行，不應 goto :fail")
             self.assertTrue(
-                any("[警告]" in ln for ln in segment),
-                f"{cmd} 失敗應印中文警告")
+                any("[WARNING]" in ln for ln in segment),
+                f"{cmd} 失敗應印警告")
         # 整體標示未完全成功 + 結束碼 2，與全成功結束碼 0 區分
-        self.assertIn("未完全成功", self.bat)
+        self.assertIn("not fully successful", self.bat)
         self.assertIn("exit /b 2", self.bat)
-        self.assertIn("全流程成功完成", self.bat)
+        self.assertIn("Full pipeline succeeded", self.bat)
         self.assertIn("exit /b 0", self.bat)
         # 致命/警告策略理由寫在腳本註解
-        self.assertIn("致命停點", self.bat)
-        self.assertIn("警告續行", self.bat)
+        self.assertIn("fatal stops", self.bat)
+        self.assertIn("warn-and-continue", self.bat)
 
     def test_user_guidance_texts(self):
         # git 未提交改動衝突提示，且不自行破壞本機改動
-        self.assertIn("未提交改動", self.bat)
-        self.assertIn("不要自行刪除", self.bat)
+        self.assertIn("uncommitted local changes", self.bat)
+        self.assertIn("Do not delete", self.bat)
         for destructive in ("git reset", "git stash",
                             "git checkout --", "git clean"):
             self.assertNotIn(destructive, self.bat)
         # 耗時預估、Ctrl+C 中斷、--resume 續訓說明（開頭提示）
-        self.assertIn("預估耗時", self.bat)
-        self.assertIn("分鐘", self.bat)
+        self.assertIn("Estimated time", self.bat)
+        self.assertIn("minutes", self.bat)
         self.assertIn("Ctrl+C", self.bat)
-        self.assertIn("續訓", self.bat)
+        self.assertIn("resume", self.bat)
         step1_echo = [i for i, ln in enumerate(self.lines)
                       if ln.startswith("echo") and "[1/6]" in ln][0]
         head = "\n".join(self.lines[:step1_echo])
-        self.assertIn("預估耗時", head)
+        self.assertIn("Estimated time", head)
         self.assertIn("Ctrl+C", head)
         # 截圖回報提示不只出現在 :fail，警告步驟也有
-        self.assertGreaterEqual(self.bat.count("截圖"), 3)
+        self.assertGreaterEqual(self.bat.count("screenshot"), 3)
 
 
 class TestReadmeSetupAll(unittest.TestCase):

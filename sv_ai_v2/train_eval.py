@@ -97,7 +97,10 @@ def evaluate_policies(decks: list, policy_a, policy_b,
     """policy_a vs policy_b 對弈 games 局（交替先後手/構築）。
 
     decks 為卡片 dict 清單的清單（至少 1 套；>=2 時輪替配對）。
-    回傳 {games, wins, losses, draws, winrate}（以 policy_a 視角）。
+    回傳 {games, wins, losses, draws, winrate}（以 policy_a 視角），
+    另附 Step37A 診斷 a_actions/a_end_turns/a_illegal（policy_a
+    總行動/主動結束回合/非法被強制結束次數）：勝率異常（如
+    0勝30敗）時可直接分辨「一直跳過回合」與真實力差距。
     Step 26C：user_deck_index 指定使用者牌組且課程啟用時，
     配對採課程後段加權排程（curriculum.eval_pair_indices，
     與訓練後段分布一致）；pair_offset 為排程起始序號，
@@ -108,10 +111,12 @@ def evaluate_policies(decks: list, policy_a, policy_b,
     """
     if not decks or games <= 0:
         return {"games": 0, "wins": 0, "losses": 0, "draws": 0,
-                "winrate": None}
+                "winrate": None, "a_actions": 0, "a_end_turns": 0,
+                "a_illegal": 0}
     from curriculum import eval_pair_indices
     rng = random.Random(seed)
     wins = losses = draws = 0
+    a_actions = a_end_turns = a_illegal = 0
     for g in range(games):
         pair = eval_pair_indices(
             int(pair_offset) + g, len(decks),
@@ -136,9 +141,16 @@ def evaluate_policies(decks: list, policy_a, policy_b,
             else [policy_b, policy_a]
         steps = 0
         while not env.done and steps < max_steps:
-            action = policies[env.active](env, env.active)
-            if not env.step(int(action)):
+            actor_is_a = (env.active == 0) == a_is_first
+            action = int(policies[env.active](env, env.active))
+            if actor_is_a:
+                a_actions += 1
+                if action == 158:
+                    a_end_turns += 1
+            if not env.step(action):
                 # policy 回傳非法動作：強制結束回合避免死循環
+                if actor_is_a:
+                    a_illegal += 1
                 env.step(158)
             steps += 1
         if not env.done or env.winner not in (0, 1):
@@ -151,7 +163,9 @@ def evaluate_policies(decks: list, policy_a, policy_b,
     return {"games": total, "wins": wins, "losses": losses,
             "draws": draws,
             "winrate": round((wins + 0.5 * draws) / total, 4)
-            if total else None}
+            if total else None,
+            "a_actions": a_actions, "a_end_turns": a_end_turns,
+            "a_illegal": a_illegal}
 
 
 def _eval_games_winrate(vs_old):
@@ -268,17 +282,23 @@ def merge_eval_results(*results) -> dict:
     None 或空結果略過，全部無效時回 games=0、winrate=None。
     """
     wins = losses = draws = 0
+    a_actions = a_end_turns = a_illegal = 0
     for res in results:
         if not res:
             continue
         wins += int(res.get("wins", 0) or 0)
         losses += int(res.get("losses", 0) or 0)
         draws += int(res.get("draws", 0) or 0)
+        a_actions += int(res.get("a_actions", 0) or 0)
+        a_end_turns += int(res.get("a_end_turns", 0) or 0)
+        a_illegal += int(res.get("a_illegal", 0) or 0)
     total = wins + losses + draws
     return {"games": total, "wins": wins, "losses": losses,
             "draws": draws,
             "winrate": round((wins + 0.5 * draws) / total, 4)
-            if total else None}
+            if total else None,
+            "a_actions": a_actions, "a_end_turns": a_end_turns,
+            "a_illegal": a_illegal}
 
 
 def append_train_eval(record: dict, path: str = None) -> str:

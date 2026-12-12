@@ -136,12 +136,12 @@ class TestG1S2BuildExeBat(unittest.TestCase):
             cls.raw = f.read()
         cls.bat = cls.raw.decode("utf-8")
 
-    def test_crlf_and_chinese_notices(self):
+    def test_crlf_and_notices(self):  # Step37C: bat 純 ASCII 英文提示
         self.assertEqual(self.raw.count(b"\n"),
                          self.raw.count(b"\r\n"))
         self.assertIn("chcp 65001", self.bat)
-        self.assertIn("重打包會先備份 dist 版累積的 data", self.bat)
-        self.assertIn("不會刪除", self.bat)
+        self.assertIn("repackaging first backs up data accumulated in the dist copy", self.bat)
+        self.assertIn("Nothing is deleted", self.bat)
 
     def test_backup_before_pyinstaller_restore_after(self):
         backup = self.bat.index(
@@ -158,9 +158,9 @@ class TestG1S2BuildExeBat(unittest.TestCase):
         self.assertIn("/E /XO", self.bat)
         self.assertGreaterEqual(self.bat.count("if errorlevel 8 "
                                                "goto :fail"), 2)
-        self.assertIn("合併回打包前備份的 dist data（較新者勝）",
+        self.assertIn("Merging back the dist data backed up before packaging, newer file wins",
                       self.bat)
-        self.assertIn("dist data 已合併回，備份已清除", self.bat)
+        self.assertIn("dist data merged back, backup cleared", self.bat)
         # 備份前不刪舊備份（上次失敗時可能是唯一副本）
         backup_block = self.bat[backup - 400:backup]
         self.assertNotIn('rmdir /s /q "dist_data_backup"',

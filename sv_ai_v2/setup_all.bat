@@ -1,112 +1,137 @@
 @echo off
 chcp 65001 >nul
 setlocal
-title sv_ai_v2 setup_all 一鍵全流程
+title sv_ai_v2 setup_all
 rem ============================================================
-rem  sv_ai_v2 一鍵全流程（Step 33）
-rem  依序：[1/6] git 更新 -> [2/6] 效果重編譯 -> [3/6] build-meta
-rem        -> [4/6] bench -> [5/6] train 1000 -> [6/6] calibrate
+rem  sv_ai_v2 setup_all one-click full pipeline, Step 33.
+rem  IMPORTANT, Step 37C: this file must stay pure ASCII.
+rem  cmd.exe parses batch files in the OEM codepage, 950 on
+rem  Traditional Chinese Windows, and tracks file offsets in
+rem  bytes. UTF-8 Chinese text plus chcp 65001 makes offsets
+rem  drift after the codepage switch, so cmd executes line
+rem  fragments such as a stray warning tag or a cut-off word.
+rem  A UTF-8 BOM is not a fix either, cmd does not skip it and
+rem  the first line breaks. ASCII bytes decode identically in
+rem  every codepage, so offsets stay exact. chcp 65001 is kept
+rem  only so Python and git can print Chinese output correctly.
+rem  Also avoid parentheses and unescaped special characters
+rem  in echo, rem, set and title lines. A closing parenthesis
+rem  inside an if block ends the block early. Tests enforce
+rem  both rules, see tests/test_step37c.py.
 rem
-rem  失敗策略（理由）：
-rem  - [1] git、[2] 編譯、[3] build-meta、[5] train 為致命停點：
-rem    後續步驟依賴其產出（新程式碼/新效果/主流構築對應/新權重），
-rem    失敗還繼續跑只會浪費十幾分鐘訓練，或校準到舊權重誤導顯示。
-rem    其中 build-meta 在 update.bat 只是警告，但本流程後面接長
-rem    訓練，對應資料錯誤會污染訓練配對，故在此升級為致命。
-rem  - [4] bench 為警告續行：只是延遲量測與推薦 sims，不影響
-rem    train/calibrate 正確性；且 bench 排在 train 之前，尚無
-rem    權重時本來就可能失敗，不該擋下後面的訓練。
-rem  - [6] calibrate 為警告但整體標示未完全成功：權重已訓練
-rem    完成可用，只是勝率顯示維持未校準；事後可單獨重跑
-rem    calibrate，不必重訓。
-rem  結束碼：0=全成功、1=致命步驟失敗已停點、2=跑完但有警告。
+rem  Order: 1/6 git update, 2/6 recompile effects,
+rem  3/6 build-meta, 4/6 bench, 5/6 train 1000,
+rem  6/6 calibrate.
+rem
+rem  Failure policy:
+rem  - Steps 1, 2, 3 and 5 are fatal stops. Later steps depend
+rem    on their output, new code, new effects, meta deck
+rem    mapping and new weights. Continuing after a failure
+rem    would waste a long training run or calibrate stale
+rem    weights and mislead the display. build-meta is only a
+rem    warning in update.bat, but here it feeds training pairs,
+rem    so it is upgraded to fatal.
+rem  - Step 4 bench is warn-and-continue. It only measures
+rem    latency and recommends sims, and before training there
+rem    may be no weights yet, so it must not block training.
+rem  - Step 6 calibrate warns but marks the run not fully
+rem    successful. Trained weights stay usable, win rate just
+rem    stays uncalibrated, and calibrate can be rerun alone.
+rem  Exit codes: 0 all ok, 1 fatal step failed and stopped,
+rem  2 finished with warnings.
 rem ============================================================
 cd /d "%~dp0.."
 echo ============================================
-echo  sv_ai_v2 一鍵全流程 setup_all
-echo  更新 -^> 重編譯效果 -^> build-meta -^> bench
-echo  -^> train 1000 局 -^> calibrate 勝率校準
+echo  sv_ai_v2 setup_all one-click full pipeline
+echo  update, recompile effects, build-meta, bench,
+echo  train 1000 games, calibrate win rate
 echo ============================================
-echo 預估耗時：約 15 至 40 分鐘，依 CPU 而定，僅供參考。
-echo   train 1000 局約 10 分鐘起，calibrate 數分鐘至十餘分鐘，
-echo   其餘步驟通常各在數分鐘內。期間 CPU 占用高，遊戲與
-echo   live 可能變慢，建議不要同時進行對局。
-echo 中斷方式：按 Ctrl+C 可隨時中斷；若跳出 Terminate batch
-echo   job 詢問，輸入 Y 確認停止。中斷後重新雙擊本腳本即可，
-echo   train 帶 --resume 會自 checkpoint 續訓，不必從零開始；
-echo   只差 calibrate 時也可單獨執行該步，不必重跑全流程。
+echo Estimated time: about 15 to 40 minutes, depends on CPU.
+echo   Train 1000 games takes 10 minutes or more, calibrate
+echo   takes several to over ten minutes, other steps usually
+echo   finish within a few minutes each. CPU load is high, the
+echo   game and live may slow down, do not play matches now.
+echo To stop: press Ctrl+C at any time. If asked Terminate
+echo   batch job, type Y to confirm. Run this script again to
+echo   resume, train uses --resume from its checkpoint, no
+echo   need to start over. If only calibrate is missing, run
+echo   that step alone instead of the whole pipeline.
 echo.
-set "FAIL_STEP=前置檢查"
-set "FAIL_HINT=請確認本腳本位於 MYAgent repo 的 sv_ai_v2 資料夾內執行，不要把 bat 單獨複製到桌面，桌面請改用捷徑。"
+set "FAIL_STEP=preflight checks"
+set "FAIL_HINT=Make sure this script runs inside the sv_ai_v2 folder of the MYAgent repo. Do not copy the bat alone to the desktop, use a shortcut there instead."
 if not exist "sv_ai_v2\main.py" goto :fail
-set "FAIL_HINT=找不到 git，請先安裝 Git 並確認已加入 PATH，安裝後重開視窗再執行本腳本。"
+set "FAIL_HINT=git not found. Install Git, make sure it is on PATH, then reopen this window and run again."
 where git >nul 2>nul
 if errorlevel 1 goto :fail
-set "FAIL_HINT=找不到 python，請先安裝 Python 3.11 並勾選加入 PATH，安裝後重開視窗再執行本腳本。"
+set "FAIL_HINT=python not found. Install Python 3.11, tick add to PATH, then reopen this window and run again."
 where python >nul 2>nul
 if errorlevel 1 goto :fail
-rem Step35A：where 找到的可能是 WindowsApps 商店 stub，
-rem 實際執行 --version 驗證 python 真的可跑，避免第 2 步才爆
-set "FAIL_HINT=python 無法實際執行（可能只是 Microsoft Store 捷徑 stub），請安裝 Python 3.11 並勾選加入 PATH 後重開視窗再執行本腳本。"
+rem Step35A: where may find the WindowsApps store stub, so run
+rem --version to prove python really works before step 2.
+set "FAIL_HINT=python cannot actually run, it may only be the Microsoft Store stub. Install Python 3.11, tick add to PATH, reopen this window and run again."
 python --version >nul 2>nul
 if errorlevel 1 goto :fail
 set "WARN_BENCH=0"
 set "WARN_CALIBRATE=0"
-echo 按任意鍵開始全流程；若不想執行，請直接關閉視窗或按 Ctrl+C。
+echo Press any key to start. To cancel, close this window or press Ctrl+C.
 pause >nul
 echo.
-echo [1/6] 更新程式碼：git checkout main + git pull ...
-set "FAIL_STEP=[1/6] git 更新"
-set "FAIL_HINT=常見原因是本機有未提交改動與更新衝突、網路中斷或尚未登入 GitHub。請不要自行刪除或覆蓋檔案，先截圖回報，確認後再處理。"
+echo [1/6] Updating code: git checkout main, git pull ...
+set "FAIL_STEP=[1/6] git update"
+set "FAIL_HINT=Common causes: uncommitted local changes conflicting with the update, network down, or not logged in to GitHub. Do not delete or overwrite files yourself. Screenshot this output and report it first."
 git checkout main
 if errorlevel 1 goto :fail
 git pull
 if errorlevel 1 goto :fail
 cd /d "%~dp0"
 echo.
-echo [2/6] 重編譯卡片效果：compile_effects_llm --provider local --force ...
-set "FAIL_STEP=[2/6] 效果重編譯"
-set "FAIL_HINT=效果未編譯完成就訓練會用到舊效果，故停在此步。請截圖上方錯誤回報，不要直接跳過跑 train。"
+echo [2/6] Recompiling card effects: compile_effects_llm --provider local --force ...
+set "FAIL_STEP=[2/6] effect recompile"
+set "FAIL_HINT=Training on stale effects would be wrong, so the pipeline stops here. Screenshot the error above and report it, do not skip ahead to train."
 python compile_effects_llm.py --provider local --force
 if errorlevel 1 goto :fail
 echo.
-echo [3/6] 更新主流構築對應：build-meta ...
+echo [3/6] Updating meta deck mapping: build-meta ...
 set "FAIL_STEP=[3/6] build-meta"
-set "FAIL_HINT=主流構築對應失敗會影響訓練配對與對手推斷，故停在此步。若為網路問題，確認連線後重新雙擊本腳本即可。"
+set "FAIL_HINT=A wrong meta deck mapping would pollute training pairs and opponent inference, so the pipeline stops here. If it is a network problem, check the connection and run this script again."
 python main.py --mode build-meta
 if errorlevel 1 goto :fail
 echo.
-echo [4/6] 延遲量測：bench（失敗只警告，不擋後續訓練）...
+echo [4/6] Latency check: bench. Failure only warns, training still runs ...
 python main.py --mode bench
 if errorlevel 1 set "WARN_BENCH=1"
-if "%WARN_BENCH%"=="1" echo [警告] bench 未成功，僅影響延遲量測與推薦 sims，繼續後續步驟；請截圖上方 bench 輸出回報。
+if "%WARN_BENCH%"=="1" echo [WARNING] bench did not succeed. Only latency measurement and recommended sims are affected, continuing. Please screenshot the bench output above and report it.
 echo.
-echo [5/6] 離線訓練：train 1000 局，--resume 續訓（耗時最長，請耐心等候）...
-set "FAIL_STEP=[5/6] train 訓練"
-set "FAIL_HINT=train 未完成就不跑 calibrate，避免校準到舊權重。重新雙擊本腳本會以 --resume 自 checkpoint 續訓，不必從零開始。"
+echo [5/6] Offline training: train 1000 games with --resume. Longest step, please wait ...
+set "FAIL_STEP=[5/6] train"
+set "FAIL_HINT=Calibrating stale weights would mislead, so calibrate is skipped. Run this script again and train resumes from its checkpoint, no need to start over."
 python main.py --mode train --episodes 1000 --resume
 if errorlevel 1 goto :fail
 echo.
-echo [6/6] 勝率校準：calibrate（自我對局蒐集，數分鐘至十餘分鐘）...
-python main.py --mode calibrate
+echo [6/6] Win rate calibration: calibrate 90 games. Self-play collection, several to over ten minutes ...
+rem Step37B: pass --games 90 explicitly, matching
+rem calibration.DEFAULT_GAMES. The old default of 60 games
+rem measured only 175 samples, below the n at least 200
+rem threshold, so the fit was rejected.
+python main.py --mode calibrate --games 90
 if errorlevel 1 set "WARN_CALIBRATE=1"
-if "%WARN_CALIBRATE%"=="1" echo [警告] calibrate 未成功，權重仍可使用，只是勝率顯示維持未校準；請截圖上方輸出回報，事後可單獨重跑 calibrate，不必重訓。
+if "%WARN_CALIBRATE%"=="1" echo [WARNING] calibrate did not succeed. Weights are still usable, win rate just stays uncalibrated. Please screenshot the output above and report it. Calibrate can be rerun alone later, no retraining needed.
 echo.
 echo ============================================
-if "%WARN_BENCH%"=="1" echo  [警告] [4/6] bench 未成功，請截圖該段輸出回報。
-if "%WARN_CALIBRATE%"=="1" echo  [警告] [6/6] calibrate 未成功，請截圖該段輸出回報。
+if "%WARN_BENCH%"=="1" echo  [WARNING] [4/6] bench did not succeed, please screenshot that section and report it.
+if "%WARN_CALIBRATE%"=="1" echo  [WARNING] [6/6] calibrate did not succeed, please screenshot that section and report it.
 if "%WARN_BENCH%%WARN_CALIBRATE%"=="00" goto :all_ok
-echo  全流程已跑完，但未完全成功（見上方警告）。
-echo  其餘步驟已完成，可先啟動 live 使用；警告步驟修正後
-echo  可單獨重跑，不必重跑整個 setup_all。
+echo  Pipeline finished, but not fully successful, see warnings above.
+echo  Other steps are done, live can be started now. After fixing
+echo  the warned step, rerun only that step, not all of setup_all.
 echo ============================================
 pause
 exit /b 2
 
 :all_ok
-echo  全流程成功完成：更新、編譯、build-meta、bench、
-echo  train 1000、calibrate 全部通過。
-echo  下一步：雙擊 start_live.bat 啟動即時輔助。
+echo  Full pipeline succeeded: update, compile, build-meta, bench,
+echo  train 1000 and calibrate all passed.
+echo  Next step: double-click start_live.bat to start live assist.
 echo ============================================
 pause
 exit /b 0
@@ -114,11 +139,12 @@ exit /b 0
 :fail
 echo.
 echo ============================================
-echo  [錯誤] %FAIL_STEP% 失敗，已停止，不會執行後續步驟。
+echo  [ERROR] %FAIL_STEP% failed, stopped. Later steps will not run.
 echo  %FAIL_HINT%
-echo  請截圖上方完整錯誤訊息回報，包含步驟編號與錯誤原文，
-echo  不要只截最後一行。修正後重新雙擊 setup_all.bat 即可；
-echo  train 已完成的進度會以 --resume 續訓，不必從零開始。
+echo  Please screenshot the full error above, including the step
+echo  number and the original error text, not only the last line.
+echo  After fixing it, double-click setup_all.bat again. Finished
+echo  train progress resumes with --resume, no need to start over.
 echo ============================================
 pause
 exit /b 1
