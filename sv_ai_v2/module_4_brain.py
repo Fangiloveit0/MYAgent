@@ -1306,7 +1306,11 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      targeted_main_deck_ids=None,
                      targeted_main_name: str = None,
                      progress_callback=None,
-                     workers: int = 0):
+                     workers: int = 0,
+                     opponent_league: bool = True,
+                     league_size: int = 8,
+                     league_current_ratio: float = 0.5,
+                     league_snapshot_every: int = None):
     """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
 
     value target 加入 reward shaping（血量差/場面價值，±0.15）。
@@ -1339,6 +1343,18 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     torch 或 multiprocessing 失敗時明示警告並退回單
     程序，不假裝平行成功；實際模式見
     model._parallel_info 與完成列 episodes/sec（量測值）。
+    Step54 對手同步變強 + league（僅 targeted）：主方與
+    對手本來就共用同一模型 self-play、逐 episode/逐輪
+    更新，反方同步變強；opponent_league 預設啟用時，
+    league_current_ratio（預設 0.5）對局對手用最新權重、
+    其餘輪替歷史快照池（初始權重錨點 + 每
+    league_snapshot_every 集一份、上限 league_size，
+    未指定間隔依 episodes/league_size 推算），防只跟
+    現在的自己打造成策略循環/遺忘舊策略。歷史局凍結
+    對手樣本不進訓練（避免學回舊策略）、主方樣本照常；
+    最新局雙方樣本都訓練。opponent_league=False 退回
+    純最新 self-play。統計見 _targeted_stats["league"]
+    與 model._league_info。非 targeted 維持雙方最新共用。
     """
     if seed is not None:
         random.seed(seed)
@@ -1408,8 +1424,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         decks = [main_deck] + decks
         source = (f"針對性訓練：{main_name} vs "
                   f"主流+變體 x{len(opponent_names)}")
+        from league_training import empty_league_stats
         targeted_stats = {
             "ok": True, "main_name": main_name, "episodes": 0,
+            "league": empty_league_stats(
+                enabled=opponent_league,
+                current_ratio=league_current_ratio),
             "wins": 0, "losses": 0, "draws": 0, "winrate": None,
             "per_opponent": {
                 name: {"games": 0, "wins": 0, "losses": 0,
@@ -1437,6 +1457,25 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         print("[Brain V2] 卡池為空，無法訓練。")
         return model
 
+    # Step54：league 快照池（僅 targeted）。初始權重為錨點
+    # 快照，訓練中定期加入新快照；對手來源逐局由主程序
+    # assign（單程序/平行一致，平行 fallback 不重抽）。
+    _league_pool = None
+    _league_every = None
+    if targeted:
+        from league_training import LeaguePool, snapshot_interval
+        _league_pool = LeaguePool(
+            league_size=league_size,
+            current_ratio=league_current_ratio,
+            enabled=opponent_league)
+        _league_every = snapshot_interval(
+            episodes, league_size=league_size,
+            snapshot_every=league_snapshot_every)
+        if opponent_league:
+            _league_pool.add("初始權重", 0, model.state_dict())
+            targeted_stats["league"]["snapshots"] = \
+                _league_pool.summary()["snapshots"]
+            targeted_stats["league"]["pool_size"] = len(_league_pool)
     buffer = []
     print(f"[Brain V2] 開始 DeepSets 置換不變網路自我對弈訓練 "
           f"(裝置: {device}, GLOBAL_DIM: {GLOBAL_DIM}, "
@@ -1455,6 +1494,19 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
               f"{targeted_stats['main_name']}，對手輪替 "
               f"{len(opponent_names)} 套主流+變體"
               "（每位先/後攻各一局）。", flush=True)
+        if opponent_league:
+            print(f"[Brain V2] 對手機制：反方同步變強"
+                  f"（self-play 共用模型，"
+                  f"{_league_pool.current_ratio * 100:.0f}% 對局"
+                  f"對手用最新權重）+ league 歷史快照池"
+                  f"（其餘輪替初始/歷史快照，每 {_league_every} "
+                  f"episodes 新增一份、上限 "
+                  f"{_league_pool.league_size} 份，防策略循環/"
+                  "遺忘；歷史局只訓練主方樣本）。", flush=True)
+        else:
+            print("[Brain V2] 對手機制：雙方共用最新模型 "
+                  "self-play（反方同步變強；league 快照池"
+                  "已停用）。", flush=True)
     elif curr_summary["enabled"] and user_deck:
         print(f"[Brain V2] 訓練課程：前 {curr_summary['front_episodes']} "
               f"episodes 均勻配對，後 {curr_summary['back_episodes']} "
@@ -1542,17 +1594,63 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             base_episode=start_episode + ep)
         return i0, i1, None, None, None
 
-    def _collect_single(ep, i0, i1, opp_idx, opp_name, main_is_first):
+    def _assignment_for_episode(ep):
+        # Step54：對手來源由主程序逐局決定（平行任務攜帶
+        # assignment，fallback 重蒐集不重抽、不重複計數）。
+        if _league_pool is None:
+            return {"source": "current", "label": "最新權重",
+                    "snapshot_episode": None, "state_dict": None,
+                    "episode": ep}
+        return _league_pool.assign(ep)
+
+    _opponent_model = [None]
+    _opponent_evaluator = [None]
+    _opponent_loaded_label = [None]
+
+    def _load_opponent_evaluator(assignment):
+        # 歷史快照載入獨立模型（不覆寫主模型）；同 label
+        # 連續使用不重載。快照為 CPU numpy，轉 tensor 複本。
+        if _opponent_model[0] is None:
+            _opponent_model[0] = SVAlphaNetV2().to(device)
+            _opponent_evaluator[0] = make_torch_evaluator(
+                _opponent_model[0], device)
+        label = assignment.get("label")
+        if _opponent_loaded_label[0] != label:
+            snapshot = assignment.get("state_dict") or {}
+            if snapshot:
+                _opponent_model[0].load_state_dict({
+                    key: torch.from_numpy(np.array(value, copy=True))
+                    for key, value in snapshot.items()})
+            _opponent_loaded_label[0] = label
+        _opponent_model[0].eval()
+        return _opponent_evaluator[0]
+
+    def _collect_single(ep, i0, i1, opp_idx, opp_name, main_is_first,
+                        opponent_assignment=None):
         """單程序蒐集一局（原訓練迴圈邏輯，語意不變）。"""
         d0, d1 = decks[i0], decks[i1]
         env = SVHeadlessEnv(d0, d1)
+        # Step54：league 歷史局對手方用凍結快照決策
+        assignment = opponent_assignment or {
+            "source": "current", "label": "最新權重"}
+        opponent_source = assignment.get("source") or "current"
+        main_side = None
+        opponent_evaluator = train_evaluator
+        if opponent_source == "league" and main_is_first is not None:
+            main_side = 0 if main_is_first else 1
+            opponent_evaluator = _load_opponent_evaluator(assignment)
         traj = []
         last_heartbeat = time.monotonic()
         while not env.done:
             hidden_pool = env.hands[1 - env.active] + env.decks[1 - env.active]
+            _is_opponent_turn = (
+                main_side is not None and env.active != main_side)
             pi, _ = run_single_determinized_tree(
-                env, model, db, device, hidden_pool, sims=sims,
-                evaluator=train_evaluator,  # Step28C 重用緩衝
+                env,
+                _opponent_model[0] if _is_opponent_turn else model,
+                db, device, hidden_pool, sims=sims,
+                evaluator=(opponent_evaluator if _is_opponent_turn
+                           else train_evaluator),  # Step28C 重用緩衝
                 # Step41A：訓練專用 Dirichlet 根噪聲 + FPU
                 fpu_reduction=fpu_reduction,
                 dirichlet_alpha=dirichlet_alpha,
@@ -1575,13 +1673,22 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                       f"已走 {len(traj)} 步 | "
                       f"已耗時 {now - train_start:.0f}s", flush=True)
         samples = []
+        skipped_opponent = 0
         for state_tuple, pi, player, shaping in traj:
+            # Step54：歷史局凍結對手樣本不訓練（舊策略 pi）
+            if main_side is not None and player != main_side:
+                skipped_opponent += 1
+                continue
             z = 1.0 if env.winner == player else -1.0
             target = float(max(-1.0, min(1.0, z + shaping)))
             samples.append((state_tuple, pi, target))
         return {"episode": ep, "i0": i0, "i1": i1,
                 "opp_idx": opp_idx, "opp_name": opp_name,
                 "main_is_first": main_is_first,
+                "opponent_source": opponent_source,
+                "opponent_label": assignment.get("label"),
+                "samples_trained": len(samples),
+                "samples_skipped_opponent": skipped_opponent,
                 "winner": env.winner, "steps": len(samples),
                 "samples": samples}
 
@@ -1594,7 +1701,11 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         return _collect_single(
             task["episode"], task["i0"], task["i1"],
             task.get("opp_idx"), task.get("opp_name"),
-            task.get("main_is_first"))
+            task.get("main_is_first"),
+            opponent_assignment={
+                "source": task.get("opponent_source") or "current",
+                "label": task.get("opponent_label"),
+                "state_dict": task.get("opponent_state_dict")})
 
     def _ingest_result(result):
         """主程序集中處理一局：統計/buffer/梯度/checkpoint/進度。
@@ -1637,6 +1748,21 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 episode_loss = float(loss.detach())
         if ep % checkpoint_every == 0 or ep == episodes:
             save_checkpoint(model, optimizer, start_episode + ep)
+        # Step54：定期把目前權重加入 league 池（平行時本輪
+        # assignment 已決定，下一輪起才抽得到新快照）。
+        if (_league_pool is not None and opponent_league
+                and _league_every and ep % _league_every == 0
+                and ep < episodes):
+            if _league_pool.add(f"ep{ep}", ep, model.state_dict()):
+                print(f"[Brain V2] league 快照池新增 ep{ep}"
+                      f"（目前 {len(_league_pool)} 份："
+                      f"{'、'.join(_league_pool.labels)}）",
+                      flush=True)
+            if targeted_stats is not None:
+                targeted_stats["league"]["snapshots"] = \
+                    _league_pool.summary()["snapshots"]
+                targeted_stats["league"]["pool_size"] = \
+                    len(_league_pool)
         if ep % progress_every == 0 or ep == episodes:
             print(format_train_progress(
                 ep, episodes, time.monotonic() - train_start,
@@ -1679,7 +1805,9 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             for ep in range(1, episodes + 1):
                 for group in optimizer.param_groups:
                     group["lr"] = lr_for_episode(lr, ep, episodes)
-                _ingest_result(_collect_single(ep, *_pair_for_episode(ep)))
+                _ingest_result(_collect_single(
+                    ep, *_pair_for_episode(ep),
+                    opponent_assignment=_assignment_for_episode(ep)))
         else:
             for _round_eps in plan_episode_rounds(
                     episodes, _effective_workers):
@@ -1689,6 +1817,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 for ep in _round_eps:
                     i0, i1, opp_idx, opp_name, main_is_first = \
                         _pair_for_episode(ep)
+                    _assignment = _assignment_for_episode(ep)
                     _tasks.append({
                         "episode": ep, "i0": i0, "i1": i1,
                         "opp_idx": opp_idx, "opp_name": opp_name,
@@ -1696,6 +1825,14 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                         "seed": ((int(seed) * 1000003 + ep * 97)
                                  % (2 ** 63) if seed is not None
                                  else random.getrandbits(63)),
+                        "opponent_source": _assignment["source"],
+                        "opponent_label": _assignment["label"],
+                        # 歷史局才傳快照（最新局共用 state_dict，
+                        # 省 pickle 體積）
+                        "opponent_state_dict": (
+                            _assignment["state_dict"]
+                            if _assignment["source"] == "league"
+                            else None),
                         "state_dict": _snapshot})
                 if _collector.fallback_reason:
                     print(f"[Brain V2] 單程序蒐集 episodes "
@@ -1752,6 +1889,17 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
           f"（{format_throughput(episodes, _train_elapsed, _effective_workers)}"
           f"，模式 {_mode}），"
           f"權重已存至 {MODEL_WEIGHTS_PATH}", flush=True)
+    if _league_pool is not None:
+        _league_summary = _league_pool.summary()
+        _league_summary["snapshot_every"] = _league_every
+        model._league_info = _league_summary
+        if targeted_stats is not None:
+            targeted_stats["league"]["snapshots"] = \
+                _league_summary["snapshots"]
+            targeted_stats["league"]["pool_size"] = \
+                _league_summary["pool_size"]
+    else:
+        model._league_info = None
     model._targeted_stats = targeted_stats
     # Step 18: 結束自動評估；退步時還原舊權重（見 run_train_evaluation）
     if eval_games and int(eval_games) > 0:

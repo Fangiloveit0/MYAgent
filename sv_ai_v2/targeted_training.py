@@ -10,6 +10,15 @@
      綜合勝率（精準度指標）變化，存
      data/targeted_training.jsonl。
 
+Step54 對手同步變強 + league：訓練本來就是 self-play
+共用模型（反方逐 episode/逐輪跟著最新權重變強、雙方
+樣本都訓練）；預設再加 league 歷史快照池
+（opponent_league=True），約半數對局對手改用歷史快照
+（初始錨點+定期快照），防只跟現在的自己打造成策略
+循環/遺忘；歷史局只訓練主方樣本。訓練前/後評估雙方
+皆用當時最新模型，故勝率變化是相對指標：對手也變強
+了，勝率持平不代表模型沒進步。
+
 誠實標示：綜合勝率為貪婪策略自我對局相對指標，
 非實戰勝率；局數少時波動大，UI 顯示局數供判讀。
 """
@@ -160,6 +169,15 @@ def format_targeted_result(result: dict) -> str:
         f"{pct(cmp_.get('before_winrate'))} -> "
         f"{pct(cmp_.get('after_winrate'))}（{delta_text}）")
     stats = result.get("training_stats") or {}
+    league = stats.get("league") or result.get("league_info")
+    if league:
+        from league_training import format_league_summary
+        league_text = format_league_summary(league)
+        if league_text:
+            lines.append(league_text)
+    lines.append(
+        "註：訓練前/後評估雙方皆用當時最新模型（對手也同步"
+        "變強），勝率變化為相對指標，持平不代表沒進步。")
     if stats.get("winrate") is not None:
         lines.append(
             f"訓練中主方勝率：{pct(stats['winrate'])}"
@@ -184,7 +202,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                           base_dir=None, log_callback=None,
                           progress_callback=None, seed=None,
                           train_fn=None, evaluate_fn=None,
-                          archetypes_path=None, workers=0) -> dict:
+                          archetypes_path=None, workers=0,
+                          opponent_league=True) -> dict:
     """針對性訓練完整流程：前評估 -> targeted 訓練 -> 後評估。
 
     train_fn/evaluate_fn 可注入（測試用）。失敗明示不假裝成功；
@@ -195,6 +214,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
               "before": None, "after": None, "comparison": None,
               "training_stats": None, "warnings": [], "error": None,
               "guidance": None, "workers": workers,
+              "opponent_league": bool(opponent_league),
+              "league_info": None,
               "episodes_per_sec": None}
     main_ids = [str(c) for c in (main_deck_ids or [])]
     if len(main_ids) != 40:
@@ -237,21 +258,26 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
 
         if train_fn is not None:
             import inspect
-            if "workers" in inspect.signature(train_fn).parameters:
-                stats = train_fn(main_ids, result["main_name"],
-                                 result["episodes"], progress_callback,
-                                 workers=workers)
-            else:
-                stats = train_fn(main_ids, result["main_name"],
-                                 result["episodes"], progress_callback)
+            params = inspect.signature(train_fn).parameters
+            extra = {}
+            if "workers" in params:
+                extra["workers"] = workers
+            if "opponent_league" in params:
+                extra["opponent_league"] = bool(opponent_league)
+            stats = train_fn(main_ids, result["main_name"],
+                             result["episodes"], progress_callback,
+                             **extra)
         else:
             from module_4_brain import train_offline_v2
             model = train_offline_v2(
                 db, episodes=result["episodes"], resume=True,
                 targeted=True, targeted_main_deck_ids=main_ids,
                 targeted_main_name=result["main_name"],
-                progress_callback=progress_callback, workers=workers)
+                progress_callback=progress_callback, workers=workers,
+                opponent_league=bool(opponent_league))
             stats = getattr(model, "_targeted_stats", None)
+            result["league_info"] = getattr(
+                model, "_league_info", None)
             parallel = getattr(model, "_parallel_info", None)
             if isinstance(parallel, dict):
                 result["parallel_info"] = parallel
@@ -286,6 +312,9 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
             "after_winrate": result["comparison"]["after_winrate"],
             "delta": result["comparison"]["delta"],
             "per_opponent": result["comparison"]["per_opponent"],
+            "opponent_league": result["opponent_league"],
+            "league": (result.get("training_stats") or {}).get(
+                "league"),
         }
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")

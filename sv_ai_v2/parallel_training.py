@@ -225,8 +225,13 @@ def validate_episode_result(result) -> list:
 
 
 def empty_targeted_stats(opponent_names, main_name) -> dict:
-    """targeted 統計初始結構（與 module_4_brain 既有格式一致）。"""
+    """targeted 統計初始結構（與 module_4_brain 既有格式一致）。
+
+    Step54：附 league 統計（對手最新/歷史快照局數與勝負）。
+    """
+    from league_training import empty_league_stats
     return {"ok": True, "main_name": main_name, "episodes": 0,
+            "league": empty_league_stats(),
             "wins": 0, "losses": 0, "draws": 0, "winrate": None,
             "per_opponent": {
                 name: {"games": 0, "wins": 0, "losses": 0,
@@ -256,6 +261,11 @@ def update_targeted_stats(stats, result) -> dict:
         if total:
             stat["winrate"] = round(
                 (stat["wins"] + 0.5 * stat["draws"]) / total, 4)
+    # Step54：league 分源統計（舊 stats 無 league 欄位時跳過，
+    # 相容既有呼叫端自建的 stats dict）。
+    if isinstance(stats.get("league"), dict):
+        from league_training import update_league_stats
+        update_league_stats(stats["league"], result)
     return stats
 
 
@@ -337,6 +347,10 @@ _WORKER_CONTEXT = None
 _WORKER_DB = None
 _WORKER_MODEL = None
 _WORKER_EVALUATOR = None
+# Step54：league 歷史快照對手模型（與主模型分開載入權重，
+# 凍結對手不被最新快照覆寫；逐局依 task 載入指定快照）。
+_WORKER_OPPONENT_MODEL = None
+_WORKER_OPPONENT_EVALUATOR = None
 
 
 def init_worker(context) -> None:
@@ -350,11 +364,14 @@ def init_worker(context) -> None:
     """
     global _WORKER_CONTEXT, _WORKER_DB, _WORKER_MODEL
     global _WORKER_EVALUATOR
+    global _WORKER_OPPONENT_MODEL, _WORKER_OPPONENT_EVALUATOR
     limit_worker_threads()
     _WORKER_CONTEXT = dict(context or {})
     _WORKER_DB = None
     _WORKER_MODEL = None
     _WORKER_EVALUATOR = None
+    _WORKER_OPPONENT_MODEL = None
+    _WORKER_OPPONENT_EVALUATOR = None
 
 
 def _worker_db():
@@ -389,11 +406,43 @@ def _worker_evaluator(state_dict_snapshot):
     return _WORKER_EVALUATOR
 
 
+def _worker_opponent_evaluator(state_dict_snapshot):
+    """league 歷史快照對手 evaluator（Step54，獨立模型物件）。
+
+    測試注入：context opponent_evaluator 優先；只有 evaluator
+    注入時共用之（stub 無法載入快照，僅供同程序測試）。
+    """
+    global _WORKER_OPPONENT_MODEL, _WORKER_OPPONENT_EVALUATOR
+    injected = _WORKER_CONTEXT.get("opponent_evaluator")
+    if injected is not None:
+        return injected
+    if _WORKER_CONTEXT.get("evaluator") is not None:
+        return _WORKER_CONTEXT["evaluator"]
+    import torch
+    from module_4_brain import SVAlphaNetV2, make_torch_evaluator
+    if _WORKER_OPPONENT_MODEL is None:
+        _WORKER_OPPONENT_MODEL = SVAlphaNetV2()
+        _WORKER_OPPONENT_EVALUATOR = make_torch_evaluator(
+            _WORKER_OPPONENT_MODEL, torch.device("cpu"))
+    if state_dict_snapshot:
+        _WORKER_OPPONENT_MODEL.load_state_dict({
+            key: torch.from_numpy(np.array(value, copy=True))
+            for key, value in state_dict_snapshot.items()})
+    _WORKER_OPPONENT_MODEL.eval()
+    return _WORKER_OPPONENT_EVALUATOR
+
+
 def collect_episode_task(task) -> dict:
     """worker 任務：蒐集一局自我對局樣本（模組層級可 pickle）。
 
     task: {episode, i0, i1, opp_idx, opp_name, main_is_first,
-    seed, state_dict}。i0/i1 為 context decks 索引（先攻/
+    seed, state_dict, opponent_source, opponent_label,
+    opponent_state_dict}。Step54 league 歷史局
+    （opponent_source="league"）：對手方以
+    opponent_state_dict 凍結快照決策、其樣本不進訓練
+    （samples 只含主方，避免學回舊策略）；最新局雙方共用
+    state_dict、雙方樣本都訓練（反方同步變強）。
+    i0/i1 為 context decks 索引（先攻/
     後攻），配對邏輯由主程序決定（課程/targeted 輪替皆
     在主程序，worker 不自行配對，統計才正確）。
     seed 逐局固定：結果與被分派到哪個 worker 無關。
@@ -420,6 +469,14 @@ def collect_episode_task(task) -> dict:
     db = _worker_db()
     decks = ctx["decks"]
     evaluator = _worker_evaluator(task.get("state_dict"))
+    opponent_source = task.get("opponent_source") or "current"
+    main_side = None
+    opponent_evaluator = evaluator
+    if opponent_source == "league" \
+            and task.get("main_is_first") is not None:
+        main_side = 0 if task["main_is_first"] else 1
+        opponent_evaluator = _worker_opponent_evaluator(
+            task.get("opponent_state_dict"))
     from module_2_simulator import SVHeadlessEnv
     from module_4_brain import (reward_shaping,
                                 run_single_determinized_tree,
@@ -430,9 +487,13 @@ def collect_episode_task(task) -> dict:
     while not env.done:
         hidden_pool = (env.hands[1 - env.active]
                        + env.decks[1 - env.active])
+        active_evaluator = (
+            opponent_evaluator
+            if main_side is not None and env.active != main_side
+            else evaluator)
         pi, _ = run_single_determinized_tree(
             env, None, db, "cpu", hidden_pool,
-            sims=ctx.get("sims", 32), evaluator=evaluator,
+            sims=ctx.get("sims", 32), evaluator=active_evaluator,
             fpu_reduction=ctx.get("fpu_reduction", 0.2),
             dirichlet_alpha=ctx.get("dirichlet_alpha", 0.0),
             dirichlet_epsilon=ctx.get("dirichlet_epsilon", 0.0))
@@ -444,7 +505,12 @@ def collect_episode_task(task) -> dict:
             tau_final=ctx.get("tau_final", 0.1))
         env.step(sample_action_from_pi(pi, tau))
     samples = []
+    skipped_opponent = 0
     for state_tuple, pi, player, shaping in traj:
+        # Step54：歷史局凍結對手樣本不訓練（pi 為舊策略）
+        if main_side is not None and player != main_side:
+            skipped_opponent += 1
+            continue
         z = 1.0 if env.winner == player else -1.0
         target = float(max(-1.0, min(1.0, z + shaping)))
         samples.append((state_tuple, pi, target))
@@ -452,6 +518,10 @@ def collect_episode_task(task) -> dict:
             "i1": task["i1"], "opp_idx": task.get("opp_idx"),
             "opp_name": task.get("opp_name"),
             "main_is_first": task.get("main_is_first"),
+            "opponent_source": opponent_source,
+            "opponent_label": task.get("opponent_label"),
+            "samples_trained": len(samples),
+            "samples_skipped_opponent": skipped_opponent,
             "winner": env.winner, "steps": len(samples),
             "samples": samples,
             "elapsed_sec": time.monotonic() - start,
