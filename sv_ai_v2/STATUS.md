@@ -143,3 +143,6 @@ CR段位改名（Nai定義）：青銅<1300/白銀1300/黃金1500保留，Epic>=
 
 ## Step71
 賽菲巫入場計數+模擬開局留換（Nai截圖入神的實驗體）：根因編譯器丟棄「本場其他同名進場5張以上」條件致+3/+3無條件誤觸、sim無進場歷史、進入戰場時誤歸fanfare（召喚不觸發）、具名token模板丟棄effects_v2。修正：新trigger self_entered（打出/召喚皆觸發，探鼠同步）、同名歷史編譯threshold metric=my_other_same_name_entered_count+condition_card_name、sim entered_name_counts每方累計（離場仍計/對手不混/clone深複製）與統一進場登記（打出/召喚token/拉怪/亡召/複製，變身奪取不登記，metric扣自身得其他張數）、token靜態表新增實驗體2費2/2突進+歷史分支且動態卡池表/召喚模板/生成卡保留effects_v2。第1-5張2/2、第6張起5/5突進驗證。開局留換原本沒做（先攻直接抽5）：改雙方各抽4→依live同一套曲線策略留換（mulligan_replace_indices，後攻Bonus PP可留5費）→先攻抽第5張，換掉牌抽替代後才洗回不立刻抽回、mulligan_replaced記錄換掉張數。87檔1447項測試全過（新增test_step71 12項，同步test_step70 trigger期望）。核心契約未變。詳見STEP71_REPORT.md。未推送。待實機：重跑crawl+compile寫入新條件、回放第6張實驗體5/5與開局留換手牌；live快照無進場歷史可能低估任務進度、留換改變起手分布建議重訓。
+
+## Step72
+牌效全部重做盤點（Nai要求）：三路並行（編譯器/模擬器/語料）整合。合成語料222->332例對抗性句式，盤點發現靜默誤解析23/過度標記4，修復後靜默0/過度0；正確解析279（exact210+approx69）、正確標記needs_llm 53、未標記覆蓋84.0%（對抗性配比非實卡率，真實覆蓋待本機crawl+compile稽核）。編譯器：條件污染切段/否則反轉、敵我誤映射、隨機變指定、未知觸發unsupported抑制、選擇模式拆分、授予常駐改偽關鍵字帶target、新action silence/swap_hands/gain_rally/cost_increase_hand。模擬器：沉默/交換手牌/倒數護符/紋章/替代形態抑制，修重複進化/潛伏/免傷誤擋破壞/trigger漏觸發/墓地身分/多指定/choose clone污染等；48 action/21 trigger/17 condition皆有執行或抑制路徑。剩餘缺口皆標needs_llm不臆測（紋章獲得/激奏結晶形態/封印/額外回合/具名token身材未知/選2項近似等）。90檔1522項測試全過（新增72a39/72b29/72c7）。核心契約未變。詳見STEP72_REPORT.md。未推送。待實機：setup_all重爬重編回傳effects_audit+needs_llm、舊權重受污染須重訓不resume。

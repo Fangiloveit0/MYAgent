@@ -74,15 +74,15 @@ class TestCorpus(unittest.TestCase):
         with open(os.path.join(ROOT, "effects_inventory",
                                "corpus.json"), encoding="utf-8") as f:
             entries = json.load(f)["entries"]
-        self.assertEqual(len(entries), 222)
-        self.assertEqual(len({e["id"] for e in entries}), 222)
+        self.assertEqual(len(entries), 332)
+        self.assertEqual(len({e["id"] for e in entries}), 332)
         silent = over = needs = 0
         for e in entries:
             flagged = C(e["text"])["needs_llm"]
             needs += flagged
             silent += e["expect_flag"] and not flagged
             over += not e["expect_flag"] and flagged
-        self.assertEqual((needs, silent, over), (8, 0, 0))  # Step70
+        self.assertEqual((needs, silent, over), (53, 0, 0))  # Step72
 
 
 class TestNewPatterns(unittest.TestCase):
