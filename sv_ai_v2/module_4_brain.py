@@ -1,7 +1,9 @@
+import copy
 import os
 import json
 import math
 import random
+import shutil
 import time
 import numpy as np
 import torch
@@ -525,14 +527,100 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
         return 0
 
 
+def prev_weights_path(weights_path: str = None) -> str:
+    """訓練前舊權重備份路徑（.prev.pt，Step 18）。"""
+    return (weights_path or MODEL_WEIGHTS_PATH) + ".prev.pt"
+
+
+def candidate_weights_path(weights_path: str = None) -> str:
+    """退步時新權重候選路徑（.candidate.pt，Step 18）。"""
+    return (weights_path or MODEL_WEIGHTS_PATH) + ".candidate.pt"
+
+
+def run_train_evaluation(db: CardDatabase, decks: list, model, device,
+                         old_state=None, eval_games: int = 20,
+                         seed: int = None, weights_path: str = None,
+                         episodes: int = 0) -> dict:
+    """訓練後評估（Step 18）：新 vs 舊（若有）+ 新 vs 隨機。
+
+    退步（vs 舊勝率 <45% 且 >=10 局）時：新權重存 candidate、
+    正式權重還原為備份舊權重並警告，不自動覆蓋舊權重；
+    未退步保留新權重（備份 .prev.pt 仍保留供手動還原）。
+    結果 append data/train_eval.jsonl。回傳評估 record。
+    """
+    from train_eval import (append_train_eval, evaluate_policies,
+                            format_eval_summary, is_regression,
+                            make_greedy_policy, make_random_policy)
+    weights_path = weights_path or MODEL_WEIGHTS_PATH
+    model.eval()
+    new_policy = make_greedy_policy(
+        make_torch_evaluator(model, device), db)
+    vs_old = None
+    if old_state is not None:
+        old_model = SVAlphaNetV2().to(device)
+        try:
+            old_model.load_state_dict(copy.deepcopy(old_state))
+            old_model.eval()
+            old_policy = make_greedy_policy(
+                make_torch_evaluator(old_model, device), db)
+            vs_old = evaluate_policies(
+                decks, new_policy, old_policy,
+                games=eval_games, seed=seed)
+        except Exception as e:
+            print(f"[Brain V2] 警告：舊權重評估失敗（{e}），略過 vs 舊。")
+            vs_old = None
+    vs_random = evaluate_policies(
+        decks, new_policy,
+        make_random_policy(random.Random(seed)),
+        games=eval_games, seed=seed)
+    regression = is_regression(vs_old)
+    record = {
+        "episodes": int(episodes),
+        "eval_games": int(eval_games),
+        "vs_old": vs_old,
+        "vs_random": vs_random,
+        "regression": bool(regression),
+        "weights": weights_path,
+        "backup": prev_weights_path(weights_path)
+        if os.path.exists(prev_weights_path(weights_path)) else None,
+    }
+    if regression:
+        candidate = candidate_weights_path(weights_path)
+        try:
+            torch.save(model.state_dict(), candidate)
+            backup = prev_weights_path(weights_path)
+            if os.path.exists(backup):
+                shutil.copyfile(backup, weights_path)
+            # checkpoint 含新權重，退步時移除避免 --resume
+            # 又載回退步權重（續訓將改用還原後的舊權重檔）
+            ckpt = checkpoint_path(weights_path)
+            if os.path.exists(ckpt):
+                os.remove(ckpt)
+            record["candidate"] = candidate
+        except Exception as e:
+            print(f"[Brain V2] 警告：退步權重處理失敗（{e}），"
+                  "正式權重可能為新權重，備份仍在 .prev.pt。")
+    print(f"[Brain V2] 訓練評估："
+          f"{format_eval_summary(vs_old, vs_random, regression)}",
+          flush=True)
+    try:
+        append_train_eval(record)
+    except Exception as e:
+        print(f"[Brain V2] 警告：train_eval.jsonl 寫入失敗（{e}）。")
+    return record
+
+
 def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      archetypes_path: str = None, sims: int = 32,
                      seed: int = None, resume: bool = False,
-                     checkpoint_every: int = 50, lr: float = 1e-3):
+                     checkpoint_every: int = 50, lr: float = 1e-3,
+                     eval_games: int = 20):
     """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
 
     value target 加入 reward shaping（血量差/場面價值，±0.15）。
     契約不變：GLOBAL_DIM=18、ACTION_SIZE=160、張量 shape 不變。
+    Step 18：訓練前備份舊權重（.prev.pt），結束自動評估
+    新 vs 舊/隨機（eval_games<=0 略過），退步保留舊權重。
     """
     if seed is not None:
         random.seed(seed)
@@ -549,6 +637,19 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                   f"{start_episode} episodes 後繼續。", flush=True)
     if not start_episode:
         _load_weights(model, MODEL_WEIGHTS_PATH, device)
+
+    # Step 18: 訓練前備份舊權重並保存舊 state 供結束評估；
+    # 無既有權重檔時 old_state=None（只評估 vs 隨機）。
+    old_state = None
+    if os.path.exists(MODEL_WEIGHTS_PATH):
+        try:
+            shutil.copyfile(MODEL_WEIGHTS_PATH, prev_weights_path())
+            old_state = copy.deepcopy(model.state_dict())
+            print(f"[Brain V2] 舊權重已備份至 {prev_weights_path()}",
+                  flush=True)
+        except Exception as e:
+            print(f"[Brain V2] 警告：舊權重備份失敗（{e}），"
+                  "結束評估將略過 vs 舊。")
 
     decks, warnings = load_archetype_decks(db, archetypes_path)
     for w in warnings:
@@ -626,29 +727,57 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     print(f"[Brain V2] 訓練完成：{episodes} episodes，"
           f"總耗時 {time.monotonic() - train_start:.0f}s，"
           f"權重已存至 {MODEL_WEIGHTS_PATH}", flush=True)
+    # Step 18: 結束自動評估；退步時還原舊權重（見 run_train_evaluation）
+    if eval_games and int(eval_games) > 0:
+        try:
+            run_train_evaluation(
+                db, decks, model, device, old_state=old_state,
+                eval_games=int(eval_games), seed=seed,
+                episodes=start_episode + episodes)
+        except Exception as e:
+            print(f"[Brain V2] 警告：訓練評估失敗（{e}），"
+                  "權重與備份不受影響。")
     return model
 
 
 class TacticalBrainV2:
     """實戰推論核心：8 樹獨立決定化投票 + 抽牌安全截斷（批次評估）"""
-    def __init__(self, db: CardDatabase):
+    def __init__(self, db: CardDatabase, sims: int = None,
+                 target_ms: float = None):
         self.db = db
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model = SVAlphaNetV2().to(self.device)
         _load_weights(self.model, MODEL_WEIGHTS_PATH, self.device)
         self.model.eval()
+        # Step 18: sims 自適應。手動 sims 覆寫 > 設定檔 > 預設 20；
+        # 分析後依實測耗時微調下一次（目標 Alt+S < target_ms）。
+        from ismcts_config import (adapt_sims, clamp_sims,
+                                   load_ismcts_config)
+        cfg = load_ismcts_config()
+        self.sims = clamp_sims(sims) if sims is not None \
+            else cfg["sims"]
+        self.target_ms = float(target_ms) if target_ms is not None \
+            else cfg["target_ms"]
+        self._adapt_sims = adapt_sims
+        self.last_plan_ms = None
 
     def plan_turn_safe(
         self, live_env: SVHeadlessEnv, belief: OpponentBeliefTracker,
         dynamic_hand_boxes: list[tuple] = None, num_trees: int = 8,
-        dynamic_board_boxes=None, evaluator=None,
+        dynamic_board_boxes=None, evaluator=None, sims: int = None,
     ) -> tuple:
         """規劃本回合動作序列；抽牌動作截斷、8 樹投票語意不變。
 
         葉節點評估改走 run_parallel_determinized_trees 批次推論
         （batch_size=num_trees）；dynamic_board_boxes 串接感知層
         last_board_boxes 使 overlay 框對準實際從者（Step 3）。
+        Step 18: sims 自適應（設定檔/手動覆寫/實測微調）；
+        每步附解釋標籤與勝率變化（explain.annotate_action）。
         """
+        from ismcts_config import DEFAULT_SIMS, adapt_sims, clamp_sims
+        plan_start = time.perf_counter()
+        use_sims = clamp_sims(sims) if sims is not None else clamp_sims(
+            getattr(self, "sims", DEFAULT_SIMS))
         sim_env = live_env.clone()
         actions_ui = []
         win_prob = 50.0
@@ -671,15 +800,16 @@ class TacticalBrainV2:
                                 for _ in range(num_trees)]
             results = run_parallel_determinized_trees(
                 sim_env, self.model, self.db, self.device,
-                hidden_pools, sims=20, evaluator=evaluator)
+                hidden_pools, sims=use_sims, evaluator=evaluator)
             votes = np.zeros(ACTION_SIZE, dtype=np.float32)
             vals = []
             for pi_t, v_t in results:
                 votes += pi_t
                 vals.append(v_t)
 
+            step_win_prob = round((float(np.mean(vals)) + 1.0) * 50.0, 1)
             if step_idx == 1:
-                win_prob = round((float(np.mean(vals)) + 1.0) * 50.0, 1)
+                win_prob = step_win_prob
 
             best_act = int(np.argmax(votes))
             info = sim_env.describe_action(
@@ -692,8 +822,16 @@ class TacticalBrainV2:
             if triggers_draw:
                 info["label"] += " (抽牌後重算)"
 
+            # Step 18: 解釋標籤需前後狀態，step 前先 clone 快照
+            from explain import annotate_action
+            env_before = sim_env.clone()
+            prev_win_prob = actions_ui[-1]["win_prob"] \
+                if actions_ui else None
             actions_ui.append(info)
-            if not sim_env.step(best_act):
+            stepped = sim_env.step(best_act)
+            annotate_action(info, env_before, best_act, sim_env,
+                            step_win_prob, prev_win_prob)
+            if not stepped:
                 info["label"] += "（非法動作，已停止規劃）"
                 break
             if best_act < 117:
@@ -708,4 +846,11 @@ class TacticalBrainV2:
             if best_act == 158 or triggers_draw:
                 break
 
+        # Step 18: 依實測耗時微調下一次 sims（手動指定 sims
+        # 時不微調，尊重覆寫）；bench 以 brain.sims 固定量測。
+        self.last_plan_ms = (time.perf_counter() - plan_start) * 1000.0
+        if sims is None and hasattr(self, "sims"):
+            self.sims = adapt_sims(
+                use_sims, self.last_plan_ms,
+                getattr(self, "target_ms", 1000.0))
         return actions_ui, win_prob

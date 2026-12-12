@@ -1089,6 +1089,30 @@ class ScreenPerception:
         s = self.hand_count_strategies(frame)
         return s["count"], s["ok"], s["source"]
 
+    def identify_board_slot(self, slot_img: np.ndarray) -> tuple:
+        """場上格子辨識（Step 18）：攻防徽章 OCR + 場上專用 pHash。
+
+        回傳 (card_or_None, atk, hp)。攻防徽章位於框內下半部
+        左右兩側（第二輪校準）；hp 讀不到（0）視為無攻防證據，
+        不以 0/0 誤導消歧。舊 db 物件無 identify_board_crop
+        時退回 identify_crop。
+        """
+        if slot_img is None or getattr(slot_img, "size", 0) == 0:
+            return None, 0, 0
+        h, w = slot_img.shape[:2]
+        atk = self._read_int(slot_img[int(h * 0.62):, :int(w * 0.42)], 0)
+        hp = self._read_int(slot_img[int(h * 0.62):, int(w * 0.58):], 0)
+        ocr_atk = atk if hp > 0 else None
+        ocr_hp = hp if hp > 0 else None
+        identify = getattr(self.db, "identify_board_crop", None)
+        card = identify(slot_img, ocr_atk=ocr_atk, ocr_hp=ocr_hp) \
+            if callable(identify) else None
+        if card is None:
+            # 退回舊 identify_crop（門檻更嚴格，不增加誤判面；
+            # 亦相容只 mock identify_crop 的舊測試/物件）
+            card = self.db.identify_crop(slot_img)
+        return card, atk, hp
+
     def extract_all_hand_cards(self, frame: np.ndarray, cur_pp: int) -> tuple[list[dict], list[tuple]]:
         h, w, _ = frame.shape
         # 手牌張數（資訊列 OCR，失敗以費用錨點備援）：張數已知時
@@ -1255,7 +1279,9 @@ class ScreenPerception:
         opp_board_boxes = self.detect_board_boxes(frame, "opp")
         opp_board_ids = []
         for box in opp_board_boxes:
-            card = self.db.identify_crop(self._crop(frame, box))
+            # Step 18: 場上專用多假設 + 攻防 OCR 消歧
+            card, _atk, _hp = self.identify_board_slot(
+                self._crop(frame, box))
             if card:
                 opp_board_ids.append(card["id"])
 
@@ -1384,12 +1410,10 @@ class ScreenPerception:
         for side_idx, side in enumerate(["my", "opp"]):
             for box in self.last_board_boxes[side]:
                 slot_img = self._crop(frame, box)
-                h, w, _ = slot_img.shape
-                # 攻防徽章位於框內下半部左右兩側（第二輪校準驗證：
-                # 圖2 對手 2/2、2/2、2/2、3/5 與我方 4/4 皆正確）
-                atk = self._read_int(slot_img[int(h*0.62):, :int(w*0.42)], 0)
-                hp = self._read_int(slot_img[int(h*0.62):, int(w*0.58):], 0)
-                c_info = self.db.identify_crop(slot_img) or {"id": "unit", "name": "場上從者", "keywords": []}
+                # Step 18: 攻防徽章 OCR（下半部左右，第二輪校準）
+                # 同時供場上辨識消歧；辨識改場上專用多假設裁切
+                identified, atk, hp = self.identify_board_slot(slot_img)
+                c_info = identified or {"id": "unit", "name": "場上從者", "keywords": []}
                 f = Follower({**c_info, "atk": atk, "hp": hp if hp > 0 else 1},
                              summon_sick=False)
                 if self._color_ratio(slot_img, HSV_PURPLE_SEVO) > 0.05:
