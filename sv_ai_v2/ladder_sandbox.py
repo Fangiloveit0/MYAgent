@@ -39,6 +39,12 @@ CR 最高。每個職業固定 10 個 AI；CR 跌破 1000 者
 - 對局策略：預設一步前瞻貪婪（evolution 內建，雙方
   同策略，比較的是構築相對強弱）；可注入 policy/
   evaluator（brain 貪婪）或 play_fn（測試）。
+- 對局回放（Step60）：任一方為該職業目前第 1 名的
+  對局逐動作錄製（sandbox_replay），每輪依精選分數
+  保留前 5 局存 data/sandbox_replays.json（上限 30
+  局），UI 可選對局逐步回放手牌/場面/血量/PP 變化；
+  注入 play_fn 回傳 (outcome, replay) 時同樣收集，
+  只回 outcome 時不捏造回放。
 
 誠實標示：CR/勝率為貪婪策略自我對局的相對指標，
 非實戰勝率、非遊戲內真實天梯分；局數少時噪音大，
@@ -550,12 +556,18 @@ def run_round(state, db, meta_pool=None,
               max_eliminations_per_class=(
                   MAX_ELIMINATIONS_PER_CLASS_PER_ROUND),
               rng=None, play_fn=None, policy=None, evaluator=None,
-              log_callback=None, should_stop=None) -> dict:
+              log_callback=None, should_stop=None,
+              base_dir=None, record_replays=True,
+              replay_limit_per_round=5,
+              replay_store_limit=30) -> dict:
     """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
 
     play_fn(agent_a, agent_b, a_is_first, seed) -> 1/0/-1
-    可注入測試；未注入用貪婪/brain 策略模擬對局。
-    should_stop 在局間生效：半輪停止不淘汰。
+    或 (outcome, replay) 可注入測試；未注入用貪婪/brain
+    策略模擬對局並錄製冠軍/精選回放（Step60，任一方為
+    該職業目前第 1 名者，每輪保留前 replay_limit_per_round
+    局，base_dir 給定時存入回放檔上限 replay_store_limit）。
+    should_stop 在局間生效：半輪停止不淘汰（已錄回放照存）。
     """
     rng = rng or random.Random()
     round_no = int(state.get("round") or 0) + 1
@@ -575,13 +587,25 @@ def run_round(state, db, meta_pool=None,
                 "error": "沙盒 AI 不足 2 名，無法配對",
                 "guidance": "請先 crawl + build-meta 填滿主流構築",
                 "warnings": pre_refill["warnings"]}
-    if play_fn is None:
+    using_default_play = play_fn is None
+    if using_default_play:
         from evolution import _resolve_policy
         pol = _resolve_policy(db, policy=policy, evaluator=evaluator)
 
         def play_fn(agent_a, agent_b, a_is_first, seed):
             return _default_play(agent_a, agent_b, db, pol, seed,
                                  a_is_first)
+    # Step60 回放精選：各職業目前第 1 名參與的對局錄製
+    champion_ids = set()
+    overall_top_id = None
+    if record_replays:
+        for class_id in CLASS_IDS:
+            rows = leaderboard(state, class_id=class_id, limit=1)
+            if rows:
+                champion_ids.add(rows[0]["id"])
+        top_rows = leaderboard(state, limit=1)
+        overall_top_id = top_rows[0]["id"] if top_rows else None
+    replay_candidates = []
     schedule = schedule_round(state["agents"], games_per_agent,
                               rng=rng)
     by_id = {a["id"]: a for a in state["agents"]}
@@ -591,8 +615,31 @@ def run_round(state, db, meta_pool=None,
             stopped = True
             break
         agent_a, agent_b = by_id[match["a_id"]], by_id[match["b_id"]]
-        outcome = play_fn(agent_a, agent_b, match["a_is_first"],
-                          rng.randrange(2 ** 31))
+        seed = rng.randrange(2 ** 31)
+        cr_before = (float(agent_a.get("cr") or 0),
+                     float(agent_b.get("cr") or 0))
+        featured = bool(record_replays and (
+            agent_a["id"] in champion_ids
+            or agent_b["id"] in champion_ids))
+        replay = None
+        if featured and using_default_play:
+            from sandbox_replay import record_game
+            cards = getattr(db, "cards", db)
+            player_names = (
+                [agent_a["name"], agent_b["name"]]
+                if match["a_is_first"]
+                else [agent_b["name"], agent_a["name"]])
+            outcome, replay = record_game(
+                agent_a["deck_ids"], agent_b["deck_ids"], cards,
+                pol, a_is_first=match["a_is_first"], seed=seed,
+                meta={"player_names": player_names})
+        else:
+            played = play_fn(agent_a, agent_b,
+                             match["a_is_first"], seed)
+            if isinstance(played, tuple) and len(played) == 2:
+                outcome, replay = played
+            else:
+                outcome = played
         outcome = 1 if outcome > 0 else -1 if outcome < 0 else 0
         first_agent = agent_a if match["a_is_first"] else agent_b
         first_agent["first_games"] = int(
@@ -601,15 +648,74 @@ def run_round(state, db, meta_pool=None,
                 (not match["a_is_first"] and outcome < 0):
             first_agent["first_wins"] = int(
                 first_agent.get("first_wins") or 0) + 1
-        _record_result(agent_a, agent_b, outcome)
+        delta = _record_result(agent_a, agent_b, outcome)
+        if featured and isinstance(replay, dict) \
+                and replay.get("steps") is not None:
+            from sandbox_replay import replay_id, score_replay
+            champions_in = [a["name"] for a in (agent_a, agent_b)
+                            if a["id"] in champion_ids]
+            replay = dict(replay)
+            meta = dict(replay.get("meta") or {})
+            meta.update({
+                "round": round_no,
+                "agent_a_id": agent_a["id"],
+                "agent_b_id": agent_b["id"],
+                "agent_a_name": agent_a["name"],
+                "agent_b_name": agent_b["name"],
+                "class_a_name": agent_a.get("class_name"),
+                "class_b_name": agent_b.get("class_name"),
+                "cr_a": round(cr_before[0], 1),
+                "cr_b": round(cr_before[1], 1),
+                "cr_a_after": round(float(agent_a["cr"]), 1),
+                "cr_b_after": round(float(agent_b["cr"]), 1),
+                "cr_delta_a": round(float(delta), 1),
+                "featured": True,
+                "overall_champion": overall_top_id in (
+                    agent_a["id"], agent_b["id"]),
+                "featured_reason": (
+                    "冠軍對局（" + "、".join(champions_in)
+                    + " 為職業第1名）"),
+            })
+            replay["meta"] = meta
+            replay.setdefault("player_names", (
+                [agent_a["name"], agent_b["name"]]
+                if match["a_is_first"]
+                else [agent_b["name"], agent_a["name"]]))
+            replay["id"] = replay_id(replay)
+            replay["score"] = score_replay(replay)
+            replay_candidates.append(replay)
         games_played += 1
         state["total_games"] = int(state.get("total_games") or 0) + 1
+    # Step60：精選回放每輪保留前幾局並存檔（半輪停止照存）
+    replay_candidates.sort(
+        key=lambda r: float(r.get("score") or 0), reverse=True)
+    kept_replays = replay_candidates[
+        :max(0, int(replay_limit_per_round))]
+    replay_store_path = None
+    if kept_replays and base_dir is not None:
+        try:
+            from sandbox_replay import append_replays, replay_path
+            append_replays(kept_replays, base_dir=base_dir,
+                           limit=replay_store_limit)
+            replay_store_path = replay_path(base_dir)
+        except OSError as e:
+            log(f"[天梯沙盒] 警告：對局回放存檔失敗：{e}")
+    if kept_replays:
+        log(f"[天梯沙盒] 記錄冠軍/精選對局回放 "
+            f"{len(kept_replays)} 局（本輪候選 "
+            f"{len(replay_candidates)} 局，UI 沙盒分頁可逐步回放）")
+    from sandbox_replay import replay_summary
     summary = {"ok": True, "round": round_no,
                "games": games_played,
                "scheduled_games": len(schedule),
                "stopped": stopped,
                "pre_refilled": pre_refill["added"],
                "eliminated": [], "refilled": [],
+               "replays": kept_replays,
+               "replay_summaries": [replay_summary(r)
+                                    for r in kept_replays],
+               "replays_recorded": len(kept_replays),
+               "replay_store_path": replay_store_path,
                "warnings": list(pre_refill["warnings"]),
                "roster_counts": roster_counts(state)}
     if stopped:
@@ -858,6 +964,12 @@ def format_sandbox_summary(result) -> str:
     # 推演結束展示各職業第 1 名構築（卡名清單/勝率/CR）
     lines.append(format_class_champions(
         state, champions=result.get("champions")))
+    if result.get("replays_recorded"):
+        lines.append(
+            f"本段記錄冠軍/精選對局回放 "
+            f"{result['replays_recorded']} 局："
+            "在 UI「6 天梯沙盒」分頁選對局逐步回放"
+            "（手牌/場面/血量/PP 變化）。")
     lines.append("詳細 log 見 data/ladder_sandbox_log.txt；"
                  "狀態存 data/ladder_sandbox.json，中斷可續跑。")
     return "\n".join(lines)
@@ -888,7 +1000,9 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
     clock = clock or time.time
     result = {"ok": False, "stop_reason": None, "rounds_run": 0,
               "games_run": 0, "eliminated_total": 0,
-              "refilled_total": 0, "elapsed_hours": 0.0,
+              "refilled_total": 0, "replays_recorded": 0,
+              "replay_summaries": [],
+              "elapsed_hours": 0.0,
               "state": None, "leaderboard": [], "champions": [],
               "warnings": [],
               "error": None, "guidance": None}
@@ -933,6 +1047,13 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         backup = archive_state(base_dir)
         if backup:
             log(f"[天梯沙盒] 舊狀態已封存為 {backup}，重新建立族群")
+        try:
+            from sandbox_replay import archive_replays
+            replay_backup = archive_replays(base_dir)
+            if replay_backup:
+                log(f"[天梯沙盒] 舊對局回放已封存為 {replay_backup}")
+        except Exception:
+            pass
     state = None if reset else load_state(base_dir)
     if state is None or not state.get("agents"):
         state, info = create_sandbox_state(
@@ -984,7 +1105,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             max_eliminations_per_class=max_eliminations_per_class,
             rng=rng, play_fn=play_fn, policy=policy,
             evaluator=evaluator, log_callback=log,
-            should_stop=should_stop)
+            should_stop=should_stop, base_dir=base_dir)
         result["warnings"].extend(summary.get("warnings") or [])
         if not summary.get("ok"):
             result["error"] = summary.get("error")
@@ -992,6 +1113,10 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             result["stop_reason"] = "配對失敗"
             break
         result["games_run"] += int(summary.get("games") or 0)
+        result["replays_recorded"] += int(
+            summary.get("replays_recorded") or 0)
+        result["replay_summaries"].extend(
+            summary.get("replay_summaries") or [])
         result["eliminated_total"] += len(summary.get("eliminated")
                                            or [])
         result["refilled_total"] += len(summary.get("refilled") or [])
