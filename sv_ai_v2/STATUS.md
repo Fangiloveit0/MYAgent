@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 34）
+# sv_ai_v2 狀態總覽（Step 35）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -44,3 +44,6 @@ Step25 計數器推估準確度/特殊模式latch/防呆擴大建議；
 Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防呆與勝率顯示、職業圖示與牌庫數字diag裁切（ROI推估待確認）；Step20 對局偵測（選單等待/進對局切換/剩餘牌庫扣手牌/對手推斷 prior）、Step21 overlay 版面、Step22 重編譯後 live 建議品質、live完整對局截圖、bench含forward耗時、換牌diag裁切與分數/藍色比例/空位門檻、live換牌標記截圖、先攻換牌、職業徽章模板、場上辨識門檻、13套build-meta、打包exe。
 ## 後續路線
 實機回報修正 → 以真實 cards.json skill_text 重跑 effects 盤點（盛行率加權）→ 長期訓練累積 → 打包發布決策。
+
+## Step35
+本地自查Step33-34修正10類（Gemini額度用盡）：校準權重載入失敗中止/weights_path透傳/min_samples下限200一致/樣本守衛/explain負局數；needs_llm清單以select_compile_scope為準、process_single_card fallback不丟效果、EP/SEP中文句式解析；crawl未裝playwright不覆寫卡池、中斷回False、setup_all python stub驗證、update.bat checkout檢查+compile --force。新增 --mode check-meta（check_meta.py純本地）：13套構築蒐集日期>30天警告/>60天強烈警告、40張完整性、meta_archetypes deck_ids核對與build-meta建議。49檔測試全過。詳見STEP35_REPORT.md。

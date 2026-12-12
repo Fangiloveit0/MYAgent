@@ -168,14 +168,22 @@ def run_live_suite(db: CardDatabase, sims: int = None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "bench", "match-report", "calibrate"],
+    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "check-meta", "bench", "match-report", "calibrate"],
                         default="live",
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
                              "並印出 pHash 候選距離；"
                              "bench: ISMCTS 延遲量測（合成狀態）；"
+                             "check-meta: 主流構築更新檢查（純本地、"
+                             "不連網；檔頭蒐集日逾 30/60 天警告、"
+                             "每套 40 張與 meta_archetypes deck_ids "
+                             "完整性）；"
                              "calibrate: 自我對局蒐集 value/勝負"
                              "擬合勝率校準，存 data/calibration.json"
                              "（需先 train 有權重）")
+    # Step 35B：check-meta 指定「今天」以便重現檢查結果
+    parser.add_argument("--check-date", type=str, default=None,
+                        help="check-meta: 指定今天 YYYY-MM-DD"
+                             "（預設本機日期）")
     # Step 32：勝率校準蒐集參數
     parser.add_argument("--games", type=int, default=60,
                         help="calibrate: 自我對局局數（預設 60；"
@@ -287,6 +295,21 @@ if __name__ == "__main__":
         from match_report import run_match_report
         run_match_report()
         sys.exit(0)
+    if args.mode == "check-meta":
+        # Step 35B：純本地檢查，不需卡片庫/不連網，故在
+        # CardDatabase 建立前執行；有警告/過期/不完整回 1。
+        from datetime import date as _date
+        from check_meta import run_check_meta
+        _today = None
+        if args.check_date:
+            try:
+                _today = _date.fromisoformat(args.check_date)
+            except ValueError:
+                print("[CheckMeta] --check-date 格式須為 "
+                      f"YYYY-MM-DD：{args.check_date}")
+                sys.exit(2)
+        _report = run_check_meta(today=_today)
+        sys.exit(0 if _report["ok"] else 1)
     if args.mode == "bench":
         # Step 17/18: 合成狀態量測，不需卡片庫；推薦 sims
         # 寫入 ismcts_config.json（--no-write-config 略過）

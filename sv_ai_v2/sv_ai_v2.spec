@@ -50,7 +50,8 @@ binaries = []
 
 hiddenimports = [
     # 本專案模組（main 為入口，其餘多為延遲 import）
-    "bench", "build_meta", "calibration", "class_icon",
+    "bench", "build_meta", "calibration", "check_meta",
+    "class_icon",
     "compile_effects_llm",
     "config", "curriculum", "explain", "ismcts_config",
     "launcher", "match_log", "match_report",

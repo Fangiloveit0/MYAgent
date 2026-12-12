@@ -45,6 +45,15 @@ def is_value_saturated(value: float) -> bool:
         return False
 
 
+def _pos_int(v):
+    """正整數才回傳，否則 None（損壞校準 metadata 守衛）。"""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
 def format_win_prob(win_prob: float, uncalibrated: bool = False,
                     calibrated: bool = False,
                     calibration_n: int = None,
@@ -75,10 +84,14 @@ def format_win_prob(win_prob: float, uncalibrated: bool = False,
     else:
         text = f"{prob:.1f}%"
     if calibrated:
-        if calibration_games:
-            text += f"（校準·自我對局{int(calibration_games)}局）"
-        elif calibration_n:
-            text += f"（校準 n={int(calibration_n)}）"
+        # Step35A：局數/樣本數須為正整數才顯示，損壞校準檔
+        # 的負值/非數值不呈現為「自我對局-5局」或 crash
+        games = _pos_int(calibration_games)
+        n_samples = _pos_int(calibration_n)
+        if games:
+            text += f"（校準·自我對局{games}局）"
+        elif n_samples:
+            text += f"（校準 n={n_samples}）"
         else:
             text += "（校準）"
     elif uncalibrated or extreme:
@@ -175,12 +188,10 @@ def annotate_action(info: dict, env_before, action: int, env_after,
                             or info["win_prob"] < 1.0
                             or info["win_prob"] > 99.0))
     info["win_prob_calibrated"] = bool(calibrated)
-    info["calibration_n"] = (int(calibration_n)
-                             if calibrated and calibration_n
-                             else None)
+    info["calibration_n"] = (_pos_int(calibration_n)
+                             if calibrated else None)
     info["calibration_games"] = (
-        int(calibration_games)
-        if calibrated and calibration_games else None)
+        _pos_int(calibration_games) if calibrated else None)
     info["win_prob_delta"] = delta
     info["reason"] = format_reason(
         tags, win_prob, delta, uncalibrated=uncalibrated,

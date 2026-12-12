@@ -45,6 +45,11 @@ if errorlevel 1 goto :fail
 set "FAIL_HINT=找不到 python，請先安裝 Python 3.11 並勾選加入 PATH，安裝後重開視窗再執行本腳本。"
 where python >nul 2>nul
 if errorlevel 1 goto :fail
+rem Step35A：where 找到的可能是 WindowsApps 商店 stub，
+rem 實際執行 --version 驗證 python 真的可跑，避免第 2 步才爆
+set "FAIL_HINT=python 無法實際執行（可能只是 Microsoft Store 捷徑 stub），請安裝 Python 3.11 並勾選加入 PATH 後重開視窗再執行本腳本。"
+python --version >nul 2>nul
+if errorlevel 1 goto :fail
 set "WARN_BENCH=0"
 set "WARN_CALIBRATE=0"
 echo 按任意鍵開始全流程；若不想執行，請直接關閉視窗或按 Ctrl+C。
