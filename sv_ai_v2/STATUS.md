@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 46）
+# sv_ai_v2 狀態總覽（Step 48）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -83,3 +83,6 @@ Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防�
 
 ## Step47
 QR匯入修正：根因cv2.imread在Windows不支援中文路徑（Nai實機OneDrive圖片路徑讀圖失敗誤報格式問題）。deck_import改np.fromfile+cv2.imdecode讀圖（舊版無imdecode備援imread）、錯誤區分path/format、_qr_variants多尺度預處理重試（原圖/灰階/2x/3x/0.5x/自適應二值/Otsu）、pyzbar先讀bytes開圖。61檔測試全過（新增test_step47 5項）。詳見STEP47_REPORT.md。未推送。待實機：同一中文路徑截圖重試QR匯入。
+
+## Step48
+簡化匯入功能：UI 匯入與訓練分頁移除文字牌表貼上/選檔入口，只保留官方牌組代碼/分享連結/QR（訓練分頁改官方入口加入訓練池、不設使用中，deck_import resolve_import_input 新增 import_active=False ids-only 模式與 deck_ids 回傳）；後端文字解析保留供內部使用、UI 不暴露；引導文字不再指向文字牌表。追加針對性訓練 targeted training：新 targeted_training.py（對手攤平全部主流代表+變體、訓練前/後各對手 2 局評估、整體綜合勝率精準度與各對手勝率變化比較、紀錄 data/targeted_training.jsonl）；brain train_offline_v2(targeted=True) 主方固定使用中牌組、對手逐一輪替（每位先/後攻各一局）、progress_callback 與 _targeted_stats；UI 訓練分頁可啟動（episodes 預設200、背景執行緒、進度/結果顯示）；CLI --mode train --targeted。綜合勝率為貪婪自我對局相對指標非實戰。62檔1128項test method全過（新增test_step48 14項）。詳見STEP48_REPORT.md。未推送。待實機：官方入口匯入/加入訓練池、針對性訓練進度與勝率變化顯示。

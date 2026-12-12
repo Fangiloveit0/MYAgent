@@ -1,0 +1,283 @@
+"""Step48：針對性訓練（targeted training）。
+
+同一套使用中牌組為主方，對手輪替全部主流代表+變體，
+快速提升模型對該牌組各對局的預測精準度。流程：
+  1. 訓練前評估：主方 vs 每位對手（代表+每份變體）各
+     games_per_opponent 局（先/後攻交替），brain 貪婪策略。
+  2. targeted 訓練：module_4_brain.train_offline_v2
+     (targeted=True)，主方固定、對手逐一輪替。
+  3. 訓練後評估：同條件重測，比較各對手勝率與整體
+     綜合勝率（精準度指標）變化，存
+     data/targeted_training.jsonl。
+
+誠實標示：綜合勝率為貪婪策略自我對局相對指標，
+非實戰勝率；局數少時波動大，UI 顯示局數供判讀。
+"""
+import json
+import os
+import random
+import time
+
+try:
+    from config import BASE_DIR as _CONFIG_BASE_DIR
+except Exception:
+    _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+TARGETED_LOG_REL = os.path.join("data", "targeted_training.jsonl")
+DEFAULT_EPISODES = 200
+DEFAULT_GAMES_PER_OPPONENT = 2
+
+
+def opponent_entries(db, archetypes_path=None):
+    """對手清單：每套主流代表 + 每份變體各一條。
+
+    回傳 (entries, warnings)，entries 每條
+    {name, archetype, slug, deck_ids, weight}。
+    """
+    from evolution import load_meta_pool
+    pool, warnings = load_meta_pool(db, archetypes_path)
+    entries = []
+    for arch in pool:
+        entries.append({
+            "name": arch["name"], "archetype": arch["name"],
+            "slug": arch["slug"], "deck_ids": list(arch["deck_ids"]),
+            "weight": 1.0})
+        for var in arch.get("variants") or []:
+            entries.append({
+                "name": f"{arch['name']}/{var['name']}",
+                "archetype": arch["name"], "slug": arch["slug"],
+                "deck_ids": list(var["deck_ids"]),
+                "weight": var.get("weight", 1.0)})
+    return entries, warnings
+
+
+def evaluate_main_vs_opponents(main_deck_ids, db, entries=None,
+                               games_per_opponent=DEFAULT_GAMES_PER_OPPONENT,
+                               policy=None, evaluator=None,
+                               seed=None, archetypes_path=None,
+                               log_callback=None) -> dict:
+    """主方 vs 每位對手各 N 局（先/後攻交替）。
+
+    回傳 {winrate, games, wins, losses, draws,
+          per_opponent: {name: {...}}, warnings}；
+    對手池為空時 winrate=None 不捏造。
+    """
+    from evolution import _play_one_game, _resolve_policy
+    cards = getattr(db, "cards", db)
+    warnings = []
+    if entries is None:
+        entries, warnings = opponent_entries(db, archetypes_path)
+    result = {"winrate": None, "games": 0, "wins": 0, "losses": 0,
+              "draws": 0, "per_opponent": {}, "warnings": warnings}
+    games_per = max(1, int(games_per_opponent or 1))
+    if not entries:
+        warnings.append("對手池為空：請先 crawl + build-meta")
+        return result
+    pol = _resolve_policy(db, policy=policy, evaluator=evaluator)
+    rng = random.Random(seed)
+    for entry in entries:
+        stat = {"name": entry["name"], "archetype": entry["archetype"],
+                "games": 0, "wins": 0, "losses": 0, "draws": 0,
+                "winrate": None}
+        for g in range(games_per):
+            outcome = _play_one_game(
+                list(main_deck_ids), list(entry["deck_ids"]), cards,
+                pol, a_is_first=(g % 2 == 0),
+                seed=rng.randrange(2 ** 31))
+            stat["games"] += 1
+            result["games"] += 1
+            key = ("wins" if outcome > 0 else
+                   "losses" if outcome < 0 else "draws")
+            stat[key] += 1
+            result[key] += 1
+        stat["winrate"] = round(
+            (stat["wins"] + 0.5 * stat["draws"]) / stat["games"], 4)
+        result["per_opponent"][entry["name"]] = stat
+        if log_callback:
+            log_callback(
+                f"評估 {entry['name']}：勝率 "
+                f"{stat['winrate'] * 100:.1f}%（{stat['games']} 局）")
+    if result["games"]:
+        result["winrate"] = round(
+            (result["wins"] + 0.5 * result["draws"])
+            / result["games"], 4)
+    return result
+
+
+def _brain_evaluator(db):
+    """目前權重的 brain 貪婪 evaluator（無權重亦可，隨機模型）。"""
+    from module_4_brain import TacticalBrainV2, make_torch_evaluator
+    brain = TacticalBrainV2(db)
+    return make_torch_evaluator(brain.model, brain.device), \
+        brain.weights_loaded
+
+
+def compare_evaluations(before, after) -> dict:
+    """訓練前/後評估比較（純函式）：整體與各對手勝率變化。"""
+    before = before or {}
+    after = after or {}
+    delta = None
+    if before.get("winrate") is not None and \
+            after.get("winrate") is not None:
+        delta = round(after["winrate"] - before["winrate"], 4)
+    per = {}
+    names = list((after.get("per_opponent") or {}).keys()) or \
+        list((before.get("per_opponent") or {}).keys())
+    for name in names:
+        b = (before.get("per_opponent") or {}).get(name) or {}
+        a = (after.get("per_opponent") or {}).get(name) or {}
+        d = None
+        if b.get("winrate") is not None and a.get("winrate") is not None:
+            d = round(a["winrate"] - b["winrate"], 4)
+        per[name] = {"name": name, "before": b.get("winrate"),
+                     "after": a.get("winrate"), "delta": d,
+                     "games": a.get("games") or b.get("games") or 0}
+    return {"before_winrate": before.get("winrate"),
+            "after_winrate": after.get("winrate"), "delta": delta,
+            "per_opponent": per}
+
+
+def format_targeted_result(result: dict) -> str:
+    """針對性訓練結果顯示（純函式）。"""
+    result = result or {}
+    if not result.get("ok"):
+        lines = [f"針對性訓練未完成：{result.get('error') or '原因未明'}"]
+        if result.get("guidance"):
+            lines.append(f"引導：{result['guidance']}")
+        return "\n".join(lines)
+    cmp_ = result.get("comparison") or {}
+    lines = [
+        f"針對性訓練完成：主方 {result.get('main_name')}，"
+        f"{result.get('episodes')} episodes，"
+        f"對手 {result.get('opponent_count')} 套主流+變體"]
+    def pct(v):
+        return "n/a" if v is None else f"{v * 100:.1f}%"
+    delta = cmp_.get("delta")
+    delta_text = ("n/a" if delta is None
+                  else f"{delta * 100:+.1f}%")
+    lines.append(
+        f"整體精準度（對主流綜合勝率，貪婪自我對局）："
+        f"{pct(cmp_.get('before_winrate'))} -> "
+        f"{pct(cmp_.get('after_winrate'))}（{delta_text}）")
+    stats = result.get("training_stats") or {}
+    if stats.get("winrate") is not None:
+        lines.append(
+            f"訓練中主方勝率：{pct(stats['winrate'])}"
+            f"（{stats.get('wins', 0)}勝{stats.get('losses', 0)}敗"
+            f"{stats.get('draws', 0)}和）")
+    lines.append("各對手勝率（訓練前 -> 訓練後）：")
+    for name, entry in (cmp_.get("per_opponent") or {}).items():
+        d = entry.get("delta")
+        d_text = "n/a" if d is None else f"{d * 100:+.1f}%"
+        lines.append(
+            f"  {name}：{pct(entry.get('before'))} -> "
+            f"{pct(entry.get('after'))}（{d_text}，"
+            f"{entry.get('games', 0)} 局）")
+    for warning in result.get("warnings") or []:
+        lines.append(f"警告：{warning}")
+    return "\n".join(lines)
+
+
+def run_targeted_training(main_deck_ids, main_name=None, db=None,
+                          episodes=DEFAULT_EPISODES,
+                          games_per_opponent=DEFAULT_GAMES_PER_OPPONENT,
+                          base_dir=None, log_callback=None,
+                          progress_callback=None, seed=None,
+                          train_fn=None, evaluate_fn=None,
+                          archetypes_path=None) -> dict:
+    """針對性訓練完整流程：前評估 -> targeted 訓練 -> 後評估。
+
+    train_fn/evaluate_fn 可注入（測試用）。失敗明示不假裝成功；
+    成功存一筆 data/targeted_training.jsonl。
+    """
+    result = {"ok": False, "main_name": main_name or "使用中牌組",
+              "episodes": int(episodes or 0), "opponent_count": 0,
+              "before": None, "after": None, "comparison": None,
+              "training_stats": None, "warnings": [], "error": None,
+              "guidance": None}
+    main_ids = [str(c) for c in (main_deck_ids or [])]
+    if len(main_ids) != 40:
+        result["error"] = (
+            f"使用中牌組為 {len(main_ids)} 張（須 40 張）")
+        result["guidance"] = (
+            "請先以官方牌組代碼/分享連結/QR 匯入使用中牌組")
+        return result
+    try:
+        if db is None:
+            from module_1_database import CardDatabase
+            db = CardDatabase()
+        entries, warnings = opponent_entries(db, archetypes_path)
+        result["warnings"].extend(warnings)
+        result["opponent_count"] = len(entries)
+        if not entries:
+            result["error"] = "主流對手池為空"
+            result["guidance"] = "請先 crawl + build-meta 後再試"
+            return result
+
+        def evaluate():
+            if evaluate_fn is not None:
+                return evaluate_fn(main_ids, db, entries)
+            evaluator, loaded = _brain_evaluator(db)
+            if not loaded:
+                result["warnings"].append(
+                    "尚無訓練權重，評估以隨機模型進行（僅供對照）")
+            return evaluate_main_vs_opponents(
+                main_ids, db, entries=entries,
+                games_per_opponent=games_per_opponent,
+                evaluator=evaluator, seed=seed,
+                log_callback=log_callback)
+
+        if log_callback:
+            log_callback(
+                f"針對性訓練：主方 {result['main_name']}，"
+                f"對手 {len(entries)} 套主流+變體，"
+                "先做訓練前評估…")
+        result["before"] = evaluate()
+
+        if train_fn is not None:
+            stats = train_fn(main_ids, result["main_name"],
+                             result["episodes"], progress_callback)
+        else:
+            from module_4_brain import train_offline_v2
+            model = train_offline_v2(
+                db, episodes=result["episodes"], resume=True,
+                targeted=True, targeted_main_deck_ids=main_ids,
+                targeted_main_name=result["main_name"],
+                progress_callback=progress_callback)
+            stats = getattr(model, "_targeted_stats", None)
+        result["training_stats"] = stats
+        if isinstance(stats, dict) and stats.get("ok") is False:
+            result["error"] = stats.get("error") or "針對性訓練失敗"
+            return result
+
+        if log_callback:
+            log_callback("訓練完成，做訓練後評估…")
+        result["after"] = evaluate()
+        result["comparison"] = compare_evaluations(
+            result["before"], result["after"])
+        result["ok"] = True
+    except Exception as e:
+        result["error"] = f"針對性訓練失敗：{e}"
+        return result
+
+    # 存紀錄（失敗僅警告，不推翻訓練結果）
+    try:
+        base = base_dir or _CONFIG_BASE_DIR
+        path = os.path.join(base, TARGETED_LOG_REL)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        record = {
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "main_name": result["main_name"],
+            "episodes": result["episodes"],
+            "opponent_count": result["opponent_count"],
+            "before_winrate": result["comparison"]["before_winrate"],
+            "after_winrate": result["comparison"]["after_winrate"],
+            "delta": result["comparison"]["delta"],
+            "per_opponent": result["comparison"]["per_opponent"],
+        }
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        result["log_path"] = path
+    except OSError as e:
+        result["warnings"].append(f"紀錄存檔失敗：{e}")
+    return result

@@ -1,12 +1,13 @@
-"""Step 43A/44/45/46：sv_ai_v2 操作 UI（PyQt6，繁體中文，淺色 iOS 風主題）。
+"""Step 43A/44/45/46/48：sv_ai_v2 操作 UI（PyQt6，繁體中文，淺色 iOS 風主題）。
 
 分頁：
-  (a) 匯入現使用牌組：貼上文字牌表或選檔、填名稱、匯入並設為
-      使用中（PlayerDeckManager.import_deck_text），顯示結果/警告。
-      Step46 新增牌組代碼 / 分享連結 / QR 圖片匯入（deck_import）：
+  (a) 匯入現使用牌組：只用官方牌組介面（牌組代碼 / 分享連結 /
+      QR 圖片，deck_import），匯入並設為使用中。Step48 移除文字
+      牌表貼上/選檔入口（後端文字解析保留供內部使用，UI 不暴露）；
       4 碼代碼與 hash token 解碼未驗證，無法轉牌表時明示並引導
-      至 Deck Portal 取得分享連結/文字牌表，不假裝匯入成功。
-  (b) 新增訓練牌組：貼上/選檔加入訓練池 data/training_decks/，
+      至 Deck Portal 取得分享連結/QR，不假裝匯入成功。
+  (b) 新增訓練牌組：同樣只用官方代碼/分享連結/QR 加入訓練池
+      data/training_decks/（不設為使用中），
       「與主流對弈評估」呼叫 evolution.evaluate_deck_vs_meta
       （子任務 B 提供；不存在時顯示未就緒，不 crash）。
   (c) 訓練資料庫牌組清單：meta_decks/ 主流 + variants/ 變體 +
@@ -390,7 +391,7 @@ def import_active_deck(text, name=None, manager=None) -> dict:
     result = {"ok": False, "name": None, "count": 0,
               "warnings": [], "unknown": [], "error": None}
     if not str(text or "").strip():
-        result["error"] = "牌表內容為空，請貼上文字牌表或選檔"
+        result["error"] = "牌表內容為空"
         return result
     try:
         mgr = manager if manager is not None else _make_deck_manager()
@@ -423,7 +424,8 @@ def _deck_import_module():
     return deck_import
 
 
-def import_deck_code(code, manager=None, fetcher=None, name=None) -> dict:
+def import_deck_code(code, manager=None, fetcher=None, name=None,
+                     import_active=True) -> dict:
     """以 4 碼牌組代碼匯入（也容忍誤貼 hash/分享連結）。
 
     4 碼代碼 API 未查證：回傳明示錯誤與 Deck Portal 引導，
@@ -431,24 +433,27 @@ def import_deck_code(code, manager=None, fetcher=None, name=None) -> dict:
     """
     try:
         return _deck_import_module().resolve_import_input(
-            code, manager=manager, fetcher=fetcher, name=name)
+            code, manager=manager, fetcher=fetcher, name=name,
+            import_active=import_active)
     except Exception as e:
         return {"ok": False, "kind": "deck_code", "content": code,
                 "error": f"代碼匯入失敗：{e}", "guidance": None}
 
 
-def import_share_link(link, manager=None, fetcher=None, name=None) -> dict:
+def import_share_link(link, manager=None, fetcher=None, name=None,
+                      import_active=True) -> dict:
     """以分享連結（或裸 hash）匯入：解析 + 分享頁掃描備援。"""
     try:
         return _deck_import_module().resolve_import_input(
-            link, manager=manager, fetcher=fetcher, name=name)
+            link, manager=manager, fetcher=fetcher, name=name,
+            import_active=import_active)
     except Exception as e:
         return {"ok": False, "kind": "share_url", "content": link,
                 "error": f"分享連結匯入失敗：{e}", "guidance": None}
 
 
 def import_qr_image_file(path, manager=None, fetcher=None,
-                         name=None) -> dict:
+                         name=None, import_active=True) -> dict:
     """選 QR 圖片匯入：解碼後依內容分類處理。
 
     多個 QR 內容時逐一嘗試，任一匯入成功即回傳；全失敗回
@@ -469,7 +474,8 @@ def import_qr_image_file(path, manager=None, fetcher=None,
     first = None
     for content in decoded["contents"]:
         result = deck_import.resolve_import_input(
-            content, manager=manager, fetcher=fetcher, name=name)
+            content, manager=manager, fetcher=fetcher, name=name,
+            import_active=import_active)
         result["qr_contents"] = decoded["contents"]
         result["decoder"] = decoded["decoder"]
         if result["ok"]:
@@ -514,7 +520,7 @@ def add_training_deck(text, name=None, base_dir=None, cards=None,
     result = {"ok": False, "name": None, "path": None, "count": 0,
               "warnings": [], "unknown": [], "error": None}
     if not str(text or "").strip():
-        result["error"] = "牌表內容為空，請貼上文字牌表或選檔"
+        result["error"] = "牌表內容為空"
         return result
     deck_name = _safe_name(name, fallback="")
     if cards:
@@ -554,6 +560,60 @@ def add_training_deck(text, name=None, base_dir=None, cards=None,
         return result
     result.update({"ok": True, "name": deck_name, "path": path})
     return result
+
+
+def _save_training_official(result, name, base_dir):
+    """存官方匯入的 40 張 deck_ids 到訓練池。
+
+    deck_ids 已由分享頁掃描確認恰好 40 張（有卡池時已過濾
+    衍生物），存檔時不再重跑文字驗證。
+    """
+    saved = add_training_deck(
+        "\n".join(result["deck_ids"]), name=name, base_dir=base_dir)
+    saved["warnings"] = [w for w in saved.get("warnings") or []
+                         if "未驗證卡名" not in w]
+    saved["kind"] = result.get("kind")
+    saved["deck_ids"] = result["deck_ids"]
+    return saved
+
+
+def add_training_deck_from_official(content, name=None, base_dir=None,
+                                    manager=None, fetcher=None) -> dict:
+    """以官方牌組代碼/分享連結加入訓練池（不設為使用中）。
+
+    解析出恰好 40 個 deck_ids 才存檔（內部以 card_id 文字格式
+    保存，供既有訓練輪替解析）；失敗明示原因與引導。
+    """
+    result = _deck_import_module().resolve_import_input(
+        content, manager=manager, fetcher=fetcher, name=name,
+        import_active=False)
+    if not result.get("ok") or len(result.get("deck_ids") or []) != 40:
+        return {"ok": False, "name": None, "path": None, "count": 0,
+                "warnings": [], "unknown": [],
+                "error": result.get("error") or "官方匯入未成功",
+                "guidance": result.get("guidance"),
+                "kind": result.get("kind")}
+    return _save_training_official(result, name, base_dir)
+
+
+def add_training_deck_from_qr(path, name=None, base_dir=None,
+                              manager=None, fetcher=None) -> dict:
+    """以官方 QR 圖片加入訓練池（不設為使用中）。"""
+    result = import_qr_image_file(
+        path, manager=manager, fetcher=fetcher, name=name,
+        import_active=False)
+    if not result.get("ok") or len(result.get("deck_ids") or []) != 40:
+        return {"ok": False, "name": None, "path": None, "count": 0,
+                "warnings": [], "unknown": [],
+                "error": result.get("error") or "QR 匯入未成功",
+                "guidance": result.get("guidance"),
+                "kind": result.get("kind"),
+                "qr_contents": result.get("qr_contents") or [],
+                "decoder": result.get("decoder")}
+    saved = _save_training_official(result, name, base_dir)
+    saved["qr_contents"] = result.get("qr_contents") or []
+    saved["decoder"] = result.get("decoder")
+    return saved
 
 
 def _call_with_supported_kwargs(func, candidates: dict):
@@ -643,7 +703,7 @@ def _evaluate_with_deck_ids(func, params, deck_path=None,
             if not str(text or "").strip():
                 return {"ok": False, "ready": True, "result": None,
                         "message": "評估失敗：沒有牌表內容，"
-                                   "請先貼上牌表並加入訓練池"}
+                                   "請先以官方代碼/連結/QR 加入訓練池"}
             try:
                 from build_meta import load_name_ja_cache
                 alias_index = load_name_ja_cache()
@@ -699,6 +759,47 @@ def start_evolution(log_callback=None, base_dir=None, **kwargs) -> dict:
             "message": "自我演進完成"}
 
 
+def start_targeted_training(manager=None, episodes=200,
+                            games_per_opponent=2, base_dir=None,
+                            log_callback=None,
+                            progress_callback=None) -> dict:
+    """針對性訓練：使用中牌組為主方 vs 全部主流+變體輪替。
+
+    manager 未注入時自行建立（載入已存牌組並設使用中）；
+    無使用中牌組明示先以官方代碼/連結/QR 匯入。
+    """
+    try:
+        mgr = manager if manager is not None else _make_deck_manager()
+    except Exception as e:
+        return {"ok": False, "error": f"卡片資料庫載入失敗：{e}",
+                "guidance": "請先跑 crawl / build-meta"}
+    main_ids = list(getattr(mgr, "active_deck_ids", None) or [])
+    main_name = getattr(mgr, "active_deck_name", None) or "使用中牌組"
+    if len(main_ids) != 40:
+        return {"ok": False,
+                "error": "尚無使用中牌組（或張數不完整）",
+                "guidance": "請先在匯入分頁以官方牌組代碼/"
+                            "分享連結/QR 匯入使用中牌組"}
+    try:
+        from targeted_training import run_targeted_training
+    except Exception as e:
+        return {"ok": False, "error": f"針對性訓練模組未就緒：{e}"}
+    return run_targeted_training(
+        main_ids, main_name=main_name,
+        db=getattr(mgr, "db", None), episodes=episodes,
+        games_per_opponent=games_per_opponent, base_dir=base_dir,
+        log_callback=log_callback,
+        progress_callback=progress_callback)
+
+
+def format_targeted_result(result: dict) -> str:
+    try:
+        from targeted_training import format_targeted_result as _fmt
+        return _fmt(result)
+    except Exception:
+        return str(result)
+
+
 # ---------------------------------------------------------------------------
 # 顯示格式化（純函式）
 # ---------------------------------------------------------------------------
@@ -731,6 +832,8 @@ def format_training_deck_result(result: dict) -> str:
         lines.append(f"未知卡名：{unknown}")
     for warning in result.get("warnings") or []:
         lines.append(f"警告：{warning}")
+    if result.get("guidance"):
+        lines.append(f"引導：{result['guidance']}")
     return "\n".join(lines)
 
 
@@ -836,6 +939,8 @@ class ControlPanel(QWidget):
         self._evolution_thread = None
         self._evaluate_thread = None
         self._deck_import_thread = None
+        self._training_import_thread = None
+        self._targeted_thread = None
         self._last_training_deck = None  # {name, path, text}
         self.setWindowTitle("sv_ai_v2 操作面板")
         self.resize(*WINDOW_SIZE)
@@ -882,18 +987,6 @@ class ControlPanel(QWidget):
             self._deck_manager = _make_deck_manager()
         return self._deck_manager
 
-    def _pick_file_into(self, text_edit):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "選擇牌表檔", self.base_dir,
-            "牌表檔 (*.txt);;所有檔案 (*)")
-        if not path:
-            return None
-        try:
-            text_edit.setPlainText(_read_text(path))
-        except OSError as e:
-            text_edit.setPlainText(f"讀檔失敗：{e}")
-            return None
-        return path
 
     @staticmethod
     def _result_box(placeholder="結果將顯示在這裡"):
@@ -951,28 +1044,16 @@ class ControlPanel(QWidget):
     def _build_import_tab(self):
         tab = QWidget()
         layout = QVBoxLayout()
-        hint = QLabel("貼上文字牌表（每行：卡名 x數量，共 40 張），或選檔讀入。")
+        hint = QLabel("以官方牌組介面匯入：牌組代碼 / 分享連結 / QR code。")
         hint.setObjectName("hintLabel")
         layout.addWidget(hint)
         self.import_name_edit = QLineEdit()
         self.import_name_edit.setPlaceholderText("牌組名稱（可留空）")
         layout.addWidget(self.import_name_edit)
-        self.import_text_edit = QTextEdit()
-        self.import_text_edit.setPlaceholderText("在此貼上牌表…")
-        layout.addWidget(self.import_text_edit)
-        row = QHBoxLayout()
-        self.import_file_btn = QPushButton("選檔讀入")
-        self.import_file_btn.clicked.connect(
-            lambda: self._pick_file_into(self.import_text_edit))
-        row.addWidget(self.import_file_btn)
-        self.import_btn = QPushButton("匯入並設為使用中")
-        self.import_btn.clicked.connect(self._on_import_active)
-        row.addWidget(self._primary(self.import_btn))
-        layout.addLayout(row)
-        # Step46：牌組代碼 / 分享連結 / QR 圖片匯入
+        # Step46/48：只保留官方牌組代碼 / 分享連結 / QR 圖片匯入
         code_hint = QLabel(
-            "或以牌組代碼 / 分享連結 / QR 圖片匯入"
-            "（4 碼代碼與 hash 解碼未驗證，無法轉牌表時會明示引導）")
+            "4 碼代碼與 hash 解碼未驗證，無法轉牌表時會明示引導"
+            "至 Deck Portal 取得分享連結 / QR")
         code_hint.setObjectName("hintLabel")
         layout.addWidget(code_hint)
         code_row = QHBoxLayout()
@@ -981,7 +1062,7 @@ class ControlPanel(QWidget):
         code_row.addWidget(self.deck_code_edit)
         self.deck_code_btn = QPushButton("以代碼匯入")
         self.deck_code_btn.clicked.connect(self._on_import_deck_code)
-        code_row.addWidget(self.deck_code_btn)
+        code_row.addWidget(self._primary(self.deck_code_btn))
         layout.addLayout(code_row)
         share_row = QHBoxLayout()
         self.share_link_edit = QLineEdit()
@@ -990,12 +1071,12 @@ class ControlPanel(QWidget):
         share_row.addWidget(self.share_link_edit)
         self.share_link_btn = QPushButton("以分享連結匯入")
         self.share_link_btn.clicked.connect(self._on_import_share_link)
-        share_row.addWidget(self.share_link_btn)
+        share_row.addWidget(self._primary(self.share_link_btn))
         layout.addLayout(share_row)
         qr_row = QHBoxLayout()
         self.qr_image_btn = QPushButton("選 QR 圖片匯入")
         self.qr_image_btn.clicked.connect(self._on_import_qr_image)
-        qr_row.addWidget(self.qr_image_btn)
+        qr_row.addWidget(self._primary(self.qr_image_btn))
         self.qr_path_label = QLabel("尚未選擇 QR 圖片")
         self.qr_path_label.setObjectName("hintLabel")
         qr_row.addWidget(self.qr_path_label)
@@ -1004,23 +1085,6 @@ class ControlPanel(QWidget):
         layout.addWidget(self.import_result_box)
         tab.setLayout(layout)
         return tab
-
-    def _on_import_active(self):
-        try:
-            manager = self._manager()
-        except Exception as e:
-            self.import_result_box.setPlainText(
-                f"匯入失敗：卡片資料庫載入失敗（{e}），"
-                "請先跑 crawl / build-meta")
-            return
-        result = import_active_deck(
-            self.import_text_edit.toPlainText(),
-            name=self.import_name_edit.text().strip() or None,
-            manager=manager)
-        self.import_result_box.setPlainText(format_import_result(result))
-        if result["ok"]:
-            self.refresh_database()
-            self.refresh_summary()
 
     # -- Step46 代碼/分享連結/QR（背景執行緒，抓頁不卡 UI）----------
     def _manager_or_none(self):
@@ -1089,63 +1153,137 @@ class ControlPanel(QWidget):
     def _build_training_tab(self):
         tab = QWidget()
         layout = QVBoxLayout()
-        hint = QLabel("貼上文字牌表或選檔，加入訓練池 data/training_decks/。")
+        hint = QLabel("以官方牌組代碼 / 分享連結 / QR code 加入訓練池"
+                      " data/training_decks/（不設為使用中）。")
         hint.setObjectName("hintLabel")
         layout.addWidget(hint)
         self.training_name_edit = QLineEdit()
         self.training_name_edit.setPlaceholderText("訓練牌組名稱（可留空）")
         layout.addWidget(self.training_name_edit)
-        self.training_text_edit = QTextEdit()
-        self.training_text_edit.setPlaceholderText("在此貼上牌表…")
-        layout.addWidget(self.training_text_edit)
-        row = QHBoxLayout()
-        self.training_file_btn = QPushButton("選檔讀入")
-        self.training_file_btn.clicked.connect(
-            lambda: self._pick_file_into(self.training_text_edit))
-        row.addWidget(self.training_file_btn)
-        self.training_add_btn = QPushButton("加入訓練池")
-        self.training_add_btn.clicked.connect(self._on_add_training)
-        row.addWidget(self._primary(self.training_add_btn))
+        code_row = QHBoxLayout()
+        self.training_code_edit = QLineEdit()
+        self.training_code_edit.setPlaceholderText(
+            "4 碼牌組代碼（或貼 deck hash）")
+        code_row.addWidget(self.training_code_edit)
+        self.training_code_btn = QPushButton("以代碼加入訓練池")
+        self.training_code_btn.clicked.connect(
+            self._on_add_training_code)
+        code_row.addWidget(self._primary(self.training_code_btn))
+        layout.addLayout(code_row)
+        share_row = QHBoxLayout()
+        self.training_share_link_edit = QLineEdit()
+        self.training_share_link_edit.setPlaceholderText(
+            "分享連結 https://shadowverse-wb.com/web/Deck/share?hash=...")
+        share_row.addWidget(self.training_share_link_edit)
+        self.training_share_link_btn = QPushButton("以分享連結加入訓練池")
+        self.training_share_link_btn.clicked.connect(
+            self._on_add_training_share_link)
+        share_row.addWidget(self._primary(self.training_share_link_btn))
+        layout.addLayout(share_row)
+        qr_row = QHBoxLayout()
+        self.training_qr_btn = QPushButton("選 QR 圖片加入訓練池")
+        self.training_qr_btn.clicked.connect(self._on_add_training_qr)
+        qr_row.addWidget(self._primary(self.training_qr_btn))
+        self.training_qr_path_label = QLabel("尚未選擇 QR 圖片")
+        self.training_qr_path_label.setObjectName("hintLabel")
+        qr_row.addWidget(self.training_qr_path_label)
+        layout.addLayout(qr_row)
+        targeted_hint = QLabel(
+            "針對性訓練：使用中牌組為主方，對手輪替全部主流+變體，"
+            "顯示各對手勝率與整體精準度變化。")
+        targeted_hint.setObjectName("hintLabel")
+        layout.addWidget(targeted_hint)
+        targeted_row = QHBoxLayout()
+        self.targeted_episodes_edit = QLineEdit()
+        self.targeted_episodes_edit.setText("200")
+        self.targeted_episodes_edit.setPlaceholderText(
+            "針對性訓練 episodes（預設 200）")
+        targeted_row.addWidget(self.targeted_episodes_edit)
+        self.targeted_btn = QPushButton("啟動針對性訓練")
+        self.targeted_btn.clicked.connect(self._on_start_targeted)
+        targeted_row.addWidget(self._primary(self.targeted_btn))
+        layout.addLayout(targeted_row)
         self.training_eval_btn = QPushButton("與主流對弈評估")
         self.training_eval_btn.clicked.connect(self._on_evaluate)
-        row.addWidget(self._primary(self.training_eval_btn))
-        layout.addLayout(row)
+        layout.addWidget(self._primary(self.training_eval_btn))
         self.training_progress = self._progress_bar()
         if self.training_progress is not None:
             layout.addWidget(self.training_progress)
-        self.training_result_box = self._result_box("加入訓練池與對弈評估結果將顯示在這裡")
+        self.training_result_box = self._result_box(
+            "加入訓練池與對弈評估結果將顯示在這裡")
         layout.addWidget(self.training_result_box)
         tab.setLayout(layout)
         return tab
 
-    def _on_add_training(self):
-        text = self.training_text_edit.toPlainText()
-        cards = None
-        try:
-            mgr = self._manager()
-            cards = getattr(getattr(mgr, "db", None), "cards", None)
-        except Exception:
-            cards = None  # 無卡池時存檔但明示未驗證
-        result = add_training_deck(
-            text,
-            name=self.training_name_edit.text().strip() or None,
-            base_dir=self.base_dir, cards=cards or None)
+    def _set_training_import_buttons_enabled(self, enabled):
+        for btn in (getattr(self, "training_code_btn", None),
+                    getattr(self, "training_share_link_btn", None),
+                    getattr(self, "training_qr_btn", None)):
+            if btn is not None:
+                btn.setEnabled(enabled)
+
+    def _start_training_import(self, work, label):
+        if (getattr(self, "_training_import_thread", None) is not None
+                and self._training_import_thread.is_alive()):
+            self.training_result_box.setPlainText(
+                "加入訓練池處理中，請等目前這次完成")
+            return
         self.training_result_box.setPlainText(
-            format_training_deck_result(result))
-        if result["ok"]:
-            self._last_training_deck = {
-                "name": result["name"], "path": result["path"],
-                "text": text}
-            self.refresh_database()
-            self.refresh_summary()
-        return result
+            f"{label}處理中（背景執行）…")
+        self._set_training_import_buttons_enabled(False)
+        self._set_progress(getattr(self, "training_progress", None), True)
+
+        def run():
+            try:
+                result = work()
+            except Exception as e:
+                result = {"ok": False, "error": f"加入失敗：{e}"}
+            self._msg_queue.put(("training_import_done", result))
+
+        self._training_import_thread = threading.Thread(
+            target=run, daemon=True, name="training-deck-import")
+        self._training_import_thread.start()
+
+    def _on_add_training_code(self):
+        content = self.training_code_edit.text().strip()
+        name = self.training_name_edit.text().strip() or None
+        manager = self._manager_or_none()
+        self._start_training_import(
+            lambda: add_training_deck_from_official(
+                content, name=name, base_dir=self.base_dir,
+                manager=manager),
+            "牌組代碼加入訓練池")
+
+    def _on_add_training_share_link(self):
+        content = self.training_share_link_edit.text().strip()
+        name = self.training_name_edit.text().strip() or None
+        manager = self._manager_or_none()
+        self._start_training_import(
+            lambda: add_training_deck_from_official(
+                content, name=name, base_dir=self.base_dir,
+                manager=manager),
+            "分享連結加入訓練池")
+
+    def _on_add_training_qr(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "選擇 QR 圖片", self.base_dir,
+            "圖片檔 (*.png *.jpg *.jpeg *.bmp *.webp);;所有檔案 (*)")
+        if not path:
+            return
+        self.training_qr_path_label.setText(path)
+        name = self.training_name_edit.text().strip() or None
+        manager = self._manager_or_none()
+        self._start_training_import(
+            lambda: add_training_deck_from_qr(
+                path, name=name, base_dir=self.base_dir,
+                manager=manager),
+            "QR 圖片加入訓練池")
 
     def _on_evaluate(self):
         deck = self._last_training_deck or {}
-        text = self.training_text_edit.toPlainText()
-        if not deck and not text.strip():
+        if not deck:
             self.training_result_box.setPlainText(
-                "請先貼上牌表並加入訓練池，再進行評估")
+                "請先以官方代碼/連結/QR 加入訓練池，再進行評估")
             return
         self.training_result_box.setPlainText("評估進行中（背景執行）…")
         self.training_eval_btn.setEnabled(False)
@@ -1155,7 +1293,7 @@ class ControlPanel(QWidget):
             mgr = self._deck_manager
             outcome = evaluate_deck_vs_meta(
                 deck_path=deck.get("path"),
-                deck_text=text or deck.get("text"),
+                deck_text=deck.get("text"),
                 name=deck.get("name")
                      or self.training_name_edit.text().strip() or None,
                 base_dir=self.base_dir,
@@ -1167,6 +1305,43 @@ class ControlPanel(QWidget):
         self._evaluate_thread = threading.Thread(
             target=work, daemon=True, name="evaluate-deck")
         self._evaluate_thread.start()
+
+
+    def _on_start_targeted(self):
+        if (getattr(self, "_targeted_thread", None) is not None
+                and self._targeted_thread.is_alive()):
+            self.training_result_box.setPlainText(
+                "針對性訓練進行中，請等目前這次完成")
+            return
+        try:
+            episodes = max(1, int(
+                self.targeted_episodes_edit.text().strip() or "200"))
+        except ValueError:
+            self.training_result_box.setPlainText(
+                "episodes 須為正整數")
+            return
+        self.training_result_box.setPlainText(
+            "針對性訓練進行中（訓練前評估 -> 訓練 -> 訓練後評估）…")
+        self.targeted_btn.setEnabled(False)
+        self._set_progress(getattr(self, "training_progress", None), True)
+
+        def work():
+            try:
+                manager = self._manager()
+            except Exception:
+                manager = None
+            outcome = start_targeted_training(
+                manager=manager, episodes=episodes,
+                base_dir=self.base_dir,
+                log_callback=lambda msg: self._msg_queue.put(
+                    ("targeted_log", str(msg))),
+                progress_callback=lambda info: self._msg_queue.put(
+                    ("targeted_progress", info)))
+            self._msg_queue.put(("targeted_done", outcome))
+
+        self._targeted_thread = threading.Thread(
+            target=work, daemon=True, name="targeted-training")
+        self._targeted_thread.start()
 
     # -- (c) 訓練資料庫 -----------------------------------------------
     def _build_database_tab(self):
@@ -1354,6 +1529,41 @@ class ControlPanel(QWidget):
                 self._set_deck_import_buttons_enabled(True)
                 if payload.get("ok"):
                     self.refresh_database()
+                    self.refresh_summary()
+            elif kind == "training_import_done":
+                self.training_result_box.setPlainText(
+                    format_training_deck_result(payload))
+                self._set_training_import_buttons_enabled(True)
+                self._set_progress(
+                    getattr(self, "training_progress", None), False)
+                if payload.get("ok"):
+                    self._last_training_deck = {
+                        "name": payload.get("name"),
+                        "path": payload.get("path"),
+                        "text": "\n".join(
+                            payload.get("deck_ids") or [])}
+                    self.refresh_database()
+                    self.refresh_summary()
+            elif kind == "targeted_log":
+                self.training_result_box.append(payload)
+            elif kind == "targeted_progress":
+                stats = (payload or {}).get("targeted_stats") or {}
+                wr = stats.get("winrate")
+                wr_text = ("n/a" if wr is None
+                           else f"{wr * 100:.1f}%")
+                self.training_result_box.append(
+                    f"針對性訓練進度 {payload.get('episode')}/"
+                    f"{payload.get('episodes')} episodes，"
+                    f"訓練中主方勝率 {wr_text}")
+            elif kind == "targeted_done":
+                self.training_result_box.setPlainText(
+                    format_targeted_result(payload))
+                self.targeted_btn.setEnabled(True)
+                self._set_progress(
+                    getattr(self, "training_progress", None), False)
+                if payload.get("ok"):
+                    self.refresh_database()
+                    self.refresh_status()
                     self.refresh_summary()
             elif kind == "eval_log":
                 self.training_result_box.append(payload)

@@ -790,7 +790,7 @@ def sanitize_deck_ids(deck_ids, db: CardDatabase, class_id=None,
     return cards, warnings
 
 
-def load_archetype_decks(db: CardDatabase, path: str = None):
+def load_archetype_decks_named(db: CardDatabase, path: str = None):
     """載入 meta_archetypes.json 真實構築，回傳 (牌組清單, 警告清單)。
 
     檔案不存在/格式錯誤回 ([], [警告])，由呼叫端 fallback。
@@ -837,11 +837,36 @@ def load_archetype_decks(db: CardDatabase, path: str = None):
                 deck_ids, db, class_id=class_id)
             warnings.extend(f"[{deck_name}] {w}" for w in warns)
             if len(cards) >= 20:  # 太短的構築不具訓練價值
-                decks.append(cards)
+                decks.append((deck_name, cards))
             else:
                 warnings.append(
                     f"[{deck_name}] 合法化後僅 {len(cards)} 張，略過")
     return decks, warnings
+
+
+def load_archetype_decks(db: CardDatabase, path: str = None):
+    """load_archetype_decks_named 的相容介面（只回牌組清單）。"""
+    named, warnings = load_archetype_decks_named(db, path)
+    return [cards for _name, cards in named], warnings
+
+
+def targeted_pair_indices(episode: int, opponent_count: int):
+    """針對性訓練配對（純函式）：主方固定 decks[0]。
+
+    對手逐一輪替全部主流+變體，每位對手連打 2 局
+    （主方先攻、後攻各一），再換下一位；episode 從 1 起。
+    回傳 (i0, i1, opponent_index, main_is_first)，i0/i1 為
+    decks=[主方]+對手清單 的索引（先攻方, 後攻方）。
+    """
+    if opponent_count <= 0:
+        raise ValueError("opponent_count 須為正整數")
+    ep = max(1, int(episode))
+    opponent_index = ((ep - 1) // 2) % opponent_count
+    main_is_first = (ep % 2 == 1)
+    opp_deck_index = opponent_index + 1
+    if main_is_first:
+        return 0, opp_deck_index, opponent_index, True
+    return opp_deck_index, 0, opponent_index, False
 
 
 USER_DECK_NAME = "Nai 證據連携皇家"
@@ -1276,7 +1301,11 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      updates_per_episode: int = None,
                      temp_moves: int = TEMP_MOVES,
                      tau_init: float = TAU_INIT,
-                     tau_final: float = TAU_FINAL):
+                     tau_final: float = TAU_FINAL,
+                     targeted: bool = False,
+                     targeted_main_deck_ids=None,
+                     targeted_main_name: str = None,
+                     progress_callback=None):
     """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
 
     value target 加入 reward shaping（血量差/場面價值，±0.15）。
@@ -1329,31 +1358,70 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             print(f"[Brain V2] 警告：舊權重備份失敗（{e}），"
                   "結束評估將略過 vs 舊。")
 
-    decks, warnings = load_archetype_decks(db, archetypes_path)
+    named_decks, warnings = load_archetype_decks_named(
+        db, archetypes_path)
     for w in warnings:
         print(f"[Brain V2] 構築警告：{w}")
+    decks = [cards for _name, cards in named_decks]
+    opponent_names = [name for name, _cards in named_decks]
     source = "meta_archetypes 真實構築"
     # Step 23：Nai 使用牌組固定加入配對輪替（置首，評估輪替
     # 必含該牌組對局）；解析失敗僅警告，不阻斷訓練。
     user_deck, user_warns = load_user_deck(db)
     for w in user_warns:
         print(f"[Brain V2] 構築警告：{w}")
-    if user_deck:
-        decks = [user_deck] + decks
-        source += f" + {USER_DECK_NAME}"
-    # Step 43：UI 新增的訓練牌組加入配對輪替（解析失敗僅警告）
-    training_decks, td_warns = load_training_decks(db)
-    for w in td_warns:
-        print(f"[Brain V2] 構築警告：{w}")
-    if training_decks:
-        decks = decks + training_decks
-        source += f" + 訓練牌組 x{len(training_decks)}"
-    if len(decks) < 2:
-        decks = build_random_decks(db, num_decks=10)
-        source = "隨機牌組（fallback）"
-        if user_deck:  # fallback 仍保留使用者牌組配對
+    targeted_stats = None
+    if targeted:
+        # Step48：主方固定使用中牌組（ids 指定優先），
+        # 對手 = 全部主流代表+變體逐一輪替，不混入訓練池。
+        main_deck = None
+        main_name = targeted_main_name or "使用中牌組"
+        if targeted_main_deck_ids:
+            main_deck, main_warns = sanitize_deck_ids(
+                list(targeted_main_deck_ids), db)
+            for w in main_warns:
+                print(f"[Brain V2] 構築警告：[{main_name}] {w}")
+            if len(main_deck) < 20:
+                main_deck = None
+        if main_deck is None:
+            main_deck = user_deck
+            main_name = targeted_main_name or USER_DECK_NAME
+        if not main_deck or not decks:
+            print("[Brain V2] 針對性訓練需要使用中牌組與主流對手池，"
+                  "請先以官方代碼/連結/QR 匯入並跑 build-meta。")
+            model._targeted_stats = {
+                "ok": False, "main_name": main_name,
+                "error": "缺少使用中牌組或主流對手池",
+                "per_opponent": {}, "episodes": 0}
+            return model
+        decks = [main_deck] + decks
+        source = (f"針對性訓練：{main_name} vs "
+                  f"主流+變體 x{len(opponent_names)}")
+        targeted_stats = {
+            "ok": True, "main_name": main_name, "episodes": 0,
+            "wins": 0, "losses": 0, "draws": 0, "winrate": None,
+            "per_opponent": {
+                name: {"games": 0, "wins": 0, "losses": 0,
+                       "draws": 0, "winrate": None}
+                for name in opponent_names}}
+        user_deck = main_deck
+    else:
+        if user_deck:
             decks = [user_deck] + decks
             source += f" + {USER_DECK_NAME}"
+        # Step 43：UI 新增的訓練牌組加入配對輪替（解析失敗僅警告）
+        training_decks, td_warns = load_training_decks(db)
+        for w in td_warns:
+            print(f"[Brain V2] 構築警告：{w}")
+        if training_decks:
+            decks = decks + training_decks
+            source += f" + 訓練牌組 x{len(training_decks)}"
+        if len(decks) < 2:
+            decks = build_random_decks(db, num_decks=10)
+            source = "隨機牌組（fallback）"
+            if user_deck:  # fallback 仍保留使用者牌組配對
+                decks = [user_deck] + decks
+                source += f" + {USER_DECK_NAME}"
     if not decks:
         print("[Brain V2] 卡池為空，無法訓練。")
         return model
@@ -1371,7 +1439,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         episodes, len(decks), user_index=user_deck_index,
         enabled=curriculum, split=curriculum_split,
         weight=user_deck_weight)
-    if curr_summary["enabled"] and user_deck:
+    if targeted:
+        print(f"[Brain V2] 針對性訓練：主方固定 "
+              f"{targeted_stats['main_name']}，對手輪替 "
+              f"{len(opponent_names)} 套主流+變體"
+              "（每位先/後攻各一局）。", flush=True)
+    elif curr_summary["enabled"] and user_deck:
         print(f"[Brain V2] 訓練課程：前 {curr_summary['front_episodes']} "
               f"episodes 均勻配對，後 {curr_summary['back_episodes']} "
               f"episodes 使用者牌組權重 "
@@ -1414,13 +1487,20 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             group["lr"] = lr_for_episode(lr, ep, episodes)
         # Step 26C：課程配對（前段均勻索引以累計 episode
         # 連續，後段使用者牌組加權；停用時等同舊輪替）
-        i0, i1 = curriculum_pair_indices(
-            ep, episodes, len(decks),
-            user_index=user_deck_index,
-            enabled=curr_summary["enabled"],
-            split=curr_summary["split"],
-            weight=curr_summary["user_deck_weight"],
-            base_episode=start_episode + ep)
+        if targeted:
+            i0, i1, opp_idx, main_is_first = targeted_pair_indices(
+                ep, len(opponent_names))
+            opp_name = opponent_names[opp_idx]
+        else:
+            i0, i1 = curriculum_pair_indices(
+                ep, episodes, len(decks),
+                user_index=user_deck_index,
+                enabled=curr_summary["enabled"],
+                split=curr_summary["split"],
+                weight=curr_summary["user_deck_weight"],
+                base_episode=start_episode + ep)
+            opp_name = None
+            main_is_first = None
         d0, d1 = decks[i0], decks[i1]
         env = SVHeadlessEnv(d0, d1)
         traj = []
@@ -1452,6 +1532,20 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                       f"已走 {len(traj)} 步 | "
                       f"已耗時 {now - train_start:.0f}s", flush=True)
 
+        if targeted_stats is not None:
+            main_player = 0 if main_is_first else 1
+            entry = targeted_stats["per_opponent"][opp_name]
+            entry["games"] += 1
+            targeted_stats["episodes"] += 1
+            key = ("wins" if env.winner == main_player else
+                   "losses" if env.winner in (0, 1) else "draws")
+            entry[key] += 1
+            targeted_stats[key] += 1
+            for stat in (entry, targeted_stats):
+                if stat["games"] if "games" in stat else stat["episodes"]:
+                    total = stat.get("games", stat.get("episodes"))
+                    stat["winrate"] = round(
+                        (stat["wins"] + 0.5 * stat["draws"]) / total, 4)
         for state_tuple, pi, player, shaping in traj:
             z = 1.0 if env.winner == player else -1.0
             target = float(max(-1.0, min(1.0, z + shaping)))
@@ -1467,6 +1561,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         # step 前（clip_gradients，預設範數上限 1.0）。
         n_updates = gradient_updates_for_episode(
             len(traj), updates_per_episode)
+        episode_loss = None
         if len(buffer) >= 128:
             for _ in range(n_updates):
                 batch = random.sample(buffer, 128)
@@ -1483,6 +1578,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 loss.backward()
                 clip_gradients(model, grad_clip_norm)
                 optimizer.step()
+                episode_loss = float(loss.detach())
 
         if ep % checkpoint_every == 0 or ep == episodes:
             save_checkpoint(model, optimizer, start_episode + ep)
@@ -1490,6 +1586,17 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             print(format_train_progress(
                 ep, episodes, time.monotonic() - train_start,
                 len(buffer), steps=len(traj)), flush=True)
+            if progress_callback is not None:
+                try:
+                    progress_callback({
+                        "episode": ep, "episodes": episodes,
+                        "targeted": bool(targeted),
+                        "loss": episode_loss,
+                        "buffer": len(buffer),
+                        "elapsed_sec": time.monotonic() - train_start,
+                        "targeted_stats": targeted_stats})
+                except Exception:
+                    pass  # 進度回報失敗不中斷訓練
     # Step28C：完成列加 episodes/sec
     _train_elapsed = time.monotonic() - train_start
     _eps_rate = (episodes / _train_elapsed
@@ -1498,6 +1605,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
           f"總耗時 {_train_elapsed:.0f}s"
           f"（{_eps_rate:.3f} episodes/sec），"
           f"權重已存至 {MODEL_WEIGHTS_PATH}", flush=True)
+    model._targeted_stats = targeted_stats
     # Step 18: 結束自動評估；退步時還原舊權重（見 run_train_evaluation）
     if eval_games and int(eval_games) > 0:
         try:
