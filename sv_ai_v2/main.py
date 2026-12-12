@@ -100,11 +100,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
     parser.add_argument("--mode", choices=["crawl", "train", "live"], default="live")
     parser.add_argument("--episodes", type=int, default=400)
+    # Step 4: crawl 預設只抓列表+卡圖；--detail 逐張詳情頁補完整數值
+    parser.add_argument("--detail", action="store_true",
+                        help="crawl 時逐張開啟詳情頁補卡名/費用/攻防/技能"
+                             "（887 張，耗時長，可中斷續跑）")
+    parser.add_argument("--max-pages", type=int, default=30,
+                        help="crawl 列表頁上限（預設 30，官網共 30 頁）")
     args = parser.parse_args()
 
     db = CardDatabase()
     if args.mode == "crawl":
-        db.crawl_via_playwright()
+        db.crawl_via_playwright(max_pages=args.max_pages,
+                                detail=args.detail)
     elif args.mode == "train":
         if not db.cards:
             db.create_starter_seed()
