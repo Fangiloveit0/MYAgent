@@ -3387,7 +3387,8 @@ class ControlPanel(QWidget):
         button_row = QHBoxLayout()
         button_row.setSpacing(8)
         self.sandbox_btn = QPushButton("啟動天梯沙盒（睡眠運行）")
-        self.sandbox_btn.clicked.connect(self._on_start_sandbox)
+        self.sandbox_btn.clicked.connect(
+            lambda checked=False: self._on_start_sandbox(max_rounds=None))
         try:
             button_row.addWidget(self._primary(self.sandbox_btn), 2)
         except TypeError:  # 舊 stub layout 不收 stretch
@@ -3408,6 +3409,13 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         header_layout.addWidget(self.sandbox_summary_label)
+        self.sandbox_stop_label = QLabel("")
+        self.sandbox_stop_label.setObjectName("hintLabel")
+        try:
+            self.sandbox_stop_label.setWordWrap(True)
+        except Exception:
+            pass
+        header_layout.addWidget(self.sandbox_stop_label)
         self.sandbox_progress = self._progress_bar()
         if self.sandbox_progress is not None:
             header_layout.addWidget(self.sandbox_progress)
@@ -3423,7 +3431,8 @@ class ControlPanel(QWidget):
         # Step66：刷新按鈕放排行榜標題旁明顯位置（原在
         # 推演紀錄下方，容易找不到）；推演中另自動刷新
         self.sandbox_refresh_btn = QPushButton("重新整理排行榜")
-        self.sandbox_refresh_btn.clicked.connect(self.refresh_sandbox)
+        self.sandbox_refresh_btn.clicked.connect(
+            lambda checked=False: self.refresh_sandbox())
         leaderboard_row.addWidget(
             self._primary(self.sandbox_refresh_btn))
         layout.addLayout(leaderboard_row)
@@ -4095,6 +4104,10 @@ class ControlPanel(QWidget):
         return text
 
     def _on_start_sandbox(self, max_rounds=None):
+        # Step68: Qt clicked(bool) 曾把 False 傳入 max_rounds，
+        # 後端 max(1,int(False))=1 導致睡眠運行只跑一輪就停。
+        if isinstance(max_rounds, bool):
+            max_rounds = None
         if (getattr(self, "_sandbox_thread", None) is not None
                 and self._sandbox_thread.is_alive()):
             self.sandbox_log_box.append(
@@ -4430,15 +4443,12 @@ class ControlPanel(QWidget):
                     format_class_champions, format_sandbox_summary)
                 self.sandbox_log_box.setPlainText(
                     format_sandbox_summary(payload))
-                summary_label = getattr(
-                    self, "sandbox_summary_label", None)
-                if summary_label is not None:
-                    summary_label.setText(
-                        "沙盒已停止："
-                        + str((payload or {}).get("stop_reason")
-                              or (payload or {}).get("error")
-                              or "完成")
-                        + "（進度已保存，可重新啟動續跑）")
+                self._sandbox_stop_reason_text = (
+                    "沙盒已停止："
+                    + str((payload or {}).get("stop_reason")
+                          or (payload or {}).get("error")
+                          or "完成")
+                    + "（進度已保存，可重新啟動續跑）")
                 champions_box = getattr(
                     self, "sandbox_champions_box", None)
                 if champions_box is not None:
@@ -4453,6 +4463,13 @@ class ControlPanel(QWidget):
                 self._set_progress(
                     getattr(self, "sandbox_progress", None), False)
                 self.refresh_sandbox()
+                # Step68: refresh 會覆寫 summary，停止原因改放
+                # 專用 label 並在 refresh 後才寫，必顯示不被蓋掉
+                stop_label = getattr(
+                    self, "sandbox_stop_label", None)
+                if stop_label is not None:
+                    stop_label.setText(
+                        getattr(self, "_sandbox_stop_reason_text", ""))
             elif kind == "eval_log":
                 self.training_result_box.append(payload)
             elif kind == "eval_done":
