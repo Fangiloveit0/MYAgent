@@ -78,9 +78,14 @@ STATE_REL = os.path.join("data", "ladder_sandbox.json")
 LOG_REL = os.path.join("data", "ladder_sandbox_log.txt")
 
 AGENTS_PER_CLASS = 10
-# Step64/66：每職業 AI 數量可調整（UI/CLI，上限 40）
+# Step64/66/69：每職業 AI 數量可調整（UI/CLI，上限 100，
+# 共 700 名；Nai CPU 47% 不吃壓力，要求調到 100/職業）
 MIN_AGENTS_PER_CLASS = 1
-MAX_AGENTS_PER_CLASS = 40  # Step66 Nai 填 40，放寬上限
+MAX_AGENTS_PER_CLASS = 100
+# Step69 效能保護：大族群配對只掃 CR 最接近的視窗候選
+# （成本懲罰上限 90 分，視窗外 CR 差通常已不划算），
+# 小族群（<=視窗）維持全掃描、行為與舊版完全相同。
+PAIRING_CANDIDATE_WINDOW = 48
 # Step64：訓練/推演最終 CR>1800 職業分布圓餅圖門檻（嚴格大於）
 CR_PIE_THRESHOLD = 1800.0
 CLASS_IDS = (1, 2, 3, 4, 5, 6, 7)
@@ -96,6 +101,20 @@ CR_SCALE_VERSION = 2
 _LEGACY_CR_OFFSET = 500.0
 MIN_GAMES_BEFORE_ELIMINATION = 30
 MAX_ELIMINATIONS_PER_CLASS_PER_ROUND = 3
+
+
+def default_max_eliminations(agents_per_class) -> int:
+    """每輪每職業淘汰上限預設（Step69 依名額比例）。
+
+    固定 3 名在 10 名/職業是 30% 汰換率，100 名/職業只剩
+    3%、演進太慢；改約 10%（10->3 下限、40->4、100->10），
+    仍避免零和下單輪刪掉半個族群。"""
+    try:
+        n = int(agents_per_class)
+    except (TypeError, ValueError):
+        n = AGENTS_PER_CLASS
+    return max(MAX_ELIMINATIONS_PER_CLASS_PER_ROUND,
+               -(-max(1, n) // 10))
 DEFAULT_GAMES_PER_AGENT_PER_ROUND = 6
 DEFAULT_HOURS = 8.0
 ELIMINATED_ARCHIVE_LIMIT = 300
@@ -122,7 +141,8 @@ SANDBOX_HINT = (
     "醒來看排行榜哪些變體最強與最終 CR>1800 職業分布。"
     "段位：Epic 1650、Ultimate 1750、Legend 1850，"
     "CR>=1850 且全體前 5% 為 Beyond。"
-    "同時打牌 worker 數可選自動/1/2/4/8（平行打局）。"
+    "同時打牌 worker 數可選自動/1/2/4/8（平行打局）；"
+    "填 100 即共 700 名、每輪每名 6 局共 2100 局。"
     "啟動前請把 Windows 電源改為「永不睡眠」。"
     "CR/勝率為自我對局相對指標，非實戰。")
 
@@ -488,8 +508,19 @@ def _compact_state_for_save(state) -> dict:
     slug/archetype 的代表（或第一名）為基準補掛。
     不修改記憶體中的 state（推演仍用完整 deck_ids）。
     """
-    import copy
-    compact = copy.deepcopy(state)
+    # Step69 效能：700 名時 deepcopy 全狀態（每輪 checkpoint）
+    # 改結構化淺拷貝——只複製會被改的容器（state/agents/
+    # eliminated/baselines 的 dict 本身），巢狀 vs_class/
+    # deck_diff/parent_names 存檔期間不修改、共享即可。
+    compact = dict(state)
+    compact["agents"] = [dict(a) if isinstance(a, dict) else a
+                         for a in state.get("agents") or []]
+    compact["eliminated"] = [
+        dict(r) if isinstance(r, dict) else r
+        for r in state.get("eliminated") or []]
+    compact["baselines"] = {
+        bid: dict(base) if isinstance(base, dict) else base
+        for bid, base in (state.get("baselines") or {}).items()}
     compact.setdefault("baselines", {})
     # 舊 agent 補基準：同 slug 優先代表表，否則第一名
     groups = {}
@@ -556,7 +587,10 @@ def save_state(state, base_dir=None) -> str:
                 agent[key] = saved[key]
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(compact, f, ensure_ascii=False, indent=1)
+        # Step69：緊湊 JSON（差異記錄已省牌組，700 名再省
+        # indent 的逐鍵換行，檔案更小、寫入更快；載入不變）
+        json.dump(compact, f, ensure_ascii=False,
+                  separators=(",", ":"))
     os.replace(tmp, path)
     return path
 
@@ -636,6 +670,7 @@ def _candidates_by_class(meta_pool) -> dict:
             continue
         seen.add(fp)
         cand = dict(cand)
+        cand["fingerprint"] = fp  # Step69 預算，補名額不重算
         cand.pop("sort_key", None)
         by_class[cand["class_id"]].append(cand)
     return by_class
@@ -750,17 +785,33 @@ def ensure_roster(state, db, meta_pool=None,
                       for e in state.get("eliminated") or []
                       if e.get("reason") != "roster_resize"}
     added, warnings = [], []
+    # Step69 效能：700 名補名額時增量維護指紋/名稱/各職業
+    # 名單，不再每補一名就重掃全族群（舊版 O(新增x族群)）。
+    existing_fps = {a.get("fingerprint")
+                    for a in state["agents"]}
+    existing_names = {a.get("name") for a in state["agents"]}
+    roster_by_class = {cid: [a for a in state["agents"]
+                             if int(a["class_id"]) == cid]
+                       for cid in CLASS_IDS}
+
+    def unique_name(base_name):
+        if base_name not in existing_names:
+            return base_name
+        seq = 2
+        while f"{base_name}#{seq}" in existing_names:
+            seq += 1
+        return f"{base_name}#{seq}"
+
     for class_id in CLASS_IDS:
         while True:
-            roster = [a for a in state["agents"]
-                      if int(a["class_id"]) == class_id]
+            roster = roster_by_class[class_id]
             if len(roster) >= int(agents_per_class):
                 break
-            existing_fps = {a["fingerprint"] for a in state["agents"]}
             agent = None
             # 1) 未上場既有構築（代表表/變體/演進變體）
             for cand in candidates.get(class_id) or []:
-                fp = deck_fingerprint(cand["deck_ids"])
+                fp = cand.get("fingerprint") or \
+                    deck_fingerprint(cand["deck_ids"])
                 if fp in existing_fps or fp in eliminated_fps:
                     continue
                 origin = cand["origin"]
@@ -768,7 +819,7 @@ def ensure_roster(state, db, meta_pool=None,
                     origin = "refill_variant" \
                         if origin == "variant" else origin
                 agent = _new_agent(
-                    state, name=_unique_name(state, cand["name"]),
+                    state, name=unique_name(cand["name"]),
                     class_id=class_id, archetype=cand["archetype"],
                     slug=cand["slug"], deck_ids=cand["deck_ids"],
                     origin=origin, created_round=created_round,
@@ -803,7 +854,7 @@ def ensure_roster(state, db, meta_pool=None,
                 base_name = (f"{archetype or CLASS_NAMES_ZH[class_id]}"
                              f"·新變體{seq}")
                 agent = _new_agent(
-                    state, name=_unique_name(state, base_name),
+                    state, name=unique_name(base_name),
                     class_id=class_id, archetype=archetype, slug=slug,
                     deck_ids=deck, origin=origin,
                     parent_names=parent_names, generation=gen,
@@ -812,6 +863,9 @@ def ensure_roster(state, db, meta_pool=None,
                     baseline_name=baseline_name,
                     baseline_deck_ids=baseline_deck_ids)
             state["agents"].append(agent)
+            roster.append(agent)
+            existing_fps.add(agent.get("fingerprint"))
+            existing_names.add(agent.get("name"))
             added.append(_agent_summary(agent))
     return {"added": added, "warnings": warnings,
             "roster_counts": roster_counts(state)}
@@ -903,21 +957,31 @@ def pair_agents(agents, rng=None, recent_pairs=None):
     pairs 為 (agent_a, agent_b) 清單。
     """
     rng = rng or random.Random()
-    recent = {frozenset(p) for p in (recent_pairs or [])}
+    # Step69：recent 改雙向 tuple 集合，避免每候選建 frozenset
+    recent = set()
+    for pair in recent_pairs or []:
+        x, y = tuple(pair)
+        recent.add((x, y))
+        recent.add((y, x))
     unpaired = sorted(agents or [],
                       key=lambda a: float(a.get("cr") or 0),
                       reverse=True)
     pairs = []
     while len(unpaired) >= 2:
         a = unpaired.pop(0)
+        a_id, a_cr = a["id"], float(a.get("cr") or 0)
+        a_arch = a.get("archetype")
+        # Step69 視窗化：700 名全掃描每子輪約 12 萬次成本
+        # 計算；a 為 CR 最高者，合理對手必在 CR 最接近的
+        # 前段，掃前 PAIRING_CANDIDATE_WINDOW 名即可。
+        # 名單 <= 視窗時全掃描，行為與舊版完全相同。
+        window = unpaired[:PAIRING_CANDIDATE_WINDOW]
         best, best_cost = None, None
-        for b in unpaired:
-            cost = abs(float(a.get("cr") or 0)
-                       - float(b.get("cr") or 0))
-            if a.get("archetype") and \
-                    a.get("archetype") == b.get("archetype"):
+        for b in window:
+            cost = abs(a_cr - float(b.get("cr") or 0))
+            if a_arch and a_arch == b.get("archetype"):
                 cost += 30.0
-            if frozenset((a["id"], b["id"])) in recent:
+            if (a_id, b["id"]) in recent:
                 cost += 60.0
             cost += rng.random() * 10.0
             if best_cost is None or cost < best_cost:
@@ -1031,16 +1095,19 @@ def eliminate_and_refill(state, db, meta_pool=None,
                          agents_per_class=AGENTS_PER_CLASS,
                          elimination_cr=ELIMINATION_CR,
                          min_games=MIN_GAMES_BEFORE_ELIMINATION,
-                         max_per_class=(
-                             MAX_ELIMINATIONS_PER_CLASS_PER_ROUND),
+                         max_per_class=None,
                          rng=None) -> dict:
     """淘汰 CR<門檻者並自動填補，維持每職業 agents_per_class。
 
     淘汰條件：cr < elimination_cr 且 games >= min_games；
-    每職業依 CR 由低到高最多 max_per_class 名（None 不限）。
+    每職業依 CR 由低到高最多 max_per_class 名（None 依名額
+    比例預設，見 default_max_eliminations）。
     淘汰者移入封存紀錄，隨後 ensure_roster 補新 AI。
     """
     rng = rng or random.Random()
+    if max_per_class is None:
+        # Step69：未指定時依名額比例（100 名/職業 -> 10 名）
+        max_per_class = default_max_eliminations(agents_per_class)
     round_no = int(state.get("round") or 0)
     eliminated = []
     for class_id in CLASS_IDS:
@@ -1081,8 +1148,7 @@ def run_round(state, db, meta_pool=None,
               agents_per_class=AGENTS_PER_CLASS,
               elimination_cr=ELIMINATION_CR,
               min_games=MIN_GAMES_BEFORE_ELIMINATION,
-              max_eliminations_per_class=(
-                  MAX_ELIMINATIONS_PER_CLASS_PER_ROUND),
+              max_eliminations_per_class=None,
               rng=None, play_fn=None, policy=None, evaluator=None,
               log_callback=None, should_stop=None,
               base_dir=None, record_replays=False,
@@ -1889,8 +1955,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 agents_per_class=AGENTS_PER_CLASS,
                 elimination_cr=ELIMINATION_CR,
                 min_games=MIN_GAMES_BEFORE_ELIMINATION,
-                max_eliminations_per_class=(
-                    MAX_ELIMINATIONS_PER_CLASS_PER_ROUND),
+                max_eliminations_per_class=None,
                 base_dir=None, seed=None, log_callback=None,
                 should_stop=None, play_fn=None, policy=None,
                 evaluator=None, clock=None, reset=False,

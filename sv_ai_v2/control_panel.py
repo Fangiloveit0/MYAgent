@@ -226,7 +226,7 @@ SANDBOX_LOG_MAX_HEIGHT = 170
 SANDBOX_CHAMPIONS_MIN_HEIGHT = 320
 SANDBOX_PIE_MIN_HEIGHT = 260
 SANDBOX_AGENTS_PER_CLASS_DEFAULT = 10
-SANDBOX_AGENTS_PER_CLASS_RANGE = (1, 40)
+SANDBOX_AGENTS_PER_CLASS_RANGE = (1, 100)  # Step69 上限 100/職業
 SANDBOX_AUTO_REFRESH_SEC = 5.0  # Step66 推演中自動刷新排行榜間隔
 SANDBOX_CR_PIE_THRESHOLD = 1800
 
@@ -1833,7 +1833,7 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
     """天梯沙盒（Step59/64/66）：每職業 AI 數量與同時
     打牌 worker 數可調整、CR 配對。
 
-    agents_per_class 預設 10、範圍 1-40；既有沙盒調大自動
+    agents_per_class 預設 10、範圍 1-100；既有沙盒調大自動
     補新 AI、調小保留高 CR 其餘封存。workers -1 自動/
     1 單程序/2/4/8 同時打牌（spawn 平行，失敗後端
     明示降級）。不需使用中牌組；manager 有 db 時共用
@@ -3310,7 +3310,7 @@ class ControlPanel(QWidget):
             pass
         hint = QLabel(
             "天梯沙盒：每職業 AI 數量可調整（預設 10 名、"
-            "範圍 1-40），各拿一套主流代表/變體構築（不足者"
+            "範圍 1-100），各拿一套主流代表/變體構築（不足者"
             "交叉/突變新變體補滿），依 CR 接近程度配對如"
             "真實天梯，勝負 Elo 增減分；CR 跌破 1500 且打滿 "
             "30 局者自動淘汰，並自動填補新 AI 維持設定名額。"
@@ -3360,7 +3360,7 @@ class ControlPanel(QWidget):
         self.sandbox_agents_edit = QLineEdit()
         self.sandbox_agents_edit.setText(
             str(SANDBOX_AGENTS_PER_CLASS_DEFAULT))
-        self.sandbox_agents_edit.setPlaceholderText("1-40")
+        self.sandbox_agents_edit.setPlaceholderText("1-100")
         control_row.addWidget(_compact(self.sandbox_agents_edit, 80))
         workers_label = QLabel("同時打牌 worker 數")
         workers_label.setObjectName("hintLabel")
@@ -3374,7 +3374,8 @@ class ControlPanel(QWidget):
             pass
         header_layout.addLayout(control_row)
         agents_hint = QLabel(
-            "每職業 AI 例如填 20 就是共 140 名（7 職業），"
+            "每職業 AI 例如填 20 就是共 140 名、填 100 共 "
+            "700 名（7 職業，每輪每名 6 局共 2100 局），"
             "調大補新 AI、調小保留高 CR；同時打牌 worker "
             "「自動」依 CPU 偵測（保留 1 核），啟動/先跑"
             "一輪時套用。")
@@ -4001,13 +4002,30 @@ class ControlPanel(QWidget):
         return text
 
     def refresh_sandbox(self, sync_agents_input=True,
-                        include_replays=True):
+                        include_replays=True,
+                        skip_if_unchanged=False):
         """重新整理沙盒排行榜表格（讀既有狀態，不建立新族群）。
 
         sync_agents_input=False（自動刷新）不覆寫使用者
         正在輸入的每職業 AI 數量；include_replays=False
-        跳過回放清單（自動刷新減輕負擔）。
+        跳過回放清單（自動刷新減輕負擔）。Step69：
+        skip_if_unchanged（自動刷新）時狀態檔 mtime/大小
+        未變就跳過重讀與整表重建（700 列時省 CPU，
+        狀態本來就每輪 checkpoint 才更新）；手動刷新
+        按鈕不帶此旗標、永遠重讀。
         """
+        signature = None
+        if skip_if_unchanged:
+            try:
+                from ladder_sandbox import state_path
+                stat = os.stat(state_path(self.base_dir))
+                signature = (stat.st_mtime_ns, stat.st_size)
+            except Exception:
+                signature = None
+            if signature is not None and signature == getattr(
+                    self, "_sandbox_state_signature", None) and \
+                    getattr(self, "_sandbox_last_info", None):
+                return self._sandbox_last_info
         try:
             info = load_sandbox_leaderboard(self.base_dir)
         except Exception as e:
@@ -4047,6 +4065,30 @@ class ControlPanel(QWidget):
         if pie_text is not None:
             pie_text.setPlainText(
                 info.get("cr_distribution_text") or "")
+        # Step69：700 列填表期間暫停重繪，避免逐格 layout
+        try:
+            self.sandbox_table.setUpdatesEnabled(False)
+        except Exception:
+            pass
+        try:
+            self._fill_sandbox_table(rows)
+        finally:
+            try:
+                self.sandbox_table.setUpdatesEnabled(True)
+            except Exception:
+                pass
+        if signature is not None:
+            self._sandbox_state_signature = signature
+        self._sandbox_last_info = info
+        # Step60：排行榜刷新時同步刷新精選對局回放清單
+        if include_replays:
+            try:
+                self.refresh_sandbox_replays()
+            except Exception:
+                pass
+        return info
+
+    def _fill_sandbox_table(self, rows):
         self.sandbox_table.setRowCount(len(rows))
         for i, row in enumerate(rows):
             winrate = ("n/a" if row.get("winrate") is None
@@ -4060,13 +4102,6 @@ class ControlPanel(QWidget):
             for j, value in enumerate(values):
                 self.sandbox_table.setItem(
                     i, j, QTableWidgetItem(str(value)))
-        # Step60：排行榜刷新時同步刷新精選對局回放清單
-        if include_replays:
-            try:
-                self.refresh_sandbox_replays()
-            except Exception:
-                pass
-        return info
 
     def _maybe_auto_refresh_sandbox(self, now=None, force=False):
         """推演中自動刷新排行榜（Step66，每 5 秒；log 到達
@@ -4082,7 +4117,8 @@ class ControlPanel(QWidget):
             return False
         self._sandbox_last_auto_refresh = now
         self.refresh_sandbox(sync_agents_input=False,
-                             include_replays=False)
+                             include_replays=False,
+                             skip_if_unchanged=True)
         return True
 
     def _on_show_sandbox_champions(self):
@@ -4130,7 +4166,7 @@ class ControlPanel(QWidget):
             self.sandbox_log_box.setPlainText(
                 f"參數錯誤：{e}；時長須為正數（小時），"
                 "每輪局數須為正整數，每職業 AI 數量須為 "
-                "1-40 的整數，同時打牌 worker 數須為"
+                "1-100 的整數，同時打牌 worker 數須為"
                 "自動/1/2/4/8")
             return
         self._sandbox_stop = False

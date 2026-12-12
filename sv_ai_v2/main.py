@@ -288,7 +288,7 @@ if __name__ == "__main__":
                         help="sandbox: 每輪每名 AI 局數（預設 6）")
     parser.add_argument("--sandbox-agents", type=int, default=10,
                         help="sandbox: 每職業 AI 數量（預設 10，"
-                             "範圍 1-40；既有沙盒調大補新 AI、"
+                             "範圍 1-100（填 100 共 700 名）；既有沙盒調大補新 AI、"
                              "調小保留高 CR）")
     parser.add_argument("--sandbox-workers", type=int, default=-1,
                         help="sandbox: 同時打牌 worker 數"

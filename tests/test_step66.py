@@ -225,15 +225,18 @@ class TestSandboxControlBarUI(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertTrue(all(
             kw == {"sync_agents_input": False,
-                   "include_replays": False} for kw in calls))
+                   "include_replays": False,
+                   # Step69 自動刷新狀態未變跳過重建
+                   "skip_if_unchanged": True} for kw in calls))
 
     def test_agents_max_40_and_tier_dash(self):
-        self.assertEqual(ls.MAX_AGENTS_PER_CLASS, 40)
-        self.assertEqual(ls.parse_agents_per_class(40), 40)
+        # Step69 上限 40 -> 100/職業（共 700 名）
+        self.assertEqual(ls.MAX_AGENTS_PER_CLASS, 100)
+        self.assertEqual(ls.parse_agents_per_class(100), 100)
         with self.assertRaises(ValueError):
-            ls.parse_agents_per_class(41)
+            ls.parse_agents_per_class(101)
         self.assertEqual(
-            self.cp.SANDBOX_AGENTS_PER_CLASS_RANGE, (1, 40))
+            self.cp.SANDBOX_AGENTS_PER_CLASS_RANGE, (1, 100))
         import ladder_cr as lc
         self.assertEqual(lc.tier_of(1500), "-")
         self.assertEqual(lc.tier_of(1649), "-")
