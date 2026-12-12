@@ -100,12 +100,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
     parser.add_argument("--mode", choices=["crawl", "train", "live"], default="live")
     parser.add_argument("--episodes", type=int, default=400)
-    # Step 4: crawl 預設只抓列表+卡圖；--detail 逐張詳情頁補完整數值
+    # Step 5: crawl 優先走 CardList API（含完整數值/技能）；
+    # --detail 僅在 API 未完整成功、改 DOM fallback 時逐張補詳情
     parser.add_argument("--detail", action="store_true",
                         help="crawl 時逐張開啟詳情頁補卡名/費用/攻防/技能"
-                             "（887 張，耗時長，可中斷續跑）")
+                             "（API 成功時自動略過；DOM fallback 時"
+                             "耗時長，可中斷續跑）")
     parser.add_argument("--max-pages", type=int, default=30,
-                        help="crawl 列表頁上限（預設 30，官網共 30 頁）")
+                        help="crawl 分頁上限（預設 30，每頁 30 張）")
     args = parser.parse_args()
 
     db = CardDatabase()

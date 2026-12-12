@@ -73,12 +73,37 @@ def compute_art_phash(rgb_image: Image.Image) -> str:
 # - XHR endpoint 仍未確認：資料可能是 HTML fragment 或非 JSON
 #   content-type，導致 Step 3 的攔截條件（JSON + URL 含 card）漏接。
 #   Step 4 對策：放寬攔截 + 全量 network log 診斷 + DOM fallback。
+# Step 5 端點定版（2026-12-12，使用者 crawl_network_log.txt +
+# 主代理實測回應結構）：
+# - 真正端點：GET /web/CardList/cardList?offset=0,30,60...&
+#   class=0,1,...,7&cost=0,...,10，回應 application/json。
+# - 結構：{"data_headers": {...}, "data": {"cards": {id: {related/
+#   specific ids}}, "card_details": {id: {"common": {...},
+#   "evo": {...} 或 [], "style_card_list": [...]}}}}。
+# - common 欄位：card_id/name/atk/life/skill_text（可能含
+#   <color=Keyword> 標籤）/card_set_id/type/class/tribes/cost/
+#   rarity/is_token/is_include_rotation/deck_enabled_num/
+#   card_image_hash/original_card_id。
+# - 直接請求預設回日文；使用者瀏覽器走 /cht/ 頁面，卡圖為
+#   uploads/card_image/cht/card/<hash>.png。語言可能由 cookie/
+#   Referer/Accept-Language 決定，故 API 請求走 Playwright 頁面
+#   request context（共享 cookie）並帶 cht Referer/Accept-Language，
+#   解析層不假設回應語言。
 CARD_LIST_URL_TEMPLATE = (
     "https://shadowverse-wb.com/cht/deck/cardslist/"
     "?page={page}&class=0,1,2,3,4,5,6,7&cost=0,1,2,3,4,5,6,7,8,9,10"
 )
 SITE_BASE_URL = "https://shadowverse-wb.com"
+CARD_LIST_API_PATH = "/web/CardList/cardList"
+CARD_LIST_API_PAGE_SIZE = 30
 DEFAULT_CRAWL_LANG = "cht"  # 技能文字需中文，compile_card_effects 正則為中文
+# 頁面語言段 → 卡圖語言段（cht/eng 經實機 log 與瀏覽器查證；
+# jpn 為推測，未驗證，僅在使用者指定 lang=jpn/ja 時使用）
+_IMAGE_LANG_MAP = {"cht": "cht", "zh-tw": "cht", "en": "eng",
+                   "eng": "eng", "ja": "jpn", "jpn": "jpn"}
+_ACCEPT_LANGUAGE_MAP = {"cht": "zh-TW,zh;q=0.9", "zh-tw": "zh-TW,zh;q=0.9",
+                        "en": "en-US,en;q=0.9", "eng": "en-US,en;q=0.9",
+                        "ja": "ja-JP,ja;q=0.9", "jpn": "ja-JP,ja;q=0.9"}
 CRAWL_NETWORK_LOG_PATH = os.path.join(DATA_DIR, "crawl_network_log.txt")
 # 禮貌爬取預設值：頁面間隔、詳情頁間隔、單頁失敗重試上限
 CRAWL_PAGE_DELAY_SEC = 1.0
@@ -108,11 +133,92 @@ def build_card_detail_url(card_id, lang: str = DEFAULT_CRAWL_LANG) -> str:
     return (f"{SITE_BASE_URL}/{lang}/deck/cardslist/card/"
             f"?card_id={card_id}")
 
+
+def build_card_list_api_url(offset: int, classes=None, costs=None) -> str:
+    """組裝 CardList API URL（純函式，Step 5 定版端點）。
+
+    offset 以每頁 30 張遞增（0, 30, 60, ...），class/cost 為
+    逗號多選，格式與使用者 network log 實測一致。
+    """
+    if classes is None:
+        classes = range(0, 8)
+    if costs is None:
+        costs = range(0, 11)
+    class_part = ",".join(str(c) for c in classes)
+    cost_part = ",".join(str(c) for c in costs)
+    return (f"{SITE_BASE_URL}{CARD_LIST_API_PATH}"
+            f"?offset={int(offset)}&class={class_part}&cost={cost_part}")
+
+
+def image_lang_for(lang: str = DEFAULT_CRAWL_LANG) -> str:
+    """頁面語言段 → 卡圖 URL 語言段（純函式）。"""
+    return _IMAGE_LANG_MAP.get(str(lang or "").lower(),
+                               str(lang or DEFAULT_CRAWL_LANG).lower())
+
+
+def build_card_image_url(image_hash, lang: str = DEFAULT_CRAWL_LANG) -> str:
+    """由 card_image_hash 組裝卡圖 URL（純函式）。
+
+    格式經實機 log 查證：uploads/card_image/<lang>/card/<hash>.png，
+    預設 cht 與使用者遊戲語言一致。hash 非英數字（含路徑字元）
+    時回空字串，不組裝可疑 URL。
+    """
+    hash_str = str(image_hash or "").strip()
+    if not hash_str or not re.fullmatch(r"[A-Za-z0-9_-]+", hash_str):
+        return ""
+    return (f"{SITE_BASE_URL}/uploads/card_image/"
+            f"{image_lang_for(lang)}/card/{hash_str}.png")
+
+
+def api_page_offsets(max_pages: int,
+                     page_size: int = CARD_LIST_API_PAGE_SIZE) -> list:
+    """API 分頁 offset 清單（純函式）：0, 30, 60, ... 共 max_pages 個。"""
+    return [i * int(page_size) for i in range(max(0, int(max_pages)))]
+
+
+def should_continue_api_pagination(
+        item_count: int,
+        page_size: int = CARD_LIST_API_PAGE_SIZE) -> bool:
+    """API 是否還有下一頁（純函式）：回傳滿一頁才繼續；
+    不足一頁（含 0）即為最後一頁，停止。"""
+    return int(item_count) >= int(page_size)
+
 CHAR_TYPE_MAP = {1: "follower", 2: "amulet", 3: "amulet", 4: "spell"}
+# WB CardList API 的 common.type 編號與舊版 portal char_type 不同
+# （Step 5 範例驗證：10201110 type=1 從者、10461210 type=2
+# atk/life=0 法術、10503210 type=3 護符）。未知編號保留 raw_type，
+# type 標 "unknown"，不臆測為從者。
+WB_TYPE_MAP = {1: "follower", 2: "spell", 3: "amulet"}
+# WB type → 舊 char_type 語意（供需要 char_type 的既有邏輯/測試）
+WB_TYPE_TO_CHAR_TYPE = {1: 1, 2: 4, 3: 2}
+# WB common.class 與現有 class_id/clan 同序：0=中立、1=精靈
+# （瀏覽器查證 class=1 為 Forestcraft）；2-7 依舊版 clan 順序與
+# 種子卡推斷（2 皇家/3 巫師/4 龍族/5 夢魘/6 主教/7 超越者，
+# 種子卡 class_id=6 為守護回復、7 為創造物，與主教/超越者吻合），
+# 故 class 直接映射為 class_id/clan，原始值另存 raw_class。
+WB_CLASS_MAP = {0: "neutral", 1: "forestcraft", 2: "swordcraft",
+                3: "runecraft", 4: "dragoncraft", 5: "abysscraft",
+                6: "havencraft", 7: "portalcraft"}
 _TYPE_ALIASES = {
     "follower": "follower", "amulet": "amulet", "spell": "spell",
     "從者": "follower", "護符": "amulet", "法術": "spell",
 }
+
+_SKILL_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
+
+
+def clean_skill_text(text) -> str:
+    """清理技能文字標籤（純函式）：去除 <color=Keyword>、</color>
+    等 HTML-like 標籤但保留標籤內的關鍵字文字，供 effects 編譯
+    與關鍵字偵測；<br> 轉換行，HTML entity 還原。"""
+    if not text:
+        return ""
+    cleaned = re.sub(r"<br\s*/?>", "\n", str(text), flags=re.IGNORECASE)
+    cleaned = _SKILL_TAG_RE.sub("", cleaned)
+    cleaned = unescape(cleaned)
+    cleaned = re.sub(r"[ \t]+", " ", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
 
 
 def _safe_int(value, default: int = 0) -> int:
@@ -144,6 +250,9 @@ def is_card_payload_url(url: str, content_type: str = "") -> bool:
     if any(path.endswith(ext) for ext in _STATIC_EXTS):
         return False
     ct = (content_type or "").lower()
+    if CARD_LIST_API_PATH.lower() in lowered:
+        # Step 5 定版端點 /web/CardList/cardList（JSON）
+        return not ct or "json" in ct or "text" in ct
     if "cardslist" in lowered:
         return (not ct or "json" in ct or "text" in ct
                 or "javascript" in ct)
@@ -154,10 +263,110 @@ def is_card_payload_url(url: str, content_type: str = "") -> bool:
     return "text" in ct and "html" not in ct
 
 
-def extract_card_items(payload) -> list:
+def _normalize_id_list(value) -> list:
+    """related/specific ids 正規化為字串清單（純函式）；
+    元素為 dict 時取其 card_id/id，取不到者原樣保留。"""
+    if not isinstance(value, (list, tuple)):
+        return []
+    result = []
+    for item in value:
+        if isinstance(item, dict):
+            cid = item.get("card_id") or item.get("id")
+            result.append(str(cid) if cid is not None else item)
+        elif item is not None:
+            result.append(str(item))
+    return result
+
+
+def _extract_wb_card_items(data: dict,
+                           image_lang: str = DEFAULT_CRAWL_LANG) -> list:
+    """WB CardList API 結構 → raw 卡片清單（純函式，Step 5 定版）。
+
+    data.card_details 為 {card_id: {common, evo, style_card_list}}，
+    data.cards 為 {card_id: {related_card_ids,
+    specific_effect_card_ids}}。common+evo 合併為一筆 raw card，
+    type/class 映射到既有語意並保留 raw_type/raw_class 原始值，
+    skill_text 清除標籤，卡圖 URL 由 card_image_hash 組裝。
+    """
+    details = data.get("card_details")
+    if not isinstance(details, dict) or not details:
+        return []
+    cards_meta = data.get("cards")
+    if not isinstance(cards_meta, dict):
+        cards_meta = {}
+    items = []
+    for key, detail in details.items():
+        if not isinstance(detail, dict):
+            continue
+        common = detail.get("common")
+        if not isinstance(common, dict):
+            continue
+        evo = detail.get("evo")
+        if not isinstance(evo, dict):
+            evo = {}
+        cid = str(common.get("card_id") or key or "").strip()
+        if not cid:
+            continue
+        meta = cards_meta.get(key) or cards_meta.get(cid) or {}
+        if not isinstance(meta, dict):
+            meta = {}
+        raw_type = common.get("type")
+        type_num = _safe_int(raw_type, -1)
+        class_num = _safe_int(common.get("class"), 0)
+        skill_text = clean_skill_text(common.get("skill_text"))
+        evo_skill_text = clean_skill_text(evo.get("skill_text"))
+        image_hash = common.get("card_image_hash") or ""
+        items.append({
+            "card_id": cid,
+            "name": common.get("name") or "",
+            "card_name": common.get("name") or "",
+            "cost": _safe_int(common.get("cost"), 0),
+            "atk": _safe_int(common.get("atk"), 0),
+            "life": _safe_int(common.get("life"), 0),
+            "hp": _safe_int(common.get("life"), 0),
+            "type": WB_TYPE_MAP.get(type_num, "unknown"),
+            "raw_type": raw_type,
+            "char_type": WB_TYPE_TO_CHAR_TYPE.get(type_num, 0),
+            "class": common.get("class"),
+            "raw_class": common.get("class"),
+            "clan": class_num,
+            "class_id": class_num,
+            "skill_text": skill_text,
+            "skill_disc": skill_text,
+            "evo_skill_text": evo_skill_text,
+            "evo_skill_disc": evo_skill_text,
+            "card_image_hash": image_hash,
+            "evo_card_image_hash": evo.get("card_image_hash") or "",
+            "card_image_url": build_card_image_url(image_hash,
+                                                   lang=image_lang),
+            "card_set_id": common.get("card_set_id"),
+            "rarity": common.get("rarity"),
+            "tribes": common.get("tribes") or [],
+            "deck_enabled_num": common.get("deck_enabled_num"),
+            "is_token": bool(common.get("is_token", False)),
+            "is_include_rotation": bool(
+                common.get("is_include_rotation", False)),
+            "original_card_id": common.get("original_card_id"),
+            "related_card_ids": _normalize_id_list(
+                meta.get("related_card_ids")),
+            "specific_effect_card_ids": _normalize_id_list(
+                meta.get("specific_effect_card_ids")),
+            "style_card_list": detail.get("style_card_list") or [],
+            "source": "api",
+        })
+        if "atk" in evo:
+            items[-1]["evo_atk"] = _safe_int(evo.get("atk"), 0)
+        if "life" in evo:
+            items[-1]["evo_life"] = _safe_int(evo.get("life"), 0)
+    return items
+
+
+def extract_card_items(payload,
+                       image_lang: str = DEFAULT_CRAWL_LANG) -> list:
     """從各種可能的封包形狀抽出卡片 dict 清單（純函式）。
 
-    支援：list 本身、{"cards": [...]}、{"data": {"cards": [...]}}、
+    支援：WB CardList API（data.card_details dict，Step 5 定版）、
+    list 本身、{"cards": [...]}、{"data": {"cards": [...]}}、
     {"data": [...]}、{"data": {"deck": {"cards": [...]}}}（舊版
     portal deck 端點形狀）。抽不到回空清單，不 raise。
     """
@@ -165,13 +374,20 @@ def extract_card_items(payload) -> list:
         return [x for x in payload if isinstance(x, dict)]
     if not isinstance(payload, dict):
         return []
+    data = payload.get("data")
+    if isinstance(data, dict):
+        wb_items = _extract_wb_card_items(data, image_lang=image_lang)
+        if wb_items:
+            return wb_items
+    wb_items = _extract_wb_card_items(payload, image_lang=image_lang)
+    if wb_items:
+        return wb_items
     candidates = [
         payload.get("cards"),
-        (payload.get("data") or {}).get("cards")
-        if isinstance(payload.get("data"), dict) else None,
-        payload.get("data") if isinstance(payload.get("data"), list) else None,
-        ((payload.get("data") or {}).get("deck") or {}).get("cards")
-        if isinstance(payload.get("data"), dict) else None,
+        data.get("cards") if isinstance(data, dict) else None,
+        data if isinstance(data, list) else None,
+        ((data or {}).get("deck") or {}).get("cards")
+        if isinstance(data, dict) else None,
     ]
     for cand in candidates:
         if isinstance(cand, list) and cand:
@@ -183,29 +399,56 @@ def parse_raw_card(raw: dict, phash_str: str = "") -> dict | None:
     """把一筆官網原始卡片資料轉為內部 cards.json 格式（純函式）。
 
     欄位別名容忍：id/card_id、name/card_name、hp/life、
-    class_id/clan、type 字串或 char_type 數字。無 id 回 None。
+    class_id/clan/class、type 字串、WB type 數字（1 從者/2 法術/
+    3 護符）或舊 char_type 數字。技能文字統一清除標籤。
+    WB API 的 metadata（raw_type/raw_class、hash、構築限制、
+    related/specific ids 等）原樣保留。無 id 回 None。
     """
     if not isinstance(raw, dict):
         return None
     cid = str(raw.get("card_id") or raw.get("id") or "").strip()
     if not cid:
         return None
-    skill_text = " ".join(
-        str(raw.get(k) or "") for k in ("skill_disc", "evo_skill_disc")
-    ).strip() or str(raw.get("raw_text") or raw.get("skill") or "")
+    skill_parts = [
+        clean_skill_text(raw.get(k))
+        for k in ("skill_disc", "skill_text")
+        if raw.get(k)
+    ]
+    evo_parts = [
+        clean_skill_text(raw.get(k))
+        for k in ("evo_skill_disc", "evo_skill_text")
+        if raw.get(k)
+    ]
+    # skill_disc 與 skill_text 可能同值（API 合併結果），去重保序
+    skill_parts = list(dict.fromkeys(p for p in skill_parts if p))
+    evo_parts = list(dict.fromkeys(p for p in evo_parts if p))
+    skill_text = " ".join(skill_parts + evo_parts).strip() \
+        or clean_skill_text(raw.get("raw_text") or raw.get("skill"))
     raw_type = raw.get("type")
     if isinstance(raw_type, str) and raw_type.lower() in _TYPE_ALIASES:
         c_type = _TYPE_ALIASES[raw_type.lower()]
     elif raw_type in _TYPE_ALIASES:
         c_type = _TYPE_ALIASES[raw_type]
+    elif isinstance(raw_type, (int, float)) or (
+            isinstance(raw_type, str) and raw_type.strip().isdigit()):
+        # 數字 type 為 WB 編號（舊 portal 用 char_type 欄位，不衝突）
+        c_type = WB_TYPE_MAP.get(_safe_int(raw_type, -1), "unknown")
+    elif raw.get("raw_type") is not None:
+        c_type = WB_TYPE_MAP.get(_safe_int(raw.get("raw_type"), -1),
+                                 "unknown")
+    elif raw_type == "unknown":
+        c_type = "unknown"
     else:
         c_type = CHAR_TYPE_MAP.get(_safe_int(raw.get("char_type"), 1),
                                    "follower")
+    class_value = next(
+        (raw[k] for k in ("clan", "class_id", "class", "raw_class")
+         if raw.get(k) is not None), 0)
     target, effects = compile_card_effects(skill_text, c_type)
-    return {
+    card = {
         "id": cid,
         "name": raw.get("card_name") or raw.get("name") or f"Card_{cid}",
-        "class_id": _safe_int(raw.get("clan", raw.get("class_id")), 0),
+        "class_id": _safe_int(class_value, 0),
         "cost": _safe_int(raw.get("cost"), 1),
         "atk": _safe_int(raw.get("atk"), 0),
         "hp": _safe_int(raw.get("life", raw.get("hp")), 0),
@@ -216,17 +459,36 @@ def parse_raw_card(raw: dict, phash_str: str = "") -> dict | None:
         "effects": effects,
         "raw_text": skill_text,
     }
+    # 保留 WB API metadata（存在才寫入，不污染種子/舊格式卡片）
+    for key in ("raw_type", "raw_class", "card_set_id", "rarity",
+                "tribes", "deck_enabled_num", "is_token",
+                "is_include_rotation", "original_card_id",
+                "related_card_ids", "specific_effect_card_ids",
+                "style_card_list", "card_image_hash",
+                "evo_card_image_hash", "evo_atk", "evo_life"):
+        if raw.get(key) is not None:
+            card[key] = raw[key]
+    if skill_parts:
+        card["skill_text"] = " ".join(skill_parts)
+    if evo_parts:
+        card["evo_skill_text"] = " ".join(evo_parts)
+    image_url = card_image_url(raw)
+    if image_url:
+        card["image_url"] = image_url
+    return card
 
 
-def card_image_url(raw: dict) -> str:
-    """取 payload 自帶的卡圖 URL；無則回空字串（不臆測組裝）。"""
+def card_image_url(raw: dict, lang: str = DEFAULT_CRAWL_LANG) -> str:
+    """取卡圖 URL（純函式）：payload 自帶 URL 優先；無則由
+    card_image_hash 組裝 uploads/card_image/<lang>/card/<hash>.png
+    （Step 5 定版格式，lang 預設 cht）。皆無回空字串。"""
     if not isinstance(raw, dict):
         return ""
     for key in ("card_image_url", "image_url", "image", "img_url"):
         value = raw.get(key)
         if isinstance(value, str) and value.startswith("http"):
             return value
-    return ""
+    return build_card_image_url(raw.get("card_image_hash"), lang=lang)
 
 
 # --- DOM fallback 解析（純函式，離線 fixture 可測）---
@@ -497,7 +759,8 @@ def parse_card_detail_html(html_text: str, card_id) -> dict:
     return raw
 
 
-def try_parse_card_payload(body_text: str, url: str = "") -> tuple:
+def try_parse_card_payload(body_text: str, url: str = "",
+                           image_lang: str = DEFAULT_CRAWL_LANG) -> tuple:
     """嘗試從攔截到的 response body 解析卡片清單（純函式）。
 
     回傳 (items, error)：items 為 raw 卡片 dict 清單；失敗時
@@ -509,7 +772,8 @@ def try_parse_card_payload(body_text: str, url: str = "") -> tuple:
         return [], "empty body"
     text = str(body_text)
     try:
-        items = extract_card_items(json.loads(text))
+        items = extract_card_items(json.loads(text),
+                                   image_lang=image_lang)
         if items:
             return items, ""
         json_note = "JSON 解析成功但抽不到卡片清單"
@@ -571,6 +835,31 @@ def pending_card_ids(card_ids, existing_cards: dict,
                          or existing.get("name") == f"Card_{cid}"):
             pending.append(cid)
     return pending
+
+
+def cards_to_write(merged: dict, existing_cards: dict,
+                   detail: bool = False) -> list:
+    """決定本次 crawl 要寫入的 card_id（純函式）。
+
+    - API/封包來源（source=api/payload）：一律寫入刷新，覆寫
+      Step 4 的 dom_list stub（數值/技能由預設值補齊為真值）；
+      寫入時由呼叫端保留既有 phash 與 effects_v2。
+    - DOM 來源：只寫新卡（detail 模式另含 stub，與
+      pending_card_ids 一致），避免以列表 stub 降級既有完整資料。
+    """
+    existing_cards = existing_cards or {}
+    todo = []
+    for cid, raw in (merged or {}).items():
+        cid = str(cid)
+        if (raw or {}).get("source") in ("api", "payload"):
+            todo.append(cid)
+        elif cid not in existing_cards:
+            todo.append(cid)
+        elif detail and (existing_cards[cid].get("source") == "dom_list"
+                         or existing_cards[cid].get("name")
+                         == f"Card_{cid}"):
+            todo.append(cid)
+    return todo
 
 
 def compile_card_effects(text: str, card_type: str) -> tuple[str, dict]:
@@ -705,19 +994,22 @@ class CardDatabase:
                              page_delay: float = CRAWL_PAGE_DELAY_SEC,
                              detail_delay: float = CRAWL_DETAIL_DELAY_SEC,
                              log_path: str = CRAWL_NETWORK_LOG_PATH):
-        """爬取官網全卡池（Step 4：攔截放寬 + 診斷 log + DOM fallback）。
+        """爬取官網全卡池（Step 5：API 優先 + DOM fallback）。
 
         流程：
-        1. 逐頁開啟 cardslist（page=1..max_pages，參數格式經實機
-           查證），記錄所有 response 到 network log（診斷 endpoint），
-           對候選封包嘗試解析（JSON / HTML fragment / DOM），
-           解析失敗原因寫入 log，不吞掉。
-        2. 攔不到封包時改用 DOM fallback：從列表頁 DOM 擷取
-           card_id + 卡圖 URL 建庫（名稱可能為空、數值為預設）。
-        3. detail=True 時再逐張開啟詳情頁補卡名/費用/攻防/類型/
-           職業/技能（887 張耗時長，故為可選；預設只抓列表+卡圖）。
-        禮貌爬取：頁面/詳情間延遲、失敗重試上限、可中斷續跑
-        （已完成 card_id 跳過，detail 進度定期存檔，Ctrl+C 存檔後結束）。
+        1. 先開啟 /<lang>/deck/cardslist/ 第一頁建立 cookie/語言
+           context（攔截其 CardList API 回應），再以 Playwright
+           request context（共享 cookie，帶 Referer/Accept-Language）
+           直接分頁請求 /web/CardList/cardList?offset=0,30,60...，
+           直到回傳不足 30 張或為空。API 回應含完整數值/技能，
+           成功時不需逐張詳情頁，--detail 會提示並略過。
+        2. API 失敗或不完整時改用 DOM fallback：逐頁開啟列表頁，
+           從 DOM 擷取 card_id + 卡圖 URL 建庫（數值為預設）。
+        3. detail=True 且 API 未完整成功時，逐張開啟詳情頁補
+           卡名/費用/攻防/類型/職業/技能（耗時長，可中斷續跑）。
+        所有 response 記錄到 network log，解析失敗原因不吞掉。
+        禮貌爬取：請求間延遲、失敗重試上限；API 資料覆寫既有
+        dom_list stub（保留 phash/effects_v2），DOM 不降級既有資料。
         完全抓不到任何卡片時明確警告並退回種子卡池。
         """
         try:
@@ -729,7 +1021,9 @@ class CardDatabase:
 
         network_entries = []   # 診斷 log：所有 response
         captured = {}          # card_id -> raw（封包解析結果，欄位最完整）
+        api_cards = {}         # card_id -> raw（CardList API 來源）
         dom_cards = {}         # card_id -> raw（DOM 列表擷取）
+        api_complete = False   # API 是否抓到最後一頁（不足 30 張）
 
         def handle_response(response):
             headers = getattr(response, "headers", {}) or {}
@@ -744,16 +1038,20 @@ class CardDatabase:
             except Exception as exc:
                 entry["note"] = f"讀取 body 失敗: {type(exc).__name__}: {exc}"
                 return
-            items, error = try_parse_card_payload(body, url=response.url)
+            items, error = try_parse_card_payload(
+                body, url=response.url, image_lang=lang)
             if error:
                 entry["note"] = f"候選封包解析失敗: {error}"
                 return
+            is_api = CARD_LIST_API_PATH.lower() in response.url.lower()
             new_count = 0
             for item in items:
                 cid = str(item.get("card_id") or item.get("id") or "")
                 if cid and cid not in captured:
                     captured[cid] = item
                     new_count += 1
+                if cid and is_api and cid not in api_cards:
+                    api_cards[cid] = item
             entry["note"] = (f"解析出 {len(items)} 張卡片"
                              f"（新增 {new_count} 張）")
 
@@ -772,35 +1070,148 @@ class CardDatabase:
                   f": {url}（{type(last_exc).__name__}: {last_exc}）")
             return False
 
+        def fetch_api_page(page, offset, referer):
+            """以頁面 request context 請求一頁 CardList API。
+
+            共享瀏覽器 cookie 並帶 Referer/Accept-Language，使回應
+            語言與 /<lang>/ 頁面一致（直接請求預設回日文）。
+            回傳 (items, ok)：ok=False 表示請求/解析失敗（已記錄
+            network log 並重試至上限），呼叫端改走 DOM fallback。
+            """
+            url = build_card_list_api_url(offset)
+            headers = {
+                "Referer": referer,
+                "Accept": "application/json",
+                "Accept-Language": _ACCEPT_LANGUAGE_MAP.get(
+                    str(lang).lower(), "zh-TW,zh;q=0.9"),
+            }
+            last_note = ""
+            for attempt in range(CRAWL_MAX_RETRIES + 1):
+                entry = {"status": "", "content_type": "",
+                         "url": url, "note": "-"}
+                try:
+                    response = page.request.get(
+                        url, headers=headers, timeout=30000)
+                    entry["status"] = getattr(response, "status", "")
+                    resp_headers = getattr(response, "headers", {}) or {}
+                    entry["content_type"] = resp_headers.get(
+                        "content-type", "")
+                    body = response.text()
+                except Exception as exc:
+                    entry["note"] = (f"API 請求失敗: "
+                                     f"{type(exc).__name__}: {exc}")
+                    network_entries.append(entry)
+                    last_note = entry["note"]
+                    if attempt < CRAWL_MAX_RETRIES:
+                        time.sleep(1.0 + attempt)
+                    continue
+                items, error = try_parse_card_payload(
+                    body, url=url, image_lang=lang)
+                if error:
+                    entry["note"] = f"API 解析失敗: {error}"
+                    network_entries.append(entry)
+                    last_note = entry["note"]
+                    if attempt < CRAWL_MAX_RETRIES:
+                        time.sleep(1.0 + attempt)
+                    continue
+                entry["note"] = f"API 解析出 {len(items)} 張卡片"
+                network_entries.append(entry)
+                return items, True
+            print(f"[Database] API offset={offset} 失敗"
+                  f"（已重試 {CRAWL_MAX_RETRIES} 次）: {last_note}")
+            return [], False
+
         interrupted = False
         with sync_playwright() as p, httpx.Client(timeout=15.0) as http_client:
             browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
+            locale = {"cht": "zh-TW", "en": "en-US",
+                      "eng": "en-US"}.get(str(lang).lower())
+            context = (browser.new_context(locale=locale) if locale
+                       else browser.new_context())
+            page = context.new_page()
             page.on("response", handle_response)
             try:
-                # --- 1+2. 列表頁：封包攔截 + DOM 擷取 ---
-                for page_idx in range(1, max_pages + 1):
-                    prev_total = len(captured) + len(dom_cards)
-                    url = build_card_list_url(page_idx, lang=lang)
-                    if not goto_with_retry(page, url):
-                        if page_idx == 1:
-                            break
-                        continue
-                    try:
-                        html_text = page.content()
-                    except Exception:
-                        html_text = ""
-                    for item in parse_card_list_dom(html_text,
-                                                    base_url=url):
+                # --- 1. API 優先：先開列表第一頁建立 cookie/語言 ---
+                list_url = build_card_list_url(1, lang=lang)
+                goto_with_retry(page, list_url)
+                try:
+                    for item in parse_card_list_dom(page.content(),
+                                                    base_url=list_url):
                         dom_cards.setdefault(item["card_id"], item)
-                    total = len(captured) + len(dom_cards)
-                    print(f"[Database] 第 {page_idx} 頁完成，累計封包 "
-                          f"{len(captured)} 張、DOM {len(dom_cards)} 張")
-                    if total == prev_total and page_idx > 1:
-                        print("[Database] 本頁無新卡片，停止翻頁。")
-                        break
-                    if page_idx < max_pages and page_delay > 0:
-                        time.sleep(page_delay)
+                except Exception:
+                    pass
+                if api_cards and not should_continue_api_pagination(
+                        len(api_cards)):
+                    api_complete = True
+                    print(f"[Database] API 第 1 頁（攔截）共 "
+                          f"{len(api_cards)} 張，不足一頁，抓取完成。")
+                else:
+                    # 第一頁攔截到滿 30 張時從 offset=30 續抓；
+                    # 攔截不到時從 offset=0 直接請求。
+                    start_offset = (CARD_LIST_API_PAGE_SIZE if api_cards
+                                    else 0)
+                    offsets = [o for o in api_page_offsets(max_pages)
+                               if o >= start_offset]
+                    for offset in offsets:
+                        items, ok = fetch_api_page(page, offset, list_url)
+                        if not ok:
+                            break
+                        for item in items:
+                            cid = str(item.get("card_id")
+                                      or item.get("id") or "")
+                            if cid:
+                                api_cards.setdefault(cid, item)
+                                captured.setdefault(cid, item)
+                        print(f"[Database] API offset={offset} 完成，"
+                              f"本頁 {len(items)} 張，累計 "
+                              f"{len(api_cards)} 張")
+                        if not should_continue_api_pagination(len(items)):
+                            api_complete = True
+                            break
+                        if page_delay > 0:
+                            time.sleep(page_delay)
+                    else:
+                        if offsets:
+                            print(f"[Database] 警告：已達 --max-pages="
+                                  f"{max_pages} 上限，API 可能未抓完；"
+                                  "請加大 --max-pages 重跑。")
+                if api_complete:
+                    print(f"[Database] API 抓取完成：共 {len(api_cards)} "
+                          "張（含完整費用/攻防/技能）。")
+                    if api_cards:
+                        sample = next(iter(api_cards.values()))
+                        print(f"[Database] API 範例卡：{sample.get('name')}"
+                              f"（費用 {sample.get('cost')}、"
+                              f"類型 {sample.get('type')}）"
+                              "；若卡名非中文，請提供 network log "
+                              "確認語言 context。")
+
+                # --- 2. DOM fallback（API 未完整成功時）---
+                if not api_complete:
+                    print("[Database] API 未完整成功，改用 DOM "
+                          "fallback 逐頁擷取列表。")
+                    for page_idx in range(1, max_pages + 1):
+                        prev_total = len(captured) + len(dom_cards)
+                        url = build_card_list_url(page_idx, lang=lang)
+                        if not goto_with_retry(page, url):
+                            if page_idx == 1 and not dom_cards:
+                                break
+                            continue
+                        try:
+                            html_text = page.content()
+                        except Exception:
+                            html_text = ""
+                        for item in parse_card_list_dom(html_text,
+                                                        base_url=url):
+                            dom_cards.setdefault(item["card_id"], item)
+                        total = len(captured) + len(dom_cards)
+                        print(f"[Database] 第 {page_idx} 頁完成，累計封包 "
+                              f"{len(captured)} 張、DOM {len(dom_cards)} 張")
+                        if total == prev_total and page_idx > 1:
+                            print("[Database] 本頁無新卡片，停止翻頁。")
+                            break
+                        if page_idx < max_pages and page_delay > 0:
+                            time.sleep(page_delay)
 
                 # 合併來源：封包欄位優先，DOM 補卡圖/名稱
                 merged = {}
@@ -810,28 +1221,32 @@ class CardDatabase:
                     base = merged.get(cid, {})
                     merged[cid] = {**base, **item,
                                    "card_image_url":
-                                       card_image_url(item)
+                                       card_image_url(item, lang=lang)
                                        or base.get("card_image_url", ""),
-                                   "source": "payload"}
+                                   "source": item.get("source")
+                                   or "payload"}
 
-                # --- 寫入列表/封包結果（續跑：已完成者跳過）---
+                # --- 寫入結果：API 刷新覆寫 stub，DOM 只寫新卡 ---
                 added = 0
-                todo = pending_card_ids(merged.keys(), self.cards,
-                                        detail=detail)
+                todo = cards_to_write(merged, self.cards, detail=detail)
                 for cid in todo:
                     raw = merged[cid]
                     existing = self.cards.get(cid)
                     phash_str = (existing or {}).get("phash", "")
                     if not phash_str:
                         phash_str = self._fetch_phash(
-                            http_client, card_image_url(raw)
+                            http_client, card_image_url(raw, lang=lang)
                             or raw.get("card_image_url", ""))
                     parsed = parse_raw_card(raw, phash_str)
                     if parsed is None:
                         continue
                     parsed["source"] = raw.get("source", "")
-                    parsed["image_url"] = (card_image_url(raw)
-                                           or raw.get("card_image_url", ""))
+                    parsed["image_url"] = (
+                        card_image_url(raw, lang=lang)
+                        or raw.get("card_image_url", ""))
+                    # API 刷新不遺失 LLM 編譯的效果（effects_v2）
+                    if existing and existing.get("effects_v2"):
+                        parsed["effects_v2"] = existing["effects_v2"]
                     self.cards[cid] = parsed
                     added += 1
                 if added:
@@ -839,8 +1254,11 @@ class CardDatabase:
                 print(f"[Database] 列表階段完成：共 {len(merged)} 張，"
                       f"本次寫入 {added} 張，資料庫共 {len(self.cards)} 張。")
 
-                # --- 3. 詳情頁（可選）---
-                if detail and merged:
+                # --- 3. 詳情頁（API 成功時不需逐張開啟）---
+                if detail and api_complete:
+                    print("[Database] API 已取得完整卡片數值與技能，"
+                          "不需逐張開啟詳情頁（--detail 已略過）。")
+                elif detail and merged:
                     targets = pending_card_ids(merged.keys(), self.cards,
                                                detail=True)
                     # 上面剛寫入的 stub 也在 targets 內，逐張補詳情
@@ -887,6 +1305,9 @@ class CardDatabase:
                         print(f"[Database] 詳情欄位缺漏統計: {missing_stats}"
                               "（結構未定版，請提供 network log 與"
                               "一張詳情頁 HTML 供校準 selector）")
+                elif api_complete:
+                    print("[Database] API 資料已含完整數值與技能，"
+                          "不需加 --detail 逐張開啟詳情頁。")
                 elif merged:
                     print("[Database] 目前僅抓列表+卡圖：卡名可能為空、"
                           "費用/攻防/技能為預設值。需要完整數值請加 "
@@ -900,7 +1321,9 @@ class CardDatabase:
             finally:
                 browser.close()
 
-        summary = (f"封包解析 {len(captured)} 張、DOM 列表 "
+        summary = (f"API 解析 {len(api_cards)} 張"
+                   f"（{'完整' if api_complete else '未完整'}）、"
+                   f"封包解析 {len(captured)} 張、DOM 列表 "
                    f"{len(dom_cards)} 張、資料庫共 {len(self.cards)} 張"
                    + ("（中斷）" if interrupted else ""))
         try:
