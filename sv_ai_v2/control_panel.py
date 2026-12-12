@@ -1664,6 +1664,22 @@ def format_variant_evolution_result(outcome: dict) -> str:
             lines.append(f"最佳變體存檔：{saved}")
         if best.get("note"):
             lines.append(f"最佳變體說明：{best['note']}")
+        # Step58：明示換了哪些牌（原牌組 vs 變體逐卡差異）
+        diff_text = best.get("diff_text")
+        if not diff_text and isinstance(best.get("diff"), dict):
+            try:
+                from evolution import format_deck_diff
+                diff_text = format_deck_diff(
+                    best["diff"],
+                    base_name=outcome.get("parent_name") or "原牌組")
+            except Exception:
+                diff_text = None
+        if diff_text:
+            lines.append(diff_text)
+        elif best.get("diff_count") is not None:
+            lines.append(
+                f"與原牌組差 {best['diff_count']} 張"
+                "（明細未提供）")
     elif best is not None:
         lines.append(f"最佳變體：{best}")
     saved_top = _first_value(result, (
@@ -1708,6 +1724,35 @@ def extract_episodes_per_sec(result):
     return None
 
 
+def start_overnight_training(manager=None, hours=8.0,
+                             episodes_per_round=200, workers=0,
+                             base_dir=None, log_callback=None,
+                             should_stop=None) -> dict:
+    """睡眠持續訓練（Step58）：整夜循環針對性訓練+演進+CR。
+
+    無使用中牌組明示先匯入；回傳 overnight_training
+    .run_overnight 結果（含 state/checkpoint 資訊）。
+    """
+    try:
+        mgr = manager if manager is not None else _make_deck_manager()
+    except Exception as e:
+        return {"ok": False, "error": f"卡片資料庫載入失敗：{e}",
+                "guidance": "請先跑 crawl / build-meta"}
+    main_ids = list(getattr(mgr, "active_deck_ids", None) or [])
+    main_name = getattr(mgr, "active_deck_name", None) or "使用中牌組"
+    if len(main_ids) != 40:
+        return {"ok": False,
+                "error": "尚無使用中牌組（或張數不完整）",
+                "guidance": "請先在「1 匯入牌組」以分享連結/QR 匯入"}
+    from overnight_training import run_overnight
+    return run_overnight(
+        main_ids, main_name=main_name,
+        db=getattr(mgr, "db", None), hours=hours,
+        episodes_per_round=episodes_per_round, workers=workers,
+        base_dir=base_dir, log_callback=log_callback,
+        should_stop=should_stop)
+
+
 # Step54：對手機制明示（反方同步變強 + league 快照池）
 # Step55：正反方零和獎勵 + 防過擬合明示
 try:
@@ -1722,7 +1767,9 @@ TARGETED_MECHANISM_HINT = (
     "快照池（其餘對局輪替初始/歷史快照，防策略循環與"
     "遺忘舊策略；歷史局只訓練主方樣本）。訓練前/後勝率"
     "為相對指標（對手也變強，持平不代表沒進步）。"
-    + _REWARD_HINT + _ANTI_HINT)
+    + _REWARD_HINT + _ANTI_HINT
+    + "天梯 CR：模型與對手構築依 CR 配對、勝負增減分"
+      "（青銅→宗師），結果顯示 CR 變化。")
 
 
 def start_targeted_training(manager=None, episodes=200,
@@ -1976,6 +2023,8 @@ class ControlPanel(QWidget):
         self._deck_import_thread = None
         self._training_import_thread = None
         self._targeted_thread = None
+        self._overnight_thread = None
+        self._overnight_stop = False
         self._update_thread = None
         self._update_available = False
         self._update_checker = update_checker or (
@@ -2541,6 +2590,32 @@ class ControlPanel(QWidget):
         self.targeted_btn.clicked.connect(self._on_start_targeted)
         targeted_row.addWidget(self._primary(self.targeted_btn))
         layout.addLayout(targeted_row)
+        overnight_hint = QLabel(
+            "睡眠持續訓練：整夜自動循環「針對性訓練 -> 變體"
+            "演進 -> 天梯 CR 更新」，每輪存 checkpoint，中斷"
+            "可續跑。啟動前請把 Windows 電源改為「永不睡眠」"
+            "（設定 > 系統 > 電源）。")
+        overnight_hint.setObjectName("hintLabel")
+        layout.addWidget(overnight_hint)
+        overnight_row = QHBoxLayout()
+        hours_label = QLabel("時長(小時)")
+        hours_label.setObjectName("hintLabel")
+        overnight_row.addWidget(hours_label)
+        self.overnight_hours_edit = QLineEdit()
+        self.overnight_hours_edit.setText("8")
+        self.overnight_hours_edit.setPlaceholderText(
+            "睡眠訓練時長（預設 8 小時）")
+        overnight_row.addWidget(self.overnight_hours_edit)
+        self.overnight_btn = QPushButton("啟動睡眠持續訓練")
+        self.overnight_btn.clicked.connect(
+            self._on_start_overnight)
+        overnight_row.addWidget(self._primary(self.overnight_btn))
+        self.overnight_stop_btn = QPushButton("停止睡眠訓練")
+        self.overnight_stop_btn.clicked.connect(
+            self._on_stop_overnight)
+        self.overnight_stop_btn.setEnabled(False)
+        overnight_row.addWidget(self.overnight_stop_btn)
+        layout.addLayout(overnight_row)
         self.training_eval_btn = QPushButton("與主流對弈評估")
         self.training_eval_btn.clicked.connect(self._on_evaluate)
         layout.addWidget(self._primary(self.training_eval_btn))
@@ -2672,6 +2747,59 @@ class ControlPanel(QWidget):
         self._targeted_thread = threading.Thread(
             target=work, daemon=True, name="targeted-training")
         self._targeted_thread.start()
+
+    def _on_start_overnight(self):
+        if (getattr(self, "_overnight_thread", None) is not None
+                and self._overnight_thread.is_alive()):
+            self.training_result_box.setPlainText(
+                "睡眠持續訓練進行中，請等它完成或按停止")
+            return
+        try:
+            hours = float(
+                self.overnight_hours_edit.text().strip() or "8")
+            episodes = max(1, int(
+                self.targeted_episodes_edit.text().strip() or "200"))
+            workers = self._selected_workers()
+            if hours <= 0:
+                raise ValueError
+        except ValueError:
+            self.training_result_box.setPlainText(
+                "時長須為正數（小時），episodes 須為正整數")
+            return
+        self._overnight_stop = False
+        self.training_result_box.setPlainText(
+            f"睡眠持續訓練啟動（上限 {hours} 小時，每輪 "
+            f"{episodes} episodes 針對性訓練 + 變體演進 + "
+            "天梯 CR；每輪存 checkpoint）。請確認 Windows "
+            "電源已設為永不睡眠，醒來後看下方結果。")
+        self.overnight_btn.setEnabled(False)
+        self.overnight_stop_btn.setEnabled(True)
+        self._set_progress(getattr(self, "training_progress", None), True)
+
+        def work():
+            try:
+                manager = self._manager()
+            except Exception:
+                manager = None
+            outcome = start_overnight_training(
+                manager=manager, hours=hours,
+                episodes_per_round=episodes, workers=workers,
+                base_dir=self.base_dir,
+                log_callback=lambda msg: self._msg_queue.put(
+                    ("overnight_log", str(msg))),
+                should_stop=lambda: self._overnight_stop)
+            self._msg_queue.put(("overnight_done", outcome))
+
+        self._overnight_thread = threading.Thread(
+            target=work, daemon=True, name="overnight-training")
+        self._overnight_thread.start()
+
+    def _on_stop_overnight(self):
+        self._overnight_stop = True
+        self.training_result_box.append(
+            "已要求停止：將在目前輪次結束後停止"
+            "（不中斷訓練存檔）…")
+        self.overnight_stop_btn.setEnabled(False)
 
     # -- 4 訓練資料庫 -----------------------------------------------
     def _build_database_tab(self):
@@ -2884,9 +3012,10 @@ class ControlPanel(QWidget):
         tab = QWidget()
         layout = QVBoxLayout()
         hint = QLabel(
-            "步驟 3：以匯入的使用中牌組為母體自然演進變體"
-            "（evolution.run_evolution_from_deck），背景執行，"
-            "進度與最佳變體勝率/存檔路徑顯示於下方 log。")
+            "步驟 3 變體演進：電腦以你的牌組為母體，自動嘗試"
+            "「換掉 1-3 張牌」的組合並與主流模擬對打評分，"
+            "留高分者下一代繼續換牌。結果會逐卡列出移除/"
+            "加入哪些牌，你可自行決定要不要照著改。")
         hint.setObjectName("hintLabel")
         layout.addWidget(hint)
         self.evolution_parent_label = QLabel("")
@@ -2927,7 +3056,7 @@ class ControlPanel(QWidget):
         self.evolution_progress = self._progress_bar()
         if self.evolution_progress is not None:
             layout.addWidget(self.evolution_progress)
-        self.evolution_log_box = self._result_box("演進 log 將顯示在這裡（世代 / 勝率 / 寫入變體）")
+        self.evolution_log_box = self._result_box("演進結果將顯示在這裡（世代勝率 / 換牌明細：移除與加入哪些牌）")
         layout.addWidget(self.evolution_log_box)
         tab.setLayout(layout)
         return tab
@@ -3088,6 +3217,20 @@ class ControlPanel(QWidget):
                     self.refresh_database()
                     self.refresh_status()
                     self.refresh_summary()
+            elif kind == "overnight_log":
+                self.training_result_box.append(payload)
+            elif kind == "overnight_done":
+                from overnight_training import (
+                    format_overnight_summary)
+                self.training_result_box.setPlainText(
+                    format_overnight_summary(payload))
+                self.overnight_btn.setEnabled(True)
+                self.overnight_stop_btn.setEnabled(False)
+                self._set_progress(
+                    getattr(self, "training_progress", None), False)
+                self.refresh_database()
+                self.refresh_status()
+                self.refresh_summary()
             elif kind == "eval_log":
                 self.training_result_box.append(payload)
             elif kind == "eval_done":

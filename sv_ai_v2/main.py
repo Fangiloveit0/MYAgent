@@ -271,6 +271,12 @@ if __name__ == "__main__":
     parser.add_argument("--dropout", type=float, default=None,
                         help="train: dropout 率防過擬合（預設 "
                              "0.10，僅梯度更新開啟、推論關閉）")
+    parser.add_argument("--overnight", action="store_true",
+                        help="train: 睡眠持續訓練（整夜循環針對性"
+                             "訓練+演進+天梯CR，每輪checkpoint）")
+    parser.add_argument("--hours", type=float, default=8.0,
+                        help="train --overnight: 總時長上限（小時，"
+                             "預設 8）")
     parser.add_argument("--no-early-stopping", action="store_true",
                         help="train: 停用驗證集早停（預設啟用："
                              "保留驗證對手、驗證勝率連續回落"
@@ -409,6 +415,21 @@ if __name__ == "__main__":
         # 取代真值判斷；但 sims<=0 會使搜尋零步、pi 全零，
         # np.random.choice(p=pi) 直接拋錯，故下限夾 1（不套
         # live 的 clamp_sims 上下限，train 允許使用者自訂範圍）。
+        if args.overnight:
+            from module_3_belief_tracker import PlayerDeckManager
+            from overnight_training import (format_overnight_summary,
+                                            run_overnight)
+            mgr = PlayerDeckManager(db)
+            result = run_overnight(
+                list(mgr.active_deck_ids or []),
+                main_name=mgr.active_deck_name or "使用中牌組",
+                db=db, hours=args.hours,
+                episodes_per_round=args.episodes,
+                workers=(args.workers
+                         if args.workers is not None else 0),
+                log_callback=print)
+            print(format_overnight_summary(result))
+            sys.exit(0 if result["ok"] else 1)
         if args.targeted:
             from module_3_belief_tracker import PlayerDeckManager
             from targeted_training import (format_targeted_result,
