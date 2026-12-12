@@ -78,7 +78,9 @@ class TestAgentsPerClass(unittest.TestCase):
         self.assertEqual(ls.parse_agents_per_class("20"), 20)
         self.assertEqual(ls.parse_agents_per_class(1), 1)
         self.assertEqual(ls.parse_agents_per_class(40), 40)
-        for bad in (0, 41, "abc", 2.5, True):
+        # Step69 上限放寬至 100/職業
+        self.assertEqual(ls.parse_agents_per_class(100), 100)
+        for bad in (0, 101, "abc", 2.5, True):
             with self.assertRaises(ValueError):
                 ls.parse_agents_per_class(bad)
 
@@ -339,9 +341,9 @@ class TestSandboxDisplayUI(unittest.TestCase):
             self.panel.sandbox_champions_box.toPlainText(), text)
 
     def test_invalid_agents_count_rejected(self):
-        self.panel.sandbox_agents_edit.setText("99")
+        self.panel.sandbox_agents_edit.setText("101")
         self.panel._on_start_sandbox(max_rounds=1)
-        self.assertIn("1-40",
+        self.assertIn("1-100",
                       self.panel.sandbox_log_box.toPlainText())
         self.assertIsNone(self.panel._sandbox_thread)
 
