@@ -213,10 +213,10 @@ class TestEliminationRefill(unittest.TestCase):
             self.assertEqual(costs, sorted(costs))
         text = ls.format_class_champions(state, db=db)
         self.assertIn("各職業第 1 名構築", text)
-        self.assertIn("第1名", text)
+        self.assertIn("第 1 名", text)
         self.assertIn("勝率", text)
         self.assertIn("CR", text)
-        self.assertIn("費 卡", text)  # 卡名清單
+        self.assertIn("費：卡", text)  # 卡名清單（Step64 依費用合併）
 
 
 class TestRunSandbox(unittest.TestCase):

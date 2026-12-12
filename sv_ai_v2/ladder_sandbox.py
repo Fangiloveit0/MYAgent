@@ -71,7 +71,15 @@ STATE_REL = os.path.join("data", "ladder_sandbox.json")
 LOG_REL = os.path.join("data", "ladder_sandbox_log.txt")
 
 AGENTS_PER_CLASS = 10
+# Step64：每職業 AI 數量可調整（UI/CLI）；上限避免整夜局數失控
+MIN_AGENTS_PER_CLASS = 1
+MAX_AGENTS_PER_CLASS = 30
+# Step64：訓練/推演最終 CR>1800 職業分布圓餅圖門檻（嚴格大於）
+CR_PIE_THRESHOLD = 1800.0
 CLASS_IDS = (1, 2, 3, 4, 5, 6, 7)
+CLASS_COLORS = {1: "#34c759", 2: "#007aff", 3: "#af52de",
+                4: "#ff3b30", 5: "#5856d6", 6: "#ff9500",
+                7: "#00c7be"}
 CLASS_NAMES_ZH = {1: "精靈", 2: "皇家", 3: "巫師", 4: "龍族",
                   5: "夢魘", 6: "主教", 7: "超越者"}
 INITIAL_CR = 1500.0
@@ -99,17 +107,197 @@ ORIGIN_LABELS = {
 }
 
 SANDBOX_HINT = (
-    "天梯沙盒：每職業 10 個 AI 各拿一套主流/變體構築，"
-    "依 CR 接近程度配對如真實天梯，勝負 Elo 增減分；"
-    "CR 跌破 1500 且打滿 30 局者自動淘汰，並自動填補"
-    "新變體維持每職業 10 名。睡覺時整夜運行，醒來看"
-    "排行榜哪些變體最強。啟動前請把 Windows 電源改為"
-    "「永不睡眠」。CR/勝率為自我對局相對指標，非實戰。")
+    "天梯沙盒：每職業 AI 數量可調整（預設 10、範圍 "
+    f"{MIN_AGENTS_PER_CLASS}-{MAX_AGENTS_PER_CLASS}），各拿一套"
+    "主流/變體構築，依 CR 接近程度配對如真實天梯，勝負 "
+    "Elo 增減分；CR 跌破 1500 且打滿 30 局者自動淘汰，"
+    "並自動填補新變體維持設定名額。睡覺時整夜運行，"
+    "醒來看排行榜哪些變體最強與最終 CR>1800 職業分布。"
+    "啟動前請把 Windows 電源改為「永不睡眠」。"
+    "CR/勝率為自我對局相對指標，非實戰。")
+
+
+def parse_agents_per_class(value, default=AGENTS_PER_CLASS) -> int:
+    """每職業 AI 數量正規化：None/空字串用 default；須為
+    MIN-MAX 整數，超出範圍拋 ValueError 明示不亂猜。"""
+    if value is None or (isinstance(value, str)
+                         and not value.strip()):
+        value = default
+    if isinstance(value, bool):
+        raise ValueError(
+            f"每職業 AI 數量須為 {MIN_AGENTS_PER_CLASS}-"
+            f"{MAX_AGENTS_PER_CLASS} 的整數")
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"每職業 AI 數量須為 {MIN_AGENTS_PER_CLASS}-"
+            f"{MAX_AGENTS_PER_CLASS} 的整數") from None
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError(
+            f"每職業 AI 數量須為 {MIN_AGENTS_PER_CLASS}-"
+            f"{MAX_AGENTS_PER_CLASS} 的整數")
+    if not MIN_AGENTS_PER_CLASS <= number <= MAX_AGENTS_PER_CLASS:
+        raise ValueError(
+            f"每職業 AI 數量須介於 {MIN_AGENTS_PER_CLASS} 與 "
+            f"{MAX_AGENTS_PER_CLASS} 之間（目前 {number}）")
+    return number
 
 
 def deck_fingerprint(deck_ids) -> str:
     key = ",".join(sorted(map(str, deck_ids or [])))
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+# ------------------------------------------------------------------
+# 變體差異記錄（Step64 追加）：以主流基準牌組為基準，
+# 只記多帶（add）/少帶（remove），存檔不重複存完整 40 張
+# ------------------------------------------------------------------
+
+def deck_diff(baseline_ids, deck_ids) -> dict:
+    """變體相對基準的差異：add=多帶、remove=少帶（張數）。"""
+    base = Counter(map(str, baseline_ids or []))
+    deck = Counter(map(str, deck_ids or []))
+    return {
+        "add": {cid: deck[cid] - base[cid]
+                for cid in sorted(deck) if deck[cid] > base[cid]},
+        "remove": {cid: base[cid] - deck[cid]
+                   for cid in sorted(base) if base[cid] > deck[cid]},
+    }
+
+
+def apply_deck_diff(baseline_ids, diff) -> list:
+    """由基準+差異還原完整牌組（排序後 card_id 清單）。"""
+    counts = Counter(map(str, baseline_ids or []))
+    diff = diff or {}
+    for cid, qty in (diff.get("remove") or {}).items():
+        counts[str(cid)] -= int(qty)
+    for cid, qty in (diff.get("add") or {}).items():
+        counts[str(cid)] += int(qty)
+    deck = []
+    for cid in sorted(counts):
+        if counts[cid] < 0:
+            raise ValueError(f"差異還原失敗：{cid} 張數為負")
+        deck.extend([cid] * counts[cid])
+    return deck
+
+
+def deck_diff_size(diff) -> int:
+    """差異總張數（多帶+少帶），0 表示與基準相同。"""
+    diff = diff or {}
+    return (sum(int(v) for v in (diff.get("add") or {}).values())
+            + sum(int(v) for v in (diff.get("remove") or {}).values()))
+
+
+def format_deck_diff_vs_baseline(agent, db=None) -> str:
+    """多帶 A 少帶 B 的好讀文字（卡名中文優先，查無明示 id）。"""
+    diff = (agent or {}).get("deck_diff") or {}
+    baseline = (agent or {}).get("baseline_name") or "主流基準"
+    if not deck_diff_size(diff):
+        return f"與基準「{baseline}」相同"
+    cards = getattr(db, "cards", db) or {}
+
+    def label(cid, qty):
+        card = cards.get(str(cid)) or {}
+        name = (card.get("name") or card.get("card_name")
+                or card.get("name_ja") or str(cid))
+        return f"{name}×{qty}"
+
+    parts = []
+    add = diff.get("add") or {}
+    remove = diff.get("remove") or {}
+    if add:
+        parts.append("多帶：" + "、".join(
+            label(cid, qty) for cid, qty in sorted(add.items())))
+    if remove:
+        parts.append("少帶：" + "、".join(
+            label(cid, qty) for cid, qty in sorted(remove.items())))
+    return f"相對基準「{baseline}」" + "；".join(parts)
+
+
+def register_baseline(state, *, name, slug, class_id, deck_ids) -> str:
+    """註冊主流基準牌組（同指紋只存一份），回 baseline_id。"""
+    deck = [str(c) for c in deck_ids or []]
+    fp = deck_fingerprint(deck)
+    baselines = state.setdefault("baselines", {})
+    for baseline_id, baseline in baselines.items():
+        if baseline.get("fingerprint") == fp:
+            return baseline_id
+    baseline_id = f"base_{fp}"
+    baselines[baseline_id] = {
+        "name": str(name), "slug": slug,
+        "class_id": int(class_id), "fingerprint": fp,
+        "deck_ids": deck,
+    }
+    return baseline_id
+
+
+def _attach_baseline(state, agent, baseline_id=None) -> dict:
+    """給 agent 掛基準與差異；無基準時以自身為基準（差異空）。"""
+    baselines = state.setdefault("baselines", {})
+    if baseline_id is None or baseline_id not in baselines:
+        baseline_id = register_baseline(
+            state, name=agent.get("archetype") or agent.get("name"),
+            slug=agent.get("slug"),
+            class_id=agent.get("class_id") or 0,
+            deck_ids=agent.get("deck_ids") or [])
+    baseline = baselines[baseline_id]
+    agent["baseline_id"] = baseline_id
+    agent["baseline_name"] = baseline.get("name")
+    agent["deck_diff"] = deck_diff(
+        baseline.get("deck_ids"), agent.get("deck_ids"))
+    return agent
+
+
+def deduplicate_agents(state) -> list:
+    """指紋去重：現役相同牌組只保留 CR 最高一名。
+
+    重複者移入封存紀錄（reason=duplicate_fingerprint，
+    只存差異不存完整牌組），避免推演出現相同牌組浪費
+    名額與空間。回傳被移除的紀錄清單。
+    """
+    agents = [a for a in state.get("agents") or []
+              if isinstance(a, dict)]
+    by_fp = {}
+    for agent in agents:
+        deck = agent.get("deck_ids") or []
+        if len(deck) != 40:
+            continue  # 不完整/舊佔位紀錄不以空指紋誤刪
+        fp = agent.get("fingerprint") or deck_fingerprint(deck)
+        agent["fingerprint"] = fp
+        by_fp.setdefault(fp, []).append(agent)
+    removed = []
+    keep_ids = {a.get("id") for a in agents
+                if len(a.get("deck_ids") or []) != 40}
+    for fp, group in by_fp.items():
+        ranked = sorted(
+            group,
+            key=lambda a: (float(a.get("cr") or 0),
+                           agent_winrate(a) or 0,
+                           int(a.get("games") or 0)),
+            reverse=True)
+        keep_ids.add(ranked[0].get("id"))
+        for agent in ranked[1:]:
+            _attach_baseline(state, agent,
+                             agent.get("baseline_id"))
+            record = _agent_summary(agent)
+            record.update({
+                "reason": "duplicate_fingerprint",
+                "eliminated_round": int(state.get("round") or 0),
+                "baseline_id": agent.get("baseline_id"),
+                "baseline_name": agent.get("baseline_name"),
+                "deck_diff": agent.get("deck_diff"),
+            })
+            state.setdefault("eliminated", []).append(record)
+            removed.append(record)
+    if removed:
+        state["agents"] = [a for a in agents
+                           if a.get("id") in keep_ids]
+        if len(state.get("eliminated") or []) > \
+                ELIMINATED_ARCHIVE_LIMIT:
+            state["eliminated"] = state["eliminated"][
+                -ELIMINATED_ARCHIVE_LIMIT:]
+    return removed
 
 
 def agent_winrate(agent):
@@ -138,8 +326,11 @@ def log_path(base_dir=None) -> str:
 
 
 def default_state() -> dict:
-    return {"version": 1, "cr_scale_version": CR_SCALE_VERSION, "round": 0, "total_games": 0,
+    return {"version": 1, "cr_scale_version": CR_SCALE_VERSION,
+            "agents_per_class": AGENTS_PER_CLASS,
+            "round": 0, "total_games": 0,
             "next_agent_seq": 1, "agents": [], "eliminated": [],
+            "baselines": {},
             "history": [], "created_at": None, "updated_at": None}
 
 
@@ -161,6 +352,29 @@ def load_state(base_dir=None):
         state["eliminated"] = []
     if not isinstance(state["history"], list):
         state["history"] = []
+    if not isinstance(data.get("baselines"), dict):
+        state["baselines"] = {}
+    else:
+        state["baselines"] = data["baselines"]
+    # Step64 追加：差異記錄還原完整牌組並驗指紋
+    for record in list(state["agents"]) + list(state["eliminated"]):
+        if not isinstance(record, dict):
+            continue
+        if record.get("deck_ids"):
+            continue
+        baseline = state["baselines"].get(
+            record.get("baseline_id")) or {}
+        if baseline.get("deck_ids") is None:
+            continue
+        try:
+            deck = apply_deck_diff(
+                baseline.get("deck_ids"), record.get("deck_diff"))
+        except (TypeError, ValueError):
+            return None
+        if record.get("fingerprint") and \
+                deck_fingerprint(deck) != record["fingerprint"]:
+            return None
+        record["deck_ids"] = deck
     # Step63 遷移：舊版（起始/淘汰 1000）狀態整體 +500，
     # 避免既有 AI 在新淘汰門檻 1500 下被整批誤刪；只遷移一次。
     if int(data.get("cr_scale_version") or 1) < CR_SCALE_VERSION:
@@ -180,16 +394,104 @@ def load_state(base_dir=None):
                 except (TypeError, ValueError):
                     pass
     state["cr_scale_version"] = CR_SCALE_VERSION
+    # Step64：舊狀態無 agents_per_class 時由現役名額推斷
+    try:
+        if "agents_per_class" not in data:
+            raise ValueError("legacy state")
+        state["agents_per_class"] = parse_agents_per_class(
+            state.get("agents_per_class"))
+    except ValueError:
+        counts = Counter(
+            int(a.get("class_id") or 0)
+            for a in state["agents"] if isinstance(a, dict))
+        inferred = max([counts.get(cid, 0) for cid in CLASS_IDS]
+                       or [AGENTS_PER_CLASS])
+        state["agents_per_class"] = min(
+            MAX_AGENTS_PER_CLASS,
+            max(MIN_AGENTS_PER_CLASS, inferred or AGENTS_PER_CLASS))
+    # 指紋去重：舊狀態若有相同牌組只保留 CR 最高一名
+    deduplicate_agents(state)
     return state
+
+
+def _compact_state_for_save(state) -> dict:
+    """存檔壓縮：變體只存基準差異，不重複存完整 40 張。
+
+    基準牌組在 baselines 只存一份（同指紋去重）；agent/
+    淘汰紀錄有 baseline+deck_diff 時移除 deck_ids，載入時
+    由基準+差異還原並驗指紋。無基準的舊 agent 以同
+    slug/archetype 的代表（或第一名）為基準補掛。
+    不修改記憶體中的 state（推演仍用完整 deck_ids）。
+    """
+    import copy
+    compact = copy.deepcopy(state)
+    compact.setdefault("baselines", {})
+    # 舊 agent 補基準：同 slug 優先代表表，否則第一名
+    groups = {}
+    for agent in compact.get("agents") or []:
+        key = agent.get("slug") or agent.get("archetype") \
+            or agent.get("name")
+        groups.setdefault(key, []).append(agent)
+    for group in groups.values():
+        baseline_agent = next(
+            (a for a in group if a.get("origin") == "representative"),
+            group[0])
+        baseline_id = register_baseline(
+            compact,
+            name=baseline_agent.get("archetype")
+            or baseline_agent.get("name"),
+            slug=baseline_agent.get("slug"),
+            class_id=baseline_agent.get("class_id") or 0,
+            deck_ids=baseline_agent.get("deck_ids") or [])
+        for agent in group:
+            if not agent.get("baseline_id"):
+                _attach_baseline(compact, agent, baseline_id)
+    for record in list(compact.get("agents") or []) + \
+            list(compact.get("eliminated") or []):
+        if not isinstance(record, dict):
+            continue
+        if record.get("deck_ids") and not record.get("baseline_id"):
+            _attach_baseline(compact, record)
+        baseline = compact["baselines"].get(
+            record.get("baseline_id")) or {}
+        if baseline.get("deck_ids") is not None and \
+                record.get("deck_diff") is not None:
+            # 驗證差異可還原且指紋一致才移除完整牌組
+            try:
+                deck = apply_deck_diff(
+                    baseline.get("deck_ids"), record.get("deck_diff"))
+            except (TypeError, ValueError):
+                continue
+            if deck_fingerprint(deck) == record.get("fingerprint"):
+                record.pop("deck_ids", None)
+    # 未被引用的基準不存，減少空間
+    referenced = {r.get("baseline_id")
+                  for r in list(compact.get("agents") or [])
+                  + list(compact.get("eliminated") or [])
+                  if isinstance(r, dict)}
+    compact["baselines"] = {
+        bid: base for bid, base in compact["baselines"].items()
+        if bid in referenced}
+    return compact
 
 
 def save_state(state, base_dir=None) -> str:
     path = state_path(base_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    compact = _compact_state_for_save(state)
+    compact["updated_at"] = state["updated_at"]
+    # 同步基準/差異回記憶體，後續存檔一致（deck_ids 保留）
+    state["baselines"] = compact.get("baselines") or {}
+    by_id = {a.get("id"): a for a in compact.get("agents") or []}
+    for agent in state.get("agents") or []:
+        saved = by_id.get(agent.get("id")) or {}
+        for key in ("baseline_id", "baseline_name", "deck_diff"):
+            if saved.get(key) is not None:
+                agent[key] = saved[key]
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=1)
+        json.dump(compact, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
     return path
 
@@ -244,6 +546,8 @@ def _candidates_by_class(meta_pool) -> dict:
             "name": arch["name"], "archetype": arch["name"],
             "slug": arch.get("slug"), "class_id": int(arch["class_id"]),
             "deck_ids": list(arch["deck_ids"]),
+            "baseline_name": arch["name"],
+            "baseline_deck_ids": list(arch["deck_ids"]),
             "origin": "representative",
             "sort_key": -float(arch.get("prior") or 0)})
         for var in arch.get("variants") or []:
@@ -256,6 +560,8 @@ def _candidates_by_class(meta_pool) -> dict:
                 "slug": arch.get("slug"),
                 "class_id": int(arch["class_id"]),
                 "deck_ids": list(var["deck_ids"]),
+                "baseline_name": arch["name"],
+                "baseline_deck_ids": list(arch["deck_ids"]),
                 "origin": origin,
                 "sort_key": -float(var.get("weight") or 0)})
     for cand in sorted(reps, key=lambda c: c["sort_key"]) + \
@@ -272,10 +578,11 @@ def _candidates_by_class(meta_pool) -> dict:
 
 def _new_agent(state, *, name, class_id, archetype, slug, deck_ids,
                origin, parent_names=None, generation=0,
-               created_round=0) -> dict:
+               created_round=0, baseline_id=None,
+               baseline_name=None, baseline_deck_ids=None) -> dict:
     seq = int(state.get("next_agent_seq") or 1)
     state["next_agent_seq"] = seq + 1
-    return {
+    agent = {
         "id": f"agent_{seq:04d}", "name": str(name),
         "class_id": int(class_id),
         "class_name": CLASS_NAMES_ZH.get(int(class_id), str(class_id)),
@@ -289,6 +596,12 @@ def _new_agent(state, *, name, class_id, archetype, slug, deck_ids,
         "vs_class": {}, "created_round": int(created_round),
         "status": "active",
     }
+    if baseline_id is None and baseline_deck_ids:
+        baseline_id = register_baseline(
+            state, name=baseline_name or archetype or name,
+            slug=slug, class_id=class_id,
+            deck_ids=baseline_deck_ids)
+    return _attach_baseline(state, agent, baseline_id)
 
 
 def _unique_name(state, base_name) -> str:
@@ -326,6 +639,10 @@ def _generate_variant_deck(state, db, class_id, parents, rng,
                 generation = max(
                     int(parent_a.get("generation") or 0),
                     int(parent_b.get("generation") or 0)) + 1
+                baseline_id = parent_a.get("baseline_id")
+                baseline_name = parent_a.get("baseline_name")
+                baseline_deck_ids = parent_a.get(
+                    "baseline_deck_ids")
             else:
                 parent = rng.choice(parent_pool)
                 deck = mutate_deck(
@@ -335,10 +652,16 @@ def _generate_variant_deck(state, db, class_id, parents, rng,
                 archetype = parent.get("archetype")
                 slug = parent.get("slug")
                 generation = int(parent.get("generation") or 0) + 1
+                baseline_id = parent.get("baseline_id")
+                baseline_name = parent.get("baseline_name")
+                baseline_deck_ids = parent.get("baseline_deck_ids")
         except Exception:
             return None
-        if deck_fingerprint(deck) not in existing_fps:
-            return deck, origin, parent_names, archetype, slug, generation
+        if len(deck or []) == 40 and \
+                deck_fingerprint(deck) not in existing_fps:
+            return (deck, origin, parent_names, archetype, slug,
+                    generation, baseline_id, baseline_name,
+                    baseline_deck_ids)
     return None
 
 
@@ -355,9 +678,12 @@ def ensure_roster(state, db, meta_pool=None,
     rng = rng or random.Random()
     if created_round is None:
         created_round = int(state.get("round") or 0)
+    deduplicate_agents(state)
     candidates = _candidates_by_class(meta_pool)
+    # 名額縮減封存者不算淘汰冷卻，之後調大可重新入選
     eliminated_fps = {e.get("fingerprint")
-                      for e in state.get("eliminated") or []}
+                      for e in state.get("eliminated") or []
+                      if e.get("reason") != "roster_resize"}
     added, warnings = [], []
     for class_id in CLASS_IDS:
         while True:
@@ -380,7 +706,10 @@ def ensure_roster(state, db, meta_pool=None,
                     state, name=_unique_name(state, cand["name"]),
                     class_id=class_id, archetype=cand["archetype"],
                     slug=cand["slug"], deck_ids=cand["deck_ids"],
-                    origin=origin, created_round=created_round)
+                    origin=origin, created_round=created_round,
+                    baseline_name=cand.get("baseline_name"),
+                    baseline_deck_ids=cand.get(
+                        "baseline_deck_ids"))
                 break
             # 2) 交叉/突變新變體（母體：現役強者優先，其次候選）
             if agent is None:
@@ -390,15 +719,17 @@ def ensure_roster(state, db, meta_pool=None,
                 if not parents:
                     parents = list(candidates.get(class_id) or [])
                 generated = _generate_variant_deck(
-                    state, db, class_id, parents, rng, existing_fps)
+                    state, db, class_id, parents, rng,
+                    existing_fps | eliminated_fps)
                 if generated is None:
                     warnings.append(
                         f"{CLASS_NAMES_ZH[class_id]}無法補滿 "
                         f"{agents_per_class} 名（目前 {len(roster)} 名，"
                         "無主流母體或卡池不足），請先 build-meta")
                     break
-                deck, origin, parent_names, archetype, slug, gen = \
-                    generated
+                (deck, origin, parent_names, archetype, slug, gen,
+                 baseline_id, baseline_name,
+                 baseline_deck_ids) = generated
                 if state.get("eliminated"):
                     origin = ("refill_crossover"
                               if origin == "generated_crossover"
@@ -411,7 +742,10 @@ def ensure_roster(state, db, meta_pool=None,
                     class_id=class_id, archetype=archetype, slug=slug,
                     deck_ids=deck, origin=origin,
                     parent_names=parent_names, generation=gen,
-                    created_round=created_round)
+                    created_round=created_round,
+                    baseline_id=baseline_id,
+                    baseline_name=baseline_name,
+                    baseline_deck_ids=baseline_deck_ids)
             state["agents"].append(agent)
             added.append(_agent_summary(agent))
     return {"added": added, "warnings": warnings,
@@ -424,11 +758,66 @@ def roster_counts(state) -> dict:
     return {cid: int(counts.get(cid, 0)) for cid in CLASS_IDS}
 
 
+def resize_roster(state, db, meta_pool=None,
+                  agents_per_class=AGENTS_PER_CLASS,
+                  rng=None) -> dict:
+    """調整每職業 AI 數量（Step64）。
+
+    調大：沿用 ensure_roster 補新 AI（既有變體優先、其次
+    交叉/突變）。調小：每職業保留 CR 最高者，其餘移出
+    現役並以 reason=roster_resize 封存紀錄（不刪牌表、
+    不算淘汰，之後調大可重新入選）。回傳 added/retired/
+    warnings/roster_counts/agents_per_class。
+    """
+    target = parse_agents_per_class(agents_per_class)
+    state["agents_per_class"] = target
+    retired = []
+    for class_id in CLASS_IDS:
+        roster = [a for a in state["agents"]
+                  if int(a.get("class_id") or 0) == class_id]
+        if len(roster) <= target:
+            continue
+        ranked = sorted(
+            roster,
+            key=lambda a: (float(a.get("cr") or 0),
+                           agent_winrate(a) or 0,
+                           int(a.get("games") or 0)),
+            reverse=True)
+        excess = ranked[target:]
+        excess_ids = {a.get("id") for a in excess}
+        state["agents"] = [a for a in state["agents"]
+                           if a.get("id") not in excess_ids]
+        for agent in excess:
+            record = _agent_summary(agent)
+            _attach_baseline(state, agent,
+                             agent.get("baseline_id"))
+            record.update({
+                "reason": "roster_resize",
+                "eliminated_round": int(state.get("round") or 0),
+                "baseline_id": agent.get("baseline_id"),
+                "baseline_name": agent.get("baseline_name"),
+                "deck_diff": agent.get("deck_diff"),
+            })
+            state.setdefault("eliminated", []).append(record)
+            retired.append(record)
+    if len(state.get("eliminated") or []) > ELIMINATED_ARCHIVE_LIMIT:
+        state["eliminated"] = state["eliminated"][
+            -ELIMINATED_ARCHIVE_LIMIT:]
+    info = ensure_roster(state, db, meta_pool=meta_pool,
+                         agents_per_class=target, rng=rng)
+    return {"added": info["added"], "retired": retired,
+            "warnings": info["warnings"],
+            "roster_counts": roster_counts(state),
+            "agents_per_class": target}
+
+
 def create_sandbox_state(db, meta_pool=None,
                          agents_per_class=AGENTS_PER_CLASS,
                          rng=None) -> tuple:
-    """新建沙盒族群：每職業 10 名（主流+變體+生成補滿）。"""
+    """新建沙盒族群：每職業指定名額（主流+變體+生成補滿）。"""
+    agents_per_class = parse_agents_per_class(agents_per_class)
     state = default_state()
+    state["agents_per_class"] = agents_per_class
     state["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     info = ensure_roster(state, db, meta_pool=meta_pool,
                          agents_per_class=agents_per_class, rng=rng,
@@ -560,13 +949,17 @@ def eliminate_and_refill(state, db, meta_pool=None,
             candidates = candidates[:max(0, int(max_per_class))]
         for agent in candidates:
             state["agents"].remove(agent)
+            _attach_baseline(state, agent,
+                             agent.get("baseline_id"))
             record = _agent_summary(agent)
             record.update({
                 "eliminated_round": round_no,
                 "eliminated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "reason": (f"CR {float(agent['cr']):.0f} < "
                            f"{float(elimination_cr):.0f}"),
-                "deck_ids": list(agent["deck_ids"])})
+                "baseline_id": agent.get("baseline_id"),
+                "baseline_name": agent.get("baseline_name"),
+                "deck_diff": agent.get("deck_diff")})
             state.setdefault("eliminated", []).append(record)
             eliminated.append(record)
     del state["eliminated"][:-ELIMINATED_ARCHIVE_LIMIT]
@@ -813,6 +1206,10 @@ def _agent_summary(agent) -> dict:
         "parent_names": list(agent.get("parent_names") or []),
         "generation": int(agent.get("generation") or 0),
         "fingerprint": agent.get("fingerprint"),
+        "baseline_id": agent.get("baseline_id"),
+        "baseline_name": agent.get("baseline_name"),
+        "deck_diff": agent.get("deck_diff"),
+        "deck_diff_size": deck_diff_size(agent.get("deck_diff")),
         "cr": round(float(agent.get("cr") or 0), 1),
         "tier": tier_of(float(agent.get("cr") or 0)),
         "games": int(agent.get("games") or 0),
@@ -845,6 +1242,72 @@ def best_by_winrate(state, min_games=MIN_GAMES_BEFORE_ELIMINATION,
             and r["winrate"] is not None]
     rows.sort(key=lambda r: (r["winrate"], r["cr"]), reverse=True)
     return rows[:int(limit)]
+
+
+def cr_class_distribution(state, threshold=CR_PIE_THRESHOLD) -> dict:
+    """最終 CR>threshold 的職業分布（圓餅圖資料，純函式）。
+
+    嚴格大於門檻；每職業都列（含 0 名），附佔比、顏色、
+    該職業現役總數與最高 CR。無人達標時 total=0 明示，
+    不捏造比例。
+    """
+    threshold = float(threshold)
+    agents = [a for a in (state or {}).get("agents") or []
+              if isinstance(a, dict)]
+    slices = []
+    total = 0
+    for class_id in CLASS_IDS:
+        roster = [a for a in agents
+                  if int(a.get("class_id") or 0) == class_id]
+        qualified = [a for a in roster
+                     if float(a.get("cr") or 0) > threshold]
+        total += len(qualified)
+        slices.append({
+            "class_id": class_id,
+            "class_name": CLASS_NAMES_ZH[class_id],
+            "count": len(qualified),
+            "roster_count": len(roster),
+            "color": CLASS_COLORS[class_id],
+            "max_cr": round(max(
+                [float(a.get("cr") or 0) for a in roster],
+                default=0.0), 1),
+            "share": 0.0,
+            "percent": 0.0,
+        })
+    for item in slices:
+        if total:
+            item["share"] = item["count"] / total
+            item["percent"] = round(item["share"] * 100, 1)
+    return {"threshold": threshold, "total": total,
+            "agent_total": len(agents), "slices": slices,
+            "round": int((state or {}).get("round") or 0)}
+
+
+def format_cr_class_distribution(state=None, distribution=None,
+                                 threshold=CR_PIE_THRESHOLD) -> str:
+    """CR>門檻職業圓餅圖的文字圖例（UI 圖旁/CLI 共用）。"""
+    if distribution is None:
+        distribution = cr_class_distribution(state, threshold)
+    threshold = float(distribution.get("threshold", threshold))
+    total = int(distribution.get("total") or 0)
+    lines = [f"最終 CR>{threshold:.0f} 職業分布："
+             f"共 {total} 名"
+             f"（現役 {int(distribution.get('agent_total') or 0)} 名）"]
+    if not total:
+        lines.append(
+            f"  目前尚無 AI 的 CR 超過 {threshold:.0f}，"
+            "圓餅圖暫無資料；繼續推演後再看。")
+        for item in distribution.get("slices") or []:
+            lines.append(
+                f"  {item['class_name']}：0 名"
+                f"（最高 CR {item['max_cr']:.0f}）")
+        return "\n".join(lines)
+    for item in distribution.get("slices") or []:
+        bar = "█" * int(round(item["share"] * 20))
+        lines.append(
+            f"  {item['class_name']}：{item['count']} 名"
+            f"（{item['percent']:.1f}%）{bar}")
+    return "\n".join(lines)
 
 
 def _format_row(row) -> str:
@@ -949,33 +1412,49 @@ def class_champions(state, db=None) -> list:
 
 def format_class_champions(state=None, db=None,
                            champions=None) -> str:
-    """各職業第 1 名構築展示（卡名清單/勝率/CR，純函式）。"""
+    """各職業第 1 名構築展示（好讀版：分段標題、依費用合併）。
+
+    每職業一段：標題列（構築名/來源）、成績列（CR/段位/
+    勝率/勝敗）、母體（若有）、構築依費用分組列出卡名×張數。
+    """
     if champions is None:
         champions = class_champions(state, db=db)
-    lines = ["各職業第 1 名構築："]
+    lines = ["各職業第 1 名構築（依目前 CR 排名）"]
     if not champions:
-        lines.append("  尚無沙盒 AI，無冠軍構築可展示。")
+        lines.append("尚無沙盒 AI，無冠軍構築可展示。")
         return "\n".join(lines)
     for champion in champions:
         wr = ("n/a" if champion.get("winrate") is None
               else f"{champion['winrate'] * 100:.1f}%")
+        lines.append("")
         lines.append(
-            f"[{champion['class_name']}第1名] {champion['name']}"
-            f"（{champion['origin_label']}）"
-            f"CR {champion['cr']:.0f}（{champion['tier']}）"
-            f"勝率 {wr}（{champion['wins']}勝"
-            f"{champion['losses']}敗{champion['draws']}和，"
-            f"{champion['games']} 局）")
+            f"【{champion['class_name']}第 1 名】{champion['name']}"
+            f"（{champion['origin_label']}）")
+        lines.append(
+            f"  CR {champion['cr']:.0f}（{champion['tier']}）｜"
+            f"勝率 {wr}｜{champion['wins']} 勝 "
+            f"{champion['losses']} 敗 {champion['draws']} 和"
+            f"（共 {champion['games']} 局）")
         if champion.get("parent_names"):
             lines.append("  母體：" + "、".join(
                 champion["parent_names"]))
-        for entry in champion.get("deck_content") or []:
-            lines.append(f"  {entry['cost']}費 {entry['name']} "
-                         f"x{entry['count']}")
+        lines.append("  差異：" + format_deck_diff_vs_baseline(
+            champion, db=db))
+        content = champion.get("deck_content") or []
+        total_cards = sum(int(e.get("count") or 0) for e in content)
+        lines.append(f"  構築（{total_cards} 張）：")
+        by_cost = {}
+        for entry in content:
+            by_cost.setdefault(int(entry.get("cost") or 0),
+                               []).append(entry)
+        for cost in sorted(by_cost):
+            cards = "、".join(
+                f"{e['name']}×{e['count']}" for e in by_cost[cost])
+            lines.append(f"    {cost} 費：{cards}")
+    lines.append("")
     lines.append("註：冠軍為貪婪策略自我對局相對指標，"
                  "未經實戰驗證。")
     return "\n".join(lines)
-
 
 def format_sandbox_summary(result) -> str:
     result = result or {}
@@ -995,6 +1474,9 @@ def format_sandbox_summary(result) -> str:
         lines.append(f"警告：{warning}")
     state = result.get("state") or {}
     lines.append(format_leaderboard(state))
+    # Step64：推演最終 CR>1800 職業分布（圓餅圖文字圖例）
+    lines.append(format_cr_class_distribution(
+        state, distribution=result.get("cr_distribution")))
     # 推演結束展示各職業第 1 名構築（卡名清單/勝率/CR）
     lines.append(format_class_champions(
         state, champions=result.get("champions")))
@@ -1192,16 +1674,18 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
               "replay_summaries": [],
               "elapsed_hours": 0.0,
               "state": None, "leaderboard": [], "champions": [],
+              "cr_distribution": None, "agents_per_class": None,
+              "roster_adjustment": None,
               "warnings": [],
               "error": None, "guidance": None}
     try:
         games_per_agent = max(1, int(games_per_agent))
-        agents_per_class = max(1, int(agents_per_class))
+        agents_per_class = parse_agents_per_class(agents_per_class)
         if max_rounds is not None:
             max_rounds = max(1, int(max_rounds))
         hours_value = None if hours is None else float(hours)
-    except (TypeError, ValueError):
-        result["error"] = "時長/輪數/局數參數須為數字"
+    except (TypeError, ValueError) as e:
+        result["error"] = str(e) or "時長/輪數/局數參數須為數字"
         return result
     if (hours_value is None or hours_value <= 0) \
             and max_rounds is None:
@@ -1259,6 +1743,22 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         log(f"[天梯沙盒] 續跑既有沙盒：第 {state['round']} 輪，"
             f"現役 {len(state['agents'])} 名，"
             f"累計 {state['total_games']} 局")
+        # Step64：依 UI/CLI 設定調整每職業 AI 數量
+        adjustment = resize_roster(
+            state, db, meta_pool=meta_pool,
+            agents_per_class=agents_per_class, rng=rng)
+        result["roster_adjustment"] = adjustment
+        result["warnings"].extend(adjustment["warnings"])
+        result["refilled_total"] += len(adjustment["added"])
+        if adjustment["added"] or adjustment["retired"]:
+            counts = adjustment["roster_counts"]
+            log("[天梯沙盒] 每職業 AI 數量調整為 "
+                f"{agents_per_class} 名：新增 "
+                f"{len(adjustment['added'])} 名、移出 "
+                f"{len(adjustment['retired'])} 名（保留高 CR，"
+                "移出者封存紀錄不刪牌表）；現役 "
+                + "、".join(f"{CLASS_NAMES_ZH[cid]} {counts[cid]} 名"
+                            for cid in CLASS_IDS))
     result["state"] = state
     try:
         save_state(state, base_dir)
@@ -1326,6 +1826,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         max(0.0, clock() - start) / 3600.0, 4)
     result["leaderboard"] = leaderboard(state)
     result["champions"] = class_champions(state, db=db)
+    result["cr_distribution"] = cr_class_distribution(state)
+    result["agents_per_class"] = agents_per_class
     result["ok"] = result["error"] is None and bool(state["agents"])
     log(f"[天梯沙盒] 結束：{result['stop_reason']}，"
         f"本段 {result['rounds_run']} 輪/{result['games_run']} 局，"
