@@ -173,6 +173,9 @@ if __name__ == "__main__":
                 print(f"[Deck]   無法辨識：{line}")
             sys.exit(1)
     elif args.mode == "live":
+        # Step 15: 啟動自我檢查，缺失印修復指令並降級啟動，不崩潰
+        from startup_check import run_startup_check
+        run_startup_check()
         if not db.cards:
             db.create_starter_seed()
         run_live_suite(db)

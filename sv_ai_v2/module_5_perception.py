@@ -646,6 +646,8 @@ class ScreenPerception:
         self.last_board_boxes: dict = {"my": [], "opp": []}
         # Step 9: 最近一次手牌張數三策略原始結果（diag 定版用）
         self.last_hand_count_strategies: dict = {}
+        # Step 15: 對手職業徽章模板（data/class_icons/，無模板維持 unknown）
+        self._class_icon_templates = None
         self._lock = threading.RLock()
         self.ocr = RapidOCR()
         self.camera = None
@@ -719,14 +721,34 @@ class ScreenPerception:
         return count, True
 
     def _extract_opp_class_icon(self, frame: np.ndarray) -> dict:
-        """擷取對手職業徽章區域並保留介面；尚未分類，一律回 unknown。"""
+        """Step 15：對手職業徽章模板比對（class_icon.py）。
+
+        模板來自 data/class_icons/<class_id>.png；無模板、信心或
+        margin 不足時維持 "unknown"，不臆測。裁切保留於
+        last_opp_class_crop 供 diag 存檔校準。
+        """
         box = ROI_MAP.get("opp_class_icon")
         if not box:
             return {"opp_class_id": "unknown", "icon_shape": None}
         img = self._crop(frame, box)
         shape = tuple(img.shape) if img is not None and img.size else None
-        # 座標已校準至對手頭像；職業模板/pHash 分類未實作前不臆測。
-        return {"opp_class_id": "unknown", "icon_shape": shape}
+        self.last_opp_class_crop = img if shape else None
+        if getattr(self, "_class_icon_templates", None) is None:
+            try:
+                from class_icon import load_class_icon_templates
+                self._class_icon_templates = load_class_icon_templates()
+            except Exception:
+                self._class_icon_templates = {}
+        result = {"opp_class_id": "unknown", "icon_shape": shape,
+                  "templates": len(self._class_icon_templates)}
+        if shape and self._class_icon_templates:
+            try:
+                from class_icon import match_class_icon
+                matched = match_class_icon(img, self._class_icon_templates)
+                result.update(matched)
+            except Exception:
+                pass
+        return result
 
     def _color_ratio(self, img: np.ndarray, hsv_range: tuple) -> float:
         if img.size == 0:
@@ -1311,8 +1333,12 @@ class ScreenPerception:
         })
         apply_snapshot_state(env, self.fsm.resource_state())
 
-        # 對手職業徽章僅擷取保留，分類未完成前維持 unknown，不臆測
+        # Step 15: 對手職業徽章模板比對；達門檻才餵入 FSM，
+        # 無模板/信心不足維持 unknown，不臆測
         meta["opp_class"] = self._extract_opp_class_icon(frame)
+        if meta["opp_class"].get("opp_class_id") not in (None, "unknown"):
+            self.fsm.update_resources(
+                {"opp_class_id": meta["opp_class"]["opp_class_id"]})
         meta["state"] = self.fsm.resource_state()
         self.last_snapshot_meta = meta
         if meta["low_confidence"]:
