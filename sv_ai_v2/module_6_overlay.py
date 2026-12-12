@@ -165,6 +165,37 @@ def mulligan_panel_lines(advice: dict | None) -> list[tuple[str, str]]:
     return lines
 
 
+# Step 27: 換牌卡位標記顏色（保留綠/換掉紅）與標籤尺寸
+MULLIGAN_KEEP_COLOR = "#00e676"
+MULLIGAN_REPLACE_COLOR = "#ff5252"
+
+
+def mulligan_mark_label(mark: dict) -> list:
+    """卡位標記文字兩列（Step 27 純函式）：保留/換掉+費用、
+    理由（截斷至 13 字，格寬 210px 內可讀）。"""
+    label = mark.get("label") or ("保留" if mark.get("keep")
+                                  else "換掉")
+    return [f"{label} {mark.get('cost', 0)}費",
+            _truncate_name(mark.get("reason", ""), 13)]
+
+
+def mulligan_panel_rect(width: int, height: int, line_count: int,
+                        cfg: dict | None) -> tuple:
+    """換牌建議面板矩形 (x, y, w, h) px（Step 27 純函式）。
+
+    舊版置於畫面上方中央（x0.33W），正好遮住 CHANGE 區
+    卡片；改置左欄（與記牌器同位置，換牌時記牌器不繪製），
+    寬 320px 不侵入第一格卡片（x340 起，1920 基準等比）。
+    """
+    cfg = normalize_overlay_config(cfg)
+    x = int(width * PANEL_X_RATIO)
+    y = int(height * PANEL_Y_RATIO)
+    w = int(min(320 * width / 1920, width * 0.24))
+    h = PANEL_PADDING * 2 + overlay_line_height(cfg) \
+        * max(0, line_count)
+    return x, y, w, h
+
+
 def action_label_lines(act: dict) -> list:
     """建議框文字列（Step 18 純函式）：標籤 + 簡潔理由。
 
@@ -281,7 +312,10 @@ def compact_status_text(text: str, compact: bool = True) -> str:
     if not compact or "|" not in text:
         return text
     segments = [s.strip() for s in text.split("|") if s.strip()]
-    if any(any(k in s for k in ("等待", "失敗", "推演", "未偵測"))
+    # Step 27: 換牌狀態（含扣留理由）完整保留，精簡會只剩
+    # 「對局 #N」而看不到建議/扣留原因。
+    if any(any(k in s for k in ("等待", "失敗", "推演", "未偵測",
+                                "換牌"))
            for s in segments):
         return text
     kept = []
@@ -444,17 +478,49 @@ class TacticalOverlay(QWidget):
     def _panel_brush(self) -> QColor:
         return QColor(15, 23, 42, overlay_panel_alpha(self.overlay_config))
 
+    def _paint_mulligan_marks(self, p: QPainter):
+        """Step 27: 在每張卡格位畫保留（綠）/換掉（紅）框與
+        標籤（格底內側，不遮卡名橫幅）。無 marks（legacy
+        建議）不畫，僅面板列示。"""
+        marks = (self.mulligan_advice or {}).get("marks") or []
+        sizes = overlay_font_sizes(self.overlay_config)
+        for mark in marks:
+            box = mark.get("box")
+            if not box or len(box) != 4:
+                continue
+            x1, y1, x2, y2 = box
+            rect = QRect(int(x1 * self.W), int(y1 * self.H),
+                         int((x2 - x1) * self.W),
+                         int((y2 - y1) * self.H))
+            color = QColor(MULLIGAN_KEEP_COLOR if mark.get("keep")
+                           else MULLIGAN_REPLACE_COLOR)
+            p.setPen(QPen(color, 4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(rect, 10, 10)
+            lines = mulligan_mark_label(mark)
+            chip_h = 42
+            chip_y = rect.y() + rect.height() - chip_h - 4
+            p.setBrush(color)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(rect.x() + 4, chip_y,
+                              rect.width() - 8, chip_h, 6, 6)
+            p.setPen(QColor("#000000"))
+            p.setFont(QFont("Microsoft JhengHei", sizes["action"],
+                            QFont.Weight.Bold))
+            p.drawText(rect.x() + 10, chip_y + 17, lines[0])
+            p.setFont(QFont("Microsoft JhengHei", sizes["reason"],
+                            QFont.Weight.Normal))
+            p.drawText(rect.x() + 10, chip_y + 35, lines[1])
+
     def _paint_mulligan_panel(self, p: QPainter):
         lines = mulligan_panel_lines(self.mulligan_advice)
         if not lines:
             return
         sizes = overlay_font_sizes(self.overlay_config)
         line_h = overlay_line_height(self.overlay_config)
-        # 置於畫面上方中央、狀態列下方，避開左側記牌器與右側按鈕
-        w = int(self.W * 0.34)
-        x = int(self.W * 0.33)
-        y = int(self.H * 0.075)
-        h = PANEL_PADDING * 2 + line_h * len(lines)
+        # Step 27: 左欄位置（舊版上方中央遮住 CHANGE 區卡片）
+        x, y, w, h = mulligan_panel_rect(
+            self.W, self.H, len(lines), self.overlay_config)
         p.setBrush(self._panel_brush())
         p.setPen(QPen(QColor("#ffab00"), 1))
         p.drawRoundedRect(x, y, w, h, 8, 8)
@@ -469,7 +535,11 @@ class TacticalOverlay(QWidget):
             color, size, weight = styles.get(style, styles["keep"])
             p.setPen(color)
             p.setFont(QFont("Microsoft JhengHei", size, weight))
-            p.drawText(x + PANEL_PADDING, text_y, text)
+            # 左欄寬 320px：長列截斷（完整理由見卡位標籤）
+            max_chars = max(10, int(
+                (w - PANEL_PADDING * 2) / (size * 1.4)))
+            p.drawText(x + PANEL_PADDING, text_y,
+                       _truncate_name(text, max_chars))
             text_y += line_h
 
     def _paint_tracker_panel(self, p: QPainter):
@@ -521,8 +591,13 @@ class TacticalOverlay(QWidget):
                         QFont.Weight.Bold))
         p.drawText(sx + 16, sy + sh // 2 + sizes["status"] // 2, status)
 
-        self._paint_tracker_panel(p)
-        self._paint_mulligan_panel(p)
+        # Step 27: 換牌建議顯示時不畫記牌器（同佔左欄，且
+        # 換牌階段記牌資訊無意義）；卡位標記直接標在卡上。
+        if self.mulligan_advice:
+            self._paint_mulligan_marks(p)
+            self._paint_mulligan_panel(p)
+        else:
+            self._paint_tracker_panel(p)
 
         for act in self.actions:
             x1, y1, x2, y2 = act["box"]

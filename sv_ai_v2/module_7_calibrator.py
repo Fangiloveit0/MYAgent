@@ -4,7 +4,8 @@ import argparse
 import cv2
 from PIL import Image
 import keyboard
-from config import DATA_DIR, ROI_MAP, UNCALIBRATED_ROIS, HSV_EP_ORB, HSV_SEP_ORB
+from config import (DATA_DIR, ROI_MAP, UNCALIBRATED_ROIS, HSV_EP_ORB,
+                    HSV_SEP_ORB, mulligan_slot_boxes)
 from module_1_database import CardDatabase, compute_art_phash
 from module_5_perception import ScreenPerception
 from module_3_belief_tracker import PlayerDeckManager, OpponentBeliefTracker
@@ -72,6 +73,77 @@ def format_diag_summary(db=None, belief=None,
                 f"信心: {counter_state.get('confidence')}")
         except Exception as exc:
             lines.append(f"[Diag] 計數器摘要失敗: {exc}")
+    return lines
+
+
+def format_mulligan_diag(detail: dict) -> list:
+    """格式化換牌 diag 結果（Step 27 純函式）。
+
+    印出多訊號分數/各訊號命中/決定鈕藍色比例/先後手、
+    各 ROI OCR 原文、8 格佔據統計與辨識結果、建議或
+    扣留理由，供實機校準 ROI 與門檻。
+    """
+    detail = detail or {}
+    screen = detail.get("screen") or {}
+    signals = screen.get("signals") or {}
+    texts = screen.get("texts") or {}
+    is_second = screen.get("is_second")
+    side = ("後攻" if is_second is True
+            else "先攻" if is_second is False else "未知")
+    lines = [
+        "[Diag] === 換牌（mulligan）偵測（Step 27）===",
+        f"[Diag] 分數 {screen.get('score')}/{screen.get('max_score')}"
+        f"（門檻 {screen.get('threshold')}）認定換牌: "
+        f"{'是' if screen.get('is_mulligan') else '否'} | "
+        f"決定鈕藍色比例: {screen.get('blue_ratio')} | "
+        f"行動順序: {side}",
+        "[Diag] 訊號: " + "、".join(
+            f"{name}={'命中' if hit else '未命中'}"
+            for name, hit in signals.items()),
+    ]
+    for key in ("change_title_text", "keep_title_text",
+                "decide_text", "order_text"):
+        lines.append(f"[Diag] OCR {key}: {texts.get(key)!r}")
+    lines.append(
+        f"[Diag] 佔據格 {detail.get('occupied_count')} 張"
+        f"（預期 {detail.get('expected_count')}）")
+    for slot in detail.get("slots") or []:
+        stats = slot.get("stats") or {}
+        card = slot.get("card")
+        nm = slot.get("name_match") or {}
+        ph = slot.get("phash_best") or {}
+        lines.append(
+            f"  {slot.get('zone', '?').upper()}#{slot.get('index')}"
+            f" | 框 {slot.get('box_px')}"
+            f" | {'有卡' if slot.get('occupied') else '空位'}"
+            f"（統計分類 {slot.get('occupancy')}，"
+            f"std={stats.get('std')} edge={stats.get('edge_density')}）"
+            f" | OCR卡名 {slot.get('ocr_name')!r}"
+            f" 費用 {slot.get('ocr_cost')}"
+            f" | 辨識 {card.get('name') if card else '未辨識'}"
+            f" 方法={slot.get('method')} 信心={slot.get('confidence')}"
+            + (f" | 卡名比對 {nm.get('name')} score={nm.get('score')}"
+               f" margin={nm.get('margin')}" if nm else "")
+            + (f" | pHash最佳 {ph.get('name')} dist={ph.get('dist')}"
+               if ph else ""))
+    advice = detail.get("advice")
+    preview = detail.get("advice_preview")
+    shown = advice or preview
+    if shown:
+        tag = "建議" if advice else "建議預覽（未達偵測門檻，不顯示）"
+        lines.append(f"[Diag] {tag}: {shown.get('summary')}")
+        for mark in shown.get("marks") or []:
+            lines.append(
+                f"  [{mark.get('label')}] "
+                f"{str(mark.get('zone')).upper()}"
+                f"#{mark.get('slot_index')} {mark.get('cost')}費 "
+                f"{mark.get('name')} — {mark.get('reason')}")
+    if detail.get("withheld_reason"):
+        lines.append(f"[Diag] 扣留理由: {detail['withheld_reason']}")
+    lines.append(
+        "[Diag] 裁切已存 data/mulligan_*.png"
+        "（標題/提示/決定鈕/行動順序/8格/橫幅），請連同上方"
+        "輸出回傳校準。")
     return lines
 
 
@@ -166,6 +238,34 @@ def run_roi_diagnostic(perception: ScreenPerception):
             print(f"  - {roi_key:16s} | 牌庫張數 OCR: {value} | "
                   f"信心: {'ok' if ok else '低（ROI 待校準）'} | "
                   f"裁切路徑: data/{roi_key}_crop.png")
+
+    # Step 27: 換牌 ROI 對位（標題/提示/決定鈕/行動順序/8格）
+    # 與多訊號分數；在換牌畫面執行 check 可直接核對框位。
+    print("  [換牌 ROI（Step 27）]")
+    for name in ("mulligan_change_title", "mulligan_keep_title",
+                 "mulligan_prompt", "mulligan_btn",
+                 "mulligan_order_panel"):
+        if name in ROI_MAP:
+            draw_and_log(name, ROI_MAP[name], (0, 200, 255),
+                         read_ocr=False)
+    for zone, boxes in mulligan_slot_boxes().items():
+        for idx, box in enumerate(boxes):
+            draw_and_log(f"mulligan_{zone}_{idx}", box,
+                         (0, 255, 255) if zone == "keep"
+                         else (255, 0, 255), read_ocr=False)
+    if hasattr(perception, "probe_mulligan_screen"):
+        try:
+            screen = perception.probe_mulligan_screen(frame)
+            print(f"  [換牌偵測] 分數 {screen.get('score')}/"
+                  f"{screen.get('max_score')}（門檻 "
+                  f"{screen.get('threshold')}）認定: "
+                  f"{screen.get('is_mulligan')} | 訊號: "
+                  f"{screen.get('signals')} | 決定鈕藍色比例: "
+                  f"{screen.get('blue_ratio')} | 先後手: "
+                  f"{screen.get('is_second')} | OCR: "
+                  f"{screen.get('texts')}")
+        except Exception as exc:
+            print(f"  [換牌偵測] probe 失敗: {exc}")
 
     cv2.imwrite(DEBUG_IMG_PATH, vis)
     print(f"\n[Calibrator] 視覺化對位圖已儲存至：{DEBUG_IMG_PATH}")
@@ -310,6 +410,32 @@ def run_identify_diagnostic(perception: ScreenPerception,
                       "標示單人/特殊模式）")
     except Exception as exc:
         print(f"[Diag] 職業徽章裁切失敗: {exc}")
+    # Step 27: 換牌 diag（分數/訊號/8格統計/建議或扣留理由
+    # + ROI 與格位裁切存檔），在換牌畫面執行 diag 校準。
+    try:
+        detail = perception.diagnose_mulligan(frame)
+        for name in ("mulligan_change_title", "mulligan_keep_title",
+                     "mulligan_prompt", "mulligan_btn",
+                     "mulligan_order_panel"):
+            box = ROI_MAP.get(name)
+            if box:
+                cv2.imwrite(os.path.join(out_dir, f"{name}.png"),
+                            perception._crop(frame, box))
+        for slot in detail.get("slots") or []:
+            zone, idx = slot["zone"], slot["index"]
+            cv2.imwrite(
+                os.path.join(
+                    out_dir, f"mulligan_slot_{zone}_{idx}.png"),
+                perception._crop(frame, slot["box"]))
+            bx1, by1, bx2, by2 = slot["banner_px"]
+            cv2.imwrite(
+                os.path.join(
+                    out_dir, f"mulligan_banner_{zone}_{idx}.png"),
+                frame[by1:by2, bx1:bx2])
+        for line in format_mulligan_diag(detail):
+            print(line)
+    except Exception as exc:
+        print(f"[Diag] 換牌診斷失敗: {exc}")
     _fsm = getattr(perception, "fsm", None)
     for line in format_diag_summary(
             getattr(perception, "db", None),

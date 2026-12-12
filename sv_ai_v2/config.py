@@ -167,6 +167,36 @@ def hand_slot_boxes(count: int) -> list:
         boxes.append(((cx - width / 2) / 1920, 825 / 1080,
                       (cx + width / 2) / 1920, 1.0))
     return boxes
+# Step 27: 換牌（mulligan）畫面校準（2026-12-12 Nai 換牌截圖
+# 1920x1080 量測，座標為約值，待 diag 裁切微調）。
+# 上方 CHANGE 區 4 格 y180-480、下方 KEEP 區 4 格 y580-970，
+# 兩區 x 相同：340-550 / 610-820 / 880-1090 / 1150-1360
+# （格寬 210、間距 270）。右側藍色「決定」圓鈕約
+# x1650-1850、y430-650；右下「您的行動順序 後攻」面板約
+# x1590-1890、y820-960；中央提示「請將您想交換的卡片移至
+# 上方框內」位於兩區之間（y480-580）。CHANGE/KEEP 標題
+# 位置未精確量測，取寬帶搜尋（CHANGE 上方 y100-185、
+# KEEP 上方 y485-585，後者與中央提示同帶，以關鍵字區分）。
+# 注意：後攻起手 5 張，截圖 8 格僅可見 4 張，第 5 張位置
+# 未確認——不臆測額外格位；辨識張數與先後手預期不符時
+# 不顯示建議，diag 印出各格統計供實機確認。
+MULLIGAN_SLOT_X_PX = ((340, 550), (610, 820),
+                      (880, 1090), (1150, 1360))
+MULLIGAN_CHANGE_Y_PX = (180, 480)
+MULLIGAN_KEEP_Y_PX = (580, 970)
+
+
+def mulligan_slot_boxes() -> dict:
+    """換牌 8 格 ROI（正規化座標）：{"change": [4 格],
+    "keep": [4 格]}，每格 (x1, y1, x2, y2)。"""
+    def _boxes(y_px):
+        return [(x1 / 1920, y_px[0] / 1080,
+                 x2 / 1920, y_px[1] / 1080)
+                for x1, x2 in MULLIGAN_SLOT_X_PX]
+    return {"change": _boxes(MULLIGAN_CHANGE_Y_PX),
+            "keep": _boxes(MULLIGAN_KEEP_Y_PX)}
+
+
 ROI_MAP = {
     "opp_hp": (0.563, 0.085, 0.604, 0.145),
     "my_hp": (0.582, 0.690, 0.623, 0.750),
@@ -174,7 +204,21 @@ ROI_MAP = {
     "opp_pp": (0.895, 0.263, 0.962, 0.328),
     "extra_pp_btn": (0.840, 0.665, 0.985, 0.750),
     "end_turn_btn": (0.857, 0.344, 0.976, 0.549),
-    "mulligan_btn": (0.430, 0.760, 0.570, 0.830),
+    # Step 27: 「決定」鈕實機在右側（舊值為畫面中央下方
+    # 推估，從未對準，換牌偵測因此從未觸發）。
+    "mulligan_btn": (1650 / 1920, 430 / 1080,
+                     1850 / 1920, 650 / 1080),
+    # Step 27 換牌多訊號 ROI（量測說明見上方）
+    "mulligan_change_title": (300 / 1920, 100 / 1080,
+                              1400 / 1920, 185 / 1080),
+    "mulligan_keep_title": (300 / 1920, 485 / 1080,
+                            1400 / 1920, 585 / 1080),
+    "mulligan_prompt": (500 / 1920, 480 / 1080,
+                        1450 / 1920, 590 / 1080),
+    "mulligan_order_panel": (1590 / 1920, 820 / 1080,
+                             1890 / 1920, 960 / 1080),
+    "mulligan_change_slots": mulligan_slot_boxes()["change"],
+    "mulligan_keep_slots": mulligan_slot_boxes()["keep"],
     "turn_banner": (0.380, 0.440, 0.620, 0.540),
     # 槽位清單為滿額模板（9 張手牌 / 5 隻從者）；實際排版依數量置中，
     # 感知層應以 hand_slot_boxes(count) / board_slot_boxes(count, side)
@@ -256,6 +300,12 @@ HSV_ATK_BADGE_BLUE = ((95, 80, 80), (115, 255, 255))
 # 回合結束圓鈕在我方回合為藍色（實機圖藍色比例約 0.35，綠色比例為 0），
 # 以此判斷 is_my_turn；對手回合的按鈕顏色待實機確認。
 HSV_END_TURN_BLUE = ((85, 80, 80), (105, 255, 255))
+# Step 27: 換牌「決定」圓鈕與結束回合鈕同為藍色，先共用
+# 同一 HSV 範圍；diag 印出藍色比例供實機微調。注意兩鈕
+# ROI 部分重疊（決定鈕 x1650-1850/y430-650、結束回合鈕
+# x1645-1874/y371-593），換牌時 is_my_turn 可能被決定鈕
+# 觸發為 True，換牌偵測不可用 is_my_turn 作否決訊號。
+HSV_MULLIGAN_BLUE = HSV_END_TURN_BLUE
 
 
 # ---------------------------------------------------------------------------
