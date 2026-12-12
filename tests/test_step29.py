@@ -181,11 +181,13 @@ class TestInstallShortcutBat(unittest.TestCase):
         self.assertIn("WScript.Shell", self.text)
         self.assertIn("CreateShortcut", self.text)
         self.assertIn("GetFolderPath('Desktop')", self.text)
-        for bat, lnk in (("start_live.bat", "sv_ai_v2 即時輔助.lnk"),
-                         ("update.bat", "sv_ai_v2 更新.lnk"),
-                         ("start_train.bat", "sv_ai_v2 訓練.lnk")):
+        # Step37C: bat 純 ASCII，捷徑中文名由 PowerShell 以
+        # Unicode code point 組出，解碼正確性見 test_step37c.py
+        for bat, hexs in (("start_live.bat", "5373 6642 8f14 52a9"),
+                          ("update.bat", "66f4 65b0"),
+                          ("start_train.bat", "8a13 7df4")):
             self.assertIn(bat, self.text)
-            self.assertIn(lnk, self.text)
+            self.assertIn("U '%s'" % hexs, self.text)
 
     def test_target_and_working_directory(self):
         self.assertIn("$lnk.TargetPath=Join-Path $src", self.text)
@@ -196,7 +198,7 @@ class TestInstallShortcutBat(unittest.TestCase):
     def test_errors_pause_no_hardcoded_user_path(self):
         self.assertIn("where powershell", self.text)
         self.assertGreaterEqual(self.text.count("if errorlevel 1"), 2)
-        self.assertIn("[錯誤]", self.text)
+        self.assertIn("[ERROR]", self.text)
         self.assertIn("pause", self.text)
         self.assertNotIn("C:\\Users", self.text)
 

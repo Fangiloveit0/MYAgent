@@ -1,0 +1,7 @@
+# Step37C: cmd.exe label/goto handling is unreliable with
+# LF-only batch files, and git autocrlf settings vary per
+# machine. Force CRLF on checkout for batch files everywhere.
+# Batch files must also stay pure ASCII, see the header of
+# sv_ai_v2/setup_all.bat and tests/test_step37c.py.
+*.bat text eol=crlf
+*.cmd text eol=crlf

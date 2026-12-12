@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 36）
+# sv_ai_v2 狀態總覽（Step 37）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -50,3 +50,6 @@ Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防�
 
 ## Step36
 程序架構全面盤點（ARCHITECTURE_REVIEW.md：架構圖/瓶頸/技術債/後續P1P2）+高優先優化：io_utils原子JSON寫入與備份回退（cards/meta/cache/overlay/ismcts/calibration/牌組，compile先驗證才備份、損壞回退明示不crash）；FastRNG SplitMix64單int狀態取代env MT RNG（clone 3.8µs vs 舊狀態複製alone 13.9µs，隨機序列改變、determinized語意不變、不需重訓）；encode fingerprint去sorted；belief fallback懶建零全池掃描；感知tick手牌張數傳入省3 OCR、快照mask只算一次（舊117次）、換牌空位跳過辨識；overlay未變不重繪；main執行緒守護。50檔940項unittest+step19全過。詳見STEP36_REPORT.md。未推送、未呼叫Gemini。
+
+## Step37
+實機 setup_all 修正：MCTS path 視角反轉（end-turn Q 為對手視角）修為 mover 視角，根治落後偏好結束回合與新vs隨機0%（現有權重已污染，須從零重訓勿--resume）；train_eval 新增 a_actions/a_end_turns/a_illegal 診斷。calibrate 預設60→90局（60局175點<200被拒）。六支 bat 改純ASCII英文提示（UTF-8中文+chcp位移錯位根因）、.gitattributes鎖CRLF、捷徑名以code point組中文不變。全部53檔測試全過。詳見STEP37_REPORT.md。

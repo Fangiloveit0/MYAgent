@@ -129,13 +129,13 @@ class TestBuildExeBat(unittest.TestCase):
         install = self.bat.index(
             "pip install -r requirements-build.txt")
         self.assertLess(check, install)
-        self.assertIn("未安裝 PyInstaller，自動安裝", self.bat)
-        self.assertIn("PyInstaller 已安裝，略過安裝", self.bat)
+        self.assertIn("PyInstaller not installed, installing automatically", self.bat)
+        self.assertIn("PyInstaller already installed, skipping install", self.bat)
 
     def test_deps_check_then_install(self):
         self.assertIn("import torch, PyQt6, cv2", self.bat)
         self.assertIn("pip install -r requirements.txt", self.bat)
-        self.assertIn("執行依賴已齊全，略過安裝", self.bat)
+        self.assertIn("Runtime dependencies already complete, skipping install", self.bat)
 
     def test_build_and_verify_output(self):
         self.assertIn(
@@ -143,9 +143,9 @@ class TestBuildExeBat(unittest.TestCase):
             self.bat)
         self.assertIn('if not exist "dist\\sv_ai_v2\\sv_ai_v2.exe"',
                       self.bat)
-        self.assertIn("打包完成", self.bat)
+        self.assertIn("Packaging complete", self.bat)
         self.assertIn("%CD%\\dist\\sv_ai_v2\\sv_ai_v2.exe", self.bat)
-        self.assertIn("不要只複製 exe", self.bat)
+        self.assertIn("not only the exe", self.bat)
         self.assertIn("pause", self.bat)
 
     def test_resources_and_data_dirs(self):

@@ -9,5 +9,6 @@ for mode in ['crawl','train','live','diag','import-deck','build-meta','bench','m
 upd=(root/'sv_ai_v2/update.bat').read_bytes().decode()
 assert 'compile_effects_llm.py' in upd and 'build-meta' in upd
 st=(root/'sv_ai_v2/start_train.bat').read_bytes().decode()
-assert '13 套' in st and '評估' in st
+# Step37C: bat 改純 ASCII 英文提示，見 test_step37c.py
+assert '13 meta decks' in st and 'evaluation' in st
 print('step19 ok')

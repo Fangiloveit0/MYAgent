@@ -30,8 +30,12 @@ p = (v + 1) / 2 換算勝率；模型過度自信（飽和）時會顯示
 彼此相關，有效獨立單位接近局數而非取樣點數，故除總
 樣本外另設局數與每類下限；未達門檻或單一類別時拒絕
 擬合（回 None、不寫檔），顯示維持「未校準」標示，
-不以小樣本假裝已校準。預設蒐集 60 局、每 10 步取樣
-一點，正常對局長度下樣本數遠超門檻。
+不以小樣本假裝已校準。預設蒐集 DEFAULT_GAMES(90) 局、
+每 DEFAULT_SAMPLE_EVERY(10) 步取樣一點。Step37B：舊預設
+60 局實測僅得 175 樣本（約 2.9 點/局，對局比預期短），
+未達 MIN_SAMPLES(200) 被拒絕擬合；提高至 90 局預期約
+260 點，留有餘裕。刻意不改小 sample_every 湊數：同局
+取樣點彼此相關，加密取樣不增加有效獨立樣本。
 
 視角約定（關鍵）：encode_structured_state 以 env.active
 為「我方」，訓練 target z = +1 若 winner == 取樣時
@@ -56,6 +60,11 @@ import time
 MIN_SAMPLES = 200
 MIN_PER_CLASS = 30
 MIN_GAMES = 20
+# 預設蒐集量（Step37B）：60 局實測 175 樣本 < MIN_SAMPLES
+# 被拒，改 90 局（預期約 260 點）；main --games 預設與
+# setup_all.bat 須與此一致（test_step37b 守門）。
+DEFAULT_GAMES = 90
+DEFAULT_SAMPLE_EVERY = 10
 # isotonic 須以此幅度勝過 Platt 的 CV Brier 才選用
 ISOTONIC_MARGIN = 0.002
 CV_FOLDS = 5
@@ -622,7 +631,7 @@ def _greedy_action(env, logits) -> int:
 
 
 def collect_from_game(env, evaluator, db=None, policy=None,
-                      sample_every: int = 10,
+                      sample_every: int = DEFAULT_SAMPLE_EVERY,
                       max_steps: int = 600,
                       max_samples_per_game: int = None) -> list:
     """單局自我對局蒐集 [(value, label), ...]。
@@ -664,8 +673,8 @@ def collect_from_game(env, evaluator, db=None, policy=None,
 
 
 def collect_self_play_samples(decks, evaluator, db=None,
-                              games: int = 60,
-                              sample_every: int = 10,
+                              games: int = DEFAULT_GAMES,
+                              sample_every: int = DEFAULT_SAMPLE_EVERY,
                               seed: int = None,
                               env_factory=None, policy=None,
                               max_steps: int = 600,
@@ -775,7 +784,8 @@ def _build_real_setup(db, weights_path: str = None):
             weights_path, None, digest)
 
 
-def run_calibration(games: int = 60, sample_every: int = 10,
+def run_calibration(games: int = DEFAULT_GAMES,
+                    sample_every: int = DEFAULT_SAMPLE_EVERY,
                     seed: int = None, path: str = None,
                     evaluator=None, db=None, decks=None,
                     env_factory=None, policy=None,
