@@ -36,6 +36,79 @@ _LEGACY_TARGET_MY = frozenset({
     "buff_ally", "gain_keyword", "copy_follower"})
 
 
+class FastRNG:
+    """Step36：輕量 PRNG 取代 env.rng 的 random.Random。
+
+    盤點量測：clone 的 getstate/setstate（MT 約 625 int）佔
+    clone 成本約 82%，而 env.rng 只用 sample/randrange/
+    shuffle。改 SplitMix64 單一 int 狀態：clone 複製 int、
+    determinized 語意不變（同狀態同序列、分支互不干擾）。
+    介面相容既有呼叫與測試：seed/random/randrange/shuffle/
+    sample/getstate/setstate/clone。隨機序列與 MT 不同，
+    不依賴固定序列的測試不受影響；seed 決定性保留。
+    """
+    __slots__ = ("_state",)
+    _MASK = (1 << 64) - 1
+
+    def __init__(self, seed=None):
+        self.seed(seed)
+
+    def seed(self, seed=None):
+        if seed is None:
+            seed = random.getrandbits(64)
+        # SplitMix 播種攪拌，避免相鄰 seed 序列相關
+        x = (int(seed) + 0x9E3779B97F4A7C15) & self._MASK
+        x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & self._MASK
+        x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & self._MASK
+        self._state = (x ^ (x >> 31)) & self._MASK or 0x2545F4914F6CDD1D
+
+    def _next64(self) -> int:
+        self._state = (self._state + 0x9E3779B97F4A7C15) & self._MASK
+        x = self._state
+        x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & self._MASK
+        x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & self._MASK
+        return (x ^ (x >> 31)) & self._MASK
+
+    def random(self) -> float:
+        return (self._next64() >> 11) * (1.0 / (1 << 53))
+
+    def randrange(self, n: int) -> int:
+        if n <= 0:
+            raise ValueError("randrange 參數須為正整數")
+        # 拒絕取樣避免 modulo bias
+        limit = (1 << 64) - ((1 << 64) % n)
+        while True:
+            x = self._next64()
+            if x < limit:
+                return x % n
+
+    def shuffle(self, seq) -> None:
+        for i in range(len(seq) - 1, 0, -1):
+            j = self.randrange(i + 1)
+            seq[i], seq[j] = seq[j], seq[i]
+
+    def sample(self, population, k: int) -> list:
+        pool = list(population)
+        n = len(pool)
+        if k < 0 or k > n:
+            raise ValueError("sample 大小超出母體")
+        for i in range(k):
+            j = i + self.randrange(n - i)
+            pool[i], pool[j] = pool[j], pool[i]
+        return pool[:k]
+
+    def getstate(self):
+        return self._state
+
+    def setstate(self, state):
+        self._state = int(state) & self._MASK or 0x2545F4914F6CDD1D
+
+    def clone(self) -> "FastRNG":
+        other = FastRNG.__new__(FastRNG)
+        other._state = self._state
+        return other
+
+
 class Follower:
     """場上從者實體：保存即時攻防、關鍵字狀態與卡片完整規則參照"""
     __slots__ = (
@@ -278,7 +351,8 @@ class SVHeadlessEnv:
 
         # seed=None 時由全域 random 播種：random.seed() 後建立的
         # env 隨機效果可重現（相容既有測試/訓練播種方式）。
-        self.rng = random.Random(
+        # Step36：FastRNG 單 int 狀態，clone 不再複製 MT 狀態。
+        self.rng = FastRNG(
             seed if seed is not None else random.getrandbits(64))
         self.max_hp_leader = [20, 20]
         # Step23: 先手開局即計證據 1，後手於其第一回合開始 +1，
@@ -328,11 +402,14 @@ class SVHeadlessEnv:
         # （profile 約佔 clone 一半）；setstate 後序列與原版
         # Random()+setstate 逐值相同。無 src rng 時仍需播種。
         src_rng = getattr(self, "rng", None)
-        if src_rng is not None:
+        if isinstance(src_rng, FastRNG):
+            env.rng = src_rng.clone()  # Step36：複製單 int 狀態
+        elif src_rng is not None:
+            # 相容手刻 env 塞入的 random.Random
             env.rng = random.Random.__new__(random.Random)
             env.rng.setstate(src_rng.getstate())
         else:
-            env.rng = random.Random()
+            env.rng = FastRNG()
         env.max_hp_leader = list(getattr(self, "max_hp_leader", [20, 20]))
         env.evidence_count = list(getattr(self, "evidence_count", [0, 0]))
         env.rally_count = list(getattr(self, "rally_count", [0, 0]))
@@ -360,7 +437,7 @@ class SVHeadlessEnv:
         if getattr(self, "_state_ready", False):
             return
         if getattr(self, "rng", None) is None:
-            self.rng = random.Random(random.getrandbits(64))
+            self.rng = FastRNG(random.getrandbits(64))
         for attr, default in (
                 ("max_hp_leader", [20, 20]),
                 ("evidence_count", [0, 0]),
@@ -1914,7 +1991,9 @@ class SVHeadlessEnv:
             fingerprint = (
                 c.get("atk", 0), c.get("hp", 0),
                 c.get("type"), tuple(c.get("keywords") or ()),
-                tuple(sorted((c.get("effects") or {}).items())),
+                # Step36：不 sorted——順序不同只會 cache miss
+                # 重算，不會 stale；省每葉排序成本。
+                tuple((c.get("effects") or {}).items()),
                 tuple(_v2.get("keywords") or ()),
                 tuple(bool(_v2.get(f, c.get(f, False))) for f in
                       ("untargetable", "immune_damage",

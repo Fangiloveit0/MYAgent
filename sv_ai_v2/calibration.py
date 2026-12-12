@@ -554,14 +554,8 @@ def save_calibration(calib, path: str = None):
     if not _valid_calibration(calib):
         return None
     path = path or default_calibration_path()
-    directory = os.path.dirname(os.path.abspath(path))
-    os.makedirs(directory, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(calib, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
-    return path
+    from io_utils import atomic_write_json  # Step36 共用原子寫入
+    return atomic_write_json(path, calib)
 
 
 def load_calibration(path: str = None,

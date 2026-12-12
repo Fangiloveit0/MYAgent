@@ -97,8 +97,17 @@ def run_live_suite(db: CardDatabase, sims: int = None):
     def background_daemon():
         tick = 0
         last_mulligan_key = None
+        errors = 0
         while True:
-            status_msg = perception.background_tick()
+            # Step36：迴圈守護——單 tick 例外不再殺死執行緒使
+            # overlay 凍結；明示錯誤狀態並退避，連續錯誤計數。
+            try:
+                status_msg = perception.background_tick()
+                errors = 0
+            except Exception as e:
+                errors += 1
+                status_msg = (f"感知暫時錯誤（連續 {errors} 次）: {e}")
+                time.sleep(min(2.0, 0.25 * errors))
             bridge.sig_status.emit(status_msg)
             tick += 1
             # Step 17: 對局紀錄推進（新局/結束自動寫入 jsonl）
@@ -121,13 +130,18 @@ def run_live_suite(db: CardDatabase, sims: int = None):
                 bridge.sig_mulligan.emit(advice or {})
             # Step 2: 約每 2 秒更新一次記牌器面板（tick 間隔 0.25 秒）
             if tick % 8 == 0:
-                emit_tracker()
+                try:
+                    emit_tracker()
+                except Exception:
+                    pass
             time.sleep(0.25)
 
     def hotkey_worker():
         last_trigger = 0.0
         last_toggle = 0.0
         while True:
+          # Step36：守護迴圈，單次分析例外不殺死 hotkey 執行緒
+          try:
             # Step 2: Alt+H 收合/展開記牌器（與 Alt+S 相同防抖模式）
             if keyboard.is_pressed("alt+h") and (time.time() - last_toggle) > 0.45:
                 last_toggle = time.time()
@@ -159,7 +173,9 @@ def run_live_suite(db: CardDatabase, sims: int = None):
                 from explain import format_win_prob
                 summary = f"預估勝率: {format_win_prob(win_prob, getattr(brain, 'last_win_prob_uncalibrated', False), calibrated=getattr(brain, 'last_win_prob_calibrated', False), calibration_n=getattr(brain, 'last_calibration_n', None), calibration_games=getattr(brain, 'last_calibration_games', None))} | 建議步驟: {len(actions)} | 耗時: {ms}ms | sims: {brain.sims} | {format_counter_state(perception.counter_state_snapshot())} | 對手: {belief.get_top_prediction_label()}"
                 bridge.sig_full_hud.emit(actions, summary)
-            time.sleep(0.05)
+          except Exception as e:
+            bridge.sig_full_hud.emit([], f"分析暫時錯誤: {e}")
+          time.sleep(0.05)
 
     threading.Thread(target=background_daemon, daemon=True).start()
     threading.Thread(target=hotkey_worker, daemon=True).start()

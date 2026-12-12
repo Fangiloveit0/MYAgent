@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pydantic import BaseModel, Field
 from config import CARDS_DB_PATH
 from token_stats import build_token_stat_map, lookup_token
+from io_utils import atomic_write_json, read_json_with_backup
 
 TriggerType = Literal[
     "fanfare",       # 入場曲 / 使用法術時
@@ -2084,12 +2085,23 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
               "（原始碼版：python main.py --mode crawl；打包版：sv_ai_v2.exe --mode crawl）")
         return False
 
+    # Step36：先驗證可解析才備份——舊版先覆寫 .bak 再讀，
+    # 主檔已損壞時會把好備份也覆蓋掉。主檔損壞改用 .bak。
+    try:
+        cards_db, _src = read_json_with_backup(CARDS_DB_PATH)
+    except (OSError, ValueError) as e:
+        print(f"[Compiler] 錯誤：cards.json 與備份皆無法讀取（{e}），"
+              "請先重跑 crawl")
+        return False
+    if not isinstance(cards_db, dict):
+        print("[Compiler] 錯誤：cards.json 格式不符（應為 dict）")
+        return False
     backup_path = CARDS_DB_PATH + ".bak"
-    shutil.copy2(CARDS_DB_PATH, backup_path)
-    print(f"[Compiler] 已建立原始卡表備份：{backup_path}")
-
-    with open(CARDS_DB_PATH, "r", encoding="utf-8") as f:
-        cards_db: dict[str, dict] = json.load(f)
+    if _src == "backup":
+        print("[Compiler] 警告：cards.json 損壞，已改用備份 .bak 編譯")
+    else:
+        shutil.copy2(CARDS_DB_PATH, backup_path)
+        print(f"[Compiler] 已建立原始卡表備份：{backup_path}")
 
     scope = select_compile_scope(cards_db, latest_packs)
     print(f"[Compiler] 編譯範圍: {scope['note']} "
@@ -2114,8 +2126,7 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
     print(f"[Compiler] 總卡數: {len(cards_db)} | 待編譯卡數: {len(targets)} | 引擎: {provider} ({model_name})")
     if not targets:
         if skipped_changed:
-            with open(CARDS_DB_PATH, "w", encoding="utf-8") as f:
-                json.dump(cards_db, f, ensure_ascii=False, indent=2)
+            atomic_write_json(CARDS_DB_PATH, cards_db)
         print("[Compiler] 所有卡片皆已完成 v2 編譯，若需重新編譯請加上 --force 參數。")
         for line in format_coverage_summary(
                 effects_coverage(cards_db, latest_packs)):
@@ -2145,8 +2156,7 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
                 cards_db[cid] = updated_card
 
             if completed % save_interval == 0 or completed == len(targets):
-                with open(CARDS_DB_PATH, "w", encoding="utf-8") as f:
-                    json.dump(cards_db, f, ensure_ascii=False, indent=2)
+                atomic_write_json(CARDS_DB_PATH, cards_db)
                 print(f"[Compiler] 進度: {completed}/{len(targets)} (失敗: {errors}) -> 已存檔")
 
     print(f"\n[Compiler] 批次編譯完成！成功: {completed - errors} 張，失敗: {errors} 張。")

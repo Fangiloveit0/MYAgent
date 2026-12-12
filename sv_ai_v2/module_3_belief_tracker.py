@@ -9,6 +9,7 @@ import httpx
 import numpy as np
 from PyQt6.QtWidgets import QApplication
 from config import DECKS_DIR, META_ARCHETYPES_PATH
+from io_utils import atomic_write_json, read_json_with_backup
 from module_1_database import (
     CardDatabase, deck_copy_cap, is_deck_card, normalize_card_name,
 )
@@ -233,19 +234,34 @@ class PlayerDeckManager:
         self.load_all_saved_decks()
 
     def load_all_saved_decks(self):
+        # Step36：一份損壞牌組檔不再讓啟動 crash；跳過並明示，
+        # 其餘牌組照常載入（不捏造內容）。
         self.saved_decks.clear()
-        for fname in os.listdir(DECKS_DIR):
+        try:
+            fnames = os.listdir(DECKS_DIR)
+        except OSError:
+            fnames = []
+        for fname in fnames:
             if fname.endswith(".json"):
-                with open(os.path.join(DECKS_DIR, fname), "r", encoding="utf-8") as f:
-                    data = json.load(f)
+                try:
+                    with open(os.path.join(DECKS_DIR, fname), "r",
+                              encoding="utf-8") as f:
+                        data = json.load(f)
+                    if not isinstance(data, dict):
+                        raise ValueError("格式不符")
+                except (OSError, ValueError) as e:
+                    print(f"[Deck] 警告：略過損壞牌組檔 {fname}（{e}）")
+                    continue
                 self.saved_decks[data.get("name", fname[:-5])] = data.get("deck_ids", [])
         if self.saved_decks and not self.active_deck_name:
             self.set_active_deck(next(iter(self.saved_decks)))
 
     def save_deck(self, name: str, card_ids: list[str]):
         safe_name = re.sub(r'[\\/*?:"<>|]', "_", name).strip() or "custom_deck"
-        with open(os.path.join(DECKS_DIR, f"{safe_name}.json"), "w", encoding="utf-8") as f:
-            json.dump({"name": safe_name, "deck_ids": card_ids[:40]}, f, ensure_ascii=False, indent=2)
+        atomic_write_json(
+            os.path.join(DECKS_DIR, f"{safe_name}.json"),
+            {"name": safe_name, "deck_ids": card_ids[:40]},
+            backup=True)
         self.saved_decks[safe_name] = card_ids[:40]
         self.set_active_deck(safe_name)
 
@@ -454,8 +470,18 @@ class OpponentBeliefTracker:
         self.archetype_warnings: list[str] = []
         self._lock = threading.RLock()
         if os.path.exists(META_ARCHETYPES_PATH):
-            with open(META_ARCHETYPES_PATH, "r", encoding="utf-8") as f:
-                raw_arch = json.load(f)
+            # Step36：meta 損壞回退 .bak；皆壞則警告並用空構築
+            # fallback，不再啟動 crash（與 brain 容錯一致）。
+            try:
+                raw_arch, _src = read_json_with_backup(
+                    META_ARCHETYPES_PATH)
+                if _src == "backup":
+                    print("[Belief] 警告：meta_archetypes.json 損壞，"
+                          "已改用備份 .bak，請重跑 build-meta")
+            except (OSError, ValueError) as e:
+                print(f"[Belief] 警告：meta_archetypes 無法讀取（{e}），"
+                      "belief 改用 fallback，請重跑 build-meta")
+                raw_arch = {}
             self.all_archetypes, self.archetype_warnings = \
                 sanitize_archetypes(raw_arch, card_db)
             for w in self.archetype_warnings:
@@ -794,9 +820,23 @@ class OpponentBeliefTracker:
             cls = int(self.active_class_id)
         except (TypeError, ValueError):
             cls = None
-        fallback = self.db.deck_cards(class_id=cls) * 4
+        # Step36：fallback 懶建——舊版每池先掃全卡池建 fallback，
+        # 多數池根本不用（Alt+S 每步 8 池全掃）。僅無後驗或
+        # 缺張補抽時才建，且依職業快取（卡池物件不變時重用）。
+        def _fallback():
+            cache = getattr(self, "_fallback_cache", None)
+            if cache is None:
+                cache = self._fallback_cache = {}
+            key = (id(self.db), cls)
+            hit = cache.get(key)
+            if hit is None or hit[0] is not self.db:
+                cards = self.db.deck_cards(class_id=cls) * 4
+                cache.clear()
+                cache[key] = (self.db, cards)
+                return cards
+            return hit[1]
         if not posts:
-            return fallback
+            return _fallback()
         archs, probs = zip(*posts)
         chosen = np.random.choice(archs, p=probs)
         rem_cnt = Counter(self._deck_counter(chosen))
@@ -811,7 +851,9 @@ class OpponentBeliefTracker:
         # sanitize 後構築不足 40 張的缺失質量：以同職業/中立
         # 組牌池補抽（不含衍生物），維持隱藏池規模。
         missing = 40 - len(pool)
-        if missing > 0 and fallback:
-            pool.extend(fallback[i % len(fallback)]
-                        for i in range(missing))
-        return pool if pool else fallback
+        if missing > 0:
+            fallback = _fallback()
+            if fallback:
+                pool.extend(fallback[i % len(fallback)]
+                            for i in range(missing))
+        return pool if pool else _fallback()

@@ -440,10 +440,9 @@ def load_overlay_config(path: str = None) -> dict:
 
 
 def save_overlay_config(cfg: dict, path: str = None) -> str:
-    """寫入 overlay 設定（先正規化 clamp）；回傳實際路徑。"""
+    """寫入 overlay 設定（先正規化 clamp）；回傳實際路徑。
+
+    Step36：原子寫入，寫入中斷不留半截設定檔。"""
+    from io_utils import atomic_write_json
     path = path or OVERLAY_CONFIG_PATH
-    out = normalize_overlay_config(cfg)
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(out, f, ensure_ascii=False, indent=2)
-    return path
+    return atomic_write_json(path, normalize_overlay_config(cfg))

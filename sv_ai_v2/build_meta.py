@@ -32,6 +32,7 @@ import time
 from collections import Counter
 
 from config import BASE_DIR, DATA_DIR, META_ARCHETYPES_PATH, resource_path
+from io_utils import atomic_write_json
 from module_1_database import (
     CARD_LIST_API_PAGE_SIZE, CRAWL_MAX_RETRIES, CRAWL_PAGE_DELAY_SEC,
     CardDatabase, _edit_distance, api_page_offsets,
@@ -458,14 +459,8 @@ def build_meta(offline: bool = False, draft_path: str = None,
 
     # 3) 寫入（舊檔備份）；未完全對應也寫入，belief 以
     # completeness 降權，未對應構築不會被誤當完整構築。
-    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-    if os.path.exists(out_path):
-        with open(out_path, "r", encoding="utf-8") as f:
-            old = f.read()
-        with open(out_path + ".bak", "w", encoding="utf-8") as f:
-            f.write(old)
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(mapped, f, ensure_ascii=False, indent=2)
+    # Step36：原子寫入 + 備份（舊版手寫 .bak 且直接覆寫）
+    atomic_write_json(out_path, mapped, backup=True)
     # 日文名快取供 import-deck 使用（只存已確認對應）
     cache = load_name_ja_cache(cache_path)
     for archs in mapped.values():
@@ -476,8 +471,7 @@ def build_meta(offline: bool = False, draft_path: str = None,
     for cid, item in fetched.items():
         if has_kana(item.get("name")):
             cache.setdefault(item["name"], cid)
-    with open(cache_path, "w", encoding="utf-8") as f:
-        json.dump(cache, f, ensure_ascii=False, indent=2)
+    atomic_write_json(cache_path, cache)
     ok = not problems
     partial = [r for r in report if r["total"] < r["expected"]]
     print(f"[BuildMeta] 已寫入 {out_path}"
