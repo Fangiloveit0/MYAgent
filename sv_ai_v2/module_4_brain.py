@@ -7,7 +7,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from config import ACTION_SIZE, ITEM_DIM, GLOBAL_DIM, MODEL_WEIGHTS_PATH
+from config import (ACTION_SIZE, ITEM_DIM, GLOBAL_DIM,
+                    MODEL_WEIGHTS_PATH, board_slot_boxes)
 from module_1_database import CardDatabase, deck_copy_cap, is_deck_card
 from module_2_simulator import SVHeadlessEnv
 from module_3_belief_tracker import OpponentBeliefTracker
@@ -434,9 +435,68 @@ def format_train_progress(ep: int, episodes: int, elapsed: float,
             f"預估剩餘 {eta:.0f}s")
 
 
+def lr_for_episode(base_lr: float, ep: int, episodes: int,
+                   min_ratio: float = 0.1) -> float:
+    """Step 14 學習率排程（純函式）：cosine decay 至 base*min_ratio。"""
+    if episodes <= 1:
+        return float(base_lr)
+    t = min(1.0, max(0.0, (ep - 1) / max(1, episodes - 1)))
+    cos = 0.5 * (1.0 + math.cos(math.pi * t))
+    return float(base_lr * (min_ratio + (1.0 - min_ratio) * cos))
+
+
+def deck_pair_indices(ep: int, num_decks: int) -> tuple:
+    """Step 14 對弈配對輪替（純函式）：系統性覆蓋所有構築配對。
+
+    以 ep 決定 (i, j)，i!=j（num_decks>=2），長期每個構築與
+    每種對手組合皆會出現，避免 random.choices 配對偏斜。
+    """
+    if num_decks <= 1:
+        return (0, 0)
+    i = (ep - 1) % num_decks
+    offset = 1 + ((ep - 1) // num_decks) % (num_decks - 1)
+    return (i, (i + offset) % num_decks)
+
+
+def checkpoint_path(weights_path: str = None) -> str:
+    """checkpoint 路徑：權重檔旁的 .checkpoint.pt（含 optimizer/episode）。"""
+    base = weights_path or MODEL_WEIGHTS_PATH
+    return base + ".checkpoint.pt"
+
+
+def save_checkpoint(model, optimizer, episode: int,
+                    weights_path: str = None):
+    """存 live 權重（state_dict）+ 續訓 checkpoint（Step 14）。"""
+    path = weights_path or MODEL_WEIGHTS_PATH
+    torch.save(model.state_dict(), path)
+    torch.save({"model": model.state_dict(),
+                "optimizer": optimizer.state_dict() if optimizer else None,
+                "episode": int(episode)}, checkpoint_path(path))
+
+
+def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
+    """載入續訓 checkpoint，回傳已完成 episodes；無/損壞回 0。"""
+    path = checkpoint_path(weights_path)
+    if not os.path.exists(path):
+        return 0
+    try:
+        try:
+            ckpt = torch.load(path, map_location="cpu", weights_only=False)
+        except TypeError:
+            ckpt = torch.load(path, map_location="cpu")
+        model.load_state_dict(ckpt["model"])
+        if optimizer is not None and ckpt.get("optimizer"):
+            optimizer.load_state_dict(ckpt["optimizer"])
+        return int(ckpt.get("episode", 0))
+    except Exception as e:
+        print(f"[Brain V2] 警告：checkpoint 載入失敗（{e}），改用權重檔。")
+        return 0
+
+
 def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      archetypes_path: str = None, sims: int = 32,
-                     seed: int = None):
+                     seed: int = None, resume: bool = False,
+                     checkpoint_every: int = 50, lr: float = 1e-3):
     """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
 
     value target 加入 reward shaping（血量差/場面價值，±0.15）。
@@ -447,8 +507,16 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         np.random.seed(seed % (2 ** 32))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = SVAlphaNetV2().to(device)
-    _load_weights(model, MODEL_WEIGHTS_PATH, device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr,
+                                  weight_decay=1e-4)
+    start_episode = 0
+    if resume:
+        start_episode = load_checkpoint(model, optimizer)
+        if start_episode:
+            print(f"[Brain V2] 續訓：自 checkpoint 第 "
+                  f"{start_episode} episodes 後繼續。", flush=True)
+    if not start_episode:
+        _load_weights(model, MODEL_WEIGHTS_PATH, device)
 
     decks, warnings = load_archetype_decks(db, archetypes_path)
     for w in warnings:
@@ -472,8 +540,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     train_start = time.monotonic()
     # 進度間隔：小規模逐 episode 印，大規模約印 20 次
     progress_every = 1 if episodes <= 20 else max(1, episodes // 20)
+    checkpoint_every = max(1, int(checkpoint_every or 50))
     for ep in range(1, episodes + 1):
-        d0, d1 = random.choices(decks, k=2)
+        for group in optimizer.param_groups:
+            group["lr"] = lr_for_episode(lr, ep, episodes)
+        i0, i1 = deck_pair_indices(start_episode + ep, len(decks))
+        d0, d1 = decks[i0], decks[i1]
         env = SVHeadlessEnv(d0, d1)
         traj = []
         last_heartbeat = time.monotonic()
@@ -513,8 +585,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             loss.backward()
             optimizer.step()
 
-        if ep % 50 == 0 or ep == episodes:
-            torch.save(model.state_dict(), MODEL_WEIGHTS_PATH)
+        if ep % checkpoint_every == 0 or ep == episodes:
+            save_checkpoint(model, optimizer, start_episode + ep)
         if ep % progress_every == 0 or ep == episodes:
             print(format_train_progress(
                 ep, episodes, time.monotonic() - train_start,
@@ -548,6 +620,10 @@ class TacticalBrainV2:
         sim_env = live_env.clone()
         actions_ui = []
         win_prob = 50.0
+        # Step 14: 手牌框隨打出牌左移、場上框依模擬後數量重算，
+        # 避免多步建議沿用過期框位（打出第1張後第2步框錯位）。
+        hand_boxes = list(dynamic_hand_boxes or [])
+        board_boxes = dynamic_board_boxes
 
         for step_idx in range(1, 8):
             if sim_env.done or sim_env.active != 0:
@@ -569,8 +645,8 @@ class TacticalBrainV2:
 
             best_act = int(np.argmax(votes))
             info = sim_env.describe_action(
-                best_act, dynamic_hand_boxes,
-                dynamic_board_boxes=dynamic_board_boxes)
+                best_act, hand_boxes or None,
+                dynamic_board_boxes=board_boxes)
             info["step"] = step_idx
             info["label"] = f"[{step_idx}] {info['label']}"
 
@@ -579,7 +655,17 @@ class TacticalBrainV2:
                 info["label"] += " (抽牌後重算)"
 
             actions_ui.append(info)
-            sim_env.step(best_act)
+            if not sim_env.step(best_act):
+                info["label"] += "（非法動作，已停止規劃）"
+                break
+            if best_act < 117:
+                c_idx = best_act // 13
+                if 0 <= c_idx < len(hand_boxes):
+                    hand_boxes.pop(c_idx)
+            board_boxes = {
+                "my": board_slot_boxes(len(sim_env.boards[0]), "my"),
+                "opp": board_slot_boxes(len(sim_env.boards[1]), "opp"),
+            }
 
             if best_act == 158 or triggers_draw:
                 break

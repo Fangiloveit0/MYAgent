@@ -3,6 +3,7 @@ import re
 import json
 import time
 import threading
+from contextlib import nullcontext
 from collections import Counter
 import httpx
 import numpy as np
@@ -11,6 +12,18 @@ from config import DECKS_DIR, META_ARCHETYPES_PATH
 from module_1_database import (
     CardDatabase, deck_copy_cap, is_deck_card, normalize_card_name,
 )
+
+
+def _obj_lock(obj):
+    """Step 14: 取物件 RLock；__new__ 舊測試物件缺欄位時建立。"""
+    lock = getattr(obj, "_lock", None)
+    if lock is None:
+        try:
+            lock = threading.RLock()
+            obj._lock = lock
+        except Exception:
+            return nullcontext()
+    return lock
 
 
 def sanitize_archetypes(raw, db: CardDatabase):
@@ -216,6 +229,7 @@ class PlayerDeckManager:
         self.active_deck_name: str = ""
         self.active_deck_ids: list[str] = []
         self._last_clip: str = ""
+        self._lock = threading.RLock()
         self.load_all_saved_decks()
 
     def load_all_saved_decks(self):
@@ -235,7 +249,7 @@ class PlayerDeckManager:
         self.saved_decks[safe_name] = card_ids[:40]
         self.set_active_deck(safe_name)
 
-    def set_active_deck(self, name: str):
+    def _set_active_deck_locked(self, name: str):
         if name in self.saved_decks:
             self.active_deck_name = name
             self.active_deck_ids = list(self.saved_decks[name])
@@ -249,6 +263,18 @@ class PlayerDeckManager:
         不可讓 fallback 看起來像真實剩餘牌庫。
         """
         return bool(self.active_deck_ids)
+
+    def set_active_deck(self, name: str):
+        with _obj_lock(self):
+            return self._set_active_deck_locked(name)
+
+    def auto_match_by_hand(self, visible_card_ids: list[str]):
+        with _obj_lock(self):
+            return self._auto_match_by_hand_locked(visible_card_ids)
+
+    def get_remaining_self_deck(self, hand_ids, seen_ids):
+        with _obj_lock(self):
+            return self._get_remaining_self_deck_locked(hand_ids, seen_ids)
 
     def import_deck_text(self, text: str,
                          name: str | None = None) -> dict:
@@ -317,7 +343,7 @@ class PlayerDeckManager:
                 time.sleep(1.0)
         threading.Thread(target=_watch, daemon=True).start()
 
-    def auto_match_by_hand(self, visible_card_ids: list[str]) -> list[dict]:
+    def _auto_match_by_hand_locked(self, visible_card_ids: list[str]) -> list[dict]:
         obs = Counter(cid for cid in visible_card_ids if cid in self.db.cards)
         if obs and self.saved_decks:
             best_name, best_score = "", -1
@@ -327,11 +353,11 @@ class PlayerDeckManager:
                 if score > best_score:
                     best_score, best_name = score, name
             if best_score > 0 and best_name != self.active_deck_name:
-                self.set_active_deck(best_name)
+                self._set_active_deck_locked(best_name)
         return [self.db.cards[cid] for cid in self.active_deck_ids if cid in self.db.cards]
 
-    def get_remaining_self_deck(self, hand_ids: list[str], seen_ids: list[str]) -> list[dict]:
-        full_deck = self.auto_match_by_hand(hand_ids)
+    def _get_remaining_self_deck_locked(self, hand_ids: list[str], seen_ids: list[str]) -> list[dict]:
+        full_deck = self._auto_match_by_hand_locked(hand_ids)
         if not full_deck:
             pool = self.db.deck_cards()
             return (pool * 5)[:30]
@@ -358,6 +384,7 @@ class OpponentBeliefTracker:
         # observe_opponent_board 語意說明）。
         self._prev_board_counter: Counter = Counter()
         self.archetype_warnings: list[str] = []
+        self._lock = threading.RLock()
         if os.path.exists(META_ARCHETYPES_PATH):
             with open(META_ARCHETYPES_PATH, "r", encoding="utf-8") as f:
                 raw_arch = json.load(f)
@@ -366,7 +393,7 @@ class OpponentBeliefTracker:
             for w in self.archetype_warnings:
                 print(f"[Belief] 構築清理：{w}")
 
-    def reset_for_new_match(self, opp_class_id: str = "2"):
+    def _reset_for_new_match_locked(self, opp_class_id: str = "2"):
         # Step 1: 接受 "unknown"（職業未辨識）並保留，不臆測、不 KeyError；
         # get_posteriors 對未知職業回空清單、sample_hidden_pool 走 fallback。
         if opp_class_id == "unknown" or opp_class_id in self.all_archetypes:
@@ -382,7 +409,7 @@ class OpponentBeliefTracker:
         else:
             prev.clear()
 
-    def record_opponent_card(self, cid: str):
+    def _record_opponent_card_locked(self, cid: str):
         """直接記錄一張新曝光的對手卡（法術/護符等非場上持續存在者用）。
 
         場上從者請改用 observe_opponent_board 做差分去重，勿每 tick
@@ -397,7 +424,7 @@ class OpponentBeliefTracker:
             if cid in self.known_hand_tokens:
                 self.known_hand_tokens.remove(cid)
 
-    def observe_opponent_board(self, board_ids) -> list[str]:
+    def _observe_opponent_board_locked(self, board_ids) -> list[str]:
         """以場上計數差分記錄新出現的對手從者，回傳本次新記錄的 id 清單。
 
         語意（Step 2 去重）：
@@ -419,13 +446,13 @@ class OpponentBeliefTracker:
             delta = qty - prev.get(cid, 0)
             for _ in range(max(0, delta)):
                 before = self.exposed_cards[cid]
-                self.record_opponent_card(cid)
+                self._record_opponent_card_locked(cid)
                 if self.exposed_cards[cid] > before:
                     newly.append(cid)
         self._prev_board_counter = current
         return newly
 
-    def get_posteriors(self) -> list[tuple[dict, float]]:
+    def _get_posteriors_locked(self) -> list[tuple[dict, float]]:
         candidates = self.all_archetypes.get(self.active_class_id, [])
         if not candidates:
             return []
@@ -440,15 +467,45 @@ class OpponentBeliefTracker:
         total = sum(weights) or 1.0
         return [(arch, w / total) for arch, w in zip(candidates, weights)]
 
+    # Step 14: 公開方法加鎖，背景 tick 與 Alt+S 推演不競態
+    def reset_for_new_match(self, opp_class_id: str = "2"):
+        with _obj_lock(self):
+            return self._reset_for_new_match_locked(opp_class_id)
+
+    def record_opponent_card(self, cid: str):
+        with _obj_lock(self):
+            return self._record_opponent_card_locked(cid)
+
+    def observe_opponent_board(self, board_ids):
+        with _obj_lock(self):
+            return self._observe_opponent_board_locked(board_ids)
+
+    def get_posteriors(self):
+        with _obj_lock(self):
+            return self._get_posteriors_locked()
+
+    def sample_hidden_pool(self):
+        with _obj_lock(self):
+            return self._sample_hidden_pool_locked()
+
+    def snapshot_state(self) -> dict:
+        """執行緒安全快照（diag/記牌器用，不暴露可變參照）。"""
+        with _obj_lock(self):
+            return {"active_class_id": self.active_class_id,
+                    "exposed_cards": dict(self.exposed_cards),
+                    "known_hand_tokens": list(self.known_hand_tokens),
+                    "posteriors": [(a.get("name", "?"), round(p, 4))
+                                   for a, p in self._get_posteriors_locked()]}
+
     def get_top_prediction_label(self) -> str:
-        posts = self.get_posteriors()
+        posts = self._get_posteriors_locked()
         if not posts:
             return "未知構築"
         top_arch, prob = max(posts, key=lambda x: x[1])
         return f"{top_arch['name']} ({round(prob * 100, 1)}%)"
 
-    def sample_hidden_pool(self) -> list[dict]:
-        posts = self.get_posteriors()
+    def _sample_hidden_pool_locked(self) -> list[dict]:
+        posts = self._get_posteriors_locked()
         try:
             cls = int(self.active_class_id)
         except (TypeError, ValueError):

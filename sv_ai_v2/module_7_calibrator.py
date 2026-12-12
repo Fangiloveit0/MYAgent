@@ -22,6 +22,41 @@ def label_position(x1: int, y1: int, img_w: int, img_h: int,
     return x, max(label_h, min(y, img_h - 2))
 
 
+def format_diag_summary(db=None, belief=None) -> list:
+    """Step 14 diag 摘要（純函式）：effects 覆蓋率 + belief top 構築。
+
+    方便實機回報截圖一次帶齊：覆蓋率/needs_llm 數、對手職業、
+    top 3 構築後驗與已曝光卡數。db/belief 缺失時降級標示。
+    """
+    lines = ["[Diag] === 摘要（Step 14）==="]
+    cards = getattr(db, "cards", None) if db is not None else None
+    if cards:
+        try:
+            from compile_effects_llm import (effects_coverage,
+                                             format_coverage_summary)
+            lines += format_coverage_summary(effects_coverage(cards))
+        except Exception as exc:
+            lines.append(f"[Diag] effects 覆蓋率計算失敗: {exc}")
+    else:
+        lines.append("[Diag] effects 覆蓋率: 無卡片資料庫")
+    if belief is not None:
+        try:
+            snap = belief.snapshot_state()
+            lines.append(f"[Diag] 對手職業: {snap['active_class_id']} | "
+                         f"已曝光: {sum(snap['exposed_cards'].values())} 張")
+            posts = snap["posteriors"][:3]
+            if posts:
+                top = "、".join(f"{name} {prob:.1%}" for name, prob in posts)
+                lines.append(f"[Diag] belief top 構築: {top}")
+            else:
+                lines.append("[Diag] belief top 構築: 無（職業未知或無構築資料）")
+        except Exception as exc:
+            lines.append(f"[Diag] belief 摘要失敗: {exc}")
+    else:
+        lines.append("[Diag] belief: 未提供")
+    return lines
+
+
 def run_roi_diagnostic(perception: ScreenPerception):
     """擷取一幀遊戲畫面，繪製所有 ROI 座標框並輸出 OCR 實際辨識結果"""
     if perception.camera is None:
@@ -208,6 +243,10 @@ def run_identify_diagnostic(perception: ScreenPerception,
             print(f"  [警告] 存檔失敗 {crop_path}: {exc}")
         for line in format_identify_entry(entry):
             print(line)
+    for line in format_diag_summary(
+            getattr(perception, "db", None),
+            getattr(perception, "belief", None)):
+        print(line)
     print("\n[Calibrator] 請把上方輸出與 data/hand_crop_*.png "
           "一併回傳開發者校準辨識門檻。")
     return entries
