@@ -1593,7 +1593,7 @@ class ControlPanel(QWidget):
         share_row = QHBoxLayout()
         self.share_link_edit = QLineEdit()
         self.share_link_edit.setPlaceholderText(
-            "分享連結 https://shadowverse-wb.com/web/Deck/share?hash=...")
+            "牌組連結 https://shadowverse-wb.com/cht/deck/detail/?hash=...（share 連結亦可）")
         share_row.addWidget(self.share_link_edit)
         self.share_link_btn = QPushButton("以分享連結匯入")
         self.share_link_btn.clicked.connect(self._on_import_share_link)
@@ -1702,7 +1702,7 @@ class ControlPanel(QWidget):
         share_row = QHBoxLayout()
         self.training_share_link_edit = QLineEdit()
         self.training_share_link_edit.setPlaceholderText(
-            "分享連結 https://shadowverse-wb.com/web/Deck/share?hash=...")
+            "牌組連結 https://shadowverse-wb.com/cht/deck/detail/?hash=...（share 連結亦可）")
         share_row.addWidget(self.training_share_link_edit)
         self.training_share_link_btn = QPushButton("以分享連結加入訓練池")
         self.training_share_link_btn.clicked.connect(

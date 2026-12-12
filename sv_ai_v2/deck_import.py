@@ -31,6 +31,9 @@ DECK_TOKEN_COUNT = 40
 DECK_TOKEN_LEN = 4
 SHARE_HOST = "shadowverse-wb.com"
 SHARE_PATH = "/web/Deck/share"
+# Step51: Nai 實機連結為 /cht/deck/detail/?hash=...（Deck Portal
+# 詳情頁，lang 段可為 cht/en/ja 等）。與 share 同 hash 格式。
+DETAIL_PATH_RE = re.compile(r"^/[A-Za-z-]{2,10}/deck/detail/?$", re.I)
 SHARE_URL_BASE = f"https://{SHARE_HOST}{SHARE_PATH}"
 
 # class 編號與 module_1_database.WB_CLASS_MAP 同序（1-7 可組牌
@@ -54,7 +57,10 @@ _FORMAT_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
 _DECK_CODE_RE = re.compile(r"^[A-Za-z0-9]{4}$")
 _HASH_LIKE_RE = re.compile(r"^[\w-]+\.[\w-]+(?:\.[\w-]+)+$")
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.I)
-_CARD_ID_RE = re.compile(r'"card_id"\s*:\s*"?(\d{6,10})"?')
+_CARD_ID_RE = re.compile(
+    r'"(?:card_id|cardId)"\s*:\s*"?(\d{6,10})"?'
+    r'|card_id=(\d{6,10})'
+    r'|data-card-id=["\'](\d{6,10})["\']')
 
 DECK_CODE_GUIDANCE = (
     "4 碼牌組代碼是伺服器臨時對照，WB API 端點未查證，"
@@ -171,7 +177,7 @@ def parse_share_url(text) -> dict:
     """
     result = {"ok": False, "url": None, "hash": None, "parsed": None,
               "format": None, "class_id": None, "class_name_zh": None,
-              "token_count": 0, "error": None}
+              "token_count": 0, "error": None, "is_detail": False}
     raw = str(text or "").strip()
     if not raw:
         result["error"] = "分享連結為空"
@@ -188,10 +194,15 @@ def parse_share_url(text) -> dict:
         result["error"] = (
             f"不是 {SHARE_HOST} 的分享連結：{url!r}")
         return result
-    if parsed_url.path.rstrip("/").lower() != SHARE_PATH.lower():
+    path = parsed_url.path.rstrip("/")
+    is_detail = bool(DETAIL_PATH_RE.match(path + "/")) or \
+        path.lower() == "/deck/detail"
+    if path.lower() != SHARE_PATH.lower() and not is_detail:
         result["error"] = (
-            f"不是分享連結路徑 {SHARE_PATH}：{parsed_url.path!r}")
+            f"不是分享連結路徑 {SHARE_PATH} 或牌組詳情頁 "
+            f"/<lang>/deck/detail/：{parsed_url.path!r}")
         return result
+    result["is_detail"] = is_detail
     values = parse_qs(parsed_url.query).get("hash") or []
     if not values or not values[0].strip():
         result["error"] = "分享連結缺少 hash 參數"
@@ -241,8 +252,9 @@ def classify_qr_content(content) -> dict:
         return result
     if _URL_RE.search(raw) or raw.lower().startswith(SHARE_HOST):
         share = parse_share_url(raw)
-        if share["url"] and urlparse(share["url"]).path.rstrip(
-                "/").lower() == SHARE_PATH.lower() and (
+        if share["url"] and (
+                urlparse(share["url"]).path.rstrip("/").lower()
+                == SHARE_PATH.lower() or share.get("is_detail")) and (
                 (urlparse(share["url"]).hostname or "").lower()
                 .endswith(SHARE_HOST)):
             result.update({"kind": "share_url", "parsed": share,
@@ -251,7 +263,7 @@ def classify_qr_content(content) -> dict:
             result.update({
                 "kind": "url", "parsed": share,
                 "error": share["error"],
-                "guidance": "這不是 /web/Deck/share 分享連結；"
+                "guidance": "這不是官方分享/詳情連結；"
                             "若為官網牌組頁，將嘗試既有連結掃描備援。"})
         return result
     if "." in raw and _HASH_LIKE_RE.match(raw):
@@ -468,7 +480,8 @@ def scan_page_card_ids(html, cards=None) -> list:
     cards 提供時只保留卡池中、非衍生物的 id（出現順序保留，
     重複張數保留）；未提供時回全部掃描結果。
     """
-    found = _CARD_ID_RE.findall(str(html or ""))
+    found = [next(g for g in m if g)
+             for m in _CARD_ID_RE.findall(str(html or ""))]
     if not cards:
         return found
     kept = []
@@ -515,14 +528,37 @@ def _attempt_share_scan(result, url, manager, fetcher, name,
                         import_active=True):
     """掃描分享頁 card_id 備援；恰好 40 張才匯入。"""
     fetch = fetcher or _fetch_url
-    try:
-        html = fetch(url)
-    except Exception as e:
-        result["error"] = f"分享連結掃描備援失敗（抓取頁面失敗：{e}）"
+    cards = getattr(getattr(manager, "db", None), "cards", None)
+    # 候選來源依序嘗試：原連結、share 端點、Deck API 候選
+    # （API 候選未驗證，僅在掃到恰好 40 個卡池 id 時採用）。
+    candidates = [url]
+    hash_text = (result.get("parsed") or {}).get("hash") or \
+        parse_qs(urlparse(url).query).get("hash", [None])[0]
+    if hash_text:
+        for cand in (build_share_url(hash_text),
+                     f"https://{SHARE_HOST}/web/Deck/detail"
+                     f"?hash={quote(hash_text, safe='.')}",
+                     f"https://{SHARE_HOST}/web/Deck/deckDetail"
+                     f"?hash={quote(hash_text, safe='.')}"):
+            if cand not in candidates:
+                candidates.append(cand)
+    ids, last_error = [], None
+    for cand in candidates:
+        try:
+            html = fetch(cand)
+        except Exception as e:
+            last_error = e
+            continue
+        found = scan_page_card_ids(html, cards=cards)
+        if len(found) == DECK_TOKEN_COUNT:
+            ids = found
+            break
+        if len(found) > len(ids):
+            ids = found
+    if not ids and last_error is not None:
+        result["error"] = f"分享連結掃描備援失敗（抓取頁面失敗：{last_error}）"
         result["guidance"] = HASH_GUIDANCE
         return result
-    cards = getattr(getattr(manager, "db", None), "cards", None)
-    ids = scan_page_card_ids(html, cards=cards)
     result["scanned_count"] = len(ids)
     result["deck_ids"] = list(ids) if len(ids) == DECK_TOKEN_COUNT else []
     if len(ids) != DECK_TOKEN_COUNT:
