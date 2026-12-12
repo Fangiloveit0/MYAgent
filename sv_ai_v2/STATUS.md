@@ -95,3 +95,6 @@ UI流程重整+平行訓練：分頁改「1匯入牌組→2針對性訓練→3�
 
 ## Step51
 牌組連結匯入實測修正：deck_import 支援 Nai 真實連結 /<lang>/deck/detail/?hash=（cht/en/ja，is_detail 標示，classify 歸 share_url，QR/貼上同路徑）；掃描備援候選來源依序原連結→/web/Deck/share→/web/Deck/detail→/web/Deck/deckDetail（API 候選未驗證，恰好 40 個卡池 id 才採用），card_id 掃描擴充 cardId/card_id=/data-card-id=；UI placeholder 改 detail 範例。token 解碼研究：4 字元 base64url 整數、早期卡近似 card_id-2663050 但第9-10彈不符，推測伺服器對照表，未臆造解碼表；detail 頁 JS 渲染、API 未查證。67 檔 1202 項全過（新增 test_step51 7 項）。詳見 STEP51_REPORT.md。未推送。待實機：貼 Nai detail 連結匯入看是否掃到 40 張，失敗回傳訊息再改渲染抓取/API 查證。
+
+## Step52
+牌組連結瀏覽器渲染抓取：Nai 實機 detail 連結解析正確（format1/class2/40張）但靜態掃描 0 個 card_id（JS 渲染）。deck_import 靜態掃描不等於40時改 Playwright 渲染 detail/share 頁：網路攔截 /web/ JSON 封包（extract_deck_ids_from_payload：dict card_id+張數展開、純 id 清單、{id:count}，deck_enabled_num 不當張數）+ 渲染後 DOM（extract_deck_ids_from_dom：card_id 掃描、卡圖 hash 對照次數/×N徽章、卡名×N徽章同名以職業消歧不猜）；候選經卡池過濾恰好40才匯入，結果 source=static/network/dom，UI 成功顯示來源。playwright/Chromium 缺席友善明示修復指令，SV_AI_NO_BROWSER_RENDER=1 可停用，renderer 可注入單測。68檔1219項全過（新增test_step52 17項，Playwright stub）。詳見STEP52_REPORT.md。未推送。待實機：重貼 Nai detail 連結看渲染匯入是否成功（來源標示），失敗回傳訊息再調整擷取策略。

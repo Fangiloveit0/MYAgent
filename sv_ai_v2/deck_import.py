@@ -12,17 +12,23 @@
 - QR code 內容未驗證（可能是分享連結 / hash / 4 碼代碼 /
   其他），故先解碼再以 classify_qr_content 分類處理。
 
-分享連結 / hash 的匯入嘗試：沿用既有 import-deck 連結掃描
+分享連結 / hash 的匯入嘗試：先沿用既有 import-deck 連結掃描
 備援的技術（掃描頁面 HTML 中的 "card_id"），推廣至已驗證
-的 share 端點。頁面結構未驗證、隨時可能失效；掃描結果
-不等於恰好 40 個可組牌 card_id 時不匯入（避免匯入錯牌），
-並明示失敗與 Deck Portal 引導（只用官方代碼/連結/QR）。
+的 share 端點。Step52 起靜態掃描不等於 40 張時，改用
+Playwright 渲染 detail/share 頁抓取：攔截網路回應
+（CardList/deck API 候選封包）+ 渲染後 DOM（card_id /
+卡圖 hash / 卡名×張數對照卡池）。頁面結構未驗證、隨時
+可能失效；任一來源恰好 40 個可組牌 card_id 才匯入
+（避免匯入錯牌），否則明示失敗與 Deck Portal 引導
+（只用官方代碼/連結/QR）。SV_AI_NO_BROWSER_RENDER=1
+可停用渲染抓取（測試/離線）。
 
 本模組不依賴 PyQt / torch；opencv 為既有依賴
 （requirements.txt 的 opencv-python），pyzbar 為選用備援，
 兩者皆缺席時 decode_qr_image 回友善提示而非 crash。
 """
 import importlib
+import json
 import os
 import re
 from urllib.parse import parse_qs, quote, urlparse
@@ -492,6 +498,282 @@ def scan_page_card_ids(html, cards=None) -> list:
     return kept
 
 
+# ---------------------------------------------------------------------------
+# Step52：渲染後 DOM / 網路封包擷取（純函式，可單測）
+# ---------------------------------------------------------------------------
+
+_CARD_IMAGE_HASH_RE = re.compile(
+    r"card_image/(?:[A-Za-z-]+/)?card/([0-9a-fA-F]{32})\.png")
+_COUNT_BADGE_RE = re.compile(r"[×xX]\s*([1-9])")
+# 封包中代表「張數」的欄位；deck_enabled_num 是構築上限非張數，不列入。
+_COUNT_FIELDS = ("count", "num", "quantity", "card_num",
+                 "deck_card_num", "copies")
+_ID_FIELDS = ("card_id", "cardId")
+
+
+def _pool_filter(ids, cards):
+    """只保留卡池內、非衍生物 id（cards 為空時原樣回傳）。"""
+    if not cards:
+        return list(ids)
+    return [cid for cid in ids
+            if cid in cards and not cards[cid].get("is_token")]
+
+
+def _pick_candidate(candidates, cards=None):
+    """由多個候選清單挑最佳：恰好 40 張優先，否則最長者。
+
+    候選先經卡池過濾（有 cards 時）；回傳 (ids, 是否恰好40)。
+    """
+    best = []
+    for cand in candidates:
+        filtered = _pool_filter(cand, cards)
+        if len(filtered) == DECK_TOKEN_COUNT:
+            return filtered, True
+        if len(filtered) > len(best):
+            best = filtered
+    return best, False
+
+
+def _expand_id_count_pairs(pairs):
+    ids = []
+    for cid, count in pairs:
+        try:
+            n = int(count)
+        except (TypeError, ValueError):
+            n = 1
+        if 1 <= n <= 3:
+            ids.extend([str(cid)] * n)
+    return ids
+
+
+def _walk_payload_candidates(node, out, depth=0):
+    """遞迴找封包中的牌組清單候選（list of dict / list of id）。"""
+    if depth > 8:
+        return
+    if isinstance(node, list):
+        pairs, plain = [], []
+        for item in node:
+            if isinstance(item, dict):
+                cid = next((item.get(f) for f in _ID_FIELDS
+                            if item.get(f) is not None), None)
+                if cid is not None and re.fullmatch(r"\d{6,10}", str(cid)):
+                    count = next((item.get(f) for f in _COUNT_FIELDS
+                                  if item.get(f) is not None), 1)
+                    pairs.append((str(cid), count))
+            elif isinstance(item, (int, str)) and \
+                    re.fullmatch(r"\d{6,10}", str(item)):
+                plain.append(str(item))
+        if pairs:
+            out.append(_expand_id_count_pairs(pairs))
+        if plain:
+            out.append(plain)
+        for item in node:
+            _walk_payload_candidates(item, out, depth + 1)
+    elif isinstance(node, dict):
+        # {card_id: count} 形狀（key 為 id、value 為小整數）
+        pairs = [(k, v) for k, v in node.items()
+                 if re.fullmatch(r"\d{6,10}", str(k))
+                 and isinstance(v, int) and 1 <= v <= 3]
+        if len(pairs) >= 10:
+            out.append(_expand_id_count_pairs(pairs))
+        for value in node.values():
+            _walk_payload_candidates(value, out, depth + 1)
+
+
+def extract_deck_ids_from_payload(body, cards=None) -> list:
+    """從網路回應 body（JSON 或文字）擷取牌組 card_id 清單。
+
+    策略：JSON 遞迴找牌組清單（dict 含 card_id+張數欄位展開、
+    純 id 清單、{id: count} dict）+ 原文 card_id 掃描。
+    恰好 40 張（卡池過濾後）優先回傳，否則回最長候選，
+    由呼叫端判定是否匯入（不等於 40 不匯入）。
+    """
+    text = body if isinstance(body, str) else ""
+    candidates = []
+    if text.strip().startswith(("{", "[")):
+        try:
+            _walk_payload_candidates(json.loads(text), candidates)
+        except (ValueError, TypeError):
+            pass
+    candidates.append(scan_page_card_ids(text))
+    ids, _exact = _pick_candidate(candidates, cards)
+    return ids
+
+
+def _image_hash_candidates(html, cards):
+    """卡圖 hash -> card_id 對照候選（出現次數 / ×N 徽章展開）。"""
+    if not cards:
+        return []
+    hash_to_id = {}
+    for cid, card in cards.items():
+        if card.get("is_token"):
+            continue
+        for field in ("card_image_hash", "evo_card_image_hash"):
+            h = str(card.get(field) or "").strip().lower()
+            if h:
+                hash_to_id.setdefault(h, str(cid))
+    if not hash_to_id:
+        return []
+    occurrences, badge_pairs, seen_badge = [], [], set()
+    for m in _CARD_IMAGE_HASH_RE.finditer(html):
+        cid = hash_to_id.get(m.group(1).lower())
+        if not cid:
+            continue
+        occurrences.append(cid)
+        if cid not in seen_badge:
+            seen_badge.add(cid)
+            window = html[m.end():m.end() + 400]
+            badge = _COUNT_BADGE_RE.search(window)
+            badge_pairs.append((cid, int(badge.group(1)) if badge else 1))
+    return [occurrences, _expand_id_count_pairs(badge_pairs)]
+
+
+def _name_candidates(html, cards, class_id=None):
+    """卡名（中/日）+ ×N 徽章對照候選。
+
+    只在恰好湊滿 40 張時才有意義（呼叫端挑選）；同名多版本
+    以 class_id（牌組職業或中立）消歧，仍多義者不採用該名，
+    避免猜錯版本。
+    """
+    if not cards:
+        return []
+    text = re.sub(r"<[^>]+>", " ", html)
+    name_to_ids = {}
+    for cid, card in cards.items():
+        if card.get("is_token"):
+            continue
+        for field in ("name", "card_name", "name_ja"):
+            name = str(card.get(field) or "").strip()
+            if len(name) >= 2:
+                name_to_ids.setdefault(name, set()).add(str(cid))
+    pairs = []
+    # 長名優先，避免短名是長名子字串時重複計數
+    for name in sorted(name_to_ids, key=len, reverse=True):
+        ids = name_to_ids[name]
+        if len(ids) > 1 and class_id is not None:
+            narrowed = {cid for cid in ids
+                        if cards[cid].get("class_id") in (class_id, 0)}
+            if len(narrowed) == 1:
+                ids = narrowed
+        if len(ids) != 1:
+            continue
+        m = re.search(re.escape(name) + r"\s*[×xX]\s*([1-9])", text)
+        if m:
+            pairs.append((next(iter(ids)), int(m.group(1))))
+    return [_expand_id_count_pairs(pairs)] if pairs else []
+
+
+def extract_deck_ids_from_dom(html, cards=None, class_id=None) -> list:
+    """從渲染後 DOM HTML 擷取牌組 card_id（多策略挑恰好 40）。
+
+    策略依序：card_id 掃描、卡圖 hash 對照（次數/徽章）、
+    卡名×張數對照。恰好 40 張優先，否則回最長候選。
+    """
+    html = str(html or "")
+    candidates = [scan_page_card_ids(html)]
+    candidates += _image_hash_candidates(html, cards)
+    candidates += _name_candidates(html, cards, class_id=class_id)
+    ids, _exact = _pick_candidate(candidates, cards)
+    return ids
+
+
+def _is_deck_payload_url(url, content_type=""):
+    """網路攔截候選：官網 /web/ JSON 回應（deck/CardList 等）。"""
+    u = str(url or "").lower()
+    if SHARE_HOST not in u or "/web/" not in u:
+        return False
+    ct = str(content_type or "").lower()
+    return "json" in ct or any(k in u for k in
+                               ("deck", "cardlist", "card_list"))
+
+
+def fetch_deck_ids_via_playwright(url, cards=None, class_id=None,
+                                  timeout_ms=30000) -> dict:
+    """Playwright 渲染 detail/share 頁抓取牌組 card_id。
+
+    攔截 /web/ JSON 回應（deck/CardList API 候選封包）逐一
+    擷取，渲染完成後再以 DOM 多策略擷取；任一來源恰好
+    40 張（卡池過濾後）即採用。playwright/Chromium 缺席
+    或抓不到時明示原因，不假裝成功。
+    回傳 {ok, deck_ids, source, scanned_count, error}。
+    """
+    result = {"ok": False, "deck_ids": [], "source": None,
+              "scanned_count": 0, "error": None}
+    if os.environ.get("SV_AI_NO_BROWSER_RENDER") == "1":
+        result["error"] = "瀏覽器渲染抓取已停用（SV_AI_NO_BROWSER_RENDER=1）"
+        return result
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as e:
+        result["error"] = (
+            f"未安裝 playwright（{e}），無法渲染抓取；"
+            "請執行 pip install -r requirements.txt 後"
+            "python -m playwright install chromium")
+        return result
+
+    payload_candidates = []
+
+    def handle_response(response):
+        try:
+            headers = getattr(response, "headers", {}) or {}
+            if not _is_deck_payload_url(
+                    response.url, headers.get("content-type", "")):
+                return
+            body = response.text()
+        except Exception:
+            return
+        ids = extract_deck_ids_from_payload(body, cards=cards)
+        if ids:
+            payload_candidates.append(ids)
+
+    try:
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch(headless=True)
+            except Exception as e:
+                result["error"] = (
+                    f"無法啟動 Chromium（{type(e).__name__}: {e}）；"
+                    "請執行 python -m playwright install chromium")
+                return result
+            try:
+                context = browser.new_context(locale="zh-TW")
+                page = context.new_page()
+                page.on("response", handle_response)
+                page.goto(url, wait_until="networkidle",
+                          timeout=timeout_ms)
+                page.wait_for_timeout(800)
+                # 牌組清單可能需捲動才渲染完整
+                try:
+                    page.evaluate(
+                        "window.scrollTo(0, document.body.scrollHeight)")
+                    page.wait_for_timeout(500)
+                except Exception:
+                    pass
+                html = page.content()
+            finally:
+                browser.close()
+    except Exception as e:
+        result["error"] = f"瀏覽器渲染抓取失敗：{type(e).__name__}: {e}"
+        return result
+
+    ids, exact = _pick_candidate(payload_candidates, cards)
+    if exact:
+        result.update({"ok": True, "deck_ids": ids,
+                       "source": "network", "scanned_count": 40})
+        return result
+    dom_ids = extract_deck_ids_from_dom(html, cards=cards,
+                                        class_id=class_id)
+    if len(dom_ids) == DECK_TOKEN_COUNT:
+        result.update({"ok": True, "deck_ids": dom_ids,
+                       "source": "dom", "scanned_count": 40})
+        return result
+    best = max(len(ids), len(dom_ids))
+    result["scanned_count"] = best
+    result["error"] = (
+        f"瀏覽器渲染抓取找到 {best} 個可組牌 card_id，不等於 40")
+    return result
+
+
 def _fetch_url(url, timeout=10.0) -> str:
     """抓取分享頁 HTML（httpx 優先，urllib 備援）。"""
     try:
@@ -512,7 +794,8 @@ def _base_result(kind, content):
     return {"ok": False, "kind": kind, "content": content,
             "format": None, "class_id": None, "class_name_zh": None,
             "token_count": 0, "count": 0, "name": None,
-            "scanned_count": None, "deck_ids": [], "message": None, "error": None,
+            "scanned_count": None, "deck_ids": [], "source": None,
+            "message": None, "error": None,
             "guidance": None, "parsed": None}
 
 
@@ -524,9 +807,52 @@ def _fill_hash_summary(result, parsed):
         result["token_count"] = parsed.get("token_count") or 0
 
 
+def _finish_import(result, ids, manager, name, import_active):
+    """恰好 40 張時的匯入收尾（設使用中 / ids-only）。"""
+    result["scanned_count"] = DECK_TOKEN_COUNT
+    result["deck_ids"] = list(ids)
+    if not import_active:
+        result.update({"ok": True, "count": DECK_TOKEN_COUNT,
+                       "name": name})
+        return result
+    if manager is None:
+        result["error"] = ("掃描到 40 個 card_id，但卡片資料庫/"
+                           "牌組管理器未載入，無法匯入")
+        result["guidance"] = HASH_GUIDANCE
+        return result
+    try:
+        if hasattr(manager, "import_deck_text"):
+            raw = manager.import_deck_text(
+                "\n".join(ids), name=name or None)
+            if isinstance(raw, dict) and raw.get("ok"):
+                result.update({"ok": True,
+                               "count": raw.get("count") or 40,
+                               "name": raw.get("name")})
+                return result
+            detail = raw.get("error") if isinstance(raw, dict) else raw
+            result["error"] = f"掃描到 40 張但匯入驗證未通過：{detail}"
+        elif hasattr(manager, "save_deck"):
+            deck_name = name or "shared_deck"
+            manager.save_deck(deck_name, ids)
+            result.update({"ok": True, "count": 40, "name": deck_name})
+            return result
+        else:
+            result["error"] = "牌組管理器無匯入方法，無法匯入"
+    except Exception as e:
+        result["error"] = f"匯入失敗：{e}"
+    result["guidance"] = HASH_GUIDANCE
+    return result
+
+
 def _attempt_share_scan(result, url, manager, fetcher, name,
-                        import_active=True):
-    """掃描分享頁 card_id 備援；恰好 40 張才匯入。"""
+                        import_active=True, renderer=None):
+    """掃描分享頁 card_id 備援；恰好 40 張才匯入。
+
+    Step52：靜態掃描不等於 40 張時，改用 Playwright 渲染
+    detail/share 頁（網路攔截 + DOM 擷取）再試一次；
+    renderer 可注入（測試用），簽名
+    renderer(url, cards=, class_id=) -> fetch_deck_ids 形狀 dict。
+    """
     fetch = fetcher or _fetch_url
     cards = getattr(getattr(manager, "db", None), "cards", None)
     # 候選來源依序嘗試：原連結、share 端點、Deck API 候選
@@ -549,60 +875,51 @@ def _attempt_share_scan(result, url, manager, fetcher, name,
         except Exception as e:
             last_error = e
             continue
-        found = scan_page_card_ids(html, cards=cards)
+        found = extract_deck_ids_from_payload(html, cards=cards)
         if len(found) == DECK_TOKEN_COUNT:
             ids = found
             break
         if len(found) > len(ids):
             ids = found
+    if len(ids) == DECK_TOKEN_COUNT:
+        result["source"] = "static"
+        return _finish_import(result, ids, manager, name, import_active)
+
+    # --- Step52：瀏覽器渲染抓取備援 ---
+    render = renderer or fetch_deck_ids_via_playwright
+    rendered = {}
+    try:
+        rendered = render(url, cards=cards,
+                          class_id=result.get("class_id")) or {}
+    except Exception as e:
+        rendered = {"ok": False, "deck_ids": [], "scanned_count": 0,
+                    "error": f"瀏覽器渲染抓取失敗：{e}"}
+    if rendered.get("ok") and \
+            len(rendered.get("deck_ids") or []) == DECK_TOKEN_COUNT:
+        result["source"] = rendered.get("source") or "render"
+        return _finish_import(result, rendered["deck_ids"],
+                              manager, name, import_active)
+
+    scanned = max(len(ids), rendered.get("scanned_count") or 0)
+    result["scanned_count"] = scanned
+    result["deck_ids"] = []
+    render_note = rendered.get("error") or "渲染抓取未取得 40 張"
     if not ids and last_error is not None:
-        result["error"] = f"分享連結掃描備援失敗（抓取頁面失敗：{last_error}）"
-        result["guidance"] = HASH_GUIDANCE
-        return result
-    result["scanned_count"] = len(ids)
-    result["deck_ids"] = list(ids) if len(ids) == DECK_TOKEN_COUNT else []
-    if len(ids) != DECK_TOKEN_COUNT:
+        result["error"] = (
+            f"分享連結掃描備援失敗（抓取頁面失敗：{last_error}）；"
+            f"{render_note}，不等於 40，不匯入以避免錯牌")
+    else:
         result["error"] = (
             f"分享連結掃描備援找到 {len(ids)} 個可組牌 card_id，"
-            "不等於 40，不匯入以避免錯牌"
+            f"不等於 40，不匯入以避免錯牌；{render_note}"
             "（頁面結構未驗證，token 解碼亦未驗證）")
-        result["guidance"] = HASH_GUIDANCE
-        return result
-    if not import_active:
-        # 訓練池等內部用途：只回傳 deck_ids，不設為使用中牌組。
-        result.update({"ok": True, "count": DECK_TOKEN_COUNT,
-                       "name": name})
-        return result
-    if manager is None:
-        result["error"] = ("掃描到 40 個 card_id，但卡片資料庫/"
-                           "牌組管理器未載入，無法匯入")
-        result["guidance"] = HASH_GUIDANCE
-        return result
-    try:
-        if hasattr(manager, "import_deck_text"):
-            raw = manager.import_deck_text(
-                "\n".join(ids), name=name or None)
-            if isinstance(raw, dict) and raw.get("ok"):
-                result.update({"ok": True, "count": raw.get("count") or 40,
-                               "name": raw.get("name")})
-                return result
-            detail = raw.get("error") if isinstance(raw, dict) else raw
-            result["error"] = f"掃描到 40 張但匯入驗證未通過：{detail}"
-        elif hasattr(manager, "save_deck"):
-            deck_name = name or "shared_deck"
-            manager.save_deck(deck_name, ids)
-            result.update({"ok": True, "count": 40, "name": deck_name})
-            return result
-        else:
-            result["error"] = "牌組管理器無匯入方法，無法匯入"
-    except Exception as e:
-        result["error"] = f"匯入失敗：{e}"
     result["guidance"] = HASH_GUIDANCE
     return result
 
 
 def resolve_import_input(content, manager=None, fetcher=None,
-                         name=None, import_active=True) -> dict:
+                         name=None, import_active=True,
+                         renderer=None) -> dict:
     """統一處理代碼 / hash / 分享連結 / QR 內容並嘗試匯入。
 
     誠實行為：
@@ -612,7 +929,9 @@ def resolve_import_input(content, manager=None, fetcher=None,
     - 其他官網牌組 URL：嘗試既有 manager.import_from_text
       連結掃描備援；非官網 URL 不抓取。
     - 未知/空：明示無法辨識。
-    fetcher 可注入（測試用），簽名 fetcher(url) -> html。
+    fetcher 可注入（測試用），簽名 fetcher(url) -> html；
+    renderer 可注入（Step52 渲染抓取，測試用），預設
+    fetch_deck_ids_via_playwright。
     """
     classified = classify_qr_content(content)
     kind = classified["kind"]
@@ -636,7 +955,8 @@ def resolve_import_input(content, manager=None, fetcher=None,
             return result
         return _attempt_share_scan(
             result, build_share_url(parsed["hash"]),
-            manager, fetcher, name, import_active=import_active)
+            manager, fetcher, name, import_active=import_active,
+            renderer=renderer)
     if kind == "share_url":
         share = classified["parsed"]
         _fill_hash_summary(result, share["parsed"])
@@ -645,7 +965,7 @@ def resolve_import_input(content, manager=None, fetcher=None,
             return result
         return _attempt_share_scan(
             result, share["url"], manager, fetcher, name,
-            import_active=import_active)
+            import_active=import_active, renderer=renderer)
     if kind == "url":
         url = classified["parsed"]["url"]
         host = (urlparse(url).hostname or "").lower()
