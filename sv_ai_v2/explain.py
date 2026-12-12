@@ -7,6 +7,10 @@ overlay 顯示簡潔版 reason（如「解場·打臉 勝率62.0%(+3.5)」）。
 Step 24：勝率顯示下限/上限與未校準標記——value 飽和時
 曾顯示「勝率0.0%」誤導使用者；改顯示 <1% / >99% 並標記
 未校準，不把模型飽和值呈現為確定事實。
+Step 25C（Gemini 審查採納 8 修正版）：門檻一致——顯示
+<1%/>99% 必附未校準標記（format_win_prob 自行保證，不依賴
+呼叫端傳旗標）；is_value_saturated 對齊至 |value|>=0.98
+（prob <=1% 或 >=99%），value=+-0.99 不再漏標。
 """
 
 
@@ -20,28 +24,42 @@ def value_to_win_prob(value: float) -> float:
     return round((v + 1.0) * 50.0, 1)
 
 
+# prob<1% <=> value<-0.98；prob>99% <=> value>0.98。
+# 飽和門檻取 >=0.98（邊界 1.0%/99.0% 一併標未校準，保守）。
+VALUE_SATURATED_THRESHOLD = 0.98
+
+
 def is_value_saturated(value: float) -> bool:
-    """|value|>=0.999 視為飽和（未校準，不可信為 0%/100%）。"""
+    """|value|>=0.98 視為飽和未校準（Step 25C 對齊顯示門檻）。
+
+    value 為 [-1,1] 尺度；超出此範圍的異常輸入同樣視為飽和，
+    不把異常值呈現為確定勝率。
+    """
     try:
-        return abs(float(value)) >= 0.999
+        return abs(float(value)) >= VALUE_SATURATED_THRESHOLD
     except (TypeError, ValueError):
         return False
 
 
 def format_win_prob(win_prob: float, uncalibrated: bool = False) -> str:
-    """勝率顯示（Step 24）：<1% / >99% 下限上限 + 未校準標記。"""
+    """勝率顯示（Step 24/25C）：<1% / >99% 必附未校準標記。
+
+    Step 25C：極端顯示自行附標記，不依賴呼叫端 uncalibrated
+    旗標是否正確傳入；一般區間僅在 uncalibrated=True 時附。
+    """
     try:
         prob = float(win_prob)
     except (TypeError, ValueError):
         prob = 50.0
     prob = max(0.0, min(100.0, prob))
+    extreme = prob < 1.0 or prob > 99.0
     if prob < 1.0:
         text = "<1%"
     elif prob > 99.0:
         text = ">99%"
     else:
         text = f"{prob:.1f}%"
-    if uncalibrated:
+    if uncalibrated or extreme:
         text += "（未校準）"
     return text
 
@@ -121,7 +139,9 @@ def annotate_action(info: dict, env_before, action: int, env_after,
     info["tags"] = tags
     info["win_prob"] = round(float(win_prob), 1)
     info["win_prob_display"] = format_win_prob(win_prob, uncalibrated)
-    info["win_prob_uncalibrated"] = bool(uncalibrated)
+    info["win_prob_uncalibrated"] = bool(
+        uncalibrated or info["win_prob"] < 1.0
+        or info["win_prob"] > 99.0)
     info["win_prob_delta"] = delta
     info["reason"] = format_reason(tags, win_prob, delta,
                                    uncalibrated=uncalibrated)

@@ -494,10 +494,11 @@ class TestPlanGuard(unittest.TestCase):
         self.assertEqual(action, 158)
 
     def test_win_prob_display_floor_and_uncalibrated(self):
-        self.assertEqual(format_win_prob(0.0), "<1%")
+        # Step 25C: <1%/>99% 必附未校準（不依賴旗標）
+        self.assertEqual(format_win_prob(0.0), "<1%（未校準）")
         self.assertEqual(format_win_prob(0.0, uncalibrated=True),
                          "<1%（未校準）")
-        self.assertEqual(format_win_prob(100.0), ">99%")
+        self.assertEqual(format_win_prob(100.0), ">99%（未校準）")
         self.assertEqual(format_win_prob(62.0), "62.0%")
         reason = format_reason(["結束回合"], 0.0, uncalibrated=True)
         self.assertIn("勝率<1%（未校準）", reason)

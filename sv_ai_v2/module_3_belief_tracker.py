@@ -382,8 +382,10 @@ def infer_class_from_evidence(evidence, order=None):
     evidence: {class_id: 張數}（中立 0 與無效 id 忽略）；
     order: 曝光順序的 class_id 清單（舊到新），同票時以
     最新曝光者勝。回傳 (class_id 或 "unknown", uncertain)：
-    無證據回 unknown；有其他職業證據（衝突）或同票時
-    uncertain=True，呼叫端須標記不確定，不可假裝確定。
+    無證據回 unknown。Step 25C（Gemini 審查採納 3）改優勢
+    制：winner 領先次名 >=2 張即解除 uncertain（如 3:1
+    確定、2:1/同票仍不確定），單張雜訊不再永久標記；
+    呼叫端須依 uncertain 標記，不可假裝確定。
     """
     counts = {}
     for cid, qty in (evidence or {}).items():
@@ -406,7 +408,9 @@ def infer_class_from_evidence(evidence, order=None):
             if cid in tied:
                 winner = cid
                 break
-    uncertain = len(counts) > 1
+    ranked = sorted(counts.values(), reverse=True)
+    runner_up = ranked[1] if len(ranked) > 1 else 0
+    uncertain = len(counts) > 1 and (top - runner_up) < 2
     return winner, uncertain
 
 
@@ -487,8 +491,8 @@ class OpponentBeliefTracker:
         if winner == "unknown":
             return
         # 與先前辨識職業衝突（徽章可能誤判或曝光誤辨識）：
-        # 依證據多數/最新切換，但標記不確定；後續同職業
-        # 證據累計且無衝突證據時自動解除。
+        # 依證據多數/最新切換，但標記不確定；後續證據累計
+        # 使 winner 領先次名 >=2（優勢制）時自動解除。
         if (self.active_class_id not in ("unknown", winner)
                 and self.class_source != "exposed_cards"):
             uncertain = True
@@ -502,10 +506,12 @@ class OpponentBeliefTracker:
         self.class_uncertain = uncertain
 
     def _set_opp_class_locked(self, opp_class_id, source="icon") -> bool:
-        """設定對手職業（徽章辨識用，Step 24）。
+        """設定對手職業（徽章辨識用，Step 24/25C）。
 
-        已有 >=2 張曝光證據且多數職業與徽章不符時，不讓可能
-        誤判的徽章覆蓋證據：保留證據職業並標記不確定。
+        winner 職業已有 >=2 張曝光證據且與徽章不符時，不讓
+        可能誤判的徽章覆蓋證據：保留證據職業並標記不確定。
+        Step 25C（Gemini 審查採納 4）：以 winner 本身證據數
+        判定，非證據總數——1:1 同票（總數 2）徽章仍可仲裁。
         其餘情況接受徽章結果；若已有衝突證據標記不確定。
         """
         self._ensure_class_state()
@@ -514,9 +520,9 @@ class OpponentBeliefTracker:
             return False
         winner, _ = infer_class_from_evidence(
             self.class_evidence, self._class_evidence_order)
-        evidence_total = sum(self.class_evidence.values())
+        winner_evidence = self.class_evidence.get(winner, 0)
         if (winner != "unknown" and winner != cid
-                and evidence_total >= 2):
+                and winner_evidence >= 2):
             self.active_class_id = winner
             self.class_source = "exposed_cards"
             self.class_uncertain = True

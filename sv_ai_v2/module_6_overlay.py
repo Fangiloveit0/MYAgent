@@ -272,7 +272,7 @@ def compact_status_text(text: str, compact: bool = True) -> str:
     """狀態列精簡（Step 21 純函式）。
 
     compact=False 回原文。compact=True 時只保留
-    「對局 #N / Turn N / 對手: <top1> (信心%)」段，丟棄
+    「對局 #N / Turn N / 計數 …（推估）/ 對手: <top1> (信心%)」段，丟棄
     牌組/預估勝率/建議步驟/耗時/sims 等次要資訊。
     例外：等待/失敗/推演中等瞬態訊息（含無 '|' 的單句）
     完整保留，避免精簡掉重要提示。
@@ -286,7 +286,8 @@ def compact_status_text(text: str, compact: bool = True) -> str:
         return text
     kept = []
     for segment in segments:
-        if segment.startswith("對局") or segment.startswith("Turn"):
+        if segment.startswith("對局") or segment.startswith("Turn") \
+                or segment.startswith("計數"):
             kept.append(segment)
         elif segment.startswith("對手"):
             kept.append(_compact_opponent_segment(segment))

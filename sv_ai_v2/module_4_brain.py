@@ -308,24 +308,53 @@ def run_parallel_determinized_trees(
     return [t.result() for t in trees]
 
 
-# Step 24 結束回合防呆門檻：結束回合 Q 須比最佳出牌 Q 高
+# Step 24 結束回合防呆門檻：結束回合 Q 須比最佳有意義行動 Q 高
 # 至少此差（value 尺度 [-1,1]）且票數佔比過半，才允許在
-# 有合法出牌時只建議結束回合，並附可驗證數字理由。
+# 有合法行動時只建議結束回合，並附可驗證數字理由。
+# Step 25C（Gemini 審查 Step24 採納 5+6）：防呆範圍由出牌
+# (<117) 擴大至 meaningful = legal 扣除 {158}（含進化 117-121、
+# 超進化 122-126、攻擊 127-156、額外 PP 157）；Q 證明另要求
+# action_visits 最低門檻，單次葉評估 Q 不足以證明結束最佳。
 END_TURN_Q_MARGIN = 0.15
 END_TURN_VOTE_SHARE = 0.5
+END_TURN_MIN_Q_VISITS = 3
+
+
+def _action_kind(action: int) -> str:
+    if action < 117:
+        return "出牌"
+    if 117 <= action <= 121:
+        return "進化"
+    if 122 <= action <= 126:
+        return "超進化"
+    if 127 <= action <= 156:
+        return "攻擊"
+    if action == 157:
+        return "額外PP"
+    if action == 158:
+        return "結束回合"
+    return "其他行動"
 
 
 def choose_planned_action(votes, legal_mask, action_q=None,
                           action_visits=None) -> tuple:
-    """規劃動作選擇 + 結束回合防呆（Step 24 純函式）。
+    """規劃動作選擇 + 結束回合防呆（Step 24/25C 純函式）。
 
     回傳 (action, guard_info)。規則：
     - 只在合法動作中選票數最高者（票數全零時取第一個合法）。
-    - 有合法出牌動作（<117）而最佳為結束回合（158）時，
-      除非搜尋明確證明結束回合最佳（Q 差 >= END_TURN_Q_MARGIN
-      且票數佔比 >= END_TURN_VOTE_SHARE），否則改選最佳
-      出牌動作。guard_info 含 overridden / allowed_end_turn /
-      reason（附票數與 Q 數字，可驗證）。
+    - 有 meaningful 合法行動（legal 扣除 158，含出牌/進化/
+      超進化/攻擊/額外PP）而最佳為結束回合（158）時，除非
+      搜尋明確證明結束回合最佳，否則改選票數最佳的
+      meaningful 行動。明確證明 = 票數佔比 >=
+      END_TURN_VOTE_SHARE 且結束 Q 比 meaningful 中最高 Q
+      高 >= END_TURN_Q_MARGIN；若呼叫端提供 action_visits，
+      結束與該最高 Q 行動的 visits 皆須 >=
+      END_TURN_MIN_Q_VISITS（未提供 visits 時維持 Step24
+      行為，僅 Q+票數判定；正式呼叫端 plan_turn_safe 恆傳）。
+    - guard_info 含 overridden / allowed_end_turn / reason
+      （附類別、票數、Q、visits 數字，可驗證）；舊欄位
+      playable_actions / best_playable / best_playable_q
+      保留相容（best_playable 現指最佳 meaningful 行動）。
     """
     votes = np.asarray(votes, dtype=np.float64).reshape(-1)
     mask = np.asarray(legal_mask).reshape(-1)
@@ -333,43 +362,105 @@ def choose_planned_action(votes, legal_mask, action_q=None,
              if a < len(votes)]
     if not legal:
         return 158, {"overridden": False, "allowed_end_turn": True,
+                     "meaningful_actions": [],
+                     "playable_actions": [],
                      "reason": "無合法動作，結束回合"}
+    meaningful = [a for a in legal if a != 158]
     playable = [a for a in legal if a < 117]
     best = max(legal, key=lambda a: (votes[a], -a))
     info = {"overridden": False, "allowed_end_turn": False,
+            "meaningful_actions": meaningful,
             "playable_actions": playable, "reason": None}
-    if best != 158 or not playable:
+    if best != 158 or not meaningful:
         info["allowed_end_turn"] = best == 158
         return best, info
-    best_play = max(playable, key=lambda a: (votes[a], -a))
+    q = action_q or {}
+
+    def _q(a):
+        v = q.get(a)
+        return float(v) if v is not None else None
+
+    # 改選建議：票數最佳，票數同分以 Q 高者優先
+    best_play = max(
+        meaningful,
+        key=lambda a: (votes[a],
+                       _q(a) if _q(a) is not None else -2.0, -a))
     total_votes = float(sum(votes[a] for a in legal)) or 1.0
     end_share = float(votes[158] / total_votes)
-    q = action_q or {}
-    end_q = q.get(158)
-    play_q = q.get(best_play)
-    q_margin = (float(end_q) - float(play_q)
-                if end_q is not None and play_q is not None
+    end_q = _q(158)
+    # Q 證明須勝過 meaningful 中最高 Q，而非僅票數最佳者
+    proof_candidates = [a for a in meaningful if _q(a) is not None]
+    proof_action = (max(proof_candidates, key=lambda a: _q(a))
+                    if proof_candidates else None)
+    proof_q = _q(proof_action) if proof_action is not None else None
+    q_margin = (end_q - proof_q
+                if end_q is not None and proof_q is not None
                 else None)
-    info.update({"best_playable": best_play,
-                 "end_turn_vote_share": round(end_share, 3),
-                 "end_turn_q": end_q, "best_playable_q": play_q,
-                 "q_margin": (round(q_margin, 3)
-                              if q_margin is not None else None)})
+    visits = action_visits  # None=未提供；dict=正式路徑須達門檻
+
+    def _visits(a):
+        if visits is None or a is None:
+            return None
+        try:
+            return float(visits.get(a, 0) or 0)
+        except (AttributeError, TypeError, ValueError):
+            return 0.0
+
+    end_visits = _visits(158)
+    proof_visits = _visits(proof_action)
+    visits_ok = (visits is None or (
+        end_visits >= END_TURN_MIN_Q_VISITS
+        and proof_visits is not None
+        and proof_visits >= END_TURN_MIN_Q_VISITS))
+    kinds = []
+    for a in meaningful:
+        k = _action_kind(a)
+        if k not in kinds:
+            kinds.append(k)
+    kind_text = "/".join(kinds)
+    info.update({
+        "best_meaningful": best_play, "best_playable": best_play,
+        "best_meaningful_kind": _action_kind(best_play),
+        "meaningful_kinds": kinds,
+        "end_turn_vote_share": round(end_share, 3),
+        "end_turn_q": end_q,
+        "best_meaningful_q": _q(best_play),
+        "best_playable_q": _q(best_play),
+        "proof_action": proof_action, "proof_q": proof_q,
+        "q_margin": (round(q_margin, 3)
+                     if q_margin is not None else None),
+        "end_turn_visits": end_visits,
+        "proof_visits": proof_visits,
+        "min_q_visits": END_TURN_MIN_Q_VISITS,
+        "visits_ok": visits_ok})
     if (q_margin is not None and q_margin >= END_TURN_Q_MARGIN
-            and end_share >= END_TURN_VOTE_SHARE):
+            and end_share >= END_TURN_VOTE_SHARE and visits_ok):
         info["allowed_end_turn"] = True
         info["reason"] = (
-            f"有合法出牌但搜尋明確評估結束回合最佳"
-            f"（Q {float(end_q):.2f} vs 出牌 {float(play_q):.2f}，"
-            f"票數佔比 {end_share:.0%}）")
+            f"有合法{kind_text}但搜尋明確評估結束回合最佳"
+            f"（Q {end_q:.2f} vs {_action_kind(proof_action)} "
+            f"{proof_q:.2f}，票數佔比 {end_share:.0%}"
+            + (f"，visits {int(end_visits)}/{int(proof_visits)}"
+               if visits is not None else "")
+            + "）")
         return 158, info
+    if q_margin is None:
+        why = "，行動無 Q 證據"
+    elif q_margin < END_TURN_Q_MARGIN:
+        why = f"，Q 差 {q_margin:.2f} < {END_TURN_Q_MARGIN}"
+    elif not visits_ok:
+        why = (f"，Q 證據 visits 不足"
+               f"（結束 {int(end_visits or 0)}、"
+               f"{_action_kind(proof_action)} "
+               f"{int(proof_visits or 0)}，"
+               f"需各 >={END_TURN_MIN_Q_VISITS}）")
+    else:
+        why = ""
     info["overridden"] = True
     info["reason"] = (
-        f"有合法出牌（{len(playable)} 個）且搜尋未明確證明"
-        f"結束回合最佳（票數佔比 {end_share:.0%}"
-        + (f"，Q 差 {q_margin:.2f} < {END_TURN_Q_MARGIN}"
-           if q_margin is not None else "，出牌動作無 Q 證據")
-        + "），改建議出牌")
+        f"有合法{kind_text}（{len(meaningful)} 個）且搜尋未明確"
+        f"證明結束回合最佳（票數佔比 {end_share:.0%}{why}），"
+        f"改建議{_action_kind(best_play)}")
     return best_play, info
 
 
@@ -1096,7 +1187,7 @@ class TacticalBrainV2:
             if guard.get("reason"):
                 info["reason"] += f"；{guard['reason']}"
                 if guard.get("overridden"):
-                    info["label"] += "（防呆：有牌可打）"
+                    info["label"] += "（防呆：有合法行動）"
             if not stepped:
                 info["label"] += "（非法動作，已停止規劃）"
                 break

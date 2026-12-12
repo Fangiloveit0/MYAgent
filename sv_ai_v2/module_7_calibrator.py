@@ -22,7 +22,8 @@ def label_position(x1: int, y1: int, img_w: int, img_h: int,
     return x, max(label_h, min(y, img_h - 2))
 
 
-def format_diag_summary(db=None, belief=None) -> list:
+def format_diag_summary(db=None, belief=None,
+                        counter_state=None) -> list:
     """Step 14 diag 摘要（純函式）：effects 覆蓋率 + belief top 構築。
 
     方便實機回報截圖一次帶齊：覆蓋率/needs_llm 數、對手職業、
@@ -59,6 +60,18 @@ def format_diag_summary(db=None, belief=None) -> list:
             lines.append(f"[Diag] belief 摘要失敗: {exc}")
     else:
         lines.append("[Diag] belief: 未提供")
+    # Step 25A: live 計數器值/來源/信心（推估，非實測）
+    if counter_state:
+        try:
+            from module_5_perception import format_counter_state
+            lines.append(
+                f"[Diag] {format_counter_state(counter_state)} | "
+                f"先手: {counter_state.get('is_first_player')}"
+                f"({counter_state.get('first_player_source')}) | "
+                f"來源: {counter_state.get('sources')} | "
+                f"信心: {counter_state.get('confidence')}")
+        except Exception as exc:
+            lines.append(f"[Diag] 計數器摘要失敗: {exc}")
     return lines
 
 
@@ -297,9 +310,12 @@ def run_identify_diagnostic(perception: ScreenPerception,
                       "標示單人/特殊模式）")
     except Exception as exc:
         print(f"[Diag] 職業徽章裁切失敗: {exc}")
+    _fsm = getattr(perception, "fsm", None)
     for line in format_diag_summary(
             getattr(perception, "db", None),
-            getattr(perception, "belief", None)):
+            getattr(perception, "belief", None),
+            counter_state=(_fsm.counter_state()
+                           if _fsm is not None else None)):
         print(line)
     print("\n[Calibrator] 請把上方輸出與 data/hand_crop_*.png "
           "一併回傳開發者校準辨識門檻。")
