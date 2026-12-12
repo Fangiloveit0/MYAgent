@@ -146,3 +146,6 @@ CR段位改名（Nai定義）：青銅<1300/白銀1300/黃金1500保留，Epic>=
 
 ## Step72
 牌效全部重做盤點（Nai要求）：三路並行（編譯器/模擬器/語料）整合。合成語料222->332例對抗性句式，盤點發現靜默誤解析23/過度標記4，修復後靜默0/過度0；正確解析279（exact210+approx69）、正確標記needs_llm 53、未標記覆蓋84.0%（對抗性配比非實卡率，真實覆蓋待本機crawl+compile稽核）。編譯器：條件污染切段/否則反轉、敵我誤映射、隨機變指定、未知觸發unsupported抑制、選擇模式拆分、授予常駐改偽關鍵字帶target、新action silence/swap_hands/gain_rally/cost_increase_hand。模擬器：沉默/交換手牌/倒數護符/紋章/替代形態抑制，修重複進化/潛伏/免傷誤擋破壞/trigger漏觸發/墓地身分/多指定/choose clone污染等；48 action/21 trigger/17 condition皆有執行或抑制路徑。剩餘缺口皆標needs_llm不臆測（紋章獲得/激奏結晶形態/封印/額外回合/具名token身材未知/選2項近似等）。90檔1522項測試全過（新增72a39/72b29/72c7）。核心契約未變。詳見STEP72_REPORT.md。未推送。待實機：setup_all重爬重編回傳effects_audit+needs_llm、舊權重受污染須重訓不resume。
+
+## Step73
+模型參數重設（Nai確認做）：舊權重在錯誤規則/牌效下訓練已污染，且只拿掉--resume仍會warm start載入現役權重檔，故setup_all第6步訓練前新增reset_model_state.py：舊權重/checkpoint/.prev/.candidate/calibration改名加日期時間後綴備份保留（如sv_eval_model_v2.bak-20261213-075341.pt，碰撞加序號不覆寫）、現役清空，train 1000從零訓練不resume；沙盒ladder_sandbox.json先日期備份再保留名單/牌組/基準差異/每職業AI數量、全體CR重置1500戰績輪數淘汰歷史歸零（存檔重讀驗證），模型天梯ladder_cr.json同步備份重置1500；缺檔不捏造、沙盒損壞整檔封存移出現役下次重建；重設失敗setup_all致命停點不帶污染續跑。setup_all開頭警告每次重跑全流程都會再次備份重設（補跑calibrate勿重跑全流程），bat維持純ASCII/CRLF，README/spec hiddenimports同步。91檔1532項測試全過（新增test_step73 10項，同步33/37c期望）。核心契約未變。詳見STEP73_REPORT.md。未推送。待實機：setup_all第6步[Reset]備份清單與從零訓練log、沙盒全體CR1500名單保留截圖。
