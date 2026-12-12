@@ -208,8 +208,7 @@ class UiConstructionTest(unittest.TestCase):
 
     def test_primary_buttons_and_progress_bars(self):
         panel = self._panel()
-        for btn in (panel.deck_code_btn, panel.share_link_btn,
-                    panel.qr_image_btn, panel.training_code_btn,
+        for btn in (panel.share_link_btn, panel.qr_image_btn,
                     panel.training_share_link_btn, panel.training_qr_btn,
                     panel.training_eval_btn, panel.targeted_btn,
                     panel.variant_evolution_btn):  # Step49C 主按鈕

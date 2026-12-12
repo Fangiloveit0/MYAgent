@@ -173,7 +173,7 @@ class ImportDisplayIntegrationTest(unittest.TestCase):
         self.assertIn("替換卡", text)
 
     def test_failed_import_no_content(self):
-        r = cp.import_deck_code("AB12", manager=FakeManager())
+        r = cp.import_share_link("AB12", manager=FakeManager())  # Step56 誤貼 4 碼
         self.assertFalse(r["ok"])
         self.assertNotIn("牌組內容", cp.format_deck_import_result(r))
 

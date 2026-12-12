@@ -247,7 +247,7 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
         result["error"] = (
             f"使用中牌組為 {len(main_ids)} 張（須 40 張）")
         result["guidance"] = (
-            "請先以官方牌組代碼/分享連結/QR 匯入使用中牌組")
+            "請先以分享連結/QR 匯入使用中牌組")
         return result
     try:
         if db is None:

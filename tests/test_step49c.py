@@ -179,8 +179,8 @@ class TabOrderTest(unittest.TestCase):
     def test_official_import_entries_retained(self):
         panel = cp.ControlPanel(base_dir=self.tmp.name,
                                 deck_manager=FakeManager())
-        for attr in ("deck_code_btn", "share_link_btn", "qr_image_btn",
-                     "training_code_btn", "training_share_link_btn",
+        for attr in ("share_link_btn", "qr_image_btn",
+                     "training_share_link_btn",
                      "training_qr_btn", "training_eval_btn",
                      "targeted_btn", "targeted_episodes_edit",
                      "targeted_workers_widget",

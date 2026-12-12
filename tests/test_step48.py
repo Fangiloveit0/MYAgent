@@ -1,6 +1,6 @@
 """Step48 測試：簡化匯入功能（只用官方牌組介面）。
 
-覆蓋：UI 無文字牌表貼上/選檔入口、官方代碼/分享連結/QR 入口
+覆蓋：UI 無文字牌表貼上/選檔入口、分享連結/QR 入口（Step56 無 4 碼）
 保留（匯入與訓練分頁皆然）、訓練池官方匯入不設為使用中、
 引導文字不再指向文字牌表、後端文字解析保留供內部使用。
 執行：python3 tests/test_step48.py（在 step48/ 目錄下）
@@ -153,13 +153,15 @@ class OfficialOnlyUiTest(unittest.TestCase):
         self.assertFalse(hasattr(type(self.panel), "_pick_file_into"))
 
     def test_official_entries_present(self):
-        for attr in ("deck_code_edit", "deck_code_btn",
-                     "share_link_edit", "share_link_btn",
-                     "qr_image_btn", "training_code_edit",
-                     "training_code_btn", "training_share_link_edit",
+        for attr in ("share_link_edit", "share_link_btn",
+                     "qr_image_btn", "training_share_link_edit",
                      "training_share_link_btn", "training_qr_btn",
                      "training_eval_btn"):
             self.assertTrue(hasattr(self.panel, attr), attr)
+        # Step56：匯入與訓練池皆無 4 碼代碼入口
+        for attr in ("deck_code_edit", "deck_code_btn",
+                     "training_code_edit", "training_code_btn"):
+            self.assertNotIn(attr, vars(self.panel), attr)
 
     def test_source_has_no_text_import_ui_strings(self):
         with open(os.path.join(SRC, "control_panel.py"),
@@ -303,7 +305,7 @@ class TargetedTrainingTest(unittest.TestCase):
         import targeted_training as tt
         result = tt.run_targeted_training([], db=object())
         self.assertFalse(result["ok"])
-        self.assertIn("官方", result["guidance"])
+        self.assertIn("分享連結/QR", result["guidance"])  # Step56
 
     def test_ui_targeted_entry(self):
         panel = cp.ControlPanel(base_dir=tempfile.mkdtemp(),

@@ -1,15 +1,16 @@
-"""Step 43A/44/45/46/48/49C/50/53：sv_ai_v2 操作 UI（PyQt6，繁中，淺色 iOS 主題）。
+"""Step 43A/44/45/46/48/49C/50/53/56：sv_ai_v2 操作 UI（PyQt6，繁中，淺色 iOS 主題）。
 
 Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
 針對匯入牌組開發變體自然演進；頂部流程指示依使用中牌組
 是否存在標示目前步驟，未匯入時後兩步明示先匯入。
 分頁：
-  1 匯入牌組：只用官方牌組介面（牌組代碼 / 分享連結 /
-      QR 圖片，deck_import），匯入並設為使用中。Step48 移除文字
-      牌表貼上/選檔入口（後端文字解析保留供內部使用，UI 不暴露）；
-      4 碼代碼與 hash token 解碼未驗證，無法轉牌表時明示並引導
-      至 Deck Portal 取得分享連結/QR，不假裝匯入成功。
-  2 針對性訓練：官方代碼/分享連結/QR 加入訓練池
+  1 匯入牌組：只用官方牌組介面（分享連結 / QR 圖片，
+      deck_import），匯入並設為使用中。Step48 移除文字牌表
+      貼上/選檔入口、Step56 移除 4 碼牌組代碼入口（後端文字
+      解析與 4 碼分類保留供內部/QR 內容引導，UI 不暴露）；
+      hash token 解碼未驗證，無法轉牌表時明示並引導至
+      Deck Portal 取得分享連結/QR，不假裝匯入成功。
+  2 針對性訓練：分享連結/QR 加入訓練池
       data/training_decks/（不設為使用中）、「與主流對弈評估」
       （evolution.evaluate_deck_vs_meta）、針對性訓練啟動
       （episodes + 平行 worker 數選擇，workers=-1 自動偵測；
@@ -545,29 +546,12 @@ def import_active_deck(text, name=None, manager=None) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Step46：牌組代碼 / 分享連結 / QR 匯入（deck_import 誠實版）
+# Step46/56：分享連結 / QR 匯入（deck_import 誠實版）
 # ---------------------------------------------------------------------------
 
 def _deck_import_module():
     import deck_import
     return deck_import
-
-
-def import_deck_code(code, manager=None, fetcher=None, name=None,
-                     import_active=True) -> dict:
-    """以 4 碼牌組代碼匯入（也容忍誤貼 hash/分享連結）。
-
-    4 碼代碼 API 未查證：回傳明示錯誤與 Deck Portal 引導，
-    不假裝成功。manager/fetcher 可注入（測試用）。
-    """
-    try:
-        return _attach_deck_content(
-            _deck_import_module().resolve_import_input(
-                code, manager=manager, fetcher=fetcher, name=name,
-                import_active=import_active), manager=manager)
-    except Exception as e:
-        return {"ok": False, "kind": "deck_code", "content": code,
-                "error": f"代碼匯入失敗：{e}", "guidance": None}
 
 
 def import_share_link(link, manager=None, fetcher=None, name=None,
@@ -846,7 +830,7 @@ def _attach_deck_content(result, manager=None, base_dir=None) -> dict:
 
 
 def format_deck_import_result(result: dict) -> str:
-    """代碼/分享連結/QR 匯入結果顯示（純函式）。"""
+    """分享連結/QR 匯入結果顯示（純函式）。"""
     result = result or {}
     lines = []
     if result.get("qr_contents"):
@@ -946,7 +930,7 @@ def _save_training_official(result, name, base_dir):
 
 def add_training_deck_from_official(content, name=None, base_dir=None,
                                     manager=None, fetcher=None) -> dict:
-    """以官方牌組代碼/分享連結加入訓練池（不設為使用中）。
+    """以官方分享連結加入訓練池（不設為使用中）。
 
     解析出恰好 40 個 deck_ids 才存檔（內部以 card_id 文字格式
     保存，供既有訓練輪替解析）；失敗明示原因與引導。
@@ -1074,7 +1058,7 @@ def _evaluate_with_deck_ids(func, params, deck_path=None,
             if not str(text or "").strip():
                 return {"ok": False, "ready": True, "result": None,
                         "message": "評估失敗：沒有牌表內容，"
-                                   "請先以官方代碼/連結/QR 加入訓練池"}
+                                   "請先以分享連結/QR 加入訓練池"}
             try:
                 from build_meta import load_name_ja_cache
                 alias_index = load_name_ja_cache()
@@ -1167,7 +1151,7 @@ def start_variant_evolution(manager=None,
     if len(deck_ids) != 40:
         outcome["message"] = "尚無使用中牌組（或張數不完整），無法演進變體"
         outcome["guidance"] = (
-            "請先在「1 匯入牌組」以官方牌組代碼/分享連結/QR "
+            "請先在「1 匯入牌組」以分享連結/QR "
             "匯入使用中牌組，再回來演進")
         return outcome
     func, reason = _evolution_func("run_evolution_from_deck")
@@ -1338,7 +1322,7 @@ def start_targeted_training(manager=None, episodes=200,
     """針對性訓練：使用中牌組為主方 vs 全部主流+變體輪替。
 
     manager 未注入時自行建立（載入已存牌組並設使用中）；
-    無使用中牌組明示先以官方代碼/連結/QR 匯入。
+    無使用中牌組明示先以分享連結/QR 匯入。
     Step54：opponent_league 預設啟用（反方同步變強 +
     league 歷史快照池，見 TARGETED_MECHANISM_HINT）；
     後端不支援時不傳入、結果明示。
@@ -1356,8 +1340,8 @@ def start_targeted_training(manager=None, episodes=200,
     if len(main_ids) != 40:
         return {"ok": False,
                 "error": "尚無使用中牌組（或張數不完整）",
-                "guidance": "請先在「1 匯入牌組」以官方牌組代碼/"
-                            "分享連結/QR 匯入使用中牌組"}
+                "guidance": "請先在「1 匯入牌組」以分享連結/QR "
+                            "匯入使用中牌組"}
     try:
         workers_value = parse_workers(workers)
     except ValueError as e:
@@ -1824,7 +1808,7 @@ class ControlPanel(QWidget):
                              "為主方，對手輪替全部主流+變體")
         else:
             parent_text = ("尚無使用中牌組：請先在「1 匯入牌組」"
-                           "以官方代碼/分享連結/QR 匯入，再回來演進")
+                           "以分享連結/QR 匯入，再回來演進")
             targeted_text = ("尚無使用中牌組：請先在「1 匯入牌組」"
                              "匯入，針對性訓練需要使用中牌組為主方")
         parent_label = getattr(self, "evolution_parent_label", None)
@@ -1851,27 +1835,13 @@ class ControlPanel(QWidget):
         tab = QWidget()
         layout = QVBoxLayout()
         hint = QLabel("步驟 1：以官方牌組介面匯入使用中牌組"
-                      "（牌組代碼 / 分享連結 / QR code），"
+                      "（分享連結 / QR code），"
                       "之後依序做針對性訓練與變體演進。")
         hint.setObjectName("hintLabel")
         layout.addWidget(hint)
         self.import_name_edit = QLineEdit()
         self.import_name_edit.setPlaceholderText("牌組名稱（可留空）")
         layout.addWidget(self.import_name_edit)
-        # Step46/48：只保留官方牌組代碼 / 分享連結 / QR 圖片匯入
-        code_hint = QLabel(
-            "4 碼代碼與 hash 解碼未驗證，無法轉牌表時會明示引導"
-            "至 Deck Portal 取得分享連結 / QR")
-        code_hint.setObjectName("hintLabel")
-        layout.addWidget(code_hint)
-        code_row = QHBoxLayout()
-        self.deck_code_edit = QLineEdit()
-        self.deck_code_edit.setPlaceholderText("4 碼牌組代碼（或貼 deck hash）")
-        code_row.addWidget(self.deck_code_edit)
-        self.deck_code_btn = QPushButton("以代碼匯入")
-        self.deck_code_btn.clicked.connect(self._on_import_deck_code)
-        code_row.addWidget(self._primary(self.deck_code_btn))
-        layout.addLayout(code_row)
         share_row = QHBoxLayout()
         self.share_link_edit = QLineEdit()
         self.share_link_edit.setPlaceholderText(
@@ -1894,16 +1864,15 @@ class ControlPanel(QWidget):
         tab.setLayout(layout)
         return tab
 
-    # -- Step46 代碼/分享連結/QR（背景執行緒，抓頁不卡 UI）----------
+    # -- Step46/56 分享連結/QR（背景執行緒，抓頁不卡 UI）----------
     def _manager_or_none(self):
         try:
             return self._manager()
         except Exception:
-            return None  # 代碼引導/解析不需 manager；掃描失敗會明示
+            return None  # 連結解析不需 manager；掃描失敗會明示
 
     def _set_deck_import_buttons_enabled(self, enabled):
-        for btn in (getattr(self, "deck_code_btn", None),
-                    getattr(self, "share_link_btn", None),
+        for btn in (getattr(self, "share_link_btn", None),
                     getattr(self, "qr_image_btn", None)):
             if btn is not None:
                 btn.setEnabled(enabled)
@@ -1927,14 +1896,6 @@ class ControlPanel(QWidget):
         self._deck_import_thread = threading.Thread(
             target=run, daemon=True, name="deck-import")
         self._deck_import_thread.start()
-
-    def _on_import_deck_code(self):
-        code = self.deck_code_edit.text().strip()
-        name = self.import_name_edit.text().strip() or None
-        manager = self._manager_or_none()
-        self._start_deck_import(
-            lambda: import_deck_code(code, manager=manager, name=name),
-            "牌組代碼匯入")
 
     def _on_import_share_link(self):
         link = self.share_link_edit.text().strip()
@@ -1964,23 +1925,13 @@ class ControlPanel(QWidget):
         self.targeted_active_label = QLabel("")
         self.targeted_active_label.setObjectName("hintLabel")
         layout.addWidget(self.targeted_active_label)
-        hint = QLabel("訓練池：以官方牌組代碼 / 分享連結 / QR code "
+        hint = QLabel("訓練池：以分享連結 / QR code "
                       "加入 data/training_decks/（不設為使用中）。")
         hint.setObjectName("hintLabel")
         layout.addWidget(hint)
         self.training_name_edit = QLineEdit()
         self.training_name_edit.setPlaceholderText("訓練牌組名稱（可留空）")
         layout.addWidget(self.training_name_edit)
-        code_row = QHBoxLayout()
-        self.training_code_edit = QLineEdit()
-        self.training_code_edit.setPlaceholderText(
-            "4 碼牌組代碼（或貼 deck hash）")
-        code_row.addWidget(self.training_code_edit)
-        self.training_code_btn = QPushButton("以代碼加入訓練池")
-        self.training_code_btn.clicked.connect(
-            self._on_add_training_code)
-        code_row.addWidget(self._primary(self.training_code_btn))
-        layout.addLayout(code_row)
         share_row = QHBoxLayout()
         self.training_share_link_edit = QLineEdit()
         self.training_share_link_edit.setPlaceholderText(
@@ -2037,8 +1988,7 @@ class ControlPanel(QWidget):
         return tab
 
     def _set_training_import_buttons_enabled(self, enabled):
-        for btn in (getattr(self, "training_code_btn", None),
-                    getattr(self, "training_share_link_btn", None),
+        for btn in (getattr(self, "training_share_link_btn", None),
                     getattr(self, "training_qr_btn", None)):
             if btn is not None:
                 btn.setEnabled(enabled)
@@ -2064,16 +2014,6 @@ class ControlPanel(QWidget):
         self._training_import_thread = threading.Thread(
             target=run, daemon=True, name="training-deck-import")
         self._training_import_thread.start()
-
-    def _on_add_training_code(self):
-        content = self.training_code_edit.text().strip()
-        name = self.training_name_edit.text().strip() or None
-        manager = self._manager_or_none()
-        self._start_training_import(
-            lambda: add_training_deck_from_official(
-                content, name=name, base_dir=self.base_dir,
-                manager=manager),
-            "牌組代碼加入訓練池")
 
     def _on_add_training_share_link(self):
         content = self.training_share_link_edit.text().strip()
@@ -2104,7 +2044,7 @@ class ControlPanel(QWidget):
         deck = self._last_training_deck or {}
         if not deck:
             self.training_result_box.setPlainText(
-                "請先以官方代碼/連結/QR 加入訓練池，再進行評估")
+                "請先以分享連結/QR 加入訓練池，再進行評估")
             return
         self.training_result_box.setPlainText("評估進行中（背景執行）…")
         self.training_eval_btn.setEnabled(False)
@@ -2347,8 +2287,8 @@ class ControlPanel(QWidget):
             name, count = self._active_deck_info()
             if not workflow_state(name, count)["has_active_deck"]:
                 self._append_evolution_log(
-                    "尚無使用中牌組：請先在「1 匯入牌組」以官方"
-                    "代碼/分享連結/QR 匯入，再回來演進變體")
+                    "尚無使用中牌組：請先在「1 匯入牌組」以分享"
+                    "連結/QR 匯入，再回來演進變體")
                 return
         try:
             generations = max(1, int(
