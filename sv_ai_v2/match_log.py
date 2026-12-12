@@ -15,8 +15,12 @@ import time
 from datetime import datetime, timezone
 
 from config import DATA_DIR
+from io_utils import append_text_capped
 
 MATCH_LOG_PATH = os.path.join(DATA_DIR, "match_log.jsonl")
+# Step62 保留上限：只留最近對局，不無限累積歷史
+MATCH_LOG_MAX_LINES = 1000
+MATCH_LOG_MAX_BYTES = 2_000_000
 
 
 def _iso(ts: float) -> str:
@@ -156,9 +160,11 @@ class MatchLogRecorder:
 
     def _append(self, record: dict):
         try:
-            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-            with open(self.path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            append_text_capped(
+                self.path,
+                json.dumps(record, ensure_ascii=False) + "\n",
+                max_lines=MATCH_LOG_MAX_LINES,
+                max_bytes=MATCH_LOG_MAX_BYTES)
             print(f"[MatchLog] 對局 #{record['match_id']} 已紀錄"
                   f"（結果 {record['result']}）-> {self.path}")
         except Exception as e:

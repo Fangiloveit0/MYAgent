@@ -160,6 +160,39 @@ QScrollBar::handle:vertical { background:#c7c7cc; border-radius:6px;
 QScrollBar::handle:vertical:hover { background:#aeaeb2; }
 QFrame#headerFrame { background:#ffffff; border:1px solid #e5e5ea;
   border-radius:16px; }
+/* Step62 回放仿遊戲畫面：深色戰場面板 + 卡片，重要訊息即可 */
+QWidget#gameBoard { background:#20384a; border:1px solid #16283a;
+  border-radius:16px; }
+QLabel#boardTitle { color:#ffffff; font-size:16px; font-weight:700;
+  background:transparent; }
+QLabel#boardAction { color:#ffd60a; font-size:15px; font-weight:600;
+  background:#16283a; border-radius:10px; padding:8px 12px; }
+QLabel#boardDelta { color:#a7c4d8; font-size:13px;
+  background:transparent; }
+QLabel#leaderBar { color:#ffffff; font-size:15px; font-weight:600;
+  background:#2c4a63; border-radius:12px; padding:8px 12px; }
+QLabel#leaderBarActive { color:#ffffff; font-size:15px;
+  font-weight:700; background:#0a5c8c; border:2px solid #ffd60a;
+  border-radius:12px; padding:8px 12px; }
+QLabel#boardCenter { color:#a7c4d8; font-size:13px; font-weight:600;
+  background:transparent; }
+QLabel#followerCard { color:#1c1c1e; font-size:13px;
+  background:#f5eeda; border:2px solid #b8a888; border-radius:10px;
+  padding:6px 8px; }
+QLabel#followerCardReady { color:#1c1c1e; font-size:13px;
+  font-weight:600; background:#fff6d8; border:2px solid #34c759;
+  border-radius:10px; padding:6px 8px; }
+QLabel#emptySlot { color:#5b7a90; font-size:13px;
+  background:#274257; border:1px dashed #41627c; border-radius:10px;
+  padding:6px 8px; }
+QLabel#handCard { color:#1c1c1e; font-size:12px;
+  background:#eef3f8; border:1px solid #9fb6c6; border-radius:8px;
+  padding:4px 6px; }
+QLabel#handCardPlayable { color:#1c1c1e; font-size:12px;
+  font-weight:600; background:#ffffff; border:2px solid #007aff;
+  border-radius:8px; padding:4px 6px; }
+QLabel#boardEmpty { color:#a7c4d8; font-size:14px;
+  background:transparent; padding:18px 12px; }
 """
 # 相容別名（舊測試/外部引用）；主題已改淺色，名稱保留不代表深色
 THEME_QSS = LIGHT_THEME_QSS
@@ -3191,12 +3224,14 @@ class ControlPanel(QWidget):
         btn_row.addWidget(self.sandbox_reset_btn)
         layout.addLayout(btn_row)
         # Step60 對局回放：選冠軍/精選對局逐步播放
+        # Step62：展示改仿真實遊戲畫面版面，保留重要訊息
         replay_hint = QLabel(
             "對局展示：推演中預設不錄製、不一直產生資料；"
             "訓練/推演完按「現場推演一局」即時以排行榜"
-            "前兩名打一局展示訓練成果，再用上一步/下一步"
-            "逐步看手牌、場面、血量與 PP 變化（雙方手牌"
-            "全公開的上帝視角，模擬對局非實戰）。")
+            "前兩名打一局展示訓練成果，下方仿遊戲畫面"
+            "（對手在上、我方在下）逐步看主戰者血量/PP、"
+            "場上從者與手牌（雙方手牌全公開的上帝視角，"
+            "模擬對局非實戰）。")
         replay_hint.setObjectName("hintLabel")
         layout.addWidget(replay_hint)
         showcase_row = QHBoxLayout()
@@ -3258,9 +3293,24 @@ class ControlPanel(QWidget):
         self.sandbox_replay_position_label.setObjectName("hintLabel")
         step_row.addWidget(self.sandbox_replay_position_label)
         layout.addLayout(step_row)
+        # Step62 仿遊戲畫面戰場面板（主展示，重要訊息即可）
+        self.sandbox_board_widget = QWidget()
+        self.sandbox_board_widget.setObjectName("gameBoard")
+        self._sandbox_board_layout = QVBoxLayout()
+        self.sandbox_board_widget.setLayout(
+            self._sandbox_board_layout)
+        self._sandbox_board_view = None
+        self._sandbox_board_texts = []
+        layout.addWidget(self.sandbox_board_widget)
+        self._render_sandbox_board(None)
+        # 明細文字框縮小保留（逐步完整資訊，非主展示）
         self.sandbox_replay_box = self._result_box(
             "按「現場推演一局」或選取精選對局後，逐步回放"
-            "（手牌/場面/血量/PP）將顯示在這裡")
+            "明細將顯示在這裡")
+        try:
+            self.sandbox_replay_box.setMaximumHeight(110)
+        except Exception:
+            pass
         layout.addWidget(self.sandbox_replay_box)
         tab.setLayout(layout)
         return tab
@@ -3310,6 +3360,8 @@ class ControlPanel(QWidget):
         self.sandbox_replay_box.setPlainText(
             "現場推演中：以目前排行榜前兩名即時打一局"
             "展示訓練成果…")
+        self._render_sandbox_board(
+            None, message="現場推演中：即時打一局展示訓練成果…")
 
         def work():
             try:
@@ -3338,6 +3390,9 @@ class ControlPanel(QWidget):
         if not outcome.get("ok") or not isinstance(replay, dict):
             self.sandbox_replay_box.setPlainText(
                 outcome.get("text") or "現場推演未完成")
+            self._render_sandbox_board(
+                None, message=outcome.get("text")
+                or "現場推演未完成")
             return outcome
         replays = [replay] + [
             r for r in (getattr(self, "_sandbox_replays", [])
@@ -3451,12 +3506,166 @@ class ControlPanel(QWidget):
             self.sandbox_replay_box.setPlainText(
                 "尚無對局展示：按「現場推演一局」即時展示"
                 "訓練成果，或開啟推演中記錄精選回放。")
+            self._render_sandbox_board(None)
             return None
         steps = replay.get("steps") or []
         index = int(getattr(self, "_sandbox_replay_index", -1))
         index = max(-1, min(index + int(delta), len(steps) - 1))
         self._sandbox_replay_index = index
         return self._show_sandbox_replay_step()
+
+    # -- Step62 仿遊戲畫面戰場面板 ----------------------------------
+    @staticmethod
+    def _leader_bar_text(player) -> str:
+        text = (
+            f"{'▶ ' if player.get('active') else ''}"
+            f"{player.get('name')}（{player.get('order_label')}）"
+            f"　血量 {player.get('hp')}"
+            f"　PP {player.get('pp_pips')} "
+            f"{player.get('cur_pp')}/{player.get('max_pp')}"
+            f"　EP {player.get('ep_pips')}"
+            f" SEP {player.get('sep_pips')}"
+            f"　牌庫 {player.get('deck_count')}"
+            f"・墓地 {player.get('graveyard')}"
+            f"・手牌 {player.get('hand_count')}")
+        if player.get("counters_text"):
+            text += f"　{player['counters_text']}"
+        return text
+
+    @staticmethod
+    def _follower_card_text(follower) -> str:
+        hp = follower.get("hp")
+        if follower.get("damaged"):
+            hp = f"{hp}/{follower.get('max_hp')}"
+        text = (f"{follower.get('short_name')}\n"
+                f"{follower.get('atk')}/{hp}")
+        if follower.get("keywords"):
+            text += " " + "・".join(follower["keywords"])
+        return text
+
+    @staticmethod
+    def _hand_card_text(card) -> str:
+        text = f"{card.get('cost')}費 {card.get('short_name')}"
+        if card.get("type_label") == "從者":
+            text += f"\n{card.get('atk')}/{card.get('hp')}"
+        elif card.get("type_label"):
+            text += f"\n{card['type_label']}"
+        return text
+
+    def _board_label(self, text, object_name, tooltip=None):
+        label = QLabel(text)
+        label.setObjectName(object_name)
+        try:
+            label.setWordWrap(True)
+        except Exception:
+            pass
+        if tooltip:
+            try:
+                label.setToolTip(tooltip)
+            except Exception:
+                pass
+        self._sandbox_board_texts.append(text)
+        return label
+
+    def _clear_sandbox_board(self):
+        layout = getattr(self, "_sandbox_board_layout", None)
+        self._sandbox_board_texts = []
+        if layout is None:
+            return
+        try:
+            while layout.count():
+                item = layout.takeAt(0)
+                widget = item.widget() if item is not None else None
+                if widget is not None:
+                    widget.deleteLater()
+                elif item is not None and item.layout() is not None:
+                    sub = item.layout()
+                    while sub.count():
+                        sub_item = sub.takeAt(0)
+                        sub_widget = (sub_item.widget()
+                                      if sub_item is not None
+                                      else None)
+                        if sub_widget is not None:
+                            sub_widget.deleteLater()
+        except Exception:
+            pass  # stub layout 無 count/takeAt 時略過清除
+
+    def _add_player_rows(self, player, hand_first):
+        """一方版面列：主戰者列/手牌列/場面列（順序依上下方）。"""
+        layout = self._sandbox_board_layout
+        leader = self._board_label(
+            self._leader_bar_text(player),
+            "leaderBarActive" if player.get("active")
+            else "leaderBar")
+        hand_row = QHBoxLayout()
+        if player.get("hand"):
+            for card in player["hand"]:
+                hand_row.addWidget(self._board_label(
+                    self._hand_card_text(card),
+                    "handCardPlayable" if card.get("playable")
+                    else "handCard",
+                    tooltip=card.get("name")))
+        else:
+            hand_row.addWidget(self._board_label(
+                "（無手牌）", "boardDelta"))
+        try:
+            hand_row.addStretch(1)
+        except Exception:
+            pass
+        board_row = QHBoxLayout()
+        for follower in player.get("board") or []:
+            ready = (player.get("active")
+                     and follower.get("can_attack"))
+            board_row.addWidget(self._board_label(
+                self._follower_card_text(follower),
+                "followerCardReady" if ready else "followerCard",
+                tooltip=follower.get("name")))
+        for _ in range(int(player.get("empty_slots") or 0)):
+            board_row.addWidget(self._board_label("・", "emptySlot"))
+        rows = ([leader, hand_row, board_row] if hand_first
+                else [board_row, hand_row, leader])
+        for row in rows:
+            if isinstance(row, QHBoxLayout):
+                layout.addLayout(row)
+            else:
+                layout.addWidget(row)
+
+    def _render_sandbox_board(self, view, message=None):
+        """繪製仿遊戲畫面：對手在上、我方在下，重要訊息即可。
+
+        view 為 sandbox_replay.replay_board_view() 結果；
+        None/empty 時顯示 message 佔位（尚無回放/推演中）。
+        """
+        if getattr(self, "_sandbox_board_layout", None) is None:
+            return None
+        self._clear_sandbox_board()
+        self._sandbox_board_view = view
+        layout = self._sandbox_board_layout
+        if not view or view.get("empty"):
+            layout.addWidget(self._board_label(
+                message or "尚無對局展示：按「現場推演一局」"
+                           "即時打一局展示訓練成果。",
+                "boardEmpty"))
+            return view
+        layout.addWidget(self._board_label(
+            f"{view.get('title')}｜回合 {view.get('turn')}"
+            f"｜{view.get('position_text')}", "boardTitle"))
+        action = str(view.get("action_text") or "")
+        if view.get("finished"):
+            action += f"｜對局結束，勝者：{view.get('winner_name')}"
+        layout.addWidget(self._board_label(action, "boardAction"))
+        if view.get("delta_text"):
+            layout.addWidget(self._board_label(
+                view["delta_text"], "boardDelta"))
+        self._add_player_rows(view["top"], hand_first=True)
+        active_name = ("top" if view["top"].get("active")
+                       else "bottom")
+        layout.addWidget(self._board_label(
+            "▲ 對手行動中 ───── 戰場 ─────"
+            if active_name == "top" else
+            "───── 戰場 ───── ▼ 我方行動中", "boardCenter"))
+        self._add_player_rows(view["bottom"], hand_first=False)
+        return view
 
     def _show_sandbox_replay_step(self):
         replay = getattr(self, "_sandbox_replay", None)
@@ -3468,14 +3677,17 @@ class ControlPanel(QWidget):
                     "尚無對局展示：推演中預設不錄製；按"
                     "「現場推演一局」即時打一局展示訓練"
                     "成果，再逐步回放。")
+            self._render_sandbox_board(None)
             if label is not None:
                 label.setText("尚無回放")
             return None
-        from sandbox_replay import format_replay_step
+        from sandbox_replay import format_replay_step, replay_board_view
         index = int(getattr(self, "_sandbox_replay_index", -1))
         text = format_replay_step(replay, index)
         if box is not None:
             box.setPlainText(text)
+        # Step62 主展示：仿遊戲畫面戰場面板
+        self._render_sandbox_board(replay_board_view(replay, index))
         if label is not None:
             total = len(replay.get("steps") or [])
             label.setText("開局" if index < 0

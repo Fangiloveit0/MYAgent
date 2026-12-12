@@ -46,6 +46,9 @@ except Exception:
     _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 TARGETED_LOG_REL = os.path.join("data", "targeted_training.jsonl")
+# Step62 保留上限：只留最近針對性訓練紀錄
+TARGETED_LOG_MAX_LINES = 200
+TARGETED_LOG_MAX_BYTES = 2_000_000
 DEFAULT_EPISODES = 200
 DEFAULT_GAMES_PER_OPPONENT = 2
 
@@ -429,8 +432,11 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                              or {}).get("anti_overfit")
             or result.get("anti_overfit_info"),
         }
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        from io_utils import append_text_capped
+        append_text_capped(
+            path, json.dumps(record, ensure_ascii=False) + "\n",
+            max_lines=TARGETED_LOG_MAX_LINES,
+            max_bytes=TARGETED_LOG_MAX_BYTES)
         result["log_path"] = path
     except OSError as e:
         result["warnings"].append(f"紀錄存檔失敗：{e}")
