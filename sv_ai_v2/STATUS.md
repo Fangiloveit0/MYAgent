@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 40）
+# sv_ai_v2 狀態總覽（Step 41）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -62,3 +62,6 @@ Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防�
 
 ## Step40
 補蒐集變體：證據皇家新增 GameWith 調整後型（2026-12-11更新，40張，與代表差5張），累計28份variant（12/13套）。臉龍/融合查證更正：代表構築本身即 GameWith 調整後完整版（臉龍2026-12-12、融合2026-12-11更新），與代表相同不重複存variant（避免雙重計數）；臉龍其他來源仍不完整（Game8 37張/Dexel圖片），維持啟發式推估；融合維持1份調整前variant。Gemini額度已重置可呼叫（非429），但其認定2026/第10彈不存在、拒給URL與牌表，僅通用渠道關鍵字，無可用線索。詳見STEP40_REPORT.md。未推送。
+
+## Step41
+演算法優化（AlphaZero對照）：Dirichlet根噪聲僅訓練(alpha0.3/eps0.25)、溫度退火前30步tau1衰減至0.1(pi目標不變)、FPU reduction0.2(未訪問Q=父Q-0.2，Step37 mover視角換算，訓練+live啟用)、梯度裁剪1.0、每episode多次更新auto(traj每16步1次上限8)、PUCT_C常數化、batch tensor明示float32。Gemini審查5條採納1不採納4附理由。清理多餘資料58檔：根目錄歷史報告29份(程式/測試零引用，摘要保留於本檔各段)、__pycache__、needs_llm生成物、過時META_REPORT；28模組全有引用無可刪、md5零重複。55檔1012項unittest+step19全過。詳見STEP41_REPORT.md。未推送。待實機：從零重訓參數列/episodes-sec/vs隨機、live FPU搜尋行為。

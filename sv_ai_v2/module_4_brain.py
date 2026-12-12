@@ -81,6 +81,176 @@ class MCTSNode:
         return self.value_sum / self.visits if self.visits > 0 else 0.0
 
 
+# --- Step41A 演算法優化參數（預設值理由見各行）---
+# PUCT 探索係數（原硬編碼 1.4，抽為常數，數值不變）。
+PUCT_C = 1.4
+# Dirichlet 根節點噪聲（僅訓練）：AlphaZero 慣例 alpha=0.3
+# （西洋棋分支 ~35 用 0.3；本遊戲合法動作約 10-40，同量級）、
+# epsilon=0.25（25% 先驗質量來自噪聲，保證低先驗動作仍被
+# 探索、pi 目標不塌縮到模型既有偏好）。live 預設關
+# （run_single/run_parallel 預設 alpha=epsilon=0），
+# train_offline_v2 預設開。
+DIRICHLET_ALPHA = 0.3
+DIRICHLET_EPSILON = 0.25
+# FPU reduction：未訪問子節點 Q = 父節點 Q - 0.2（KataGo
+# 預設值，value 尺度同為 [-1, 1]）。舊版未訪問 Q 恆為 0：
+# 落後局面（父 Q 為負）未訪問動作看似優於所有已訪問動作，
+# 搜尋被迫廣度優先逐一試爛招、visits 分散；領先局面則
+# 反之過度保守。0.2 在 sims 20-48、探索項
+# 1.4*prior*sqrt(N) 量級下可被先驗克服，不致餓死未訪問
+# 動作，屬保守值。訓練與 live 皆預設啟用（搜尋品質修正，
+# 非探索噪聲）；設 0 即未訪問 Q = 父 Q（非舊版恆 0）。
+FPU_REDUCTION = 0.2
+# 梯度裁剪：全域範數上限 1.0（AdamW + 雙頭 loss 的慣例值），
+# 防 value 目標跳變/稀有局面造成單步梯度爆炸；正常梯度
+# 範數遠小於 1 時不介入。<=0 停用。
+GRAD_CLIP_NORM = 1.0
+# 溫度退火（僅訓練動作採樣，pi 訓練目標不變）：episode 前
+# TEMP_MOVES 步 tau=1.0（依 pi 採樣，開局多樣性），其後
+# TEMP_DECAY_MOVES 步指數衰減至 tau=0.1（pi^10 近 argmax，
+# 終盤貪婪使勝負 z 訊號乾淨），之後維持 0.1。
+# 30 步約涵蓋雙方前 5-7 回合的關鍵開局選擇（AlphaZero
+# 西洋棋同為前 30 步 tau=1）。
+TEMP_MOVES = 30
+TEMP_DECAY_MOVES = 30
+TAU_INIT = 1.0
+TAU_FINAL = 0.1
+# 每 episode 梯度更新次數（auto）：traj 每 16 步 1 次、
+# 上限 8 次。舊版每 episode 僅 1 次（batch 128），buffer
+# 25000 中每樣本期望被用約 1.6 次即被淘汰，樣本效率低；
+# auto 約 4-5 次（traj ~70-80 步）提升至約 6-8 次。
+# CPU 成本：一次 batch128 前向+反向遠小於一個 episode 的
+# MCTS 葉評估（traj 步 x sims 32 次 batch1 前向，約
+# 2000+ 次），8 次上限對 episode 耗時影響可忽略，同時
+# 避免對同一 buffer 過度重複更新造成過擬合/不穩定。
+TRAJ_STEPS_PER_UPDATE = 16
+MAX_UPDATES_PER_EPISODE = 8
+
+
+def apply_dirichlet_noise(priors, alpha: float = DIRICHLET_ALPHA,
+                          epsilon: float = DIRICHLET_EPSILON,
+                          rng=None) -> np.ndarray:
+    """根節點先驗混入 Dirichlet 噪聲（Step41A，純函式）。
+
+    回傳 (1-eps)*priors + eps*Dir(alpha,...,alpha)，總和
+    維持 1（priors 總和為 1 時）。alpha<=0 或 epsilon<=0
+    回傳 priors 的複本（不消耗 rng，live 關閉時行為與
+    隨機流皆不變）；epsilon 夾至 [0, 1]。rng 可注入
+    np.random.RandomState / Generator（皆有 dirichlet），
+    None 用全域 np.random（訓練以 seed 控制）。
+    """
+    p = np.asarray(priors, dtype=np.float64).copy()
+    try:
+        alpha = float(alpha)
+        epsilon = float(epsilon)
+    except (TypeError, ValueError):
+        return p
+    if alpha <= 0 or epsilon <= 0 or p.size == 0:
+        return p
+    epsilon = min(1.0, epsilon)
+    source = rng if rng is not None else np.random
+    noise = source.dirichlet([alpha] * p.size)
+    return (1.0 - epsilon) * p + epsilon * np.asarray(
+        noise, dtype=np.float64)
+
+
+def temperature_for_step(step: int, temp_moves: int = TEMP_MOVES,
+                         tau_init: float = TAU_INIT,
+                         tau_final: float = TAU_FINAL,
+                         decay_moves: int = TEMP_DECAY_MOVES) -> float:
+    """訓練採樣溫度（Step41A，純函式）：依 episode 內步數退火。
+
+    step < temp_moves 回 tau_init；其後 decay_moves 步內
+    指數內插至 tau_final；之後維持 tau_final。單調不增
+    （tau_final <= tau_init 時）。tau_final<=0 表示衰減終點
+    為 argmax（sample_action_from_pi 處理），內插以
+    max(tau_final, 1e-3) 計算避免 log(0)，終點回傳原值。
+    """
+    step = max(0, int(step))
+    if step < temp_moves:
+        return float(tau_init)
+    if decay_moves <= 0 or step >= temp_moves + decay_moves:
+        return float(tau_final)
+    t = (step - temp_moves) / float(decay_moves)
+    lo = max(float(tau_final), 1e-3)
+    return float(math.exp(
+        math.log(max(float(tau_init), 1e-3)) * (1.0 - t)
+        + math.log(lo) * t))
+
+
+def sample_action_from_pi(pi, tau: float = 1.0, rng=None) -> int:
+    """依 pi^(1/tau) 採樣動作（Step41A，純函式）。
+
+    tau=1 等同舊版 np.random.choice(p=pi)；tau 越小越趨近
+    argmax；tau<=0 直接 argmax（同分取最小索引，確定性）。
+    pi 總和 <=0（無子節點等異常）回 argmax 不崩潰。
+    以 log 域計算避免小 tau 時 pi^(1/tau) 下溢全零。
+    rng 可注入 RandomState/Generator，None 用全域 np.random。
+    注意：pi 本身不被修改——訓練目標維持 visits 分布。
+    """
+    p = np.asarray(pi, dtype=np.float64).reshape(-1)
+    if p.size == 0:
+        return 0
+    if tau is None or float(tau) <= 0 or p.sum() <= 0:
+        return int(np.argmax(p))
+    with np.errstate(divide="ignore"):
+        log_p = np.where(p > 0, np.log(np.maximum(p, 1e-300)),
+                         -np.inf)
+    scaled = log_p / float(tau)
+    scaled = scaled - scaled.max()
+    probs = np.exp(scaled)
+    probs /= probs.sum()
+    source = rng if rng is not None else np.random
+    return int(source.choice(p.size, p=probs))
+
+
+def unvisited_q(parent_q: float,
+                fpu_reduction: float = FPU_REDUCTION) -> float:
+    """未訪問子節點的 FPU Q 值（Step41A，純函式）。
+
+    parent_q 必須已換算為「在父節點行動的玩家」視角
+    （Step37 視角契約，換算在 _DeterminizedTree 選擇迴圈）。
+    結果夾至 [-1, 1]：未知動作不應比必敗（-1）更差。
+    """
+    return float(max(-1.0, min(1.0,
+                               float(parent_q)
+                               - float(fpu_reduction))))
+
+
+def gradient_updates_for_episode(
+        traj_len: int, updates_per_episode: int = None) -> int:
+    """每 episode 梯度更新次數（Step41A，純函式）。
+
+    updates_per_episode 明確給定時用之（>=0，0=不更新）；
+    None（auto）依 traj 長度比例：每 TRAJ_STEPS_PER_UPDATE
+    步 1 次，夾至 [1, MAX_UPDATES_PER_EPISODE]。
+    """
+    if updates_per_episode is not None:
+        return max(0, int(updates_per_episode))
+    auto = int(traj_len) // TRAJ_STEPS_PER_UPDATE
+    return max(1, min(MAX_UPDATES_PER_EPISODE, auto))
+
+
+def clip_gradients(model, max_norm: float = GRAD_CLIP_NORM,
+                   clip_fn=None):
+    """梯度全域範數裁剪（Step41A）；回傳裁剪前範數或 None。
+
+    max_norm None/<=0 停用（回 None，不呼叫 clip_fn）。
+    clip_fn 可注入（測試）；預設 torch.nn.utils.
+    clip_grad_norm_。stub 環境無 utils 時回 None 不崩潰
+    （真實 torch 恆有此函式）。
+    """
+    if max_norm is None or float(max_norm) <= 0:
+        return None
+    fn = clip_fn
+    if fn is None:
+        fn = getattr(getattr(torch.nn, "utils", None),
+                     "clip_grad_norm_", None)
+    if fn is None:
+        return None
+    return fn(model.parameters(), float(max_norm))
+
+
 # --- 批次葉節點評估（Step 3）---
 # evaluator 介面：callable(states) -> (logits, values)
 #   states: list[(g_vec, hand_mat, my_b_mat, opp_b_mat)]（numpy）
@@ -160,9 +330,19 @@ class _DeterminizedTree:
     達成 batch_size=num_trees 的批次推論，搜尋語意與循序版相同。
     """
 
-    def __init__(self, root_env, db, hidden_pool, sims: int = 30):
+    def __init__(self, root_env, db, hidden_pool, sims: int = 30,
+                 fpu_reduction: float = FPU_REDUCTION,
+                 dirichlet_alpha: float = 0.0,
+                 dirichlet_epsilon: float = 0.0, rng=None):
+        # Step41A：FPU 預設啟用（訓練/live 皆然，見常數註解）；
+        # Dirichlet 噪聲預設關（alpha=epsilon=0），僅訓練
+        # 路徑傳入開啟，live 行為與隨機流不變。
         self.db = db
         self.sims = sims
+        self.fpu_reduction = float(fpu_reduction)
+        self.dirichlet_alpha = float(dirichlet_alpha)
+        self.dirichlet_epsilon = float(dirichlet_epsilon)
+        self._rng = rng
         self.base_sim = root_env.clone()
         opp = 1 - self.base_sim.active
         pool = list(hidden_pool)
@@ -190,11 +370,22 @@ class _DeterminizedTree:
                 # 每 sim 每層呼叫），UCB 公式與 tie-breaking
                 # （先到者勝）與原 max 語意相同。
                 sqrt_n = math.sqrt(node.visits + 1)
+                # Step41A FPU：未訪問子節點 Q = 父 Q - reduction，
+                # 取代舊版恆 0。父 Q 須換算為在父節點行動的
+                # 玩家（sim.active）視角：node.value_sum 為
+                # 「移動到此節點的 mover」（path[-1]，root 為
+                # root active）視角（Step37A），結束回合到達
+                # 時 mover != sim.active，須取負號，否則 FPU
+                # 在對手回合節點方向反轉。已訪問子節點 Q 本就
+                # 是 sim.active 視角，不受影響。
+                parent_q = (node.q if path[-1][1] == sim.active
+                            else -node.q)
+                fpu_q = unvisited_q(parent_q, self.fpu_reduction)
                 act, child, best_score = None, None, None
                 for cand_act, cand in node.children.items():
                     score = ((cand.value_sum / cand.visits
-                              if cand.visits else 0.0)
-                             + 1.4 * cand.prior * sqrt_n
+                              if cand.visits else fpu_q)
+                             + PUCT_C * cand.prior * sqrt_n
                              / (1 + cand.visits))
                     if best_score is None or score > best_score:
                         act, child, best_score = cand_act, cand, score
@@ -231,6 +422,14 @@ class _DeterminizedTree:
             shifted = legal_logits - legal_logits.max()
             probs = np.exp(shifted)
             probs /= (probs.sum() + 1e-8)
+            if node is self.root:
+                # Step41A：僅根節點展開時混 Dirichlet 噪聲
+                # （訓練專用，預設 alpha=epsilon=0 時
+                # apply_dirichlet_noise 原樣回傳且不消耗 rng；
+                # 非根節點先驗恆為模型輸出，AlphaZero 語意）。
+                probs = apply_dirichlet_noise(
+                    probs, self.dirichlet_alpha,
+                    self.dirichlet_epsilon, rng=self._rng)
             for a, prob in zip(legal, probs):
                 node.children[int(a)] = MCTSNode(float(prob))
         if self.sims_done == 0:
@@ -273,12 +472,22 @@ class _DeterminizedTree:
 def run_single_determinized_tree(
     root_env: SVHeadlessEnv, model: SVAlphaNetV2, db: CardDatabase,
     device: torch.device, hidden_pool: list[dict], sims: int = 30,
-    evaluator=None,
+    evaluator=None, fpu_reduction: float = FPU_REDUCTION,
+    dirichlet_alpha: float = 0.0, dirichlet_epsilon: float = 0.0,
+    rng=None,
 ) -> tuple:
-    """在固定一組貝葉斯抽樣對手手牌的平行宇宙中執行 MCTS（循序版）。"""
+    """在固定一組貝葉斯抽樣對手手牌的平行宇宙中執行 MCTS（循序版）。
+
+    Step41A：fpu_reduction 預設啟用；Dirichlet 噪聲預設關，
+    僅訓練路徑傳入 alpha/epsilon 開啟。
+    """
     if evaluator is None:
         evaluator = make_torch_evaluator(model, device)
-    tree = _DeterminizedTree(root_env, db, hidden_pool, sims)
+    tree = _DeterminizedTree(
+        root_env, db, hidden_pool, sims,
+        fpu_reduction=fpu_reduction,
+        dirichlet_alpha=dirichlet_alpha,
+        dirichlet_epsilon=dirichlet_epsilon, rng=rng)
     while not tree.done:
         state = tree.request_leaf()
         if state is None:
@@ -292,6 +501,9 @@ def run_parallel_determinized_trees(
     root_env: SVHeadlessEnv, model: SVAlphaNetV2, db: CardDatabase,
     device: torch.device, hidden_pools: list, sims: int = 20,
     evaluator=None, return_stats: bool = False,
+    fpu_reduction: float = FPU_REDUCTION,
+    dirichlet_alpha: float = 0.0, dirichlet_epsilon: float = 0.0,
+    rng=None,
 ) -> list:
     """多棵決定化樹平行搜尋，葉節點合併批次評估（batch<=len(pools)）。
 
@@ -299,11 +511,17 @@ def run_parallel_determinized_trees(
     （實戰 num_trees=8 即 batch_size=8 的單次 PyTorch forward），
     再逐棵 apply。投票/截斷語意由呼叫端維持，與循序版等價：
     相同隨機種子與相同 evaluator 下結果一致（測試覆蓋）。
+    Step41A：fpu_reduction 預設啟用（live 路徑）；Dirichlet
+    噪聲預設關，live 不傳入即不啟用。rng 若提供由各樹依
+    apply 順序共用（噪聲開啟時仍確定性）。
     """
     if evaluator is None:
         evaluator = make_torch_evaluator(model, device)
-    trees = [_DeterminizedTree(root_env, db, pool, sims)
-             for pool in hidden_pools]
+    trees = [_DeterminizedTree(
+        root_env, db, pool, sims, fpu_reduction=fpu_reduction,
+        dirichlet_alpha=dirichlet_alpha,
+        dirichlet_epsilon=dirichlet_epsilon, rng=rng)
+        for pool in hidden_pools]
     while not all(t.done for t in trees):
         pending = []
         states = []
@@ -1009,7 +1227,15 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      eval_games: int = 30,
                      curriculum: bool = True,
                      curriculum_split: float = 0.6,
-                     user_deck_weight: float = 3.0):
+                     user_deck_weight: float = 3.0,
+                     dirichlet_alpha: float = DIRICHLET_ALPHA,
+                     dirichlet_epsilon: float = DIRICHLET_EPSILON,
+                     fpu_reduction: float = FPU_REDUCTION,
+                     grad_clip_norm: float = GRAD_CLIP_NORM,
+                     updates_per_episode: int = None,
+                     temp_moves: int = TEMP_MOVES,
+                     tau_init: float = TAU_INIT,
+                     tau_final: float = TAU_FINAL):
     """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
 
     value target 加入 reward shaping（血量差/場面價值，±0.15）。
@@ -1023,6 +1249,15 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     checkpoint 累計不受影響（見 curriculum.py）。
     無使用者牌組時課程自動退回均勻輪替。評估配對與課程
     後段一致（run_train_evaluation）。
+    Step41A 演算法優化（預設值理由見模組常數註解）：
+    Dirichlet 根噪聲 dirichlet_alpha=0.3/epsilon=0.25
+    （僅訓練，live 預設關）；溫度退火 temp_moves=30 步
+    tau_init=1.0 衰減至 tau_final=0.1（僅動作採樣，
+    pi 訓練目標維持 visits 分布）；FPU reduction=0.2
+    （訓練/live 皆啟用）；梯度裁剪 grad_clip_norm=1.0
+    （<=0 停用）；每 episode 多次梯度更新
+    updates_per_episode=None 為 auto（traj 每 16 步 1 次、
+    上限 8，CPU 成本相對 MCTS 可忽略），明確給定則用之。
     """
     if seed is not None:
         random.seed(seed)
@@ -1103,6 +1338,15 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     else:
         print("[Brain V2] 訓練課程：已停用（--no-curriculum），"
               "全程均勻配對。", flush=True)
+    # Step41A：印出演算法參數供使用者核對實際生效設定
+    print(f"[Brain V2] Step41A 參數：Dirichlet alpha="
+          f"{dirichlet_alpha:g} eps={dirichlet_epsilon:g}（僅訓練）| "
+          f"溫度 tau {tau_init:g}->{tau_final:g}"
+          f"（前 {temp_moves} 步後衰減）| FPU reduction="
+          f"{fpu_reduction:g} | 梯度裁剪 {grad_clip_norm} | "
+          f"每 episode 更新 "
+          f"{updates_per_episode if updates_per_episode is not None else 'auto(上限' + str(MAX_UPDATES_PER_EPISODE) + ')'} 次",
+          flush=True)
     if str(device) == "cpu":
         print("[Brain V2] 提示：CPU 訓練較慢，每個 episode 含多次 "
               "MCTS 搜尋，可能需數十秒至數分鐘；進度會逐 episode "
@@ -1137,10 +1381,21 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             hidden_pool = env.hands[1 - env.active] + env.decks[1 - env.active]
             pi, _ = run_single_determinized_tree(
                 env, model, db, device, hidden_pool, sims=sims,
-                evaluator=train_evaluator)  # Step28C 重用緩衝
+                evaluator=train_evaluator,  # Step28C 重用緩衝
+                # Step41A：訓練專用 Dirichlet 根噪聲 + FPU
+                fpu_reduction=fpu_reduction,
+                dirichlet_alpha=dirichlet_alpha,
+                dirichlet_epsilon=dirichlet_epsilon)
+            step_idx = len(traj)
+            # pi 訓練目標維持 visits 分布（溫度只影響採樣）
             traj.append((env.encode_structured_state(db), pi, env.active,
                          reward_shaping(env, env.active)))
-            env.step(int(np.random.choice(ACTION_SIZE, p=pi)))
+            # Step41A 溫度退火：前期依 pi 採樣探索、後期近
+            # argmax（見 temperature_for_step）
+            tau = temperature_for_step(
+                step_idx, temp_moves=temp_moves,
+                tau_init=tau_init, tau_final=tau_final)
+            env.step(sample_action_from_pi(pi, tau))
             # episode 內心跳：CPU 單局可能很久，每 15 秒報一次步數
             now = time.monotonic()
             if now - last_heartbeat >= 15.0:
@@ -1158,20 +1413,28 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         if len(buffer) > 25000:
             del buffer[:len(buffer) - 25000]
 
+        # Step41A：每 episode 多次梯度更新（auto 依 traj
+        # 長度比例、上限 8；每次重新抽 batch），取代舊版
+        # 每 episode 僅 1 次。梯度裁剪在 backward 後、
+        # step 前（clip_gradients，預設範數上限 1.0）。
+        n_updates = gradient_updates_for_episode(
+            len(traj), updates_per_episode)
         if len(buffer) >= 128:
-            batch = random.sample(buffer, 128)
-            g_b = torch.tensor(np.array([x[0][0] for x in batch]), device=device)
-            hm_b = torch.tensor(np.array([x[0][1] for x in batch]), device=device)
-            mb_b = torch.tensor(np.array([x[0][2] for x in batch]), device=device)
-            ob_b = torch.tensor(np.array([x[0][3] for x in batch]), device=device)
-            pi_b = torch.tensor(np.array([x[1] for x in batch]), device=device)
-            z_b = torch.tensor(np.array([x[2] for x in batch], dtype=np.float32), device=device)
+            for _ in range(n_updates):
+                batch = random.sample(buffer, 128)
+                g_b = torch.tensor(np.array([x[0][0] for x in batch], dtype=np.float32), device=device)
+                hm_b = torch.tensor(np.array([x[0][1] for x in batch], dtype=np.float32), device=device)
+                mb_b = torch.tensor(np.array([x[0][2] for x in batch], dtype=np.float32), device=device)
+                ob_b = torch.tensor(np.array([x[0][3] for x in batch], dtype=np.float32), device=device)
+                pi_b = torch.tensor(np.array([x[1] for x in batch], dtype=np.float32), device=device)
+                z_b = torch.tensor(np.array([x[2] for x in batch], dtype=np.float32), device=device)
 
-            logits, v_pred = model(g_b, hm_b, mb_b, ob_b)
-            loss = -(pi_b * F.log_softmax(logits, dim=-1)).sum(dim=-1).mean() + F.mse_loss(v_pred, z_b)
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
+                logits, v_pred = model(g_b, hm_b, mb_b, ob_b)
+                loss = -(pi_b * F.log_softmax(logits, dim=-1)).sum(dim=-1).mean() + F.mse_loss(v_pred, z_b)
+                optimizer.zero_grad()
+                loss.backward()
+                clip_gradients(model, grad_clip_norm)
+                optimizer.step()
 
         if ep % checkpoint_every == 0 or ep == episodes:
             save_checkpoint(model, optimizer, start_episode + ep)
