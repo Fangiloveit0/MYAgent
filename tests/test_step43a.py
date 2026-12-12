@@ -422,21 +422,25 @@ class UiConstructionTest(unittest.TestCase):
                       self.panel.database_summary_label.text())
         self.assertIn("尚不存在", self.panel.status_box.toPlainText())
 
-    def test_import_handler(self):
-        self.panel.import_name_edit.setText("我的牌組")
-        self.panel.import_text_edit.setPlainText(DECK_TEXT)
-        self.panel._on_import_active()
-        self.assertIn("匯入成功",
-                      self.panel.import_result_box.toPlainText())
+    def test_import_handler_official_only(self):
+        # Step48：UI 只保留官方代碼/分享連結/QR 入口
+        for attr in ("import_text_edit", "import_file_btn", "import_btn",
+                     "training_text_edit", "training_file_btn"):
+            self.assertNotIn(attr, vars(self.panel), attr)
+        for attr in ("deck_code_btn", "share_link_btn", "qr_image_btn",
+                     "training_code_btn", "training_share_link_btn",
+                     "training_qr_btn"):
+            self.assertTrue(hasattr(self.panel, attr), attr)
 
     def test_training_add_and_evaluate_not_ready(self):
         sys.modules["evolution"] = None
-        self.panel.training_name_edit.setText("pool1")
-        self.panel.training_text_edit.setPlainText(DECK_TEXT)
-        result = self.panel._on_add_training()
+        # 後端文字解析保留供內部使用（UI 不暴露）
+        result = cp.add_training_deck(DECK_TEXT, name="pool1",
+                                      base_dir=self.base)
         self.assertTrue(result["ok"])
-        self.assertIn("已加入訓練池",
-                      self.panel.training_result_box.toPlainText())
+        self.panel._last_training_deck = {
+            "name": result["name"], "path": result["path"],
+            "text": DECK_TEXT}
         self.panel._on_evaluate()
         self.panel._evaluate_thread.join(timeout=5)
         self.panel._poll_queue()

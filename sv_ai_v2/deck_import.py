@@ -7,7 +7,7 @@
   只驗證格式 / class / token 數並回報解析結果。
 - 4 碼 deck code 是伺服器臨時對照，WB API 端點未查證，
   無法在本機直接轉成牌表；只能引導使用者至 Deck Portal
-  貼上代碼，取得分享連結或文字牌表後再匯入。
+  貼上代碼，取得分享連結後再以官方連結/QR 匯入。
 - /web/Deck/share?hash= 分享連結端點已驗證存在。
 - QR code 內容未驗證（可能是分享連結 / hash / 4 碼代碼 /
   其他），故先解碼再以 classify_qr_content 分類處理。
@@ -16,7 +16,7 @@
 備援的技術（掃描頁面 HTML 中的 "card_id"），推廣至已驗證
 的 share 端點。頁面結構未驗證、隨時可能失效；掃描結果
 不等於恰好 40 個可組牌 card_id 時不匯入（避免匯入錯牌），
-並明示失敗與 Deck Portal 引導。文字牌表仍是最可靠路徑。
+並明示失敗與 Deck Portal 引導（只用官方代碼/連結/QR）。
 
 本模組不依賴 PyQt / torch；opencv 為既有依賴
 （requirements.txt 的 opencv-python），pyzbar 為選用備援，
@@ -59,13 +59,13 @@ _CARD_ID_RE = re.compile(r'"card_id"\s*:\s*"?(\d{6,10})"?')
 DECK_CODE_GUIDANCE = (
     "4 碼牌組代碼是伺服器臨時對照，WB API 端點未查證，"
     "本程式無法直接把代碼轉成牌表。請至 Deck Portal 貼上代碼，"
-    "取得分享連結（/web/Deck/share?hash=...）或文字牌表後，"
-    "再貼回本頁匯入（文字牌表最可靠）。"
+    "取得分享連結（/web/Deck/share?hash=...）後，"
+    "再貼回本頁以分享連結匯入，或掃描官方 QR code。"
 )
 HASH_GUIDANCE = (
     "hash 中 token -> card_id 的公開解碼未驗證，本程式不臆造解碼。"
-    "請至 Deck Portal 開啟分享連結取得文字牌表後貼回本頁匯入"
-    "（文字牌表最可靠）。"
+    "請至 Deck Portal 開啟分享連結後貼回本頁匯入，"
+    "或使用官方 QR code 匯入。"
 )
 
 
@@ -267,7 +267,7 @@ def classify_qr_content(content) -> dict:
         return result
     result["error"] = "無法辨識內容（不是分享連結 / deck hash / 4 碼代碼）"
     result["guidance"] = (
-        "請確認 QR 內容，或改貼分享連結 / 文字牌表。")
+        "請確認 QR 內容，或改用官方分享連結 / QR code。")
     return result
 
 
@@ -499,7 +499,7 @@ def _base_result(kind, content):
     return {"ok": False, "kind": kind, "content": content,
             "format": None, "class_id": None, "class_name_zh": None,
             "token_count": 0, "count": 0, "name": None,
-            "scanned_count": None, "message": None, "error": None,
+            "scanned_count": None, "deck_ids": [], "message": None, "error": None,
             "guidance": None, "parsed": None}
 
 
@@ -511,7 +511,8 @@ def _fill_hash_summary(result, parsed):
         result["token_count"] = parsed.get("token_count") or 0
 
 
-def _attempt_share_scan(result, url, manager, fetcher, name):
+def _attempt_share_scan(result, url, manager, fetcher, name,
+                        import_active=True):
     """掃描分享頁 card_id 備援；恰好 40 張才匯入。"""
     fetch = fetcher or _fetch_url
     try:
@@ -523,12 +524,18 @@ def _attempt_share_scan(result, url, manager, fetcher, name):
     cards = getattr(getattr(manager, "db", None), "cards", None)
     ids = scan_page_card_ids(html, cards=cards)
     result["scanned_count"] = len(ids)
+    result["deck_ids"] = list(ids) if len(ids) == DECK_TOKEN_COUNT else []
     if len(ids) != DECK_TOKEN_COUNT:
         result["error"] = (
             f"分享連結掃描備援找到 {len(ids)} 個可組牌 card_id，"
             "不等於 40，不匯入以避免錯牌"
             "（頁面結構未驗證，token 解碼亦未驗證）")
         result["guidance"] = HASH_GUIDANCE
+        return result
+    if not import_active:
+        # 訓練池等內部用途：只回傳 deck_ids，不設為使用中牌組。
+        result.update({"ok": True, "count": DECK_TOKEN_COUNT,
+                       "name": name})
         return result
     if manager is None:
         result["error"] = ("掃描到 40 個 card_id，但卡片資料庫/"
@@ -559,7 +566,7 @@ def _attempt_share_scan(result, url, manager, fetcher, name):
 
 
 def resolve_import_input(content, manager=None, fetcher=None,
-                         name=None) -> dict:
+                         name=None, import_active=True) -> dict:
     """統一處理代碼 / hash / 分享連結 / QR 內容並嘗試匯入。
 
     誠實行為：
@@ -593,7 +600,7 @@ def resolve_import_input(content, manager=None, fetcher=None,
             return result
         return _attempt_share_scan(
             result, build_share_url(parsed["hash"]),
-            manager, fetcher, name)
+            manager, fetcher, name, import_active=import_active)
     if kind == "share_url":
         share = classified["parsed"]
         _fill_hash_summary(result, share["parsed"])
@@ -601,12 +608,18 @@ def resolve_import_input(content, manager=None, fetcher=None,
             result["error"] = share["error"]
             return result
         return _attempt_share_scan(
-            result, share["url"], manager, fetcher, name)
+            result, share["url"], manager, fetcher, name,
+            import_active=import_active)
     if kind == "url":
         url = classified["parsed"]["url"]
         host = (urlparse(url).hostname or "").lower()
         if not (host == SHARE_HOST or host.endswith("." + SHARE_HOST)):
             result["error"] = f"不是 {SHARE_HOST} 連結，不抓取：{url}"
+            result["guidance"] = HASH_GUIDANCE
+            return result
+        if not import_active:
+            result["error"] = ("此連結不是官方分享連結，"
+                               "無法只取得牌組加入訓練池")
             result["guidance"] = HASH_GUIDANCE
             return result
         if manager is not None and hasattr(manager, "import_from_text"):

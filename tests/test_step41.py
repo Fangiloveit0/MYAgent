@@ -460,5 +460,26 @@ class TestPlumbingDefaults(unittest.TestCase):
             self.assertAlmostEqual(v_s, v_p, places=6)
 
 
+class TargetedPairingTest(unittest.TestCase):
+    def test_rotation_main_fixed_alternating_sides(self):
+        f = brain_mod.targeted_pair_indices
+        self.assertEqual(f(1, 3), (0, 1, 0, True))
+        self.assertEqual(f(2, 3), (1, 0, 0, False))
+        self.assertEqual(f(3, 3), (0, 2, 1, True))
+        self.assertEqual(f(4, 3), (2, 0, 1, False))
+        self.assertEqual(f(5, 3), (0, 3, 2, True))
+        self.assertEqual(f(7, 3), (0, 1, 0, True))  # 輪完回第一位
+        with self.assertRaises(ValueError):
+            f(1, 0)
+
+    def test_train_signature_targeted_params(self):
+        params = inspect.signature(
+            brain_mod.train_offline_v2).parameters
+        for name in ("targeted", "targeted_main_deck_ids",
+                     "targeted_main_name", "progress_callback"):
+            self.assertIn(name, params)
+        self.assertFalse(params["targeted"].default)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

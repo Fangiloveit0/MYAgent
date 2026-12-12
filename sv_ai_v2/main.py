@@ -250,6 +250,10 @@ if __name__ == "__main__":
                         help="train: 課程後段使用者牌組"
                              "（examples/nai_deck.txt）槽位權重"
                              "（預設 3，每套主流構築權重 1）")
+    parser.add_argument("--targeted", action="store_true",
+                        help="train: 針對性訓練（使用中牌組為主方，"
+                             "對手輪替全部主流+變體，訓練前/後"
+                             "評估各對手勝率與整體精準度變化）")
     parser.add_argument("--episodes", type=int, default=400)
     parser.add_argument("--resume", action="store_true",
                         help="train: 自 checkpoint 續訓（含 optimizer 狀態）")
@@ -372,6 +376,21 @@ if __name__ == "__main__":
         # 取代真值判斷；但 sims<=0 會使搜尋零步、pi 全零，
         # np.random.choice(p=pi) 直接拋錯，故下限夾 1（不套
         # live 的 clamp_sims 上下限，train 允許使用者自訂範圍）。
+        if args.targeted:
+            from module_3_belief_tracker import PlayerDeckManager
+            from targeted_training import (format_targeted_result,
+                                           run_targeted_training)
+            mgr = PlayerDeckManager(db)
+            result = run_targeted_training(
+                list(mgr.active_deck_ids or []),
+                main_name=mgr.active_deck_name or "使用中牌組",
+                db=db, episodes=args.episodes,
+                log_callback=print,
+                progress_callback=lambda info: print(
+                    f"[Targeted] {info.get('episode')}/"
+                    f"{info.get('episodes')} episodes", flush=True))
+            print(format_targeted_result(result))
+            sys.exit(0 if result["ok"] else 1)
         train_offline_v2(db, episodes=args.episodes, resume=args.resume,
                          sims=(max(1, args.sims)
                                if args.sims is not None else 32),
