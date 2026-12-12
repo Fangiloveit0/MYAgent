@@ -62,6 +62,9 @@ from variant_model import slugify_archetype_name
 
 DECK_SIZE = 40
 MAX_COPIES = 3
+# Step62 保留上限：每 slug 演進變體只留最新 10 份，
+# 整夜演進不無限累積 evolved_*.txt（人工變體不受影響）
+EVOLVED_VARIANT_KEEP = 10
 END_TURN_ACTION = 158
 MAX_EVAL_STEPS = 600
 
@@ -655,6 +658,9 @@ def save_evolved_variant(deck_ids, db, *, slug: str,
     不覆蓋既有檔案：檔名 evolved_g<世代>_<日期>_<內容雜湊>.txt，
     碰撞（同日同世代同內容重跑）加 _2、_3…序號；以 "x" 模式
     開檔確保不覆寫。寫入前驗證合法 40 張，非法 raise。
+    Step62：寫入後同 slug evolved_*.txt 只保留最新
+    EVOLVED_VARIANT_KEEP 份（刪最舊演進產物，人工變體
+    與剛寫入者不刪），整夜演進不無限累積歷史牌表。
     """
     ok, reasons = is_legal_deck(deck_ids, db)
     if not ok:
@@ -678,10 +684,19 @@ def save_evolved_variant(deck_ids, db, *, slug: str,
         try:
             with open(path, "x", encoding="utf-8") as f:
                 f.write(text)
-            return path
+            break
         except FileExistsError:
             path = os.path.join(slug_dir, f"{stem}_{suffix}.txt")
             suffix += 1
+    # Step62 輪替清理：同 slug 舊演進變體超過上限刪最舊
+    # （剛寫入者保護不刪；人工變體檔名非 evolved_* 不受影響）
+    try:
+        from io_utils import prune_pattern
+        prune_pattern(slug_dir, "evolved_*.txt",
+                      EVOLVED_VARIANT_KEEP, protect=path)
+    except Exception:
+        pass
+    return path
 
 
 # ------------------------------------------------------------------

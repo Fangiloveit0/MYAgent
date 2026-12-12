@@ -48,6 +48,9 @@ from config import ACTION_SIZE, DATA_DIR
 from module_2_simulator import SVHeadlessEnv
 
 TRAIN_EVAL_PATH = os.path.join(DATA_DIR, "train_eval.jsonl")
+# Step62 保留上限：只留最近評估紀錄
+TRAIN_EVAL_MAX_LINES = 500
+TRAIN_EVAL_MAX_BYTES = 1_000_000
 # Step 21 B2 兩階段退步檢定門檻（Step 26C 二項校準，見檔頭）
 REGRESSION_WINRATE = 0.45        # 第一階段通過門檻（30 局 >=14 勝）
 REGRESSION_STAGE1_GAMES = 30     # 第一階段局數（預設 --eval-games）
@@ -304,11 +307,12 @@ def merge_eval_results(*results) -> dict:
 def append_train_eval(record: dict, path: str = None) -> str:
     """append 一行 JSON 至 train_eval.jsonl；回傳路徑。"""
     path = path or TRAIN_EVAL_PATH
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    from io_utils import append_text_capped
     entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **record}
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    return path
+    return append_text_capped(
+        path, json.dumps(entry, ensure_ascii=False) + "\n",
+        max_lines=TRAIN_EVAL_MAX_LINES,
+        max_bytes=TRAIN_EVAL_MAX_BYTES)
 
 
 def format_eval_summary(vs_old: dict | None, vs_random: dict | None,

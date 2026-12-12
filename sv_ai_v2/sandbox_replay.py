@@ -1,4 +1,11 @@
-"""Step60：天梯沙盒對局回放（sandbox replay）。
+"""Step60/62：天梯沙盒對局回放（sandbox replay）。
+
+Step62：回放展示改仿真實遊戲畫面（Nai 要求保留重要
+訊息即可）：replay_board_view() 把逐步快照整理成遊戲
+版面 view model（雙方主戰者血量/PP/EP/SEP、場上從者
+卡片攻防/關鍵字、手牌列、回合與動作標示），UI 依此
+繪製對手在上、我方在下的戰場版面；純函式可單測，
+不依賴 Qt。舊 format_replay_step 文字版保留供明細框。
 
 Nai 選加沙盒對局回放：沙盒推演時記錄冠軍/精選對局的
 逐回合動作，UI 可選對局逐步回放，看冠軍構築怎麼打。
@@ -49,8 +56,9 @@ MAX_REPLAY_STEPS = 600
 REPLAY_HINT = (
     "對局展示：推演中預設不錄製、不一直產生資料；"
     "訓練/推演完按「現場推演一局」即時打一局展示"
-    "訓練成果，再用上一步/下一步逐步看手牌、場面、"
-    "血量與 PP 變化（雙方手牌全公開的上帝視角，"
+    "訓練成果，再用上一步/下一步在仿遊戲畫面版面"
+    "（對手在上、我方在下）逐步看主戰者血量/PP、"
+    "場上從者與手牌（雙方手牌全公開的上帝視角，"
     "模擬對局非實戰錄影）。")
 
 _KEYWORD_LABELS = (
@@ -441,6 +449,12 @@ def archive_replays(base_dir=None):
         backup = f"{path}.bak-{stamp}-{suffix}"
         suffix += 1
     os.replace(path, backup)
+    # Step62 封存保留上限：只留最新 3 份，不無限累積
+    try:
+        from io_utils import prune_archives
+        prune_archives(path)
+    except Exception:
+        pass
     return backup
 
 
@@ -562,3 +576,130 @@ def format_replay_list(replays) -> str:
     for replay in replays:
         lines.append("  " + format_replay_label(replay))
     return "\n".join(lines)
+
+
+# ------------------------------------------------------------------
+# Step62：仿遊戲畫面 view model（重要訊息即可，UI 依此繪製）
+# ------------------------------------------------------------------
+
+BOARD_SLOTS = 5  # 場上從者上限（同 board (5,16) 契約）
+_TYPE_LABELS = {1: "從者", 2: "法術", 3: "護符"}
+
+
+def _pips(current, maximum, full="●", empty="○") -> str:
+    """PP/EP 菱形點字串（仿遊戲主戰者徽章下圓點）。"""
+    maximum = max(0, _int(maximum))
+    current = max(0, min(_int(current), maximum)) if maximum else 0
+    return full * current + empty * (maximum - current)
+
+
+def _truncate(name, limit) -> str:
+    name = str(name or "")
+    return name if len(name) <= limit else name[:limit - 1] + "…"
+
+
+def _player_view(replay, snapshot, player) -> dict:
+    names = (replay or {}).get("player_names") or ["玩家1", "玩家2"]
+    players = (snapshot or {}).get("players") or []
+    info = players[player] if player < len(players) else {}
+    active = (snapshot or {}).get("active") == player
+    cur_pp, max_pp = _int(info.get("cur_pp")), _int(info.get("max_pp"))
+    hand = []
+    for card in info.get("hand") or []:
+        cost = _int(card.get("cost"))
+        hand.append({
+            "name": str(card.get("name") or "未知卡"),
+            "short_name": _truncate(card.get("name") or "未知卡", 9),
+            "cost": cost,
+            "atk": _int(card.get("atk")), "hp": _int(card.get("hp")),
+            "type_label": _TYPE_LABELS.get(_int(card.get("type")), ""),
+            # 行動中且費用付得起才亮框（仿遊戲可打出手牌提示）
+            "playable": bool(active and cost <= cur_pp),
+        })
+    board = []
+    for follower in info.get("board") or []:
+        hp, max_hp = _int(follower.get("hp")), _int(
+            follower.get("max_hp"))
+        board.append({
+            "name": str(follower.get("name") or "從者"),
+            "short_name": _truncate(follower.get("name") or "從者", 11),
+            "atk": _int(follower.get("atk")), "hp": hp,
+            "max_hp": max_hp,
+            "damaged": bool(max_hp and hp < max_hp),
+            "keywords": list(follower.get("keywords") or []),
+            "can_attack": bool(follower.get("can_attack")),
+            "can_face": bool(follower.get("can_face")),
+        })
+    counters = []
+    for key, label in (("evidence", "證據"), ("rally", "連携"),
+                       ("fusion", "融合"), ("combo", "連擊"),
+                       ("earth_sigils", "土印")):
+        if info.get(key):
+            counters.append(f"{label} {info[key]}")
+    a_is_first = bool((replay or {}).get("a_is_first", True))
+    is_first = (player == 0) == a_is_first
+    return {
+        "index": player,
+        "name": (names[player] if player < len(names)
+                 else f"玩家{player + 1}"),
+        "order_label": "先攻" if is_first else "後攻",
+        "active": bool(active),
+        "hp": _int(info.get("hp"), 20),
+        "cur_pp": cur_pp, "max_pp": max_pp,
+        "pp_pips": _pips(cur_pp, max_pp),
+        "ep": _int(info.get("ep")), "sep": _int(info.get("sep")),
+        "ep_pips": _pips(info.get("ep"), 2, "◆", "◇"),
+        "sep_pips": _pips(info.get("sep"), 2, "◆", "◇"),
+        "deck_count": _int(info.get("deck_count")),
+        "graveyard": _int(info.get("graveyard")),
+        "hand_count": _int(info.get("hand_count"), len(hand)),
+        "hand": hand, "board": board,
+        "empty_slots": max(0, BOARD_SLOTS - len(board)),
+        "counters_text": "、".join(counters),
+    }
+
+
+def replay_board_view(replay, index=-1) -> dict:
+    """回放第 index 步的遊戲版面 view model（-1=開局）。
+
+    只保留重要訊息：回合/動作/變化、雙方主戰者血量與
+    PP/EP/SEP、場上從者卡片（攻防/關鍵字/可攻擊）、
+    手牌列（費用/卡名/可打出亮框）。top=玩家2（對手
+    視角在上）、bottom=玩家1（我方在下），仿真實遊戲
+    畫面配置；結局步附勝者。無回放回 {"empty": True}。
+    """
+    replay = replay or {}
+    steps = replay.get("steps") or []
+    if not replay.get("initial") and not steps:
+        return {"empty": True}
+    index = max(-1, min(_int(index, -1), len(steps) - 1))
+    if index < 0:
+        snapshot = replay.get("initial") or {}
+        action_text = "開局"
+        delta_text = ""
+    else:
+        step = steps[index]
+        snapshot = step.get("snapshot") or {}
+        action_text = (f"{step.get('actor_name')}："
+                       f"{step.get('label')}")
+        before = (replay.get("initial") if index == 0
+                  else steps[index - 1].get("snapshot"))
+        delta = _delta_lines(replay, before, snapshot)
+        delta_text = delta[0] if delta else ""
+    finished = bool(steps) and index == len(steps) - 1
+    players = [_player_view(replay, snapshot, p) for p in (0, 1)]
+    return {
+        "empty": False,
+        "title": format_replay_label(replay),
+        "turn": _int(snapshot.get("turn"), 1),
+        "index": index, "total_steps": len(steps),
+        "position_text": ("開局" if index < 0
+                          else f"第 {index + 1}/{len(steps)} 步"),
+        "action_text": action_text,
+        "delta_text": delta_text,
+        "finished": finished,
+        "winner_name": (replay.get("winner_name") or "和局")
+                       if finished else None,
+        "players": players,
+        "top": players[1], "bottom": players[0],
+    }

@@ -40,6 +40,9 @@ MIN_CR = 100.0
 MAX_CR = 3000.0
 PLACEMENT_GAMES = 30
 HISTORY_LIMIT = 200
+# Step62 保留上限：對手 CR 條目上限（構築改名/退環境的
+# 舊條目依局數最少淘汰，本輪交手者不刪），不無限累積
+OPPONENT_LIMIT = 200
 
 # (段位下限, 名稱) 由低到高
 TIERS = (
@@ -233,6 +236,17 @@ def record_matches(state, per_opponent) -> dict:
             "cr_before": opp_before, "cr_after": entry["cr"],
             "delta": round(entry["cr"] - opp_before, 1),
             "wins": wins, "losses": losses, "draws": draws}
+    # Step62 輪替清理：對手條目超過上限刪局數最少者
+    if len(opponents) > OPPONENT_LIMIT:
+        recent = set(summary["per_opponent"].keys())
+        ranked = sorted(
+            opponents.items(),
+            key=lambda kv: (kv[0] in recent,
+                            int((kv[1] or {}).get("games", 0))))
+        for name, _entry in ranked[:len(opponents)
+                                    - OPPONENT_LIMIT]:
+            if name not in recent:
+                del opponents[name]
     summary["cr_after"] = float(state["model_cr"])
     summary["delta"] = round(summary["cr_after"] - cr_before, 1)
     summary["tier_after"] = tier_of(summary["cr_after"])

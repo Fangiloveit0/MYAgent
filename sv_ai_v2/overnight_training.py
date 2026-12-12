@@ -92,8 +92,10 @@ def _append_log(base_dir, message):
         path = log_path(base_dir)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(f"[{stamp}] {message}\n")
+        from io_utils import append_text_capped
+        # Step62 log 輪替：只留最近 2000 行/1MB
+        append_text_capped(path, f"[{stamp}] {message}\n",
+                           max_lines=2000, max_bytes=1_000_000)
     except OSError:
         pass  # log 失敗不中斷訓練
 
