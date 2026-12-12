@@ -1,21 +1,27 @@
-"""Step 43A/44/45/46/48：sv_ai_v2 操作 UI（PyQt6，繁體中文，淺色 iOS 風主題）。
+"""Step 43A/44/45/46/48/49C：sv_ai_v2 操作 UI（PyQt6，繁中，淺色 iOS 主題）。
 
+Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
+針對匯入牌組開發變體自然演進；頂部流程指示依使用中牌組
+是否存在標示目前步驟，未匯入時後兩步明示先匯入。
 分頁：
-  (a) 匯入現使用牌組：只用官方牌組介面（牌組代碼 / 分享連結 /
+  1 匯入牌組：只用官方牌組介面（牌組代碼 / 分享連結 /
       QR 圖片，deck_import），匯入並設為使用中。Step48 移除文字
       牌表貼上/選檔入口（後端文字解析保留供內部使用，UI 不暴露）；
       4 碼代碼與 hash token 解碼未驗證，無法轉牌表時明示並引導
       至 Deck Portal 取得分享連結/QR，不假裝匯入成功。
-  (b) 新增訓練牌組：同樣只用官方代碼/分享連結/QR 加入訓練池
-      data/training_decks/（不設為使用中），
-      「與主流對弈評估」呼叫 evolution.evaluate_deck_vs_meta
-      （子任務 B 提供；不存在時顯示未就緒，不 crash）。
-  (c) 訓練資料庫牌組清單：meta_decks/ 主流 + variants/ 變體 +
+  2 針對性訓練：官方代碼/分享連結/QR 加入訓練池
+      data/training_decks/（不設為使用中）、「與主流對弈評估」
+      （evolution.evaluate_deck_vs_meta）、針對性訓練啟動
+      （episodes + 平行 worker 數選擇，workers=-1 自動偵測；
+      後端不支援 workers 時明示降級，不假裝平行）。
+  3 變體演進：以匯入的使用中牌組為母體呼叫
+      evolution.run_evolution_from_deck（並行子任務介面；
+      缺席時明示未就緒）；無使用中牌組明示先匯入。
+      原全主流演進（evolution.run_evolution）保留為次要選項。
+  4 訓練資料庫：meta_decks/ 主流 + variants/ 變體 +
       data/decks/ 使用者牌組 + data/training_decks/ 訓練牌組表格。
-  (d) 訓練進度與準確度：權重檔時間/大小、calibration 狀態、
+  5 訓練進度與準確度：權重檔時間/大小、calibration 狀態、
       match_log 統計、train_eval 最新結果。
-  (e) 自我演進：背景執行緒啟動 evolution.run_evolution，
-      log 區顯示進度，不阻塞 UI（不存在時顯示未就緒）。
 
 後端純函式與 UI 分離（list_training_database / training_status /
 add_training_deck / import_active_deck / evaluate_deck_vs_meta /
@@ -61,12 +67,18 @@ try:
         from PyQt6.QtGui import QFont
     except Exception:
         QFrame = QHeaderView = QProgressBar = Qt = QFont = None
+    try:  # Step49C worker 數下拉；缺席時退回文字輸入（獨立 try，
+        # 不連帶 null 掉上方進階元件）
+        from PyQt6.QtWidgets import QComboBox
+    except Exception:
+        QComboBox = None
 except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     _QT_AVAILABLE = False
     _QT_ERROR = _e
     QWidget = object  # type: ignore
     QTimer = QApplication = QFileDialog = None  # type: ignore
     QFrame = QHeaderView = QProgressBar = Qt = QFont = None
+    QComboBox = None
 
 
 
@@ -79,6 +91,7 @@ QWidget { background:#f2f2f7; color:#1c1c1e; font-size:15px;
 QLabel#titleLabel { font-size:24px; font-weight:700; color:#1c1c1e; }
 QLabel#summaryLabel { color:#636366; font-size:14px; }
 QLabel#hintLabel { color:#636366; font-size:14px; }
+QLabel#workflowLabel { color:#007aff; font-size:15px; font-weight:600; }
 QTabWidget::pane { background:#ffffff; border:1px solid #e5e5ea;
   border-radius:16px; top:-1px; padding:6px; }
 QTabBar::tab { background:#e9e9ee; color:#3a3a3c; padding:10px 22px;
@@ -89,6 +102,10 @@ QLineEdit, QTextEdit { background:#ffffff; color:#1c1c1e;
   border:1px solid #d1d1d6; border-radius:12px; padding:10px 12px;
   font-size:15px; selection-background-color:#007aff; }
 QLineEdit:focus, QTextEdit:focus { border:2px solid #007aff; }
+QComboBox { background:#ffffff; color:#1c1c1e;
+  border:1px solid #d1d1d6; border-radius:12px; padding:10px 12px;
+  font-size:15px; }
+QComboBox:focus { border:2px solid #007aff; }
 QTextEdit#logBox { font-family:Consolas,"Cascadia Mono",monospace;
   font-size:14px; background:#fbfbfd; }
 QPushButton { background:#e9e9ee; color:#1c1c1e; border:none;
@@ -128,6 +145,102 @@ WINDOW_MIN_SIZE = (960, 640)
 TABLE_COLUMN_WIDTHS = (100, 280, 260, 90, 440)
 TABLE_ROW_HEIGHT = 38
 BASE_FONT_SIZE = 15
+
+# Step49C：分頁順序即 Nai 流程（匯入 → 針對性訓練 → 變體演進），
+# 資料庫/進度為輔助分頁置後。UI 與測試共用此常數，避免字串漂移。
+TAB_LABELS = ("1 匯入牌組", "2 針對性訓練", "3 變體演進",
+              "4 訓練資料庫", "5 訓練進度與準確度")
+FLOW_STEPS = ((1, "匯入牌組"), (2, "針對性訓練"), (3, "變體演進"))
+# 平行訓練 worker 數選擇（顯示文字, 傳入值）；-1 = 自動偵測
+WORKER_OPTIONS = (("自動", -1), ("1", 1), ("2", 2), ("4", 4), ("8", 8))
+DEFAULT_WORKERS = -1
+DEFAULT_EVOLUTION_GENERATIONS = 5
+DEFAULT_EVOLUTION_POPULATION = 16
+
+
+def parse_workers(value) -> int:
+    """worker 數選擇正規化（純函式）：自動/auto/None/-1 -> -1（自動
+    偵測）；正整數原樣回傳；其餘拋 ValueError（UI 明示，不亂猜）。"""
+    if value is None:
+        return DEFAULT_WORKERS
+    if isinstance(value, bool):
+        raise ValueError("worker 數須為自動或正整數")
+    if isinstance(value, int):
+        if value == -1 or value >= 1:
+            return value
+        raise ValueError("worker 數須為自動（-1）或正整數")
+    text = str(value).strip()
+    if text in ("", "自動", "auto", "Auto", "AUTO", "-1"):
+        return DEFAULT_WORKERS
+    try:
+        number = int(text)
+    except ValueError:
+        raise ValueError("worker 數須為自動或正整數") from None
+    if number == -1 or number >= 1:
+        return number
+    raise ValueError("worker 數須為自動（-1）或正整數")
+
+
+def format_workers(workers) -> str:
+    """worker 數顯示文字（純函式）。"""
+    try:
+        value = parse_workers(workers)
+    except ValueError:
+        return str(workers)
+    return "自動" if value == -1 else str(value)
+
+
+def workflow_state(active_deck_name=None, active_deck_count=None) -> dict:
+    """流程步驟狀態（純函式）：依使用中牌組是否存在標示目前步驟。
+
+    有使用中牌組 = 名稱非空，且張數未提供或恰好 40 張。
+    未匯入：步驟 1 為目前，2/3 blocked（明示先匯入）；
+    已匯入：步驟 1 完成、2 為目前、3 可進行。
+    回傳 {has_active_deck, active_deck_name, active_deck_count,
+    current_step, steps:[{step,label,state,hint}], text}，
+    state ∈ current/done/available/blocked。
+    """
+    name = str(active_deck_name or "").strip() or None
+    count = active_deck_count
+    has_active = bool(name) and (count is None or count == 40)
+    steps = []
+    for number, label in FLOW_STEPS:
+        if not has_active:
+            state = "current" if number == 1 else "blocked"
+            hint = "" if number == 1 else "先匯入牌組"
+        elif number == 1:
+            state, hint = "done", name
+        elif number == 2:
+            state, hint = "current", ""
+        else:
+            state, hint = "available", ""
+        steps.append({"step": number, "label": label,
+                      "state": state, "hint": hint})
+    state = {
+        "has_active_deck": has_active,
+        "active_deck_name": name if has_active else None,
+        "active_deck_count": count,
+        "current_step": 2 if has_active else 1,
+        "steps": steps,
+    }
+    state["text"] = format_workflow_indicator(state)
+    return state
+
+
+def format_workflow_indicator(state) -> str:
+    """頂部流程指示文字（純函式）：1匯入 → 2針對性訓練 → 3變體演進，
+    標示（目前）/（完成：牌組名）/（先匯入牌組）。"""
+    marks = {"current": "（目前）", "available": "（可進行）",
+             "blocked": "（先匯入牌組）"}
+    parts = []
+    for step in (state or {}).get("steps") or []:
+        if step.get("state") == "done":
+            mark = f"（完成：{step['hint']}）" if step.get("hint") \
+                else "（完成）"
+        else:
+            mark = marks.get(step.get("state"), "")
+        parts.append(f"{step['step']} {step['label']}{mark}")
+    return "流程：" + " → ".join(parts)
 
 
 def format_status_summary(status, summary=None, active_deck_name=None):
@@ -759,14 +872,201 @@ def start_evolution(log_callback=None, base_dir=None, **kwargs) -> dict:
             "message": "自我演進完成"}
 
 
+def _active_deck_from_manager(manager):
+    """(name, deck_ids)；manager 無使用中牌組時 ids 為 []。"""
+    ids = list(getattr(manager, "active_deck_ids", None) or [])
+    name = getattr(manager, "active_deck_name", None) or None
+    return name, ids
+
+
+def start_variant_evolution(manager=None,
+                            generations=DEFAULT_EVOLUTION_GENERATIONS,
+                            population=DEFAULT_EVOLUTION_POPULATION,
+                            base_dir=None, log_callback=None,
+                            should_stop=None) -> dict:
+    """變體演進：以匯入的使用中牌組為母體自然演進（Step49C 主流程）。
+
+    呼叫並行子任務介面 evolution.run_evolution_from_deck(
+    deck_ids, deck_name=None, generations=5, population=16,
+    log_callback=None, should_stop=None) -> dict（ok/原勝率/
+    最佳變體/歷史）。無使用中牌組明示先匯入、不呼叫演進；
+    函式缺席明示未就緒（友善降級，不 crash、不假裝成功）。
+    回傳 {ok, ready, result, message, guidance, parent_name,
+    parent_count}。
+    """
+    outcome = {"ok": False, "ready": True, "result": None,
+               "message": None, "guidance": None,
+               "parent_name": None, "parent_count": 0}
+    try:
+        mgr = manager if manager is not None else _make_deck_manager()
+    except Exception as e:
+        outcome["message"] = f"卡片資料庫載入失敗：{e}"
+        outcome["guidance"] = "請先跑 crawl / build-meta"
+        return outcome
+    parent_name, deck_ids = _active_deck_from_manager(mgr)
+    outcome["parent_name"] = parent_name
+    outcome["parent_count"] = len(deck_ids)
+    if len(deck_ids) != 40:
+        outcome["message"] = "尚無使用中牌組（或張數不完整），無法演進變體"
+        outcome["guidance"] = (
+            "請先在「1 匯入牌組」以官方牌組代碼/分享連結/QR "
+            "匯入使用中牌組，再回來演進")
+        return outcome
+    func, reason = _evolution_func("run_evolution_from_deck")
+    if func is None:
+        outcome["ready"] = False
+        outcome["message"] = (
+            f"變體演進未就緒：{reason}，"
+            "請等 evolution.run_evolution_from_deck 完成後再試")
+        return outcome
+    try:
+        generations = max(1, int(generations))
+        population = max(2, int(population))
+    except (TypeError, ValueError):
+        outcome["message"] = "世代/族群參數須為正整數"
+        return outcome
+    candidates = {
+        "deck_ids": deck_ids,
+        "deck_name": parent_name or "使用中牌組",
+        "generations": generations,
+        "population": population,
+        "log_callback": log_callback,
+        "should_stop": should_stop,
+    }
+    # base_dir 非約定介面參數：對方明確接受才傳，避免 **kwargs 污染
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "base_dir" in params:
+        candidates["base_dir"] = _base(base_dir)
+    try:
+        result = _call_with_supported_kwargs(func, candidates)
+    except Exception as e:
+        outcome["message"] = f"變體演進執行失敗：{e}"
+        return outcome
+    outcome["result"] = result
+    if isinstance(result, dict) and result.get("ok") is False:
+        outcome["message"] = (result.get("error")
+                              or result.get("message")
+                              or "變體演進未成功（原因未明）")
+        outcome["guidance"] = result.get("guidance")
+        return outcome
+    outcome["ok"] = True
+    outcome["message"] = "變體演進完成"
+    return outcome
+
+
+def _first_value(mapping, keys):
+    for key in keys:
+        if isinstance(mapping, dict) and mapping.get(key) is not None:
+            return mapping[key]
+    return None
+
+
+def _winrate_text(value):
+    if value is None:
+        return "n/a（未提供）"
+    try:
+        return f"{float(value) * 100:.1f}%"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def format_variant_evolution_result(outcome: dict) -> str:
+    """變體演進結果顯示（純函式）：母體/原勝率/最佳變體勝率與
+    存檔路徑/歷史。容忍中英鍵名（並行子任務回傳格式未定版時
+    不捏造缺席欄位，明示未提供）。"""
+    outcome = outcome or {}
+    lines = []
+    parent = outcome.get("parent_name")
+    if parent:
+        lines.append(f"母體牌組：{parent}"
+                      f"（{outcome.get('parent_count')} 張）")
+    if not outcome.get("ok"):
+        lines.append(outcome.get("message") or "變體演進未完成")
+        if outcome.get("guidance"):
+            lines.append(f"引導：{outcome['guidance']}")
+        return "\n".join(lines)
+    result = outcome.get("result")
+    lines.append(outcome.get("message") or "變體演進完成")
+    if not isinstance(result, dict):
+        lines.append(f"結果：{result}")
+        return "\n".join(lines)
+    original = _first_value(result, (
+        "original_winrate", "base_winrate", "parent_winrate",
+        "seed_winrate", "原勝率", "母體勝率"))
+    lines.append(f"母體原勝率：{_winrate_text(original)}")
+    best = _first_value(result, (
+        "best_variant", "best", "最佳變體", "best_deck"))
+    if isinstance(best, dict):
+        best_wr = _first_value(best, ("winrate", "勝率", "best_winrate"))
+        lines.append(f"最佳變體勝率：{_winrate_text(best_wr)}")
+        best_name = _first_value(best, ("name", "deck_name", "名稱"))
+        if best_name:
+            lines.append(f"最佳變體：{best_name}")
+        saved = _first_value(best, (
+            "saved_path", "path", "save_path", "存檔路徑"))
+        if saved:
+            lines.append(f"最佳變體存檔：{saved}")
+        if best.get("note"):
+            lines.append(f"最佳變體說明：{best['note']}")
+    elif best is not None:
+        lines.append(f"最佳變體：{best}")
+    saved_top = _first_value(result, (
+        "saved_path", "save_path", "path", "存檔路徑"))
+    if saved_top and not any(str(saved_top) in ln for ln in lines):
+        lines.append(f"存檔路徑：{saved_top}")
+    history = _first_value(result, ("history", "歷史")) or []
+    if isinstance(history, list) and history:
+        lines.append("演進歷史：")
+        for entry in history:
+            if isinstance(entry, dict):
+                gen = _first_value(entry, ("generation", "世代", "gen"))
+                wr = _first_value(entry, (
+                    "best_winrate", "winrate", "最佳勝率", "勝率"))
+                lines.append(f"  第 {gen} 代：最佳勝率 "
+                             f"{_winrate_text(wr)}")
+            else:
+                lines.append(f"  {entry}")
+    for warning in result.get("warnings") or []:
+        lines.append(f"警告：{warning}")
+    if result.get("note"):
+        lines.append(f"註：{result['note']}")
+    return "\n".join(lines)
+
+
+def extract_episodes_per_sec(result):
+    """從 targeted 結果/progress 取 episodes/sec（純函式）；
+    後端未提供回 None（不自行推算冒充實測）。"""
+    if not isinstance(result, dict):
+        return None
+    value = _first_value(result, (
+        "episodes_per_sec", "episodes_sec", "eps", "ep_per_sec",
+        "throughput_eps", "episodes_per_second"))
+    if value is not None:
+        return value
+    for nested_key in ("training_stats", "stats", "train_stats"):
+        nested = result.get(nested_key)
+        if isinstance(nested, dict):
+            value = extract_episodes_per_sec(nested)
+            if value is not None:
+                return value
+    return None
+
+
 def start_targeted_training(manager=None, episodes=200,
                             games_per_opponent=2, base_dir=None,
                             log_callback=None,
-                            progress_callback=None) -> dict:
+                            progress_callback=None,
+                            workers=DEFAULT_WORKERS) -> dict:
     """針對性訓練：使用中牌組為主方 vs 全部主流+變體輪替。
 
     manager 未注入時自行建立（載入已存牌組並設使用中）；
     無使用中牌組明示先以官方代碼/連結/QR 匯入。
+    workers：平行訓練 worker 數（-1 自動偵測，Step49C）；
+    targeted_training.run_targeted_training 接受 workers 才傳入，
+    不接受時明示降級警告（workers_applied=False），不假裝平行。
     """
     try:
         mgr = manager if manager is not None else _make_deck_manager()
@@ -778,26 +1078,75 @@ def start_targeted_training(manager=None, episodes=200,
     if len(main_ids) != 40:
         return {"ok": False,
                 "error": "尚無使用中牌組（或張數不完整）",
-                "guidance": "請先在匯入分頁以官方牌組代碼/"
+                "guidance": "請先在「1 匯入牌組」以官方牌組代碼/"
                             "分享連結/QR 匯入使用中牌組"}
+    try:
+        workers_value = parse_workers(workers)
+    except ValueError as e:
+        return {"ok": False, "error": str(e),
+                "guidance": "worker 數請選自動/1/2/4/8"}
     try:
         from targeted_training import run_targeted_training
     except Exception as e:
         return {"ok": False, "error": f"針對性訓練模組未就緒：{e}"}
-    return run_targeted_training(
-        main_ids, main_name=main_name,
-        db=getattr(mgr, "db", None), episodes=episodes,
-        games_per_opponent=games_per_opponent, base_dir=base_dir,
-        log_callback=log_callback,
-        progress_callback=progress_callback)
+    kwargs = {
+        "main_name": main_name,
+        "db": getattr(mgr, "db", None), "episodes": episodes,
+        "games_per_opponent": games_per_opponent,
+        "base_dir": base_dir,
+        "log_callback": log_callback,
+        "progress_callback": progress_callback,
+    }
+    try:
+        params = inspect.signature(run_targeted_training).parameters
+    except (TypeError, ValueError):
+        params = {}
+    workers_applied = ("workers" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD
+        for p in params.values()))
+    if workers_applied:
+        kwargs["workers"] = workers_value
+    result = run_targeted_training(main_ids, **kwargs)
+    if isinstance(result, dict):
+        result = dict(result)
+        result.setdefault("workers_requested", workers_value)
+        result["workers_applied"] = workers_applied
+        if not workers_applied:
+            warnings = list(result.get("warnings") or [])
+            warnings.append(
+                f"平行訓練未就緒：targeted_training 尚不支援 "
+                f"workers={format_workers(workers_value)}，"
+                "本次以既有單程序方式執行")
+            result["warnings"] = warnings
+    return result
 
 
 def format_targeted_result(result: dict) -> str:
+    """針對性訓練結果顯示：委派 targeted_training 格式化（各對手
+    勝率前後/整體精準度），再補 workers 與 episodes/sec
+    （後端有提供才顯示，不推算冒充）。"""
     try:
         from targeted_training import format_targeted_result as _fmt
-        return _fmt(result)
+        text = _fmt(result)
     except Exception:
-        return str(result)
+        text = str(result)
+    if not isinstance(result, dict):
+        return text
+    extra = []
+    if result.get("workers_requested") is not None \
+            and "平行 worker" not in text:
+        applied = result.get("workers_applied")
+        suffix = "" if applied else "（後端未支援，已降級）"
+        extra.append(
+            f"平行 worker 數："
+            f"{format_workers(result['workers_requested'])}{suffix}")
+    eps = extract_episodes_per_sec(result)
+    if eps is not None and "episodes/sec" not in text:
+        try:
+            extra.append(f"訓練速度：{float(eps):.2f} episodes/sec")
+        except (TypeError, ValueError):
+            extra.append(f"訓練速度：{eps} episodes/sec")
+    return "\n".join([text, *extra]) if extra else text
 
 
 # ---------------------------------------------------------------------------
@@ -937,6 +1286,7 @@ class ControlPanel(QWidget):
         self._deck_manager = deck_manager
         self._msg_queue = queue.Queue()
         self._evolution_thread = None
+        self._variant_evolution_thread = None
         self._evaluate_thread = None
         self._deck_import_thread = None
         self._training_import_thread = None
@@ -951,11 +1301,12 @@ class ControlPanel(QWidget):
         self.setStyleSheet(LIGHT_THEME_QSS)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_import_tab(), "匯入現使用牌組")
-        self.tabs.addTab(self._build_training_tab(), "新增訓練牌組")
-        self.tabs.addTab(self._build_database_tab(), "訓練資料庫")
-        self.tabs.addTab(self._build_status_tab(), "訓練進度與準確度")
-        self.tabs.addTab(self._build_evolution_tab(), "自我演進")
+        # Step49C 流程順序：匯入 → 針對性訓練 → 變體演進 → 資料庫 → 進度
+        builders = (self._build_import_tab, self._build_training_tab,
+                    self._build_evolution_tab, self._build_database_tab,
+                    self._build_status_tab)
+        for build, label in zip(builders, TAB_LABELS):
+            self.tabs.addTab(build(), label)
         layout = QVBoxLayout()
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(12)
@@ -969,6 +1320,9 @@ class ControlPanel(QWidget):
         self.summary_label = QLabel("載入狀態中…")
         self.summary_label.setObjectName("summaryLabel")
         header_layout.addWidget(self.summary_label)
+        self.workflow_label = QLabel("")
+        self.workflow_label.setObjectName("workflowLabel")
+        header_layout.addWidget(self.workflow_label)
         header.setLayout(header_layout)
         layout.addWidget(header)
         layout.addWidget(self.tabs)
@@ -1017,6 +1371,38 @@ class ControlPanel(QWidget):
         return bar
 
     @staticmethod
+    def _workers_selector():
+        """worker 數選擇元件：QComboBox（自動/1/2/4/8）；
+        缺席（舊 stub/環境）退回 QLineEdit，預設「自動」。"""
+        if QComboBox is not None:
+            combo = QComboBox()
+            for label, value in WORKER_OPTIONS:
+                try:
+                    combo.addItem(label, value)
+                except Exception:
+                    combo.addItem(label)
+            return combo
+        edit = QLineEdit()
+        edit.setText("自動")
+        edit.setPlaceholderText("worker 數：自動/1/2/4/8")
+        return edit
+
+    def _selected_workers(self) -> int:
+        """讀取 worker 數選擇並正規化（自動 -> -1）。"""
+        widget = getattr(self, "targeted_workers_widget", None)
+        if widget is None:
+            return DEFAULT_WORKERS
+        current_data = getattr(widget, "currentData", None)
+        if callable(current_data):
+            data = current_data()
+            if data is not None:
+                return parse_workers(data)
+        current_text = getattr(widget, "currentText", None)
+        if callable(current_text) and current_text():
+            return parse_workers(current_text())
+        return parse_workers(widget.text())
+
+    @staticmethod
     def _set_progress(bar, running):
         if bar is None:
             return
@@ -1030,6 +1416,41 @@ class ControlPanel(QWidget):
         name = getattr(mgr, "active_deck_name", None) if mgr else None
         return name or None
 
+    def _active_deck_info(self):
+        """(名稱, 張數|None)：manager 未載入時 (None, None)，
+        流程指示以未匯入顯示（不臆測磁碟上牌組）。"""
+        mgr = self._deck_manager
+        if mgr is None:
+            return None, None
+        ids = getattr(mgr, "active_deck_ids", None)
+        count = len(ids) if ids is not None else None
+        return self._active_deck_name(), count
+
+    def refresh_workflow(self):
+        """更新頂部流程指示 + 針對性訓練/變體演進分頁的母體提示。"""
+        name, count = self._active_deck_info()
+        state = workflow_state(name, count)
+        if getattr(self, "workflow_label", None) is not None:
+            self.workflow_label.setText(state["text"])
+        if state["has_active_deck"]:
+            parent_text = (f"母體牌組：{name}"
+                           f"（{count if count is not None else 40} 張）"
+                           "，將以此牌組演進變體")
+            targeted_text = (f"使用中牌組：{name}，針對性訓練以它"
+                             "為主方，對手輪替全部主流+變體")
+        else:
+            parent_text = ("尚無使用中牌組：請先在「1 匯入牌組」"
+                           "以官方代碼/分享連結/QR 匯入，再回來演進")
+            targeted_text = ("尚無使用中牌組：請先在「1 匯入牌組」"
+                             "匯入，針對性訓練需要使用中牌組為主方")
+        parent_label = getattr(self, "evolution_parent_label", None)
+        if parent_label is not None:
+            parent_label.setText(parent_text)
+        targeted_label = getattr(self, "targeted_active_label", None)
+        if targeted_label is not None:
+            targeted_label.setText(targeted_text)
+        return state
+
     def refresh_summary(self):
         try:
             db = list_training_database(self.base_dir)
@@ -1039,12 +1460,15 @@ class ControlPanel(QWidget):
         self.summary_label.setText(format_status_summary(
             training_status(self.base_dir), summary,
             self._active_deck_name()))
+        self.refresh_workflow()
 
-    # -- (a) 匯入現使用牌組 -------------------------------------------
+    # -- 1 匯入牌組 -----------------------------------------------------
     def _build_import_tab(self):
         tab = QWidget()
         layout = QVBoxLayout()
-        hint = QLabel("以官方牌組介面匯入：牌組代碼 / 分享連結 / QR code。")
+        hint = QLabel("步驟 1：以官方牌組介面匯入使用中牌組"
+                      "（牌組代碼 / 分享連結 / QR code），"
+                      "之後依序做針對性訓練與變體演進。")
         hint.setObjectName("hintLabel")
         layout.addWidget(hint)
         self.import_name_edit = QLineEdit()
@@ -1149,12 +1573,15 @@ class ControlPanel(QWidget):
             lambda: import_qr_image_file(path, manager=manager, name=name),
             "QR 圖片匯入")
 
-    # -- (b) 新增訓練牌組 ---------------------------------------------
+    # -- 2 針對性訓練 ---------------------------------------------------
     def _build_training_tab(self):
         tab = QWidget()
         layout = QVBoxLayout()
-        hint = QLabel("以官方牌組代碼 / 分享連結 / QR code 加入訓練池"
-                      " data/training_decks/（不設為使用中）。")
+        self.targeted_active_label = QLabel("")
+        self.targeted_active_label.setObjectName("hintLabel")
+        layout.addWidget(self.targeted_active_label)
+        hint = QLabel("訓練池：以官方牌組代碼 / 分享連結 / QR code "
+                      "加入 data/training_decks/（不設為使用中）。")
         hint.setObjectName("hintLabel")
         layout.addWidget(hint)
         self.training_name_edit = QLineEdit()
@@ -1189,16 +1616,25 @@ class ControlPanel(QWidget):
         qr_row.addWidget(self.training_qr_path_label)
         layout.addLayout(qr_row)
         targeted_hint = QLabel(
-            "針對性訓練：使用中牌組為主方，對手輪替全部主流+變體，"
-            "顯示各對手勝率與整體精準度變化。")
+            "步驟 2 針對性訓練：使用中牌組為主方，對手輪替全部"
+            "主流+變體，顯示進度、各對手勝率（訓練前/後）與"
+            "整體精準度變化；平行 worker 數「自動」為自動偵測。")
         targeted_hint.setObjectName("hintLabel")
         layout.addWidget(targeted_hint)
         targeted_row = QHBoxLayout()
+        episodes_label = QLabel("episodes")
+        episodes_label.setObjectName("hintLabel")
+        targeted_row.addWidget(episodes_label)
         self.targeted_episodes_edit = QLineEdit()
         self.targeted_episodes_edit.setText("200")
         self.targeted_episodes_edit.setPlaceholderText(
             "針對性訓練 episodes（預設 200）")
         targeted_row.addWidget(self.targeted_episodes_edit)
+        workers_label = QLabel("平行 worker 數")
+        workers_label.setObjectName("hintLabel")
+        targeted_row.addWidget(workers_label)
+        self.targeted_workers_widget = self._workers_selector()
+        targeted_row.addWidget(self.targeted_workers_widget)
         self.targeted_btn = QPushButton("啟動針對性訓練")
         self.targeted_btn.clicked.connect(self._on_start_targeted)
         targeted_row.addWidget(self._primary(self.targeted_btn))
@@ -1316,12 +1752,15 @@ class ControlPanel(QWidget):
         try:
             episodes = max(1, int(
                 self.targeted_episodes_edit.text().strip() or "200"))
+            workers = self._selected_workers()
         except ValueError:
             self.training_result_box.setPlainText(
-                "episodes 須為正整數")
+                "episodes 須為正整數，worker 數須為自動/1/2/4/8")
             return
         self.training_result_box.setPlainText(
-            "針對性訓練進行中（訓練前評估 -> 訓練 -> 訓練後評估）…")
+            f"針對性訓練進行中（{episodes} episodes，"
+            f"worker 數 {format_workers(workers)}；"
+            "訓練前評估 -> 訓練 -> 訓練後評估）…")
         self.targeted_btn.setEnabled(False)
         self._set_progress(getattr(self, "training_progress", None), True)
 
@@ -1331,7 +1770,7 @@ class ControlPanel(QWidget):
             except Exception:
                 manager = None
             outcome = start_targeted_training(
-                manager=manager, episodes=episodes,
+                manager=manager, episodes=episodes, workers=workers,
                 base_dir=self.base_dir,
                 log_callback=lambda msg: self._msg_queue.put(
                     ("targeted_log", str(msg))),
@@ -1343,7 +1782,7 @@ class ControlPanel(QWidget):
             target=work, daemon=True, name="targeted-training")
         self._targeted_thread.start()
 
-    # -- (c) 訓練資料庫 -----------------------------------------------
+    # -- 4 訓練資料庫 -----------------------------------------------
     def _build_database_tab(self):
         tab = QWidget()
         layout = QVBoxLayout()
@@ -1424,7 +1863,7 @@ class ControlPanel(QWidget):
             pass
         return db
 
-    # -- (d) 訓練進度與準確度 -----------------------------------------
+    # -- 5 訓練進度與準確度 -----------------------------------------
     def _build_status_tab(self):
         tab = QWidget()
         layout = QVBoxLayout()
@@ -1460,16 +1899,51 @@ class ControlPanel(QWidget):
                 self.winrate_bar.setValue(round(winrate * 100))
         return status
 
-    # -- (e) 自我演進 ---------------------------------------------------
+    # -- 3 變體演進 -----------------------------------------------------
     def _build_evolution_tab(self):
         tab = QWidget()
         layout = QVBoxLayout()
-        hint = QLabel("啟動自我演進（evolution.run_evolution）在背景執行，進度顯示於下方 log，不會卡住介面。")
+        hint = QLabel(
+            "步驟 3：以匯入的使用中牌組為母體自然演進變體"
+            "（evolution.run_evolution_from_deck），背景執行，"
+            "進度與最佳變體勝率/存檔路徑顯示於下方 log。")
         hint.setObjectName("hintLabel")
         layout.addWidget(hint)
-        self.evolution_btn = QPushButton("啟動自我演進")
+        self.evolution_parent_label = QLabel("")
+        self.evolution_parent_label.setObjectName("hintLabel")
+        layout.addWidget(self.evolution_parent_label)
+        param_row = QHBoxLayout()
+        generations_label = QLabel("世代")
+        generations_label.setObjectName("hintLabel")
+        param_row.addWidget(generations_label)
+        self.evolution_generations_edit = QLineEdit()
+        self.evolution_generations_edit.setText(
+            str(DEFAULT_EVOLUTION_GENERATIONS))
+        self.evolution_generations_edit.setPlaceholderText(
+            f"世代（預設 {DEFAULT_EVOLUTION_GENERATIONS}）")
+        param_row.addWidget(self.evolution_generations_edit)
+        population_label = QLabel("族群")
+        population_label.setObjectName("hintLabel")
+        param_row.addWidget(population_label)
+        self.evolution_population_edit = QLineEdit()
+        self.evolution_population_edit.setText(
+            str(DEFAULT_EVOLUTION_POPULATION))
+        self.evolution_population_edit.setPlaceholderText(
+            f"族群（預設 {DEFAULT_EVOLUTION_POPULATION}）")
+        param_row.addWidget(self.evolution_population_edit)
+        self.variant_evolution_btn = QPushButton("以使用中牌組演進變體")
+        self.variant_evolution_btn.clicked.connect(
+            self._on_start_variant_evolution)
+        param_row.addWidget(self._primary(self.variant_evolution_btn))
+        layout.addLayout(param_row)
+        secondary_hint = QLabel(
+            "次要選項：全主流演進（evolution.run_evolution，"
+            "以全部主流構築為母體，與匯入牌組無關）。")
+        secondary_hint.setObjectName("hintLabel")
+        layout.addWidget(secondary_hint)
+        self.evolution_btn = QPushButton("啟動全主流演進（次要）")
         self.evolution_btn.clicked.connect(self._on_start_evolution)
-        layout.addWidget(self._primary(self.evolution_btn))
+        layout.addWidget(self.evolution_btn)
         self.evolution_progress = self._progress_bar()
         if self.evolution_progress is not None:
             layout.addWidget(self.evolution_progress)
@@ -1478,14 +1952,56 @@ class ControlPanel(QWidget):
         tab.setLayout(layout)
         return tab
 
+    def _on_start_variant_evolution(self):
+        if (getattr(self, "_variant_evolution_thread", None) is not None
+                and self._variant_evolution_thread.is_alive()):
+            self._append_evolution_log("變體演進已在執行中，請等它完成")
+            return
+        # manager 已載入且確定無使用中牌組時直接明示，不啟背景工作
+        if self._deck_manager is not None:
+            name, count = self._active_deck_info()
+            if not workflow_state(name, count)["has_active_deck"]:
+                self._append_evolution_log(
+                    "尚無使用中牌組：請先在「1 匯入牌組」以官方"
+                    "代碼/分享連結/QR 匯入，再回來演進變體")
+                return
+        try:
+            generations = max(1, int(
+                self.evolution_generations_edit.text().strip()
+                or str(DEFAULT_EVOLUTION_GENERATIONS)))
+            population = max(2, int(
+                self.evolution_population_edit.text().strip()
+                or str(DEFAULT_EVOLUTION_POPULATION)))
+        except ValueError:
+            self._append_evolution_log("世代/族群參數須為正整數")
+            return
+        self.variant_evolution_btn.setEnabled(False)
+        self._set_progress(getattr(self, "evolution_progress", None), True)
+        self._append_evolution_log(
+            f"啟動變體演進（背景執行，{generations} 世代、"
+            f"族群 {population}）…")
+
+        def work():
+            outcome = start_variant_evolution(
+                manager=self._deck_manager,
+                generations=generations, population=population,
+                base_dir=self.base_dir,
+                log_callback=lambda msg: self._msg_queue.put(
+                    ("variant_evo_log", str(msg))))
+            self._msg_queue.put(("variant_evo_done", outcome))
+
+        self._variant_evolution_thread = threading.Thread(
+            target=work, daemon=True, name="variant-evolution")
+        self._variant_evolution_thread.start()
+
     def _on_start_evolution(self):
         if (self._evolution_thread is not None
                 and self._evolution_thread.is_alive()):
-            self._append_evolution_log("自我演進已在執行中，請等它完成")
+            self._append_evolution_log("全主流演進已在執行中，請等它完成")
             return
         self.evolution_btn.setEnabled(False)
         self._set_progress(getattr(self, "evolution_progress", None), True)
-        self._append_evolution_log("啟動自我演進（背景執行）…")
+        self._append_evolution_log("啟動全主流演進（背景執行）…")
 
         def work():
             outcome = start_evolution(
@@ -1508,8 +2024,18 @@ class ControlPanel(QWidget):
                 kind, payload = self._msg_queue.get_nowait()
             except queue.Empty:
                 return
-            if kind == "evo_log":
+            if kind in ("evo_log", "variant_evo_log"):
                 self._append_evolution_log(payload)
+            elif kind == "variant_evo_done":
+                self._append_evolution_log(
+                    format_variant_evolution_result(payload))
+                self.variant_evolution_btn.setEnabled(True)
+                self._set_progress(
+                    getattr(self, "evolution_progress", None), False)
+                if payload.get("ok"):
+                    self.refresh_database()
+                    self.refresh_status()
+                    self.refresh_summary()
             elif kind == "evo_done":
                 self._append_evolution_log(
                     payload.get("message") or "自我演進結束")
@@ -1551,10 +2077,16 @@ class ControlPanel(QWidget):
                 wr = stats.get("winrate")
                 wr_text = ("n/a" if wr is None
                            else f"{wr * 100:.1f}%")
+                eps = extract_episodes_per_sec(payload)
+                try:
+                    eps_text = (f"，{float(eps):.2f} episodes/sec"
+                                if eps is not None else "")
+                except (TypeError, ValueError):
+                    eps_text = f"，{eps} episodes/sec"
                 self.training_result_box.append(
                     f"針對性訓練進度 {payload.get('episode')}/"
                     f"{payload.get('episodes')} episodes，"
-                    f"訓練中主方勝率 {wr_text}")
+                    f"訓練中主方勝率 {wr_text}{eps_text}")
             elif kind == "targeted_done":
                 self.training_result_box.setPlainText(
                     format_targeted_result(payload))

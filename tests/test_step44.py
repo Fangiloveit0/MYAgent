@@ -211,7 +211,8 @@ class UiConstructionTest(unittest.TestCase):
         for btn in (panel.deck_code_btn, panel.share_link_btn,
                     panel.qr_image_btn, panel.training_code_btn,
                     panel.training_share_link_btn, panel.training_qr_btn,
-                    panel.training_eval_btn, panel.evolution_btn):
+                    panel.training_eval_btn, panel.targeted_btn,
+                    panel.variant_evolution_btn):  # Step49C 主按鈕
             self.assertEqual(btn.object_name, "primaryButton")
         self.assertIsNotNone(panel.training_progress)
         self.assertIsNotNone(panel.evolution_progress)

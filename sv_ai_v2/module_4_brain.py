@@ -1305,7 +1305,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      targeted: bool = False,
                      targeted_main_deck_ids=None,
                      targeted_main_name: str = None,
-                     progress_callback=None):
+                     progress_callback=None,
+                     workers: int = 0):
     """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
 
     value target 加入 reward shaping（血量差/場面價值，±0.15）。
@@ -1328,6 +1329,16 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     （<=0 停用）；每 episode 多次梯度更新
     updates_per_episode=None 為 auto（traj 每 16 步 1 次、
     上限 8，CPU 成本相對 MCTS 可忽略），明確給定則用之。
+    Step49A 平行訓練 workers（預設 0）：0/1 維持原單程序
+    路徑完全相容；>1 指定 worker 數、-1 自動偵測 CPU
+    核心（保留 1 核給主程序/系統、上限 8，夾值明示於
+    log）。worker 只蒐集自我對局樣本，主程序集中梯度
+    更新；每輪 workers 局共用同一權重快照、輪間換新
+    快照（陳舊上限一輪）。targeted 配對/統計同樣在主
+    程序依 episode 排序彙總，平行下保持正確。無真實
+    torch 或 multiprocessing 失敗時明示警告並退回單
+    程序，不假裝平行成功；實際模式見
+    model._parallel_info 與完成列 episodes/sec（量測值）。
     """
     if seed is not None:
         random.seed(seed)
@@ -1472,6 +1483,36 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         print("[Brain V2] 提示：CPU 訓練較慢，每個 episode 含多次 "
               "MCTS 搜尋，可能需數十秒至數分鐘；進度會逐 episode "
               "印出，長時間無新進度才需懷疑卡住。", flush=True)
+    # Step49A：平行 worker 解析（0/1 單程序與舊路徑等價；
+    # -1 自動偵測保留 1 核、上限 8；夾值/降級皆明示）。
+    from parallel_training import (
+        ParallelCollector, collect_episode_task, format_throughput,
+        init_worker, plan_episode_rounds,
+        resolve_worker_count_detailed, snapshot_state_dict,
+        torch_parallel_ready, update_targeted_stats,
+        validate_episode_result)
+    _worker_info = resolve_worker_count_detailed(workers)
+    _effective_workers = _worker_info["effective"]
+    if episodes and _effective_workers > max(1, int(episodes)):
+        _effective_workers = max(1, int(episodes))
+    _parallel_requested = _worker_info["effective"] > 1
+    _fallback_reason = None
+    if _parallel_requested:
+        print(f"[Brain V2] 平行訓練：workers={workers} -> "
+              f"有效 {_effective_workers}（{_worker_info['reason']}）；"
+              "worker 以 CPU 只蒐集樣本（每 worker torch "
+              "執行緒=1），主程序集中梯度更新，每輪換權重快照。",
+              flush=True)
+        _torch_ok, _torch_reason = torch_parallel_ready()
+        if not _torch_ok:
+            _fallback_reason = f"無真實 torch：{_torch_reason}"
+            print(f"[Brain V2] 警告：{_fallback_reason}，"
+                  "退回單程序訓練，不假裝平行成功。", flush=True)
+            _effective_workers = 1
+        elif _effective_workers <= 1:
+            _fallback_reason = "episodes 過少或核心不足，單程序"
+            print("[Brain V2] 平行訓練有效 worker 為 1，"
+                  "以單程序訓練。", flush=True)
     train_start = time.monotonic()
     # Step28C：evaluator 全程重用（原版每步 run_single_... 內
     # 新建，堆疊緩衝每葉節點重新 np.stack 配置）；緩衝在
@@ -1482,25 +1523,27 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     # 進度間隔：小規模逐 episode 印，大規模約印 20 次
     progress_every = 1 if episodes <= 20 else max(1, episodes // 20)
     checkpoint_every = max(1, int(checkpoint_every or 50))
-    for ep in range(1, episodes + 1):
-        for group in optimizer.param_groups:
-            group["lr"] = lr_for_episode(lr, ep, episodes)
+
+    def _pair_for_episode(ep):
         # Step 26C：課程配對（前段均勻索引以累計 episode
-        # 連續，後段使用者牌組加權；停用時等同舊輪替）
+        # 連續，後段使用者牌組加權；停用時等同舊輪替）。
+        # Step49A：配對一律在主程序決定，worker 只執行
+        # 指定對局，targeted 輪替/課程統計才正確。
         if targeted:
             i0, i1, opp_idx, main_is_first = targeted_pair_indices(
                 ep, len(opponent_names))
-            opp_name = opponent_names[opp_idx]
-        else:
-            i0, i1 = curriculum_pair_indices(
-                ep, episodes, len(decks),
-                user_index=user_deck_index,
-                enabled=curr_summary["enabled"],
-                split=curr_summary["split"],
-                weight=curr_summary["user_deck_weight"],
-                base_episode=start_episode + ep)
-            opp_name = None
-            main_is_first = None
+            return i0, i1, opp_idx, opponent_names[opp_idx], main_is_first
+        i0, i1 = curriculum_pair_indices(
+            ep, episodes, len(decks),
+            user_index=user_deck_index,
+            enabled=curr_summary["enabled"],
+            split=curr_summary["split"],
+            weight=curr_summary["user_deck_weight"],
+            base_episode=start_episode + ep)
+        return i0, i1, None, None, None
+
+    def _collect_single(ep, i0, i1, opp_idx, opp_name, main_is_first):
+        """單程序蒐集一局（原訓練迴圈邏輯，語意不變）。"""
         d0, d1 = decks[i0], decks[i1]
         env = SVHeadlessEnv(d0, d1)
         traj = []
@@ -1531,36 +1574,50 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 print(f"[Brain V2] episode {ep}/{episodes} 進行中 | "
                       f"已走 {len(traj)} 步 | "
                       f"已耗時 {now - train_start:.0f}s", flush=True)
-
-        if targeted_stats is not None:
-            main_player = 0 if main_is_first else 1
-            entry = targeted_stats["per_opponent"][opp_name]
-            entry["games"] += 1
-            targeted_stats["episodes"] += 1
-            key = ("wins" if env.winner == main_player else
-                   "losses" if env.winner in (0, 1) else "draws")
-            entry[key] += 1
-            targeted_stats[key] += 1
-            for stat in (entry, targeted_stats):
-                if stat["games"] if "games" in stat else stat["episodes"]:
-                    total = stat.get("games", stat.get("episodes"))
-                    stat["winrate"] = round(
-                        (stat["wins"] + 0.5 * stat["draws"]) / total, 4)
+        samples = []
         for state_tuple, pi, player, shaping in traj:
             z = 1.0 if env.winner == player else -1.0
             target = float(max(-1.0, min(1.0, z + shaping)))
-            buffer.append((state_tuple, pi, target))
+            samples.append((state_tuple, pi, target))
+        return {"episode": ep, "i0": i0, "i1": i1,
+                "opp_idx": opp_idx, "opp_name": opp_name,
+                "main_is_first": main_is_first,
+                "winner": env.winner, "steps": len(samples),
+                "samples": samples}
+
+    def _collect_single_task(task):
+        """平行失敗降級：以 task 逐局 seed 在主程序蒐集。"""
+        task_seed = task.get("seed")
+        if task_seed is not None:
+            random.seed(task_seed)
+            np.random.seed(int(task_seed) % (2 ** 32))
+        return _collect_single(
+            task["episode"], task["i0"], task["i1"],
+            task.get("opp_idx"), task.get("opp_name"),
+            task.get("main_is_first"))
+
+    def _ingest_result(result):
+        """主程序集中處理一局：統計/buffer/梯度/checkpoint/進度。
+
+        單程序與平行共用此路徑；平行結果依 episode 排序後
+        逐局 ingest，中途 targeted 統計與單程序一致。
+        """
+        ep = result["episode"]
+        for group in optimizer.param_groups:
+            group["lr"] = lr_for_episode(lr, ep, episodes)
+        if targeted_stats is not None:
+            update_targeted_stats(targeted_stats, result)
+        buffer.extend(result["samples"])
         # Step28C：原地截斷取代 buffer[-25000:] 每 episode
         # 複製整份 list（內容/順序相同，僅超限時搬移）。
         if len(buffer) > 25000:
             del buffer[:len(buffer) - 25000]
-
         # Step41A：每 episode 多次梯度更新（auto 依 traj
         # 長度比例、上限 8；每次重新抽 batch），取代舊版
         # 每 episode 僅 1 次。梯度裁剪在 backward 後、
         # step 前（clip_gradients，預設範數上限 1.0）。
         n_updates = gradient_updates_for_episode(
-            len(traj), updates_per_episode)
+            result["steps"], updates_per_episode)
         episode_loss = None
         if len(buffer) >= 128:
             for _ in range(n_updates):
@@ -1571,7 +1628,6 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 ob_b = torch.tensor(np.array([x[0][3] for x in batch], dtype=np.float32), device=device)
                 pi_b = torch.tensor(np.array([x[1] for x in batch], dtype=np.float32), device=device)
                 z_b = torch.tensor(np.array([x[2] for x in batch], dtype=np.float32), device=device)
-
                 logits, v_pred = model(g_b, hm_b, mb_b, ob_b)
                 loss = -(pi_b * F.log_softmax(logits, dim=-1)).sum(dim=-1).mean() + F.mse_loss(v_pred, z_b)
                 optimizer.zero_grad()
@@ -1579,13 +1635,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 clip_gradients(model, grad_clip_norm)
                 optimizer.step()
                 episode_loss = float(loss.detach())
-
         if ep % checkpoint_every == 0 or ep == episodes:
             save_checkpoint(model, optimizer, start_episode + ep)
         if ep % progress_every == 0 or ep == episodes:
             print(format_train_progress(
                 ep, episodes, time.monotonic() - train_start,
-                len(buffer), steps=len(traj)), flush=True)
+                len(buffer), steps=result["steps"]), flush=True)
             if progress_callback is not None:
                 try:
                     progress_callback({
@@ -1594,16 +1649,108 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                         "loss": episode_loss,
                         "buffer": len(buffer),
                         "elapsed_sec": time.monotonic() - train_start,
-                        "targeted_stats": targeted_stats})
+                        "targeted_stats": targeted_stats,
+                        "workers": _effective_workers})
                 except Exception:
                     pass  # 進度回報失敗不中斷訓練
-    # Step28C：完成列加 episodes/sec
+
+    _collector = None
+    if _effective_workers > 1:
+        _worker_context = {
+            "cards": getattr(db, "cards", {}) or {},
+            "decks": decks, "sims": sims,
+            "dirichlet_alpha": dirichlet_alpha,
+            "dirichlet_epsilon": dirichlet_epsilon,
+            "fpu_reduction": fpu_reduction,
+            "temp_moves": temp_moves, "tau_init": tau_init,
+            "tau_final": tau_final}
+        _collector = ParallelCollector(
+            _effective_workers, initializer=init_worker,
+            initargs=(_worker_context,))
+        # spawn 健康檢查（含 context pickle）先行；失敗
+        # 明示警告並整批退回單程序，不浪費正式蒐集。
+        if not _collector.probe():
+            _fallback_reason = _collector.fallback_reason
+            _effective_workers = 1
+            _collector.close()
+            _collector = None
+    try:
+        if _collector is None:
+            for ep in range(1, episodes + 1):
+                for group in optimizer.param_groups:
+                    group["lr"] = lr_for_episode(lr, ep, episodes)
+                _ingest_result(_collect_single(ep, *_pair_for_episode(ep)))
+        else:
+            for _round_eps in plan_episode_rounds(
+                    episodes, _effective_workers):
+                _round_start = time.monotonic()
+                _snapshot = snapshot_state_dict(model.state_dict())
+                _tasks = []
+                for ep in _round_eps:
+                    i0, i1, opp_idx, opp_name, main_is_first = \
+                        _pair_for_episode(ep)
+                    _tasks.append({
+                        "episode": ep, "i0": i0, "i1": i1,
+                        "opp_idx": opp_idx, "opp_name": opp_name,
+                        "main_is_first": main_is_first,
+                        "seed": ((int(seed) * 1000003 + ep * 97)
+                                 % (2 ** 63) if seed is not None
+                                 else random.getrandbits(63)),
+                        "state_dict": _snapshot})
+                if _collector.fallback_reason:
+                    print(f"[Brain V2] 單程序蒐集 episodes "
+                          f"{_round_eps[0]}-{_round_eps[-1]}/{episodes}"
+                          "（平行已降級，見上方警告）…", flush=True)
+                else:
+                    print(f"[Brain V2] 平行蒐集 episodes "
+                          f"{_round_eps[0]}-{_round_eps[-1]}/{episodes}"
+                          f"（workers={_effective_workers}，"
+                          "本輪共用權重快照）…", flush=True)
+                _results = _collector.collect(
+                    _tasks, collect_episode_task,
+                    fallback_fn=_collect_single_task)
+                if _collector.fallback_reason and not _fallback_reason:
+                    _fallback_reason = _collector.fallback_reason
+                for _result in _results:
+                    if _collector.mode == "parallel":
+                        _problems = validate_episode_result(_result)
+                        if _problems:
+                            print("[Brain V2] 警告：worker 回傳格式"
+                                  f"異常（{_problems[0]}），該局改以"
+                                  "單程序重蒐集。", flush=True)
+                            _task = next(
+                                t for t in _tasks
+                                if t["episode"] == _result["episode"])
+                            _result = _collect_single_task(_task)
+                    _ingest_result(_result)
+                _elapsed = time.monotonic() - train_start
+                print(f"[Brain V2] 平行輪完成：累計 "
+                      f"{_round_eps[-1]}/{episodes} episodes，"
+                      f"本輪 {time.monotonic() - _round_start:.0f}s，"
+                      f"累計 {format_throughput(_round_eps[-1], _elapsed, _effective_workers)}",
+                      flush=True)
+    finally:
+        if _collector is not None:
+            _collector.close()
+    # Step28C：完成列加 episodes/sec；Step49A 附 workers/
+    # 實際模式（量測值，非保證加速比）。
     _train_elapsed = time.monotonic() - train_start
-    _eps_rate = (episodes / _train_elapsed
-                 if _train_elapsed > 0 else 0.0)
+    _mode = ("parallel" if _collector is not None
+             and _collector.mode == "parallel"
+             else "fallback_single" if _fallback_reason
+             else "single")
+    model._parallel_info = {
+        "requested_workers": workers,
+        "effective_workers": _effective_workers,
+        "cpu_count": _worker_info["cpu_count"],
+        "mode": _mode, "fallback_reason": _fallback_reason,
+        "episodes": episodes, "elapsed_sec": _train_elapsed,
+        "episodes_per_sec": (episodes / _train_elapsed
+                             if _train_elapsed > 0 else 0.0)}
     print(f"[Brain V2] 訓練完成：{episodes} episodes，"
           f"總耗時 {_train_elapsed:.0f}s"
-          f"（{_eps_rate:.3f} episodes/sec），"
+          f"（{format_throughput(episodes, _train_elapsed, _effective_workers)}"
+          f"，模式 {_mode}），"
           f"權重已存至 {MODEL_WEIGHTS_PATH}", flush=True)
     model._targeted_stats = targeted_stats
     # Step 18: 結束自動評估；退步時還原舊權重（見 run_train_evaluation）

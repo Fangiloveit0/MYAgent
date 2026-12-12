@@ -55,6 +55,8 @@ hiddenimports = [
     "compile_effects_llm",
     "config", "curriculum", "explain", "io_utils", "ismcts_config",
     "launcher", "match_log", "match_report",
+    # Step49A：平行訓練（spawn worker 以模組名 import）
+    "parallel_training", "multiprocessing",
     "module_1_database", "module_2_simulator",
     "module_3_belief_tracker", "module_4_brain",
     "module_5_perception", "module_6_overlay",

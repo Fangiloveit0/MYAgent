@@ -415,9 +415,10 @@ class UiConstructionTest(unittest.TestCase):
 
     def test_five_tabs_traditional_chinese(self):
         labels = [label for _, label in self.panel.tabs.tabs_added]
-        self.assertEqual(labels, ["匯入現使用牌組", "新增訓練牌組",
-                                  "訓練資料庫", "訓練進度與準確度",
-                                  "自我演進"])
+        # Step49C 流程重整：匯入 → 針對性訓練 → 變體演進 → 資料庫 → 進度
+        self.assertEqual(labels, ["1 匯入牌組", "2 針對性訓練",
+                                  "3 變體演進", "4 訓練資料庫",
+                                  "5 訓練進度與準確度"])
         self.assertIn("主流 1 套",
                       self.panel.database_summary_label.text())
         self.assertIn("尚不存在", self.panel.status_box.toPlainText())
