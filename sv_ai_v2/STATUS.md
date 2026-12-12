@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 35）
+# sv_ai_v2 狀態總覽（Step 36）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -47,3 +47,6 @@ Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防�
 
 ## Step35
 本地自查Step33-34修正10類（Gemini額度用盡）：校準權重載入失敗中止/weights_path透傳/min_samples下限200一致/樣本守衛/explain負局數；needs_llm清單以select_compile_scope為準、process_single_card fallback不丟效果、EP/SEP中文句式解析；crawl未裝playwright不覆寫卡池、中斷回False、setup_all python stub驗證、update.bat checkout檢查+compile --force。新增 --mode check-meta（check_meta.py純本地）：13套構築蒐集日期>30天警告/>60天強烈警告、40張完整性、meta_archetypes deck_ids核對與build-meta建議。49檔測試全過。詳見STEP35_REPORT.md。
+
+## Step36
+程序架構全面盤點（ARCHITECTURE_REVIEW.md：架構圖/瓶頸/技術債/後續P1P2）+高優先優化：io_utils原子JSON寫入與備份回退（cards/meta/cache/overlay/ismcts/calibration/牌組，compile先驗證才備份、損壞回退明示不crash）；FastRNG SplitMix64單int狀態取代env MT RNG（clone 3.8µs vs 舊狀態複製alone 13.9µs，隨機序列改變、determinized語意不變、不需重訓）；encode fingerprint去sorted；belief fallback懶建零全池掃描；感知tick手牌張數傳入省3 OCR、快照mask只算一次（舊117次）、換牌空位跳過辨識；overlay未變不重繪；main執行緒守護。50檔940項unittest+step19全過。詳見STEP36_REPORT.md。未推送、未呼叫Gemini。

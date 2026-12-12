@@ -12,6 +12,7 @@ import json
 import os
 
 from config import DATA_DIR
+from io_utils import atomic_write_json
 
 ISMCTS_CONFIG_PATH = os.path.join(DATA_DIR, "ismcts_config.json")
 
@@ -70,10 +71,7 @@ def save_ismcts_config(cfg: dict, path: str = None) -> str:
     }
     if isinstance(cfg.get("measured_ms"), (int, float)):
         out["measured_ms"] = float(cfg["measured_ms"])
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(out, f, ensure_ascii=False, indent=2)
-    return path
+    return atomic_write_json(path, out)  # Step36 原子寫入
 
 
 def recommend_sims(measured_ms: float, current_sims: int = DEFAULT_SIMS,

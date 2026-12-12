@@ -53,7 +53,7 @@ hiddenimports = [
     "bench", "build_meta", "calibration", "check_meta",
     "class_icon",
     "compile_effects_llm",
-    "config", "curriculum", "explain", "ismcts_config",
+    "config", "curriculum", "explain", "io_utils", "ismcts_config",
     "launcher", "match_log", "match_report",
     "module_1_database", "module_2_simulator",
     "module_3_belief_tracker", "module_4_brain",

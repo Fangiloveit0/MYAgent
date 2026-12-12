@@ -490,11 +490,16 @@ class TacticalOverlay(QWidget):
         self.update()
 
     def update_status_bar(self, status_text: str):
+        # Step36：文字未變不重繪全螢幕透明視窗（每 tick emit）
+        if status_text == getattr(self, "status_text", None):
+            return
         self.status_text = status_text
         self.update()
 
     # --- Step 2 記牌器（僅由 Qt 主執行緒經 UIBridge signal 呼叫）---
     def update_tracker(self, panel: dict):
+        if panel == getattr(self, "tracker_panel", None):
+            return
         self.tracker_panel = panel
         self.update()
 

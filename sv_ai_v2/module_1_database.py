@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 import imagehash
 from config import CARDS_DB_PATH, DATA_DIR, META_ARCHETYPES_PATH, ITEM_DIM
+from io_utils import atomic_write_json, read_json_with_backup
 
 KEYWORD_MAP = {
     "疾馳": "storm",
@@ -1111,8 +1112,15 @@ class CardDatabase:
             self.load()
 
     def load(self):
-        with open(self.db_path, "r", encoding="utf-8") as f:
-            self.cards = json.load(f)
+        # Step36：主檔損壞時回退 .bak 並明示，不再啟動即 traceback；
+        # 兩者皆壞才拋出（不捏造空卡池假成功）。
+        data, source = read_json_with_backup(self.db_path)
+        if not isinstance(data, dict):
+            raise ValueError(f"cards.json 格式不符（應為 dict）: {self.db_path}")
+        if source == "backup":
+            print(f"[Database] 警告：{self.db_path} 損壞，"
+                  "已改用備份 .bak 載入，請重跑 crawl/compile 修復")
+        self.cards = data
         self.hash_index = [
             (cid, imagehash.hex_to_hash(info["phash"]), info)
             for cid, info in self.cards.items()
@@ -1128,8 +1136,8 @@ class CardDatabase:
         return token_cards(self.cards)
 
     def save(self):
-        with open(self.db_path, "w", encoding="utf-8") as f:
-            json.dump(self.cards, f, ensure_ascii=False, indent=2)
+        # Step36：原子寫入 + 備份，crawl 中斷不毀既有卡池
+        atomic_write_json(self.db_path, self.cards, backup=True)
 
     def card_to_feature_vector(self, card: dict) -> np.ndarray:
         """將單張卡片轉為 16 維正規化物理特徵向量，供 DeepSets 網路使用。
@@ -1233,8 +1241,8 @@ class CardDatabase:
                     {"name": f"職業{cls_id}_主流構築A", "prior": 0.6, "deck_ids": ["101202"]*3 + ["101301"]*3 + ["101401"]*3 + ["101303"]*31},
                     {"name": f"職業{cls_id}_主流構築B", "prior": 0.4, "deck_ids": ["101101"]*3 + ["101501"]*3 + ["101702"]*3 + ["101303"]*31},
                 ])
-            with open(META_ARCHETYPES_PATH, "w", encoding="utf-8") as f:
-                json.dump(archetypes, f, ensure_ascii=False, indent=2)
+            atomic_write_json(META_ARCHETYPES_PATH, archetypes,
+                              backup=True)
         print(f"[Database] 已初始化 {len(self.cards)} 張卡片與七職業原型庫")
 
     def _fetch_phash(self, http_client, img_url: str) -> str:

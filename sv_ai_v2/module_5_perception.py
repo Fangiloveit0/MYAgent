@@ -2238,12 +2238,18 @@ class ScreenPerception:
             card = self.db.identify_crop(slot_img)
         return card, atk, hp
 
-    def extract_all_hand_cards(self, frame: np.ndarray, cur_pp: int) -> tuple[list[dict], list[tuple]]:
+    def extract_all_hand_cards(self, frame: np.ndarray, cur_pp: int,
+                               hand_count_info=None) -> tuple[list[dict], list[tuple]]:
         h, w, _ = frame.shape
         # 手牌張數（資訊列 OCR，失敗以費用錨點備援）：張數已知時
         # 一律走依張數置中的槽位 + 卡名 OCR 辨識（Step 8），
         # 不對空格子辨識；張數完全不明才退回錨點裁切路徑。
-        hand_count, _hc_ok, _src = self._hand_count(frame)
+        # Step36：hand_count_info=(count, ok, source) 由 tick 傳入
+        # 已算結果，避免同 tick 重跑 3 次 OCR+錨點+橫幅投票。
+        if hand_count_info is not None:
+            hand_count, _hc_ok, _src = hand_count_info
+        else:
+            hand_count, _hc_ok, _src = self._hand_count(frame)
         if hand_count > 0:
             cards, boxes = [], []
             for box in hand_slot_boxes(hand_count):
@@ -2600,7 +2606,19 @@ class ScreenPerception:
         hand_ids = None
         hand_cards = []
         try:
-            hand_cards, _ = self.extract_all_hand_cards(frame, my_cur_pp)
+            # 簽名預檢相容舊 mock/子類（不以 TypeError 降級，
+            # 避免內部 TypeError 被誤判重跑）
+            import inspect as _inspect
+            _kw = {}
+            if hand_count is not None and "hand_count_info" in \
+                    _inspect.signature(
+                        self.extract_all_hand_cards).parameters:
+                _kw["hand_count_info"] = (
+                    hand_count, hand_count_ok,
+                    hc.get("source", "none")
+                    if isinstance(hc, dict) else "none")
+            hand_cards, _ = self.extract_all_hand_cards(
+                frame, my_cur_pp, **_kw)
             hand_ids = [c["id"] for c in hand_cards]
             self.last_hand_ids = list(hand_ids)
             self.last_hand_cards = list(hand_cards)
@@ -2919,9 +2937,12 @@ class ScreenPerception:
              "cost": c.get("cost"),
              "id_confidence": c.get("id_confidence")}
             for c in hand_cards]
+        # Step36：mask 只算一次（舊版 range(117) 每個 a 重算
+        # 整份 mask 共 117 次）。117 為打出手牌動作子集
+        # （0-116），meta 診斷用途，非契約 ACTION_SIZE=160。
+        _legal_mask = env.get_legal_mask()
         meta["legal_play_actions"] = [
-            int(a) for a in range(117)
-            if env.get_legal_mask()[a] > 0]
+            int(a) for a in range(117) if _legal_mask[a] > 0]
         meta["state"] = self.fsm.resource_state()
         meta["counters"] = self.fsm.counter_state()
         self.last_snapshot_meta = meta
@@ -3125,7 +3146,16 @@ class ScreenPerception:
                     card_h = int(img.shape[1] * 300 / 210)
                     if img.shape[0] > card_h:
                         card_img = img[:card_h]
-                result = self.identify_hand_slot(card_img)
+                # Step36：統計明確空位不跑辨識（省每格卡名/費用
+                # OCR+pHash 掃描；空位本來就不採信 pHash 命中，
+                # 行為等價）。occupancy 非 empty 才辨識。
+                if occupancy == "empty":
+                    result = {"card": None, "name_match": False,
+                              "ocr_name": None, "ocr_cost": None,
+                              "method": "empty_stats",
+                              "confidence": None, "phash_best": None}
+                else:
+                    result = self.identify_hand_slot(card_img)
                 card = result.get("card")
                 name_hit = bool(result.get("name_match"))
                 if card and (name_hit or occupancy != "empty"):
