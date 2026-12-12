@@ -352,6 +352,46 @@ def check_meta_archetypes(path, expected_names=None):
     return result
 
 
+
+def check_variant_decks(meta_decks_dir, today):
+    """檢查 meta_decks/variants/**/*.txt 變體牌表（Step 38）。
+
+    回傳 {total, decks:[check_deck_text 結果+archetype_slug],
+    issues:[...]}。無 variants 目錄回 total=0（不視為異常，
+    belief 以啟發式彈性位推估）；有檔案但張數/日期異常列
+    issues，check_meta 整體 ok=False。
+    """
+    root = os.path.join(str(meta_decks_dir or ""), "variants")
+    result = {"total": 0, "decks": [], "issues": []}
+    if not os.path.isdir(root):
+        return result
+    paths = []
+    for dirpath, _dirs, files in os.walk(root):
+        for fname in sorted(files):
+            if fname.lower().endswith(".txt") \
+                    and not fname.startswith("_"):
+                paths.append(os.path.join(dirpath, fname))
+    for path in sorted(paths):
+        rel = os.path.relpath(path, root)
+        slug = rel.split(os.sep)[0] if os.sep in rel else \
+            rel[:-4].split("__", 1)[0]
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            result["issues"].append(
+                f"variant 牌表 {rel} 讀取失敗（{e}）")
+            continue
+        deck = check_deck_text(text, rel, today)
+        deck["archetype_slug"] = slug
+        result["decks"].append(deck)
+        result["total"] += 1
+        for issue in deck["issues"]:
+            result["issues"].append(
+                f"variant [{rel}] {issue}")
+    return result
+
+
 def _default_paths():
     """預設路徑：優先 config（frozen/exe 旁基準），失敗退回
     本檔案所在目錄推導，維持 check_meta 可獨立執行。"""
@@ -400,6 +440,7 @@ def check_meta(meta_decks_dir=None, archetypes_path=None, today=None):
     archetypes = check_meta_archetypes(
         archetypes_path,
         expected_names=[d["name"] for d in decks] or None)
+    variants = check_variant_decks(meta_decks_dir, today)
     summary = Counter(d["status"] for d in decks)
     recommendations = []
     stale = [d for d in decks if d["status"] == "stale"]
@@ -430,9 +471,19 @@ def check_meta(meta_decks_dir=None, archetypes_path=None, today=None):
             "data/meta_archetypes.json 缺失或 deck_ids 未填滿："
             "執行 python main.py --mode build-meta "
             "（只用本機資料可加 --offline）")
+    if variants["issues"]:
+        recommendations.append(
+            "variant 變體牌表有異常（見上）：修正 "
+            "meta_decks/variants/ 後重跑 build-meta 合併")
+    elif variants["total"] == 0:
+        recommendations.append(
+            "尚無 variant 變體牌表：belief 以啟發式彈性位模型"
+            "推估變體不確定性；將同 archetype 的其他構築放入 "
+            "meta_decks/variants/<slug>/*.txt 後重跑 build-meta，"
+            "可升級為 empirical inclusion 頻率")
     ok = (bool(decks) and not dir_issues
           and all(d["status"] == "ok" for d in decks)
-          and archetypes["ok"])
+          and archetypes["ok"] and not variants["issues"])
     if ok:
         recommendations.append(
             "構築新鮮且 deck_ids 已填滿，無需更新；"
@@ -443,6 +494,7 @@ def check_meta(meta_decks_dir=None, archetypes_path=None, today=None):
         "decks": decks,
         "dir_issues": dir_issues,
         "archetypes": archetypes,
+        "variants": variants,
         "summary": {
             "total": len(decks),
             "ok": summary.get("ok", 0),
@@ -517,6 +569,20 @@ def format_check_meta_report(report):
     else:
         lines.append("data/meta_archetypes.json：不存在")
     for issue in arch["issues"]:
+        lines.append(f"  - {issue}")
+    variants = report.get("variants") or {"total": 0, "issues": []}
+    lines.append("")
+    if variants.get("total"):
+        slugs = sorted({d.get("archetype_slug", "?")
+                        for d in variants.get("decks", [])})
+        lines.append(
+            f"variant 變體牌表：共 {variants['total']} 份"
+            f"（archetype：{'、'.join(slugs)}）")
+    else:
+        lines.append(
+            "variant 變體牌表：0 份（belief 以啟發式彈性位"
+            "推估，見 meta_decks/variants/README.md）")
+    for issue in variants.get("issues", []):
         lines.append(f"  - {issue}")
     s = report["summary"]
     lines.append("")

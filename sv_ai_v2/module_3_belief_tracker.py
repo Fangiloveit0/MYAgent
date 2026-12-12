@@ -1,4 +1,6 @@
+import math
 import os
+import random
 import re
 import json
 import time
@@ -12,6 +14,10 @@ from config import DECKS_DIR, META_ARCHETYPES_PATH
 from io_utils import atomic_write_json, read_json_with_backup
 from module_1_database import (
     CardDatabase, deck_copy_cap, is_deck_card, normalize_card_name,
+)
+from variant_model import (
+    build_variant_profile, clamp_prob, exposure_log_likelihood,
+    profile_summary, sample_variant_counts,
 )
 
 
@@ -27,6 +33,117 @@ def _obj_lock(obj):
     return lock
 
 
+def _clean_deck_ids(deck_ids, db):
+    """清理一副牌表 id，回傳 (合法 deck_ids, 移除張數)。"""
+    counts, cleaned, dropped = Counter(), [], 0
+    for cid in deck_ids or []:
+        cid = str(cid)
+        card = db.cards.get(cid)
+        if card is None or not is_deck_card(card):
+            dropped += 1
+            continue
+        if counts[cid] >= deck_copy_cap(card):
+            dropped += 1
+            continue
+        counts[cid] += 1
+        cleaned.append(cid)
+    return cleaned, dropped
+
+
+def _clean_variant_fields(arch, db, name, warnings):
+    """清理 Step38 variants/inclusion/flex_cards（就地回傳 dict）。
+
+    variant 牌表比照代表表清理（未知/衍生物/超量移除），清完
+    為空的 variant 移除並警告；inclusion/flex 只保留合法組牌
+    卡且機率 clamp [0,1]。不捏造變體：無資料時 profile 以
+    啟發式彈性位模型推估並明示 estimated。
+    """
+    cleaned = {}
+    variants = []
+    for var in arch.get("variants") or []:
+        if not isinstance(var, dict):
+            continue
+        deck_ids, dropped = _clean_deck_ids(
+            var.get("deck_ids"), db)
+        var_name = str(var.get("name") or "variant")
+        if dropped:
+            warnings.append(
+                f"[{name}/{var_name}] variant 移除/截斷 "
+                f"{dropped} 張未知、衍生物或超量卡")
+        if not deck_ids:
+            warnings.append(
+                f"[{name}/{var_name}] variant 無合法卡，移除")
+            continue
+        entry = {**var, "name": var_name, "deck_ids": deck_ids}
+        try:
+            weight = float(var.get("weight",
+                                   var.get("prior_share", 1.0)))
+        except (TypeError, ValueError):
+            weight = 1.0
+        if math.isnan(weight) or math.isinf(weight) or weight <= 0:
+            weight = 1.0
+        entry["weight"] = max(0.01, min(100.0, weight))
+        variants.append(entry)
+    if variants:
+        cleaned["variants"] = variants
+    elif "variants" in arch:
+        cleaned["variants"] = []
+
+    inclusion = {}
+    raw_inclusion = arch.get("inclusion")
+    if isinstance(raw_inclusion, dict):
+        for cid, spec in raw_inclusion.items():
+            cid = str(cid)
+            card = db.cards.get(cid)
+            if card is None or not is_deck_card(card):
+                warnings.append(
+                    f"[{name}] inclusion 移除非法卡 {cid}")
+                continue
+            if isinstance(spec, dict):
+                entry = {}
+                p = clamp_prob(spec.get("p_include",
+                                        spec.get("p")))
+                if p is not None:
+                    entry["p_include"] = p
+                for key in ("expected_count", "base_count"):
+                    if spec.get(key) is not None:
+                        try:
+                            entry[key] = float(spec[key])
+                        except (TypeError, ValueError):
+                            pass
+                if entry:
+                    inclusion[cid] = entry
+            else:
+                p = clamp_prob(spec)
+                if p is not None:
+                    inclusion[cid] = p
+    if inclusion:
+        cleaned["inclusion"] = inclusion
+    elif "inclusion" in arch:
+        cleaned["inclusion"] = {}
+
+    flex_cards = []
+    for entry in arch.get("flex_cards") or []:
+        if not isinstance(entry, dict):
+            continue
+        cid = str(entry.get("card_id", entry.get("id")) or "")
+        card = db.cards.get(cid)
+        if not cid or card is None or not is_deck_card(card):
+            warnings.append(
+                f"[{name}] flex_cards 移除非法卡 {cid or '?'}")
+            continue
+        item = {**entry, "card_id": cid}
+        p = clamp_prob(entry.get("p_include", entry.get("p")))
+        if p is not None:
+            item["p_include"] = p
+        flex_cards.append(item)
+    if flex_cards:
+        cleaned["flex_cards"] = flex_cards
+    elif "flex_cards" in arch:
+        cleaned["flex_cards"] = []
+    return cleaned
+
+
 def sanitize_archetypes(raw, db: CardDatabase):
     """清理 meta archetypes（Step 6），回傳 (clean_dict, warnings)。
 
@@ -36,6 +153,11 @@ def sanitize_archetypes(raw, db: CardDatabase):
     後驗）；改以 completeness=合法張數/40 降權 prior，缺失
     質量在 sample_hidden_pool 以同職業組牌池補抽。合法卡
     為 0 的構築直接移除。
+
+    Step 38：variants/inclusion/flex_cards 一併清理，並計算
+    variant_model 摘要（來源 empirical/explicit/heuristic、
+    彈性張數推估）供 belief 似然與記牌器標示；無變體資料
+    時以啟發式彈性位模型推估，estimated=True 明示非實測。
     """
     warnings, clean = [], {}
     if not isinstance(raw, dict):
@@ -45,19 +167,8 @@ def sanitize_archetypes(raw, db: CardDatabase):
         for arch in archs or []:
             if not isinstance(arch, dict):
                 continue
-            counts, deck_ids = Counter(), []
-            dropped = 0
-            for cid in arch.get("deck_ids", []) or []:
-                cid = str(cid)
-                card = db.cards.get(cid)
-                if card is None or not is_deck_card(card):
-                    dropped += 1
-                    continue
-                if counts[cid] >= deck_copy_cap(card):
-                    dropped += 1
-                    continue
-                counts[cid] += 1
-                deck_ids.append(cid)
+            deck_ids, dropped = _clean_deck_ids(
+                arch.get("deck_ids"), db)
             name = arch.get("name", "?")
             if dropped:
                 warnings.append(
@@ -66,10 +177,18 @@ def sanitize_archetypes(raw, db: CardDatabase):
                 warnings.append(f"[{name}] 無合法卡，構築移除")
                 continue
             completeness = min(1.0, len(deck_ids) / 40.0)
-            kept.append({**arch, "deck_ids": deck_ids,
-                         "prior": float(arch.get("prior", 1.0))
-                         * max(completeness, 0.01),
-                         "completeness": completeness})
+            entry = {**arch, "deck_ids": deck_ids,
+                     "prior": float(arch.get("prior", 1.0))
+                     * max(completeness, 0.01),
+                     "completeness": completeness}
+            entry.update(_clean_variant_fields(
+                arch, db, name, warnings))
+            caps = {cid: deck_copy_cap(db.cards[cid])
+                    for cid in set(deck_ids)
+                    if cid in db.cards}
+            profile = build_variant_profile(entry, card_caps=caps)
+            entry["variant_model"] = profile_summary(profile)
+            kept.append(entry)
         if kept:
             clean[str(cls_id)] = kept
     return clean, warnings
@@ -692,6 +811,36 @@ class OpponentBeliefTracker:
         cache[id(arch)] = (arch, counter)
         return counter
 
+    def _variant_profile(self, arch: dict) -> dict:
+        """arch 變體 profile 快取（Step 38）。
+
+        sanitize 已寫 variant_model 摘要，但似然/抽樣需完整
+        張數分布；以 id(arch) 快取並保存參照防 id 重用。
+        未經 sanitize 的 arch（測試/舊資料）亦可即時推估。
+        """
+        cache = getattr(self, "_variant_profile_cache", None)
+        if cache is None:
+            cache = self._variant_profile_cache = {}
+        hit = cache.get(id(arch))
+        if hit is not None and hit[0] is arch:
+            return hit[1]
+        caps = {}
+        db_cards = getattr(getattr(self, "db", None), "cards", {}) \
+            or {}
+        cids = set(str(c) for c in arch.get("deck_ids") or [])
+        for var in arch.get("variants") or []:
+            if isinstance(var, dict):
+                cids |= set(str(c)
+                            for c in var.get("deck_ids") or [])
+        for cid in cids:
+            if cid in db_cards:
+                caps[cid] = deck_copy_cap(db_cards[cid])
+        profile = build_variant_profile(arch, card_caps=caps)
+        if len(cache) >= 256:
+            cache.clear()
+        cache[id(arch)] = (arch, profile)
+        return profile
+
     def _get_posteriors_locked(self) -> list[tuple[dict, float]]:
         # Step 20: 職業 unknown 時跨職業聚合全部構築，無曝光
         # 證據時 top 僅為 prior 占比，不再因單一候選顯示 100%；
@@ -702,14 +851,14 @@ class OpponentBeliefTracker:
         # 等權（1/職業數）、職業內依 prior 占比分配。arch dict
         # 本身無 class_id 欄位，須迭代 all_archetypes.items()
         # 取得職業歸屬，不可讀 arch.get("class_id")。
-        entries = []  # (arch, prior_weight)
+        entries = []  # (arch, prior_weight, class_id)
         if self.active_class_id == "unknown":
             classes = [(cls_id, archs) for cls_id, archs
                        in self.all_archetypes.items() if archs]
             if not classes:
                 return []
             class_weight = 1.0 / len(classes)
-            for _cls_id, archs in classes:
+            for cls_id, archs in classes:
                 priors = []
                 for arch in archs:
                     try:
@@ -721,7 +870,7 @@ class OpponentBeliefTracker:
                 for arch, prior in zip(archs, priors):
                     share = (prior / prior_total if prior_total > 0
                              else 1.0 / len(archs))
-                    entries.append((arch, class_weight * share))
+                    entries.append((arch, class_weight * share, cls_id))
         else:
             for arch in self.all_archetypes.get(
                     self.active_class_id, []):
@@ -729,20 +878,40 @@ class OpponentBeliefTracker:
                     prior = max(0.0, float(arch.get("prior", 1.0)))
                 except (TypeError, ValueError):
                     prior = 0.0
-                entries.append((arch, prior))
+                entries.append((arch, prior, self.active_class_id))
         if not entries:
             return []
-        weights = []
-        for arch, prior_weight in entries:
-            deck_cnt = self._deck_counter(arch)
-            lik = 1.0
-            for cid, obs_qty in self.exposed_cards.items():
-                in_deck = deck_cnt.get(cid, 0)
-                lik *= ((in_deck / 40.0) ** obs_qty) if in_deck >= obs_qty else (0.015 ** (obs_qty - in_deck))
-            weights.append(prior_weight * lik)
+        # Step 38：變體不確定性似然（log 空間，避免 underflow）。
+        # 表內核心/彈性卡依 inclusion 與張數分布計似然；表外
+        # 同職業/中立卡視為 variant tech 不強烈排除（舊版一律
+        # 0.015 罰則使後驗過度收斂）；表外其他職業卡仍重罰。
+        card_classes = {}
+        db_cards = getattr(getattr(self, "db", None), "cards", {}) \
+            or {}
+        for cid in self.exposed_cards:
+            card = db_cards.get(cid) or {}
+            if card.get("class_id") is not None:
+                card_classes[cid] = card.get("class_id")
+        log_weights = []
+        for arch, prior_weight, cls_id in entries:
+            if prior_weight <= 0:
+                log_weights.append(-math.inf)
+                continue
+            log_lik = exposure_log_likelihood(
+                self._variant_profile(arch), self.exposed_cards,
+                card_classes=card_classes, arch_class_id=cls_id)
+            log_weights.append(math.log(prior_weight) + log_lik)
+        finite = [w for w in log_weights if math.isfinite(w)]
+        if not finite:
+            # prior 全為 0 等退化情況：均分，不假裝推斷
+            share = 1.0 / len(entries)
+            return [(arch, share) for arch, _w, _c in entries]
+        peak = max(finite)
+        weights = [math.exp(w - peak) if math.isfinite(w) else 0.0
+                   for w in log_weights]
         total = sum(weights) or 1.0
         return [(arch, w / total)
-                for (arch, _), w in zip(entries, weights)]
+                for (arch, _w, _c), w in zip(entries, weights)]
 
     # Step 14: 公開方法加鎖，背景 tick 與 Alt+S 推演不競態
     def reset_for_new_match(self, opp_class_id: str = "unknown"):
@@ -781,14 +950,21 @@ class OpponentBeliefTracker:
         """執行緒安全快照（diag/記牌器用，不暴露可變參照）。"""
         with _obj_lock(self):
             self._ensure_class_state()
+            posts = self._get_posteriors_locked()
+            top = max(posts, key=lambda x: x[1])[0] if posts else None
+            variant = (profile_summary(self._variant_profile(top))
+                       if top is not None else None)
             return {"active_class_id": self.active_class_id,
                     "class_source": self.class_source,
                     "class_uncertain": self.class_uncertain,
                     "class_evidence": dict(self.class_evidence),
                     "exposed_cards": dict(self.exposed_cards),
                     "known_hand_tokens": list(self.known_hand_tokens),
+                    # Step 38：top 構築變體不確定性摘要（推估明示）
+                    "variant": variant,
+                    "variant_label": (variant or {}).get("label"),
                     "posteriors": [(a.get("name", "?"), round(p, 4))
-                                   for a, p in self._get_posteriors_locked()]}
+                                   for a, p in posts]}
 
     def get_top_prediction_label(self) -> str:
         # Step 21 S5: 持鎖讀取（背景 tick 曝光更新與 UI/overlay
@@ -806,6 +982,12 @@ class OpponentBeliefTracker:
             suffix = ("，職業不確定"
                       if getattr(self, "class_uncertain", False)
                       else "")
+            # Step 38：標示變體不確定性，避免把單一代表構築
+            # 後驗誤讀為確定牌表（推估來源明示）。
+            variant_label = profile_summary(
+                self._variant_profile(top_arch)).get("label")
+            if variant_label:
+                suffix += f"，{variant_label}"
             if not sum(self.exposed_cards.values()):
                 return (f"{top_arch['name']} "
                         f"(prior {round(prob * 100, 1)}%，未曝光"
@@ -839,7 +1021,18 @@ class OpponentBeliefTracker:
             return _fallback()
         archs, probs = zip(*posts)
         chosen = np.random.choice(archs, p=probs)
-        rem_cnt = Counter(self._deck_counter(chosen))
+        # Step 38：抽一份 variant 構築而非固定代表牌表——有
+        # empirical variants 抽真實變體，否則依 inclusion/
+        # 張數分布抽核心與彈性位；曝光卡條件化保留。ISMCTS
+        # 8 樹因此面對變體分布，不再假設對手牌表確定。
+        caps = {cid: deck_copy_cap(self.db.cards[cid])
+                for cid in set(chosen.get("deck_ids") or [])
+                if cid in self.db.cards}
+        sampled = sample_variant_counts(
+            chosen, profile=self._variant_profile(chosen),
+            rng=random, exposed=self.exposed_cards,
+            card_caps=caps)
+        rem_cnt = Counter(sampled)
         for cid, qty in self.exposed_cards.items():
             if rem_cnt[cid] > 0:
                 rem_cnt[cid] = max(0, rem_cnt[cid] - qty)
@@ -848,12 +1041,62 @@ class OpponentBeliefTracker:
         for cid, qty in rem_cnt.items():
             if cid in self.db.cards:
                 pool.extend([self.db.cards[cid]] * qty)
-        # sanitize 後構築不足 40 張的缺失質量：以同職業/中立
-        # 組牌池補抽（不含衍生物），維持隱藏池規模。
+        # 彈性位缺額先以構築卡池內多帶補齊（variant 可能多帶
+        # 核心/彈性卡或帶 flex 替代卡），不掃全卡池（保留
+        # Step36 fallback 懶建）；仍不足才以同職業/中立組牌
+        # 池隨機補抽，代表未知 tech/彈性替代。
         missing = 40 - len(pool)
+        if missing > 0:
+            profile_cards = self._variant_profile(chosen).get(
+                "cards") or {}
+            pool_counts = Counter(
+                str(c.get("id")) for c in pool
+                if isinstance(c, dict))
+            candidates = [
+                cid for cid in profile_cards
+                if cid in self.db.cards]
+            candidates.sort(
+                key=lambda cid: (
+                    profile_cards[cid].get("p_include", 0)
+                    + random.random() * 0.2),
+                reverse=True)
+            for cid in candidates:
+                if missing <= 0:
+                    break
+                card = self.db.cards[cid]
+                room = deck_copy_cap(card) \
+                    - pool_counts.get(cid, 0) \
+                    - self.exposed_cards.get(cid, 0)
+                take = max(0, min(room, missing))
+                if take:
+                    pool.extend([card] * take)
+                    pool_counts[cid] += take
+                    missing -= take
         if missing > 0:
             fallback = _fallback()
             if fallback:
-                pool.extend(fallback[i % len(fallback)]
-                            for i in range(missing))
+                pool_counts = Counter(
+                    str(c.get("id")) for c in pool
+                    if isinstance(c, dict))
+                candidates = list(dict.fromkeys(
+                    str(c.get("id")) for c in fallback
+                    if isinstance(c, dict) and c.get("id")))
+                random.shuffle(candidates)
+                for cid in candidates:
+                    if missing <= 0:
+                        break
+                    card = self.db.cards.get(cid)
+                    if card is None:
+                        continue
+                    room = deck_copy_cap(card) \
+                        - pool_counts.get(cid, 0)
+                    take = max(0, min(room, missing))
+                    if take:
+                        pool.extend([card] * take)
+                        pool_counts[cid] += take
+                        missing -= take
+                # 小卡池補不滿時退回舊循環補齊（僅供推演規模）
+                if missing > 0:
+                    pool.extend(fallback[i % len(fallback)]
+                                for i in range(missing))
         return pool if pool else _fallback()

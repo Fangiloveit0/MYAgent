@@ -101,7 +101,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/559139",
       "source_note": "GameWith コンボエルフ（搜尋摘要擷取，合計40張已驗證；頁面更新日未確認）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "combo_forestcraft",
+      "variants": []
     },
     {
       "name": "Tempo Forestcraft",
@@ -198,7 +200,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/507802",
       "source_note": "GameWith テンポエルフ ローテ版（2026-12-12更新，A Tier；原頁完整擷取，合計40張已驗證）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "tempo_forestcraft",
+      "variants": []
     }
   ],
   "2": [
@@ -303,7 +307,9 @@
       "total": 40,
       "source_url": "https://game8.jp/shadowverse-beyond/838129",
       "source_note": "Game8 証拠ロイヤル（2026-11-07更新，11/26能力調整前，時效較弱；搜尋摘要擷取，合計40張已驗證）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "clue_swordcraft",
+      "variants": []
     },
     {
       "name": "Pirate Swordcraft",
@@ -406,7 +412,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/573927",
       "source_note": "GameWith 海賊ロイヤル（2026-12-11更新，A Tier；原頁完整擷取，合計40張已驗證）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "pirate_swordcraft",
+      "variants": []
     }
   ],
   "3": [
@@ -511,7 +519,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/573926",
       "source_note": "GameWith セフィーウィッチ（2026-12-10更新；搜尋摘要擷取，合計40張已驗證）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "sephie_runecraft",
+      "variants": []
     },
     {
       "name": "Earth Rite Runecraft",
@@ -626,7 +636,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/503024",
       "source_note": "GameWith 秘術ウィッチ ローテーション（2026-12-12更新，A Tier；原頁完整擷取，合計40張已驗證）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "earth_rite_runecraft",
+      "variants": []
     },
     {
       "name": "Spellboost Runecraft",
@@ -723,7 +735,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/527318",
       "source_note": "GameWith スペルウィッチ ローテ版（2026-12-12更新，B Tier；原頁完整擷取，合計40張已驗證）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "spellboost_runecraft",
+      "variants": []
     }
   ],
   "4": [
@@ -822,7 +836,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/503022",
       "source_note": "GameWith ランプドラゴン ローテーション（2026-12-12更新，S Tier；原頁完整擷取，合計40張已驗證。Game8同名頁牌表僅37張不完整，未採用）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "ramp_dragoncraft",
+      "variants": []
     },
     {
       "name": "Face Dragoncraft",
@@ -919,7 +935,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/503021",
       "source_note": "GameWith フェイスドラゴン（2026-12-12更新，C Tier但勝率61.0%居第二；原頁完整擷取，合計40張已驗證）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "face_dragoncraft",
+      "variants": []
     }
   ],
   "5": [
@@ -1024,7 +1042,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/503027",
       "source_note": "GameWith ミッドレンジナイトメア ローテーション（2026-12-12更新，S Tier，隨從38/法術2；原頁完整擷取，合計40張已驗證）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "midrange_abysscraft",
+      "variants": []
     }
   ],
   "6": [
@@ -1129,7 +1149,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/585590",
       "source_note": "GameWith 兎ビショップ（搜尋摘要擷取，合計40張已驗證；頁面更新日未確認）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "rabbit_havencraft",
+      "variants": []
     }
   ],
   "7": [
@@ -1240,7 +1262,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/585592",
       "source_note": "GameWith 融合ネメシス（搜尋摘要擷取，合計40張已驗證；頁面更新日未確認）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "fusion_portalcraft",
+      "variants": []
     },
     {
       "name": "Artifact Portalcraft",
@@ -1349,7 +1373,9 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/503019",
       "source_note": "GameWith AFネメシス（2026-12-12更新，B Tier；原頁完整擷取，合計40張已驗證）",
-      "collected_at": "2026-12-12"
+      "collected_at": "2026-12-12",
+      "variant_dir": "artifact_portalcraft",
+      "variants": []
     }
   ]
 }

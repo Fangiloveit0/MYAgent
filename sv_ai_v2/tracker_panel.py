@@ -16,13 +16,20 @@ PlayerDeckManager / OpponentBeliefTracker 的內部結構；
     "archetype_name": str,           # 無推斷時為「未知構築」
     "confidence": float | None,      # 0~1；未知時 None
     "rows": [{"id", "name", "cost", "remaining", "exposed"}],
-    "total_remaining": int,          # 該構築尚未交出的總張數
+    "total_remaining": int,          # 代表構築尚未交出的總張數
+    "expected_total_remaining": float,  # 變體期望剩餘（Step38）
+    "variant": dict | None,          # 變體不確定性摘要（推估明示）
+    "variant_label": str | None,
     "exposed_total": int,            # 已曝光總張數
     "truncated_kinds": int,
   },
 }
 """
 from collections import Counter
+
+from variant_model import (
+    build_variant_profile, expected_remaining, profile_summary,
+)
 
 UNKNOWN_ARCHETYPE = "未知構築"
 DEFAULT_MAX_SELF_ROWS = 18
@@ -270,6 +277,9 @@ def _build_opponent_section(posteriors, exposed_cards, card_lookup,
             "confidence": None,
             "rows": [],
             "total_remaining": 0,
+            "expected_total_remaining": 0.0,
+            "variant": None,
+            "variant_label": None,
             "exposed_total": exposed_total,
             "truncated_kinds": 0,
             "has_evidence": exposed_total > 0,
@@ -283,22 +293,48 @@ def _build_opponent_section(posteriors, exposed_cards, card_lookup,
     deck_counts = Counter(
         {cid: min(qty, 3) for cid, qty in Counter(
             str(cid) for cid in top_arch.get("deck_ids", [])).items()})
+    # Step 38：變體 profile（inclusion/期望剩餘）。arch 已含
+    # variant_model 摘要時仍重算完整分布；無變體資料為啟發式
+    # 推估，variant_label 明示，不把代表構築當確定牌表。
+    caps = {}
+    if card_lookup:
+        for cid in deck_counts:
+            info = card_lookup.get(cid) or {}
+            cap = info.get("deck_enabled_num")
+            if cap:
+                try:
+                    caps[cid] = max(1, min(3, int(cap)))
+                except (TypeError, ValueError):
+                    pass
+    profile = build_variant_profile(top_arch, card_caps=caps)
+    variant = profile_summary(profile)
+    profile_cards = profile.get("cards") or {}
 
-    # 關鍵牌：呼叫端有指定 key_card_ids 時只列那些；未指定時列出該構築
-    # 全部尚有剩餘的卡種（依費用排序，過長截斷）。
+    # 關鍵牌：呼叫端有指定 key_card_ids 時只列那些；未指定時列
+    # 代表構築尚有剩餘的卡種 + 變體/flex 替代卡（期望剩餘
+    # >=0.2 才列，避免面板被低機率替代卡淹沒）。
     if key_card_ids is not None:
         candidate_ids = [str(cid) for cid in key_card_ids]
     else:
         candidate_ids = list(deck_counts.keys())
+        for cid, entry in profile_cards.items():
+            if cid not in deck_counts and expected_remaining(
+                    entry, exposed.get(cid, 0)) >= 0.2:
+                candidate_ids.append(cid)
 
     rows = []
     total_remaining = 0
+    expected_total = 0.0
     for cid in candidate_ids:
         in_deck = deck_counts.get(cid, 0)
         seen = exposed.get(cid, 0)
         remaining = max(0, in_deck - seen)
         total_remaining += remaining
-        if remaining <= 0:
+        entry = profile_cards.get(cid)
+        exp_remaining = expected_remaining(entry, seen) \
+            if entry else float(remaining)
+        expected_total += exp_remaining
+        if remaining <= 0 and exp_remaining < 0.2:
             continue
         name, cost = _card_name_cost(cid, None, card_lookup)
         rows.append({
@@ -306,6 +342,10 @@ def _build_opponent_section(posteriors, exposed_cards, card_lookup,
             "name": name,
             "cost": cost,
             "remaining": remaining,
+            # Step 38：變體期望剩餘與 inclusion（彈性位標示）
+            "expected_remaining": round(exp_remaining, 2),
+            "inclusion_prob": (entry or {}).get("p_include"),
+            "is_flex": bool((entry or {}).get("is_flex")),
             "exposed": seen,
         })
     rows.sort(key=lambda r: (r["cost"], r["name"], r["id"]))
@@ -316,6 +356,9 @@ def _build_opponent_section(posteriors, exposed_cards, card_lookup,
         "confidence": confidence,
         "rows": rows[:max_rows] if max_rows is not None else rows,
         "total_remaining": total_remaining,
+        "expected_total_remaining": round(expected_total, 2),
+        "variant": variant,
+        "variant_label": variant.get("label"),
         "exposed_total": exposed_total,
         "truncated_kinds": len(truncated),
         # Step 20: 無曝光時 confidence 僅為 prior，面板須標示

@@ -70,7 +70,8 @@ calibrate 不必重訓）。結束碼：0 全成功、1 致命停點、2 跑完�
 | `python main.py --mode compile [--provider local\|gemini\|openai] [--force] [--latest-packs 6\|--all-packs]` | 卡片效果編譯（預設只編最新 6 彈，舊彈標 skipped_old_pack 保留身材/關鍵字；與 `compile_effects_llm.py` 等價；打包版 exe 用此模式） |
 | `python compile_effects_llm.py --provider local` | 卡片效果規則式編譯 |
 | `python main.py --mode import-deck --file <牌表.txt>` | 文字牌表匯入（中/日文卡名，格式見 `examples/deck_example.txt`） |
-| `python main.py --mode build-meta [--offline]` | 主流構築日文卡名→card_id 對應 |
+| `python main.py --mode build-meta [--offline]` | 主流構築日文卡名→card_id 對應；合併 `meta_decks/variants/<slug>/*.txt` 變體牌表並計算 inclusion 頻率（無變體時以啟發式彈性位推估，記牌器標示「變體推估」） |
+| `python main.py --mode check-meta` | 主流構築與 variant 變體牌表新鮮度/完整性檢查（純本地） |
 | `python main.py --mode bench [--bench-iters N] [--sims N]` | ISMCTS 延遲量測（合成狀態）；推薦 sims 寫入 `data/ismcts_config.json` |
 | `python main.py --mode match-report` | 對局紀錄統計（勝率/對手構築分布/辨識信心） |
 | `python main.py --mode calibrate [--games 90] [--sample-every 10] [--seed N]` | 勝率校準：自我對局蒐集 value/勝負擬合 Platt/isotonic，存 `data/calibration.json`（需先 train 有權重；樣本 n<200 或 <20 局拒絕擬合）；live 勝率改顯示校準值並標示「校準·自我對局X局」，重訓更換權重後校準自動失效需重跑 |
@@ -132,7 +133,7 @@ dist\sv_ai_v2\sv_ai_v2.exe --mode bench    # 延遲量測
   用 `Start-Sleep 5; python main.py --mode diag` 按 Enter 後立刻 Alt+Tab 切回遊戲。
 - **框位偏移**：確認遊戲為 1920×1080 無邊框視窗；其他解析度/全螢幕未校準。
 - **記牌器顯示「推估」**：尚未匯入自己的牌組，執行 import-deck 後即顯示真實剩餘。
-- **對手推斷不準**：執行 `update.bat` 或 build-meta 更新主流構築資料。
+- **對手推斷不準**：執行 `update.bat` 或 build-meta 更新主流構築資料。同一 archetype 有多種變體構築，belief 以 inclusion 機率（核心卡高、彈性位低）推斷而非把代表構築當確定牌表；記牌器標示「變體推估·彈性約X張」與期望剩餘。把其他變體構築放入 `meta_decks/variants/<slug>/`（見該目錄 README）後重跑 build-meta，可升級為 empirical 變體頻率。
 - **對手職業顯示 unknown**：職業徽章需模板——跑 diag 後把
   `data/opp_class_icon_crop.png` 確認職業，改名放入
   `data/class_icons/<class_id>.png`（1精靈 2皇家 3巫師 4龍族 5夜魔 6主教 7超越者）。
