@@ -35,6 +35,7 @@ KEY_COMMANDS = {
     "setup_all.bat": [
         "git checkout main",
         "git pull",
+        "python main.py --mode crawl --max-pages 60",
         "python compile_effects_llm.py --provider local --force",
         "python main.py --mode build-meta",
         "python main.py --mode bench",
@@ -62,6 +63,7 @@ KEY_COMMANDS = {
     "update.bat": [
         "git checkout main",
         "git pull",
+        "python main.py --mode crawl --max-pages 60",
         "python main.py --mode build-meta",
         "python compile_effects_llm.py --provider local --force",
     ],
@@ -212,7 +214,7 @@ class TestBatLogicPreserved(unittest.TestCase):
         self.assertIn("[WARNING] bench", text)
         self.assertIn("[WARNING] calibrate", text)
         self.assertIn("[ERROR] %FAIL_STEP%", text)
-        for step in ("[1/6]", "[2/6]", "[3/6]", "[4/6]", "[5/6]", "[6/6]"):
+        for step in ("[1/7]", "[2/7]", "[3/7]", "[4/7]", "[5/7]", "[6/7]", "[7/7]"):
             self.assertIn(step, text)
 
     def test_shortcut_names_stay_chinese_via_codepoints(self):

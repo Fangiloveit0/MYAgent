@@ -19,22 +19,22 @@ rem  in echo, rem, set and title lines. A closing parenthesis
 rem  inside an if block ends the block early. Tests enforce
 rem  both rules, see tests/test_step37c.py.
 rem
-rem  Order: 1/6 git update, 2/6 recompile effects,
-rem  3/6 build-meta, 4/6 bench, 5/6 train 1000,
-rem  6/6 calibrate.
+rem  Order: 1/7 git update, 2/7 crawl latest cards,
+rem  3/7 recompile latest 6 sets, 4/7 build-meta,
+rem  5/7 bench, 6/7 train 1000, 7/7 calibrate.
 rem
 rem  Failure policy:
-rem  - Steps 1, 2, 3 and 5 are fatal stops. Later steps depend
+rem  - Steps 1, 2, 3, 4 and 6 are fatal stops. Later steps depend
 rem    on their output, new code, new effects, meta deck
 rem    mapping and new weights. Continuing after a failure
 rem    would waste a long training run or calibrate stale
 rem    weights and mislead the display. build-meta is only a
 rem    warning in update.bat, but here it feeds training pairs,
 rem    so it is upgraded to fatal.
-rem  - Step 4 bench is warn-and-continue. It only measures
+rem  - Step 5 bench is warn-and-continue. It only measures
 rem    latency and recommends sims, and before training there
 rem    may be no weights yet, so it must not block training.
-rem  - Step 6 calibrate warns but marks the run not fully
+rem  - Step 7 calibrate warns but marks the run not fully
 rem    successful. Trained weights stay usable, win rate just
 rem    stays uncalibrated, and calibrate can be rerun alone.
 rem  Exit codes: 0 all ok, 1 fatal step failed and stopped,
@@ -43,8 +43,8 @@ rem ============================================================
 cd /d "%~dp0.."
 echo ============================================
 echo  sv_ai_v2 setup_all one-click full pipeline
-echo  update, recompile effects, build-meta, bench,
-echo  train 1000 games, calibrate win rate
+echo  update, crawl latest cards, recompile latest 6 sets,
+echo  build-meta, bench, train 1000 games, calibrate
 echo ============================================
 echo Estimated time: about 15 to 40 minutes, depends on CPU.
 echo   Train 1000 games takes 10 minutes or more, calibrate
@@ -76,8 +76,8 @@ set "WARN_CALIBRATE=0"
 echo Press any key to start. To cancel, close this window or press Ctrl+C.
 pause >nul
 echo.
-echo [1/6] Updating code: git checkout main, git pull ...
-set "FAIL_STEP=[1/6] git update"
+echo [1/7] Updating code: git checkout main, git pull ...
+set "FAIL_STEP=[1/7] git update"
 set "FAIL_HINT=Common causes: uncommitted local changes conflicting with the update, network down, or not logged in to GitHub. Do not delete or overwrite files yourself. Screenshot this output and report it first."
 git checkout main
 if errorlevel 1 goto :fail
@@ -85,30 +85,36 @@ git pull
 if errorlevel 1 goto :fail
 cd /d "%~dp0"
 echo.
-echo [2/6] Recompiling card effects: compile_effects_llm --provider local --force ...
-set "FAIL_STEP=[2/6] effect recompile"
+echo [2/7] Crawling latest card pool: main --mode crawl --max-pages 60 ...
+set "FAIL_STEP=[2/7] card crawl"
+set "FAIL_HINT=The latest card text is required before effect compile. Check network and Chromium, screenshot this output, then run setup_all again. Existing cards and training data are kept."
+python main.py --mode crawl --max-pages 60
+if errorlevel 1 goto :fail
+echo.
+echo [3/7] Recompiling latest 6 sets: compile_effects_llm --provider local --force ...
+set "FAIL_STEP=[3/7] effect recompile"
 set "FAIL_HINT=Training on stale effects would be wrong, so the pipeline stops here. Screenshot the error above and report it, do not skip ahead to train."
 python compile_effects_llm.py --provider local --force
 if errorlevel 1 goto :fail
 echo.
-echo [3/6] Updating meta deck mapping: build-meta ...
-set "FAIL_STEP=[3/6] build-meta"
+echo [4/7] Updating meta deck mapping: build-meta ...
+set "FAIL_STEP=[4/7] build-meta"
 set "FAIL_HINT=A wrong meta deck mapping would pollute training pairs and opponent inference, so the pipeline stops here. If it is a network problem, check the connection and run this script again."
 python main.py --mode build-meta
 if errorlevel 1 goto :fail
 echo.
-echo [4/6] Latency check: bench. Failure only warns, training still runs ...
+echo [5/7] Latency check: bench. Failure only warns, training still runs ...
 python main.py --mode bench
 if errorlevel 1 set "WARN_BENCH=1"
 if "%WARN_BENCH%"=="1" echo [WARNING] bench did not succeed. Only latency measurement and recommended sims are affected, continuing. Please screenshot the bench output above and report it.
 echo.
-echo [5/6] Offline training: train 1000 games with --resume. Longest step, please wait ...
-set "FAIL_STEP=[5/6] train"
+echo [6/7] Offline training: train 1000 games with --resume. Longest step, please wait ...
+set "FAIL_STEP=[6/7] train"
 set "FAIL_HINT=Calibrating stale weights would mislead, so calibrate is skipped. Run this script again and train resumes from its checkpoint, no need to start over."
 python main.py --mode train --episodes 1000 --resume
 if errorlevel 1 goto :fail
 echo.
-echo [6/6] Win rate calibration: calibrate 90 games. Self-play collection, several to over ten minutes ...
+echo [7/7] Win rate calibration: calibrate 90 games. Self-play collection, several to over ten minutes ...
 rem Step37B: pass --games 90 explicitly, matching
 rem calibration.DEFAULT_GAMES. The old default of 60 games
 rem measured only 175 samples, below the n at least 200
@@ -118,8 +124,8 @@ if errorlevel 1 set "WARN_CALIBRATE=1"
 if "%WARN_CALIBRATE%"=="1" echo [WARNING] calibrate did not succeed. Weights are still usable, win rate just stays uncalibrated. Please screenshot the output above and report it. Calibrate can be rerun alone later, no retraining needed.
 echo.
 echo ============================================
-if "%WARN_BENCH%"=="1" echo  [WARNING] [4/6] bench did not succeed, please screenshot that section and report it.
-if "%WARN_CALIBRATE%"=="1" echo  [WARNING] [6/6] calibrate did not succeed, please screenshot that section and report it.
+if "%WARN_BENCH%"=="1" echo  [WARNING] [5/7] bench did not succeed, please screenshot that section and report it.
+if "%WARN_CALIBRATE%"=="1" echo  [WARNING] [7/7] calibrate did not succeed, please screenshot that section and report it.
 if "%WARN_BENCH%%WARN_CALIBRATE%"=="00" goto :all_ok
 echo  Pipeline finished, but not fully successful, see warnings above.
 echo  Other steps are done, live can be started now. After fixing
@@ -129,7 +135,7 @@ pause
 exit /b 2
 
 :all_ok
-echo  Full pipeline succeeded: update, compile, build-meta, bench,
+echo  Full pipeline succeeded: update, crawl, compile, build-meta, bench,
 echo  train 1000 and calibrate all passed.
 echo  Next step: double-click start_live.bat to start live assist.
 echo ============================================

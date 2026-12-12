@@ -121,6 +121,9 @@ class Follower:
         # Step22 常駐限制/暫時效果（預設 False/空 = 舊行為）
         "untargetable", "immune_damage", "cannot_attack",
         "double_attack", "extra_attack_used",
+        # Step70
+        "barrier", "cannot_be_attacked",
+        "cannot_be_destroyed_by_effects", "must_be_targeted",
         "temp_keywords", "temp_buffs",
     )
 
@@ -147,6 +150,14 @@ class Follower:
         self.immune_damage = bool(v2.get("immune_damage", card.get("immune_damage", False)))
         self.cannot_attack = bool(v2.get("cannot_attack", card.get("cannot_attack", False)))
         self.double_attack = bool(v2.get("double_attack", card.get("double_attack", False)))
+        self.barrier = "barrier" in kw or "barrier" in (v2.get("keywords") or [])
+        self.cannot_be_attacked = bool(v2.get(
+            "cannot_be_attacked", card.get("cannot_be_attacked", False)))
+        self.cannot_be_destroyed_by_effects = bool(v2.get(
+            "cannot_be_destroyed_by_effects",
+            card.get("cannot_be_destroyed_by_effects", False)))
+        self.must_be_targeted = bool(v2.get(
+            "must_be_targeted", card.get("must_be_targeted", False)))
         self.extra_attack_used = False
         self.temp_keywords = []
         self.temp_buffs = []
@@ -177,6 +188,29 @@ class Follower:
             self.ambush = True
         elif kw == "intimidate":
             self.intimidate = True
+        elif kw == "barrier":
+            self.barrier = True
+
+    def remove_keyword(self, kw: str):
+        """Step70 移除關鍵字（守護/必殺/吸血/潛行/威懾/障壁等）。"""
+        if kw == "ward":
+            self.ward = False
+        elif kw == "bane":
+            self.bane = False
+        elif kw == "drain":
+            self.drain = False
+        elif kw == "ambush":
+            self.ambush = False
+        elif kw == "intimidate":
+            self.intimidate = False
+        elif kw == "barrier":
+            self.barrier = False
+        elif kw == "storm":
+            self.can_face = False
+        elif kw == "rush":
+            pass  # 突進僅進場回合有意義，不回溯攻擊權
+        self.temp_keywords = [k for k in getattr(
+            self, "temp_keywords", []) if k != kw]
 
     def clone(self) -> "Follower":
         f = Follower.__new__(Follower)
@@ -200,6 +234,11 @@ class Follower:
             f.extra_attack_used = self.extra_attack_used
             f.temp_keywords = list(self.temp_keywords)
             f.temp_buffs = list(self.temp_buffs)
+            f.barrier = self.barrier
+            f.cannot_be_attacked = self.cannot_be_attacked
+            f.cannot_be_destroyed_by_effects = \
+                self.cannot_be_destroyed_by_effects
+            f.must_be_targeted = self.must_be_targeted
         except AttributeError:
             f.ambush = getattr(self, "ambush", False)
             f.intimidate = getattr(self, "intimidate", False)
@@ -213,6 +252,12 @@ class Follower:
                 self, "extra_attack_used", False)
             f.temp_keywords = list(getattr(self, "temp_keywords", []))
             f.temp_buffs = list(getattr(self, "temp_buffs", []))
+            f.barrier = getattr(self, "barrier", False)
+            f.cannot_be_attacked = getattr(
+                self, "cannot_be_attacked", False)
+            f.cannot_be_destroyed_by_effects = getattr(
+                self, "cannot_be_destroyed_by_effects", False)
+            f.must_be_targeted = getattr(self, "must_be_targeted", False)
         return f
 
     def remove_temp_effects(self):
@@ -252,6 +297,8 @@ class Follower:
                 self.ambush = False
             elif kw == "intimidate":
                 self.intimidate = False
+            elif kw == "barrier":
+                self.barrier = False
         self.temp_keywords = []
 
     def write_feature_vector(self, vec: np.ndarray) -> None:
@@ -305,7 +352,9 @@ class Follower:
              + bool(double_ready)) / 7.0,
             (1.0 - max(0, self.hp) / self.max_hp
              if self.max_hp > 0 and self.hp < self.max_hp else 0.0),
-            float(bool(self.immune_turn) or bool(immune_damage)),
+            # Step70 障壁以免傷通道 0.5 表示（形狀不變）
+            (1.0 if (self.immune_turn or immune_damage)
+             else 0.5 if getattr(self, "barrier", False) else 0.0),
             min(5, max(0, self.sevo_face)) / 5.0,
         )
 
@@ -329,6 +378,9 @@ class SVHeadlessEnv:
         "fusion_count", "pending_act", "_trigger_depth",
         # Step23 Gemini 修正欄位（Step25E 自 step23 移植）
         "pp_lock_next", "rally_this_turn",
+        # Step70 信仰/護符計數/墓地身分/進化次數
+        "faith_count", "amulet_count", "graveyard_cards",
+        "evolve_count",
         # Step28C：_ensure_state 已補齊旗標（熱路徑免逐欄 getattr）
         "_state_ready",
     )
@@ -362,13 +414,21 @@ class SVHeadlessEnv:
         self.rally_this_turn = [0, 0]
         self.fusion_count = [0, 0]
         self.pp_lock_next = [0, 0]
+        self.faith_count = [0, 0]
+        self.amulet_count = [0, 0]
+        self.graveyard_cards = [[], []]
+        self.evolve_count = [0, 0]
         self.pending_act = [[], []]
         self._trigger_depth = 0
         self.decks = [list(deck0 or []), list(deck1 or [])]
         random.shuffle(self.decks[0])
         random.shuffle(self.decks[1])
+        # Step70 規則修正：雙方換牌起手皆 4 張；env 建立時已是
+        # 先攻第 1 回合，先攻在留換後還要抽回合牌，故先攻
+        # 5 張/牌庫 35、後攻 4 張/牌庫 36。後攻於自己第 1
+        # 回合開始時由結束回合流程抽牌至 5 張。
         self.hands = [
-            [self.decks[0].pop() for _ in range(min(4, len(self.decks[0])))],
+            [self.decks[0].pop() for _ in range(min(5, len(self.decks[0])))],
             [self.decks[1].pop() for _ in range(min(4, len(self.decks[1])))],
         ]
         self.boards: list[list[Follower]] = [[], []]
@@ -419,6 +479,11 @@ class SVHeadlessEnv:
         env._trigger_depth = getattr(self, "_trigger_depth", 0)
         env.pp_lock_next = list(getattr(self, "pp_lock_next", [0, 0]))
         env.rally_this_turn = list(getattr(self, "rally_this_turn", [0, 0]))
+        env.faith_count = list(getattr(self, "faith_count", [0, 0]))
+        env.amulet_count = list(getattr(self, "amulet_count", [0, 0]))
+        env.graveyard_cards = [list(x) for x in getattr(
+            self, "graveyard_cards", [[], []])]
+        env.evolve_count = list(getattr(self, "evolve_count", [0, 0]))
         # Step28C：clone 已逐欄補齊 Step22/23 欄位（缺欄位用
         # 預設），故標記 ready；唯 rng 為 None 的手刻 env 例外，
         # 交 _ensure_state 補播種（與原版行為相同）。
@@ -446,12 +511,17 @@ class SVHeadlessEnv:
                 ("fusion_count", [0, 0]),
                 ("pp_lock_next", [0, 0]),
                 ("pending_act", [[], []]),
+                ("faith_count", [0, 0]),
+                ("amulet_count", [0, 0]),
+                ("graveyard_cards", [[], []]),
+                ("evolve_count", [0, 0]),
                 ("_trigger_depth", 0)):
             if getattr(self, attr, None) is None:
                 setattr(self, attr, default)
         self._state_ready = True  # Step28C
 
-    def _metric(self, name: str, p: int, card: dict = None) -> int:
+    def _metric(self, name: str, p: int, card: dict = None,
+                self_follower: Follower | None = None) -> int:
         """通用門檻/變量數值的量測值（Step22）。未知名稱回 0。
 
         Step28C：原版每次建構 23 鍵 dict 並全量求值（含 ward
@@ -497,11 +567,58 @@ class SVHeadlessEnv:
             return int(any(f.ward for f in self.boards[opp]))
         if name == "my_ward":
             return int(any(f.ward for f in self.boards[p]))
+        if name == "my_other_board":
+            return sum(1 for f in self.boards[p]
+                       if f is not self_follower)
+        if name in ("my_amulet_count", "amulet_count"):
+            return int(getattr(self, "amulet_count", [0, 0])[p]) \
+                + int(self.earth_sigils[p])
+        if name == "opp_amulet_count":
+            return int(getattr(self, "amulet_count", [0, 0])[opp]) \
+                + int(self.earth_sigils[opp])
+        if name == "faith_count":
+            return int(getattr(self, "faith_count", [0, 0])[p])
+        if name == "skybound_count":
+            # 近似：回合數 + 本場自己進化次數（逐手牌實例追蹤
+            # 未建模，見 STEP70_REPORT）
+            return int(self.turn) + int(
+                getattr(self, "evolve_count", [0, 0])[p])
+        if name == "my_hand_spell":
+            return sum(1 for c in self.hands[p]
+                       if c.get("type") == "spell")
+        if name == "my_hand_follower":
+            return sum(1 for c in self.hands[p]
+                       if c.get("type") == "follower")
+        if name == "my_deck":
+            return len(self.decks[p])
+        if name == "opp_deck":
+            return len(self.decks[opp])
+        if name == "self_evolved":
+            return int(bool(self_follower is not None
+                            and getattr(self_follower, "evolved", False)))
         if name == "hp_missing":
             return max(0, self.max_hp_leader[p] - self.hp[p])
+        # Step70：自己場上「其他」原始消費為 N 的卡片數。
+        # card_data.cost 是印刷/原始費用，減費另存 cost_reduction
+        # 等欄位，不影響此計數；self_follower 以身分排除，
+        # 避免探鼠把自己也算進「其他」而誤觸 +2/+1。
+        for prefix, side, exclude_self in (
+                ("my_other_board_original_cost_", p, True),
+                ("my_board_original_cost_", p, False),
+                ("opp_board_original_cost_", opp, False)):
+            suffix = "_count"
+            if name.startswith(prefix) and name.endswith(suffix):
+                cost_text = name[len(prefix):-len(suffix)]
+                if cost_text.isdigit():
+                    wanted_cost = int(cost_text)
+                    return sum(
+                        1 for f in self.boards[side]
+                        if (not exclude_self or f is not self_follower)
+                        and self._follower_cost(f) == wanted_cost)
         return 0
 
-    def _condition_met(self, br: dict, p: int, card: dict) -> bool:
+    def _condition_met(self, br: dict, p: int, card: dict,
+                       self_follower: Follower | None = None) -> bool:
         """非消耗型條件檢查（消耗型 earth/necromancy/burial 在
         execute 內處理；此處僅作存在性檢查供費用靜態修正用）。"""
         ctype = br.get("condition_type", "none")
@@ -528,8 +645,17 @@ class SVHeadlessEnv:
             # WB 計數器近似：證據每回合開始 +1（另可 gain_evidence）、
             # 連携=累計進場從者數、融合=fuse 消耗素材數；皆不消耗。
             return self._metric(ctype + "_count", p, card) >= thresh
+        if ctype == "enhance":
+            # 爆能強化：剩餘 PP 須付得起與印刷費用的差額
+            diff = thresh - int(card.get("cost", 0) or 0)
+            return diff <= 0 or self.cur_pp[p] >= diff
+        if ctype == "faith":
+            return getattr(self, "faith_count", [0, 0])[p] >= thresh
+        if ctype == "skybound":
+            return self._metric("skybound_count", p, card) >= thresh
         if ctype == "threshold":
-            val = self._metric(br.get("condition_metric", ""), p, card)
+            val = self._metric(br.get("condition_metric", ""), p, card,
+                               self_follower=self_follower)
             op = br.get("condition_op", ">=")
             return {">=": val >= thresh, "<=": val <= thresh,
                     ">": val > thresh, "<": val < thresh,
@@ -645,7 +771,22 @@ class SVHeadlessEnv:
     def _has_cost_filter(act: dict) -> bool:
         return any(SVHeadlessEnv._filter_int(act.get(k)) >= 0
                    for k in ("filter_cost", "filter_cost_min",
-                             "filter_cost_max"))
+                             "filter_cost_max", "filter_atk_min",
+                             "filter_atk_max", "filter_hp_min",
+                             "filter_hp_max"))
+
+    @staticmethod
+    def _stat_filter_ok(act: dict, follower) -> bool:
+        """Step70 攻擊力/生命值過濾（當前值）。"""
+        for key, val, is_min in (
+                ("filter_atk_min", follower.atk, True),
+                ("filter_atk_max", follower.atk, False),
+                ("filter_hp_min", follower.hp, True),
+                ("filter_hp_max", follower.hp, False)):
+            bound = SVHeadlessEnv._filter_int(act.get(key))
+            if bound >= 0 and (val < bound if is_min else val > bound):
+                return False
+        return True
 
     def _fanfare_target_filters(self, card: dict, tgt_mode: str):
         """出牌指定目標的費用過濾約束（Step26B，供 legal mask）。
@@ -744,12 +885,18 @@ class SVHeadlessEnv:
                 offset = 2 if tgt_mode == "opp_follower" else 8
                 constraints, untargeted_alt = \
                     self._fanfare_target_filters(card, tgt_mode)
+                _must = [j for j, f in enumerate(tgt_board)
+                         if getattr(f, "must_be_targeted", False)
+                         and not getattr(f, "untargetable", False)] \
+                    if tgt_mode == "opp_follower" else []
                 targetable = [
                     j for j, f in enumerate(tgt_board)
                     if not getattr(f, "untargetable", False)
+                    and (not _must or j in _must)
                     and (constraints is None or any(
                         self._cost_filter_ok(
                             a, self._follower_cost(f))
+                        and self._stat_filter_ok(a, f)
                         for a in constraints))]
                 for j in targetable:
                     mask[i * 13 + (offset + j)] = 1.0
@@ -770,7 +917,11 @@ class SVHeadlessEnv:
             if can_sevo and self.sep[p] > 0 and not board[i].immune_turn:
                 mask[122 + i] = 1.0
 
-        has_ward = any(f.ward for f in opp_board)
+        def _attackable(t):
+            return not (getattr(t, "cannot_be_attacked", False)
+                        or getattr(t, "intimidate", False)
+                        or getattr(t, "ambush", False))
+        has_ward = any(f.ward and _attackable(f) for f in opp_board)
         for i, f in enumerate(board):
             if not f.can_attack or f.atk <= 0 or \
                     getattr(f, "cannot_attack", False):
@@ -778,6 +929,8 @@ class SVHeadlessEnv:
             if not has_ward and f.can_face:
                 mask[127 + i * 6 + 0] = 1.0
             for j, target in enumerate(opp_board):
+                if not _attackable(target):
+                    continue
                 if has_ward and not target.ward:
                     continue
                 mask[127 + i * 6 + (j + 1)] = 1.0
@@ -813,7 +966,11 @@ class SVHeadlessEnv:
         self.boards[side] = alive
         for f in dead:
             self.graveyard[side] += 1
-            self.execute_compiled_branches(f.card_data, trigger="last_words", owner=side)
+            self._ensure_state()
+            self.graveyard_cards[side].append(f.card_data)
+            self.execute_compiled_branches(
+                f.card_data, trigger="last_words", owner=side,
+                self_follower=f)
         # Step22: 我方從者被破壞觸發（倖存者，含謝幕曲新召喚者）；
         # depth 守衛防連鎖觸發無限遞迴。
         if dead and self._trigger_depth < 8:
@@ -858,8 +1015,19 @@ class SVHeadlessEnv:
         count = max(1, int(act.get("target_count", 1)))
 
         def eligible(f):
-            return self._cost_filter_ok(
-                act, self._follower_cost(f))
+            if not (self._cost_filter_ok(act, self._follower_cost(f))
+                    and self._stat_filter_ok(act, f)):
+                return False
+            want_class = self._filter_int(act.get("filter_class_id"))
+            if want_class >= 0:
+                card = getattr(f, "card_data", None) or {}
+                have = card.get("class_id", card.get(
+                    "clan", card.get("class", card.get("raw_class"))))
+                try:
+                    return int(have) == want_class
+                except (TypeError, ValueError):
+                    return False
+            return True
 
         def best(board, side):
             cand = [(i, f) for i, f in enumerate(board)
@@ -880,11 +1048,29 @@ class SVHeadlessEnv:
             idx = chosen_opp
             if idx is None or idx < 0:
                 idx = t_idx - 2 if 2 <= t_idx <= 6 else -1
+            must = [f for f in self.boards[opp]
+                    if getattr(f, "must_be_targeted", False)
+                    and not getattr(f, "untargetable", False)
+                    and eligible(f)]
+            got = []
             if 0 <= idx < len(self.boards[opp]):
                 f = self.boards[opp][idx]
-                ok = eligible(f) and not getattr(f, "untargetable", False)
-                return [(opp, f)] if ok else []
-            return [] if strict else best(self.boards[opp], opp)
+                ok = eligible(f) and not getattr(f, "untargetable", False) \
+                    and (not must or f in must)
+                if ok:
+                    got = [(opp, f)]
+            elif not strict:
+                got = [(opp, must[0])] if must else best(
+                    self.boards[opp], opp)
+            # Step70 多指定：其餘名額選最佳合法目標（不重複）
+            if count > 1 and got:
+                pool = [f for f in self.boards[opp]
+                        if f is not got[0][1] and eligible(f)
+                        and not getattr(f, "untargetable", False)
+                        and (not must or f in must)]
+                pool.sort(key=lambda f: f.atk + f.hp, reverse=True)
+                got += [(opp, f) for f in pool[:count - 1]]
+            return got
         if target == "chosen_my_follower":
             idx = chosen_my
             if idx is None or idx < 0:
@@ -922,6 +1108,14 @@ class SVHeadlessEnv:
             return [(opp, f) for f in self.boards[opp] if eligible(f)]
         if target == "all_my_followers":
             return [(p, f) for f in self.boards[p] if eligible(f)]
+        if target == "all_other_my_followers":
+            return [(p, f) for f in self.boards[p]
+                    if f is not self_follower and eligible(f)]
+        if target == "all_other_followers":
+            return ([(p, f) for f in self.boards[p]
+                     if f is not self_follower and eligible(f)]
+                    + [(opp, f) for f in self.boards[opp]
+                       if eligible(f)])
         if target == "all_followers":
             return ([(p, f) for f in self.boards[p] if eligible(f)]
                     + [(opp, f) for f in self.boards[opp] if eligible(f)])
@@ -949,6 +1143,21 @@ class SVHeadlessEnv:
             if self.decks[player] and len(self.hands[player]) < MAX_HAND:
                 self.hands[player].append(
                     self._reset_cost_mods(self.decks[player].pop()))
+                # Step70 抽牌時觸發（深度守衛防連鎖）
+                if self._trigger_depth < 8 and any(
+                        br.get("trigger") == "card_drawn"
+                        for f in self.boards[player]
+                        for br in (f.card_data.get("effects_v2")
+                                   or {}).get("branches", [])):
+                    self._trigger_depth += 1
+                    try:
+                        for f in list(self.boards[player]):
+                            if f.hp > 0:
+                                self.execute_compiled_branches(
+                                    f.card_data, trigger="card_drawn",
+                                    owner=player, self_follower=f)
+                    finally:
+                        self._trigger_depth -= 1
 
     def _token_template(self, act, val, kw, default_name) -> dict:
         """召喚/變身 token 模板（Step26A）。
@@ -1294,6 +1503,46 @@ class SVHeadlessEnv:
                 break
         return executed
 
+    def _damage_follower(self, side, follower, amount) -> int:
+        """Step70 統一從者傷害：免傷/障壁（首次歸零並失去）。"""
+        if amount <= 0 or getattr(follower, "immune_damage", False) \
+                or getattr(follower, "immune_turn", False):
+            return 0
+        if getattr(follower, "barrier", False):
+            follower.barrier = False
+            return 0
+        follower.hp -= amount
+        if follower.hp > 0 and self._trigger_depth < 8:
+            self._trigger_depth += 1
+            try:
+                self.execute_compiled_branches(
+                    follower.card_data, trigger="follower_damaged",
+                    owner=side, self_follower=follower)
+            finally:
+                self._trigger_depth -= 1
+        return amount
+
+    def _fire_entered_triggers(self, side, entered):
+        """Step70 從者進場觸發：場上既有從者（排除進場者）。"""
+        if entered is None or self._trigger_depth >= 8:
+            return
+        self._trigger_depth += 1
+        try:
+            for f in list(self.boards[side]):
+                if f is not entered and f.hp > 0:
+                    self.execute_compiled_branches(
+                        f.card_data, trigger="ally_follower_entered",
+                        owner=side, self_follower=f,
+                        context_follower=entered)
+            for f in list(self.boards[1 - side]):
+                if f.hp > 0:
+                    self.execute_compiled_branches(
+                        f.card_data, trigger="opp_follower_entered",
+                        owner=1 - side, self_follower=f,
+                        context_follower=entered)
+        finally:
+            self._trigger_depth -= 1
+
     def execute_compiled_branches(
         self,
         card: dict,
@@ -1366,7 +1615,8 @@ class SVHeadlessEnv:
                 if have < need:
                     continue
             if ctype in ("earth_rite", "necromancy", "burial_rite"):
-                if not self._condition_met(br, p, card):
+                if not self._condition_met(
+                        br, p, card, self_follower=self_follower):
                     continue
                 if ctype == "earth_rite":
                     self.earth_sigils[p] -= thresh
@@ -1379,9 +1629,17 @@ class SVHeadlessEnv:
                     for idx in sorted(fodder[:max(1, thresh)], reverse=True):
                         self.hands[p].pop(idx)
                         self.graveyard[p] += 1
-            elif not self._condition_met(br, p, card):
+            elif not self._condition_met(
+                    br, p, card, self_follower=self_follower):
                 continue
 
+            if ctype == "enhance":
+                # 爆能強化強制改付爆能費用：補扣差額 PP
+                diff = thresh - int(card.get("cost", 0) or 0)
+                if diff > 0:
+                    self.cur_pp[p] -= diff
+            elif ctype == "faith":
+                self.faith_count[p] -= thresh  # 原子消耗
             if act_cost:
                 self.cur_pp[p] -= act_cost  # 策動扣費（條件通過後）
             executed_count += 1
@@ -1393,9 +1651,13 @@ class SVHeadlessEnv:
                 kw = act.get("keyword", "")
                 target = act.get("target", "")
                 if act.get("value_source"):
-                    val = self._metric(act["value_source"], p, card) * (val or 1)
+                    val = self._metric(
+                        act["value_source"], p, card,
+                        self_follower=self_follower) * (val or 1)
                 if act.get("secondary_source"):
-                    sec = self._metric(act["secondary_source"], p, card) * (sec or 1)
+                    sec = self._metric(
+                        act["secondary_source"], p, card,
+                        self_follower=self_follower) * (sec or 1)
 
                 def targets(default):
                     return self._resolve_targets(
@@ -1425,19 +1687,31 @@ class SVHeadlessEnv:
                             self.hands[p].pop(idx)))
                     self.rng.shuffle(self.decks[p])
                 elif atype == "dmg_face":
+                    hurt = []
                     if target == "my_leader":
-                        self.hp[p] -= val
+                        self.hp[p] -= val; hurt = [p]
                     elif target == "both_leaders":
                         self.hp[p] -= val
-                        self.hp[opp] -= val
+                        self.hp[opp] -= val; hurt = [p, opp]
                     else:
-                        self.hp[opp] -= val
+                        self.hp[opp] -= val; hurt = [opp]
+                    if val > 0 and self._trigger_depth < 8:
+                        self._trigger_depth += 1
+                        try:
+                            for side in hurt:
+                                for f in list(self.boards[side]):
+                                    if f.hp > 0:
+                                        self.execute_compiled_branches(
+                                            f.card_data,
+                                            trigger="leader_damaged",
+                                            owner=side, self_follower=f)
+                        finally:
+                            self._trigger_depth -= 1
                 elif atype in ("dmg_follower", "dmg_all_opp"):
                     default = ("all_opp_followers" if atype == "dmg_all_opp"
                                else "chosen_opp_follower")
                     for _side, f in targets(default):
-                        if not getattr(f, "immune_damage", False):
-                            f.hp -= val
+                        self._damage_follower(_side, f, val)
                     self._cleanup_dead_followers(p)
                     self._cleanup_dead_followers(opp)
                 elif atype == "heal":
@@ -1475,7 +1749,11 @@ class SVHeadlessEnv:
                     self._cleanup_dead_followers(opp)
                 elif atype in ("destroy_opp_follower", "destroy_follower"):
                     for _side, f in targets("chosen_opp_follower"):
-                        f.hp = 0
+                        if not getattr(
+                                f, "cannot_be_destroyed_by_effects",
+                                False) and not getattr(
+                                f, "immune_turn", False):
+                            f.hp = 0
                     self._cleanup_dead_followers(p)
                     self._cleanup_dead_followers(opp)
                 elif atype == "banish_follower":
@@ -1516,10 +1794,55 @@ class SVHeadlessEnv:
                     tpl = self._token_template(act, val, kw, "衍生物")
                     for _ in range(count):
                         if len(self.boards[side]) < MAX_BOARD:
-                            self.boards[side].append(
-                                Follower(tpl, summon_sick=True))
+                            new_f = Follower(tpl, summon_sick=True)
+                            self.boards[side].append(new_f)
                             self.rally_count[side] += 1
                             self._ensure_state(); self.rally_this_turn[side] += 1
+                            self._fire_entered_triggers(side, new_f)
+                elif atype == "summon_from_deck":
+                    # Step70 牌組/手牌拉怪（徒姬）：隨機抽符合
+                    # 費用/職業過濾的從者；distinct_name 時本次
+                    # 召喚不重複卡名（同名副本留在原區域）。
+                    # 召喚不觸發其入場曲，但觸發進場類能力。
+                    zone = self.hands[p] if act.get("source") == "hand" \
+                        else self.decks[p]
+                    want_class = self._filter_int(
+                        act.get("filter_class_id"))
+                    excluded_names = set()
+                    for _ in range(max(1, val)):
+                        if len(self.boards[p]) >= MAX_BOARD:
+                            break
+                        pool = []
+                        for i, c in enumerate(zone):
+                            if c.get("type") != "follower":
+                                continue
+                            if act.get("distinct_name") and \
+                                    c.get("name") in excluded_names:
+                                continue
+                            if not self._cost_filter_ok(
+                                    act, int(c.get("cost", 0) or 0)):
+                                continue
+                            if want_class >= 0:
+                                have = c.get("class_id", c.get(
+                                    "clan", c.get("class")))
+                                try:
+                                    if int(have) != want_class:
+                                        continue
+                                except (TypeError, ValueError):
+                                    continue
+                            pool.append(i)
+                        if not pool:
+                            break
+                        idx = pool[self.rng.randrange(len(pool))]
+                        chosen = zone.pop(idx)
+                        excluded_names.add(chosen.get("name"))
+                        new_f = Follower(
+                            self._reset_cost_mods(dict(chosen)),
+                            summon_sick=True)
+                        self.boards[p].append(new_f)
+                        self.rally_count[p] += 1
+                        self.rally_this_turn[p] += 1
+                        self._fire_entered_triggers(p, new_f)
                 elif atype == "copy_follower":
                     for _side, f in targets("chosen_my_follower"):
                         for _ in range(max(1, val)):
@@ -1650,6 +1973,81 @@ class SVHeadlessEnv:
                     self.ep[p] = max(0, min(2, self.ep[p] + val))
                 elif atype == "gain_sep":
                     self.sep[p] = max(0, min(2, self.sep[p] + val))
+                elif atype in ("evolve_follower",
+                               "super_evolve_follower"):
+                    # 效果自動進化：不耗 EP/SEP、不觸發進化時/
+                    # 超進化時關鍵字分支（研究確認兩者分開）
+                    sup = atype == "super_evolve_follower"
+                    for side, f in targets("chosen_my_follower"):
+                        if sup and f.super_evolved:
+                            continue
+                        if not sup and f.evolved:
+                            continue
+                        gain = 3 if sup else 2
+                        f.atk += gain; f.hp += gain; f.max_hp += gain
+                        f.can_attack = True
+                        f.evolved = True
+                        if sup:
+                            f.super_evolved = True
+                            f.immune_turn = True
+                            self.has_super_evolved[side] = True
+                        self.evolve_count[side] += 1
+                elif atype == "reanimate":
+                    # 亡者召還：墓地原始消費<=value 且最高者隨機
+                    for _ in range(max(1, sec)):
+                        if len(self.boards[p]) >= MAX_BOARD:
+                            break
+                        pool = [c for c in self.graveyard_cards[p]
+                                if c.get("type") == "follower"
+                                and int(c.get("cost", 0) or 0) <= val]
+                        if pool:
+                            top = max(int(c.get("cost", 0) or 0)
+                                      for c in pool)
+                            pool = [c for c in pool
+                                    if int(c.get("cost", 0) or 0) == top]
+                            chosen = pool[self.rng.randrange(len(pool))]
+                            self.graveyard_cards[p].remove(chosen)
+                            self.graveyard[p] = max(
+                                0, self.graveyard[p] - 1)
+                            tpl = dict(chosen)
+                        else:
+                            # 無墓地身分（感知/舊狀態）：N/N 近似
+                            if self.graveyard[p] <= 0:
+                                break
+                            self.graveyard[p] -= 1
+                            tpl = {"id": "reanimate", "name": "亡者召還",
+                                   "type": "follower", "cost": val,
+                                   "atk": max(1, val),
+                                   "hp": max(1, val), "keywords": []}
+                        new_f = Follower(tpl, summon_sick=True)
+                        self.boards[p].append(new_f)
+                        self.rally_count[p] += 1
+                        self.rally_this_turn[p] += 1
+                        self._fire_entered_triggers(p, new_f)
+                elif atype == "destroy_amulet":
+                    # 護符無完整實體：以 amulet_count/土之印計數近似
+                    sides = ([p] if target in (
+                        "chosen_my_follower", "random_my_follower",
+                        "all_my_followers")
+                        else [opp] if target in (
+                            "chosen_opp_follower",
+                            "random_opp_follower", "all_opp_followers")
+                        else [p, opp])
+                    for side in sides:
+                        total = self.amulet_count[side] \
+                            + self.earth_sigils[side]
+                        n = total if str(target).startswith("all") \
+                            else min(total, max(
+                                1, int(act.get("target_count", 1))))
+                        cut_sigil = min(self.earth_sigils[side], n)
+                        self.earth_sigils[side] -= cut_sigil
+                        self.amulet_count[side] = max(
+                            0, self.amulet_count[side] - (n - cut_sigil))
+                elif atype == "remove_keyword" and kw:
+                    for _side, f in targets("chosen_opp_follower"):
+                        f.remove_keyword(kw)
+                elif atype == "gain_faith":
+                    self.faith_count[p] += val
                 elif atype == "fuse":
                     fodder = [i for i, c in enumerate(self.hands[p])
                               if c.get("type") == "follower"]
@@ -1734,6 +2132,10 @@ class SVHeadlessEnv:
             if c_type == "spell":
                 self.graveyard[p] += 1
                 self._apply_spellboost_to_hand(p, 1)
+            if c_type == "amulet":
+                self.amulet_count[p] += 1
+            # Step70 連擊含本卡：fanfare 判定前先計數
+            self.combo_count[p] += 1
 
             summoned_follower = None
             if c_type == "follower" and len(self.boards[p]) < MAX_BOARD:
@@ -1760,8 +2162,24 @@ class SVHeadlessEnv:
                 )
             else:
                 self._execute_legacy_effects(card, t_idx)
-
-            self.combo_count[p] += 1
+            if summoned_follower is not None:
+                self._fire_entered_triggers(p, summoned_follower)
+            # Step70 使用法術/卡片觸發（場上既有從者）
+            if self._trigger_depth < 8:
+                self._trigger_depth += 1
+                try:
+                    for f in list(self.boards[p]):
+                        if f is summoned_follower or f.hp <= 0:
+                            continue
+                        if c_type == "spell":
+                            self.execute_compiled_branches(
+                                f.card_data, trigger="spell_played",
+                                owner=p, self_follower=f)
+                        self.execute_compiled_branches(
+                            f.card_data, trigger="card_played",
+                            owner=p, self_follower=f)
+                finally:
+                    self._trigger_depth -= 1
 
         elif 117 <= action <= 121:
             self.ep[p] -= 1
@@ -1771,6 +2189,7 @@ class SVHeadlessEnv:
             f.max_hp += 2
             f.can_attack = True
             f.evolved = True
+            self.evolve_count[p] += 1
             self.execute_compiled_branches(f.card_data, trigger="evolve", owner=p, self_follower=f)
 
         elif 122 <= action <= 126:
@@ -1784,6 +2203,7 @@ class SVHeadlessEnv:
             f.immune_turn = True
             f.evolved = True
             f.super_evolved = True
+            self.evolve_count[p] += 1
             if f.card_data.get("effects_v2"):
                 self.execute_compiled_branches(f.card_data, trigger="super_evolve", owner=p, self_follower=f)
             else:
@@ -1828,19 +2248,16 @@ class SVHeadlessEnv:
                         attacker.card_data, trigger="strike_destroy",
                         owner=p, self_follower=attacker)
             else:
-                dealt = 0
-                if not getattr(defender, "immune_damage", False):
-                    dealt = attacker.atk
-                    defender.hp -= dealt
+                dealt = self._damage_follower(
+                    opp, defender, attacker.atk)
                 if attacker.drain and dealt > 0:
                     self.hp[p] = min(self.max_hp_leader[p],
                                      self.hp[p] + dealt)
                 if not attacker.immune_turn:
-                    if not getattr(attacker, "immune_damage", False):
-                        attacker.hp -= defender.atk
-                    if defender.bane:
+                    self._damage_follower(p, attacker, defender.atk)
+                    if defender.bane and dealt > 0:
                         attacker.hp = 0
-                if attacker.bane:
+                if attacker.bane and dealt > 0:
                     defender.hp = 0
                 defender_died = defender.hp <= 0
                 if defender_died and attacker.immune_turn:

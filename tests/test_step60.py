@@ -96,8 +96,12 @@ class TestRecordGame(unittest.TestCase):
         self.assertEqual(outcome, expected)
         self.assertTrue(replay["steps"])
         self.assertEqual(replay["initial"]["players"][0]["hp"], 20)
+        # Step70：先攻換牌 4 張後抽第 1 回合牌，開局 5 張；
+        # 後攻仍為換牌後的 4 張。
         self.assertEqual(
-            replay["initial"]["players"][0]["hand_count"], 4)
+            replay["initial"]["players"][0]["hand_count"], 5)
+        self.assertEqual(
+            replay["initial"]["players"][1]["hand_count"], 4)
         for step in replay["steps"]:
             snap = step["snapshot"]
             self.assertEqual(len(snap["players"]), 2)

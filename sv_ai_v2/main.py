@@ -25,7 +25,7 @@ import threading
 import keyboard
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication
-from module_1_database import CardDatabase
+from module_1_database import CardDatabase, DEFAULT_CRAWL_MAX_PAGES
 from module_3_belief_tracker import PlayerDeckManager, OpponentBeliefTracker
 from module_4_brain import train_offline_v2, TacticalBrainV2
 from module_5_perception import ScreenPerception, format_counter_state
@@ -318,8 +318,9 @@ if __name__ == "__main__":
                         help="crawl 時逐張開啟詳情頁補卡名/費用/攻防/技能"
                              "（API 成功時自動略過；DOM fallback 時"
                              "耗時長，可中斷續跑）")
-    parser.add_argument("--max-pages", type=int, default=30,
-                        help="crawl 分頁上限（預設 30，每頁 30 張）")
+    parser.add_argument(
+        "--max-pages", type=int, default=DEFAULT_CRAWL_MAX_PAGES,
+        help="crawl 分頁上限（預設 60，每頁 30 張；抓到不足一頁即停）")
     parser.add_argument("--file", default=None,
                         help="import-deck: 文字牌表檔案路徑"
                              "（格式見 examples/deck_example.txt）")

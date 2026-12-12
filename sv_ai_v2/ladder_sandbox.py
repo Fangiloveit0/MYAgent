@@ -97,7 +97,7 @@ CLASS_NAMES_ZH = {1: "精靈", 2: "皇家", 3: "巫師", 4: "龍族",
 INITIAL_CR = 1500.0
 # Step63：起始 CR 1000 -> 1500，淘汰門檻同步上移至起始分
 ELIMINATION_CR = 1500.0
-CR_SCALE_VERSION = 2
+CR_SCALE_VERSION = 3  # Step70：上限2400+分段壓縮
 _LEGACY_CR_OFFSET = 500.0
 MIN_GAMES_BEFORE_ELIMINATION = 30
 MAX_ELIMINATIONS_PER_CLASS_PER_ROUND = 3
@@ -136,7 +136,9 @@ SANDBOX_HINT = (
     "天梯沙盒：每職業 AI 數量可調整（預設 10、範圍 "
     f"{MIN_AGENTS_PER_CLASS}-{MAX_AGENTS_PER_CLASS}），各拿一套"
     "主流/變體構築，依 CR 接近程度配對如真實天梯，勝負 "
-    "Elo 增減分；CR 跌破 1500 且打滿 30 局者自動淘汰，"
+    "Elo 增減分（CR 最高 2400，1650 起分段壓縮：分越高"
+    "贏加分越少、輸扣分越多）；CR 跌破 1500 且打滿 30 局"
+    "者自動淘汰，"
     "並自動填補新變體維持設定名額。睡覺時整夜運行，"
     "醒來看排行榜哪些變體最強與最終 CR>1800 職業分布。"
     "段位：Epic 1650、Ultimate 1750、Legend 1850，"
@@ -478,6 +480,14 @@ def load_state(base_dir=None):
                         float(record["cr"]) + _LEGACY_CR_OFFSET, 1)
                 except (TypeError, ValueError):
                     pass
+    # Step70 v3：既有 CR 不回溯重算，僅截斷超過 2400 者
+    for record in list(state["agents"]) + list(state["eliminated"]):
+        if isinstance(record, dict) and "cr" in record:
+            try:
+                record["cr"] = round(
+                    min(2400.0, max(100.0, float(record["cr"]))), 1)
+            except (TypeError, ValueError):
+                record["cr"] = INITIAL_CR
     state["cr_scale_version"] = CR_SCALE_VERSION
     # Step64：舊狀態無 agents_per_class 時由現役名額推斷
     try:
@@ -1066,7 +1076,10 @@ def _sandbox_game_task(task):
 
 
 def _record_result(agent_a, agent_b, outcome):
-    """更新雙方 CR（零和）與統計。outcome: 1=A勝/0=和/-1=A敗。"""
+    """更新雙方 CR 與統計（Step70 分段壓縮，最高2400）。
+
+    outcome: 1=A勝/0=和/-1=A敗。回傳 A 實際增減分。
+    """
     from ladder_cr import update_cr
     score_a = 1.0 if outcome > 0 else 0.5 if outcome == 0 else 0.0
     new_a, new_b, delta = update_cr(

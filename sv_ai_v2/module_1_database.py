@@ -317,6 +317,10 @@ CRAWL_NETWORK_LOG_PATH = os.path.join(DATA_DIR, "crawl_network_log.txt")
 CRAWL_PAGE_DELAY_SEC = 1.0
 CRAWL_DETAIL_DELAY_SEC = 0.8
 CRAWL_MAX_RETRIES = 2
+# Step70：卡池已超過 900 張，舊預設 30 頁（900 張）會漏抓
+# 最新卡片；60 頁涵蓋 1800 張，API 回傳不足一頁即提早停止，
+# 不會真的多打 60 次請求。
+DEFAULT_CRAWL_MAX_PAGES = 60
 
 
 def build_card_list_url(page: int, lang: str = DEFAULT_CRAWL_LANG,
@@ -1258,7 +1262,8 @@ class CardDatabase:
             pass
         return ""
 
-    def crawl_via_playwright(self, max_pages: int = 30,
+    def crawl_via_playwright(
+            self, max_pages: int = DEFAULT_CRAWL_MAX_PAGES,
                              detail: bool = False,
                              lang: str = DEFAULT_CRAWL_LANG,
                              page_delay: float = CRAWL_PAGE_DELAY_SEC,
@@ -1642,11 +1647,16 @@ class CardDatabase:
             return False
         self.save()
         self.load()
-        print(f"[Database] 全卡池建庫完成，共 {len(self.cards)} 張卡片。")
-        # Step35A：中斷（KeyboardInterrupt）進度已存檔但卡池
-        # 不完整，回 False 使結束碼非 0（S4 不假成功），
-        # 腳本鏈/使用者可知需重跑 crawl 續抓
-        return not interrupted
+        if api_complete and not interrupted:
+            print(f"[Database] 全卡池建庫完成，共 {len(self.cards)} 張卡片。")
+            return True
+        # Step70：API 未抓到最後一頁時，即使 DOM/封包有部分
+        # 卡片也不能回成功；否則 setup_all 會拿不完整/舊技能
+        # 文字繼續 compile 與訓練。部分進度已保存，重跑續抓。
+        print("[Database] 警告：卡池抓取未完整（API 未到最後一頁"
+              "或已中斷），部分進度已保存；請重跑 crawl，"
+              "不要直接 compile/train。")
+        return False
 
     def rank_crop_candidates(self, bgr_crop: np.ndarray,
                              top_n: int = 5,
