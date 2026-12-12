@@ -1,5 +1,6 @@
 # Generated data (cards.json / meta_archetypes.json / model weights / decks)
 sv_ai_v2/data/*.json
+sv_ai_v2/data/*.jsonl
 sv_ai_v2/data/*.bak
 sv_ai_v2/data/*.pt
 sv_ai_v2/data/*.png
@@ -22,3 +23,7 @@ venv/
 Thumbs.db
 .vscode/
 .idea/
+
+# PyInstaller 打包產出（Step 17）
+sv_ai_v2/dist/
+sv_ai_v2/build/

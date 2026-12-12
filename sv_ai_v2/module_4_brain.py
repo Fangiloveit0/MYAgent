@@ -88,39 +88,60 @@ def _to_numpy(x) -> np.ndarray:
     return np.asarray(x)
 
 
-def evaluate_states_batch(forward, states: list) -> tuple:
+def evaluate_states_batch(forward, states: list, buffers: list = None) -> tuple:
     """把多個葉節點狀態堆疊成單次 forward 呼叫（純函式骨架）。
 
     forward 接受堆疊後的 (g, hand, my_b, opp_b) numpy tuple，
     回傳 (logits, values)。空清單回空陣列且不呼叫 forward。
+
+    Step 17：buffers 為可重用的堆疊緩衝（list of 4 arrays，
+    由 make_torch_evaluator 持有）；形狀相符時直接寫入重用，
+    免每輪 np.stack 配置。forward 同步執行、回傳後緩衝才會
+    被下一輪覆寫，故重用安全。未提供 buffers 時行為不變。
     """
     if not states:
         return (np.zeros((0, ACTION_SIZE), dtype=np.float32),
                 np.zeros((0,), dtype=np.float32))
-    stacked = tuple(np.stack([s[i] for s in states]) for i in range(4))
+    batch = len(states)
+    if buffers is not None and len(buffers) == 4 and all(
+            buffers[i] is not None
+            and buffers[i].shape == (batch,) + states[0][i].shape
+            for i in range(4)):
+        for i in range(4):
+            for j, state in enumerate(states):
+                buffers[i][j] = state[i]
+        stacked = tuple(buffers)
+    else:
+        stacked = tuple(np.stack([s[i] for s in states])
+                        for i in range(4))
+        if buffers is not None:
+            buffers[:] = list(stacked)
     logits, values = forward(stacked)
-    return (_to_numpy(logits).astype(np.float32),
-            _to_numpy(values).reshape(-1).astype(np.float32))
+    return (_to_numpy(logits).astype(np.float32, copy=False),
+            _to_numpy(values).reshape(-1).astype(np.float32, copy=False))
 
 
 def make_torch_forward(model, device):
     """把 SVAlphaNetV2 包成 evaluate_states_batch 的 forward。"""
     def forward(stacked):
-        g, hm, mb, ob = stacked
+        # Step 17：堆疊緩衝本身即 contiguous，避免 ascontiguousarray
+        # 的額外檢查/複本；僅非連續時才轉換。
+        tensors = [
+            torch.from_numpy(
+                arr if arr.flags["C_CONTIGUOUS"]
+                else np.ascontiguousarray(arr)).to(device)
+            for arr in stacked
+        ]
         with torch.no_grad():
-            logits, values = model(
-                torch.from_numpy(np.ascontiguousarray(g)).to(device),
-                torch.from_numpy(np.ascontiguousarray(hm)).to(device),
-                torch.from_numpy(np.ascontiguousarray(mb)).to(device),
-                torch.from_numpy(np.ascontiguousarray(ob)).to(device),
-            )
+            logits, values = model(*tensors)
         return logits, values
     return forward
 
 
 def make_torch_evaluator(model, device):
     forward = make_torch_forward(model, device)
-    return lambda states: evaluate_states_batch(forward, states)
+    buffers: list = [None, None, None, None]
+    return lambda states: evaluate_states_batch(forward, states, buffers)
 
 
 class _DeterminizedTree:
@@ -158,11 +179,18 @@ class _DeterminizedTree:
             node = self.root
             path = [(node, sim.active)]
             while node.children and not sim.done:
+                # Step 17：手寫選擇迴圈取代 max+lambda（熱路徑
+                # 每 sim 每層呼叫），UCB 公式與 tie-breaking
+                # （先到者勝）與原 max 語意相同。
                 sqrt_n = math.sqrt(node.visits + 1)
-                act, child = max(
-                    node.children.items(),
-                    key=lambda kv: kv[1].q
-                    + 1.4 * kv[1].prior * sqrt_n / (1 + kv[1].visits))
+                act, child, best_score = None, None, None
+                for cand_act, cand in node.children.items():
+                    score = ((cand.value_sum / cand.visits
+                              if cand.visits else 0.0)
+                             + 1.4 * cand.prior * sqrt_n
+                             / (1 + cand.visits))
+                    if best_score is None or score > best_score:
+                        act, child, best_score = cand_act, cand, score
                 sim.step(act, skip_validation=True)  # 動作源自 legal mask
                 node = child
                 path.append((node, sim.active))
@@ -172,20 +200,24 @@ class _DeterminizedTree:
                 self.sims_done += 1
                 continue
             mask = sim.get_legal_mask()
-            self._pending = (sim, node, path, mask)
+            # Step 17：pending 只存合法動作索引，apply 時僅對
+            # 合法子集做 softmax（原版對 160 維全做 exp 再以
+            # mask 清零重正規化，數學等價但浪費）。
+            legal = np.flatnonzero(mask)
+            self._pending = (sim, node, path, legal)
             return sim.encode_structured_state(self.db)
         return None
 
     def apply_leaf(self, logits, value: float):
-        sim, node, path, mask = self._pending
+        sim, node, path, legal = self._pending
         self._pending = None
-        logits = np.asarray(logits, dtype=np.float64)
-        shifted = logits - logits.max()
-        probs = np.exp(shifted)
-        probs = probs / (probs.sum() + 1e-8) * mask
-        probs /= (probs.sum() + 1e-8)
-        for a in np.where(mask > 0)[0]:
-            node.children[int(a)] = MCTSNode(float(probs[a]))
+        if len(legal):
+            legal_logits = np.asarray(logits, dtype=np.float64)[legal]
+            shifted = legal_logits - legal_logits.max()
+            probs = np.exp(shifted)
+            probs /= (probs.sum() + 1e-8)
+            for a, prob in zip(legal, probs):
+                node.children[int(a)] = MCTSNode(float(prob))
         if self.sims_done == 0:
             self.root_val = float(value)
         self._backprop(path, float(value), sim.active)
@@ -629,8 +661,14 @@ class TacticalBrainV2:
             if sim_env.done or sim_env.active != 0:
                 break
 
-            hidden_pools = [belief.sample_hidden_pool()
-                            for _ in range(num_trees)]
+            # Step 17：批次抽池共用一次後驗計算（舊 belief 物件
+            # 無此方法時退回逐池抽樣，語意相同）。
+            sample_pools = getattr(belief, "sample_hidden_pools", None)
+            if callable(sample_pools):
+                hidden_pools = sample_pools(num_trees)
+            else:
+                hidden_pools = [belief.sample_hidden_pool()
+                                for _ in range(num_trees)]
             results = run_parallel_determinized_trees(
                 sim_env, self.model, self.db, self.device,
                 hidden_pools, sims=20, evaluator=evaluator)

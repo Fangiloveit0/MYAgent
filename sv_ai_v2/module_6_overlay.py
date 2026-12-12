@@ -87,6 +87,28 @@ def tracker_panel_lines(panel: dict | None) -> list[tuple[str, str]]:
     return lines
 
 
+def mulligan_panel_lines(advice: dict | None) -> list[tuple[str, str]]:
+    """把換牌建議轉為 (文字, 樣式) 列（Step 17 純函式）。
+
+    advice 為 None（階段未確認/條件不足）回空清單，overlay
+    不繪製、不臆測。樣式: title / keep / replace / muted。
+    """
+    if not advice:
+        return []
+    lines = [(advice.get("summary", "換牌建議"), "title")]
+    for card in advice.get("cards") or []:
+        mark = "保留" if card.get("keep") else "換掉"
+        style = "keep" if card.get("keep") else "replace"
+        lines.append((
+            f"[{mark}] {card.get('cost', 0)}費 "
+            f"{_truncate_name(card.get('name', '?'), 12)}"
+            f" — {card.get('reason', '')}",
+            style,
+        ))
+    lines.append(("規則式建議，依使用中牌組費用曲線", "muted"))
+    return lines
+
+
 class TacticalOverlay(QWidget):
     """全透明且滑鼠點擊完全穿透的戰術引導覆蓋層（含 Step 2 記牌器側邊欄）"""
     def __init__(self, width: int = 1920, height: int = 1080):
@@ -97,6 +119,8 @@ class TacticalOverlay(QWidget):
         # Step 2: 記牌器面板資料（tracker_panel 組裝的 plain dict）與收合狀態
         self.tracker_panel: dict | None = None
         self.tracker_visible = True
+        # Step 17: 換牌建議（None=不顯示，階段未確認時不臆測）
+        self.mulligan_advice: dict | None = None
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -127,6 +151,37 @@ class TacticalOverlay(QWidget):
     def set_tracker_visible(self, visible: bool):
         self.tracker_visible = bool(visible)
         self.update()
+
+    # --- Step 17 換牌建議（僅由 Qt 主執行緒經 signal 呼叫）---
+    def update_mulligan(self, advice: dict | None):
+        self.mulligan_advice = advice or None
+        self.update()
+
+    def _paint_mulligan_panel(self, p: QPainter):
+        lines = mulligan_panel_lines(self.mulligan_advice)
+        if not lines:
+            return
+        # 置於畫面上方中央、狀態列下方，避開左側記牌器與右側按鈕
+        w = int(self.W * 0.34)
+        x = int(self.W * 0.33)
+        y = int(self.H * 0.075)
+        h = PANEL_PADDING * 2 + PANEL_LINE_H * len(lines)
+        p.setBrush(QColor(15, 23, 42, 215))
+        p.setPen(QPen(QColor("#ffab00"), 1))
+        p.drawRoundedRect(x, y, w, h, 8, 8)
+        styles = {
+            "title": (QColor("#ffab00"), 11, QFont.Weight.Bold),
+            "keep": (QColor("#00e676"), 10, QFont.Weight.Normal),
+            "replace": (QColor("#ff8a80"), 10, QFont.Weight.Normal),
+            "muted": (QColor("#94a3b8"), 9, QFont.Weight.Normal),
+        }
+        text_y = y + PANEL_PADDING + 14
+        for text, style in lines:
+            color, size, weight = styles.get(style, styles["keep"])
+            p.setPen(color)
+            p.setFont(QFont("Microsoft JhengHei", size, weight))
+            p.drawText(x + PANEL_PADDING, text_y, text)
+            text_y += PANEL_LINE_H
 
     def _paint_tracker_panel(self, p: QPainter):
         if not self.tracker_visible:
@@ -170,6 +225,7 @@ class TacticalOverlay(QWidget):
         p.drawText(36, 47, self.status_text)
 
         self._paint_tracker_panel(p)
+        self._paint_mulligan_panel(p)
 
         for act in self.actions:
             x1, y1, x2, y2 = act["box"]

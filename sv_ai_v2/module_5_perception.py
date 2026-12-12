@@ -373,6 +373,54 @@ class MatchPhase(Enum):
     GAME_OVER = auto()
 
 
+# Step 17：換牌按鈕 OCR 關鍵字。mulligan_btn ROI 尚未實機校準，
+# 按鈕文字未確認；僅在多訊號同時成立時才認定換牌階段，
+# 任一不符即不顯示建議、不臆測。待實機換牌截圖校準後修訂。
+MULLIGAN_BTN_KEYWORDS = ("決定", "確定", "換牌", "交換", "確認")
+
+
+def detect_mulligan_phase(obs: dict) -> bool:
+    """保守判定換牌階段（純函式）：多訊號全成立才回 True。
+
+    必要條件：雙方血量 OCR 明確讀到 20/20、我方 max_pp<=1、
+    雙方場上皆空、非我方回合（結束回合鈕未亮藍）、換牌按鈕
+    ROI OCR 含關鍵字、手牌 4 或 5 張。Turn 1 正常對局會因
+    按鈕文字/回合鈕訊號不符而排除。
+    """
+    if not obs:
+        return False
+    if not (obs.get("my_hp_ok") and obs.get("opp_hp_ok")):
+        return False
+    if obs.get("my_hp") != 20 or obs.get("opp_hp") != 20:
+        return False
+    if (obs.get("my_max_pp") or 0) > 1:
+        return False
+    if obs.get("my_board_count") or obs.get("opp_board_count"):
+        return False
+    if obs.get("is_my_turn"):
+        return False
+    if obs.get("hand_count") not in (4, 5):
+        return False
+    btn_text = obs.get("mulligan_btn_text") or ""
+    return any(kw in btn_text for kw in MULLIGAN_BTN_KEYWORDS)
+
+
+def detect_gameover(obs: dict) -> bool:
+    """保守判定對局結束（純函式）：血量 OCR 明確讀到 <=0。
+
+    投降/斷線時血量未歸零，無法由此判定，回 False（對局紀錄
+    結果記 unknown，不臆測勝負）。
+    """
+    if not obs:
+        return False
+
+    def _dead(hp, ok):
+        return bool(ok) and hp is not None and hp <= 0
+
+    return (_dead(obs.get("my_hp"), obs.get("my_hp_ok"))
+            or _dead(obs.get("opp_hp"), obs.get("opp_hp_ok")))
+
+
 class ZeroDiskRingBuffer:
     """純記憶體 2 槽位環形緩衝區：零硬碟寫入，降採樣計算畫面變動率"""
     def __init__(self, height: int = 1080, width: int = 1920):
@@ -648,6 +696,14 @@ class ScreenPerception:
         self.last_hand_count_strategies: dict = {}
         # Step 15: 對手職業徽章模板（data/class_icons/，無模板維持 unknown）
         self._class_icon_templates = None
+        # Step 17: 辨識信心統計（對局紀錄用）、最近手牌完整資料
+        # （換牌建議用）、最近血量觀測（結果判定用）
+        self.recognition_stats = {"high": 0, "medium": 0,
+                                  "low": 0, "unknown": 0}
+        self._stats_match_id = 0
+        self.last_hand_cards: list[dict] = []
+        self.last_hp = {"my_hp": 20, "opp_hp": 20,
+                        "my_hp_ok": False, "opp_hp_ok": False}
         self._lock = threading.RLock()
         self.ocr = RapidOCR()
         self.camera = None
@@ -1053,6 +1109,7 @@ class ScreenPerception:
                 }
                 cards.append(info)
                 boxes.append(box)
+            self._record_recognition(cards)
             return cards, boxes
         if hand_count == 0 and _src == "ocr":
             return [], []
@@ -1098,7 +1155,28 @@ class ScreenPerception:
             cards.append(info)
             boxes.append(((x0 + rx1) / w, (y0 + ry1) / h, (x0 + rx2) / w, (y0 + ry2) / h))
 
+        self._record_recognition(cards)
         return cards, boxes
+
+    def _record_recognition(self, cards: list):
+        """累積手牌辨識信心統計（Step 17 對局紀錄用）。
+
+        新對局（match_id 變化）時自動歸零；舊測試以 __new__
+        建構的物件缺欄位時以 getattr 防禦初始化。
+        """
+        stats = getattr(self, "recognition_stats", None)
+        if stats is None:
+            stats = self.recognition_stats = {
+                "high": 0, "medium": 0, "low": 0, "unknown": 0}
+            self._stats_match_id = 0
+        match_id = getattr(getattr(self, "fsm", None), "match_id", 0)
+        if match_id != getattr(self, "_stats_match_id", 0):
+            self._stats_match_id = match_id
+            for key in stats:
+                stats[key] = 0
+        for card in cards or []:
+            conf = card.get("id_confidence") or "unknown"
+            stats[conf if conf in stats else "unknown"] += 1
 
     def diagnose_hand_cards(self, frame: np.ndarray,
                             top_n: int = 3) -> list:
@@ -1171,13 +1249,45 @@ class ScreenPerception:
             hand_cards, _ = self.extract_all_hand_cards(frame, my_cur_pp)
             hand_ids = [c["id"] for c in hand_cards]
             self.last_hand_ids = list(hand_ids)
+            self.last_hand_cards = list(hand_cards)
         except Exception:
             hand_ids = None
+        opp_board_boxes = self.detect_board_boxes(frame, "opp")
         opp_board_ids = []
-        for box in self.detect_board_boxes(frame, "opp"):
+        for box in opp_board_boxes:
             card = self.db.identify_crop(self._crop(frame, box))
             if card:
                 opp_board_ids.append(card["id"])
+
+        # Step 17：血量改 safe 讀取（保留 OCR 成功旗標），供換牌/
+        # 結束階段保守判定；先前 tick 從未餵 is_mulligan/is_gameover，
+        # FSM 該兩階段為死碼，換牌建議與對局紀錄皆無從觸發。
+        my_hp, my_hp_ok = self._read_int_safe(
+            self._crop(frame, ROI_MAP["my_hp"]), "my_hp", 20, 0, 20)
+        opp_hp, opp_hp_ok = self._read_int_safe(
+            self._crop(frame, ROI_MAP["opp_hp"]), "opp_hp", 20, 0, 20)
+        self.last_hp = {"my_hp": my_hp, "opp_hp": opp_hp,
+                        "my_hp_ok": my_hp_ok, "opp_hp_ok": opp_hp_ok}
+        phase_obs = {
+            "my_hp": my_hp, "opp_hp": opp_hp,
+            "my_hp_ok": my_hp_ok, "opp_hp_ok": opp_hp_ok,
+            "my_max_pp": my_max_pp, "is_my_turn": is_my_turn,
+            "hand_count": len(hand_ids) if hand_ids is not None else None,
+            "opp_board_count": len(opp_board_boxes),
+            "my_board_count": None,
+            "mulligan_btn_text": None,
+        }
+        # 僅在可能為換牌階段時才做我方場地偵測與按鈕 OCR，
+        # 避免每 tick 增加開銷；條件不符直接判定非換牌。
+        if (my_hp_ok and opp_hp_ok and my_hp == 20 and opp_hp == 20
+                and my_max_pp <= 1 and not is_my_turn
+                and not opp_board_boxes
+                and phase_obs["hand_count"] in (4, 5)):
+            phase_obs["my_board_count"] = len(
+                self.detect_board_boxes(frame, "my"))
+            if not phase_obs["my_board_count"]:
+                phase_obs["mulligan_btn_text"] = self._ocr_text(
+                    self._crop(frame, ROI_MAP["mulligan_btn"]))
 
         ep, ep_ok = self._read_orb_count(frame, "ep_orbs", HSV_EP_ORB, "ep")
         sep, sep_ok = self._read_orb_count(frame, "sep_orbs", HSV_SEP_ORB, "sep")
@@ -1193,8 +1303,10 @@ class ScreenPerception:
             "opp_graveyard", 0, 0, MAX_GRAVEYARD)
 
         self.fsm.update({
-            "my_hp": self._read_int(self._crop(frame, ROI_MAP["my_hp"]), 20),
-            "opp_hp": self._read_int(self._crop(frame, ROI_MAP["opp_hp"]), 20),
+            "my_hp": my_hp,
+            "opp_hp": opp_hp,
+            "is_mulligan": detect_mulligan_phase(phase_obs),
+            "is_gameover": detect_gameover(phase_obs),
             "my_max_pp": my_max_pp,
             "is_my_turn": is_my_turn,
             "hand_ids": hand_ids,
@@ -1385,3 +1497,42 @@ class ScreenPerception:
     def seen_self_cards_snapshot(self) -> list:
         with self._perception_lock():
             return list(getattr(self.fsm, "seen_self_cards", []) or [])
+
+    def match_log_snapshot(self) -> dict:
+        """對局紀錄快照（Step 17）：match_id/階段/回合/血量/信心統計。"""
+        with self._perception_lock():
+            hp = getattr(self, "last_hp", {}) or {}
+            return {
+                "match_id": self.fsm.match_id,
+                "phase": self.fsm.phase.name,
+                "turn": self.fsm.turn,
+                "my_hp": hp.get("my_hp"),
+                "opp_hp": hp.get("opp_hp"),
+                "recognition": dict(
+                    getattr(self, "recognition_stats", {}) or {}),
+            }
+
+    def mulligan_advice(self) -> dict | None:
+        """換牌建議（Step 17）：僅 FSM 確認換牌階段時回傳。
+
+        條件任一不符回 None（overlay 不顯示、不臆測）：非
+        MULLIGAN 階段、手牌非 4/5 張或含低信心/未辨識卡、
+        未匯入使用中牌組。先後手以手牌張數判定（4 先手/5 後手）。
+        """
+        with self._perception_lock():
+            if self.fsm.phase != MatchPhase.MULLIGAN:
+                return None
+            hand = list(getattr(self, "last_hand_cards", []) or [])
+            if len(hand) not in (4, 5):
+                return None
+            if any(c.get("id") in (None, "unknown_hand")
+                   or c.get("id_confidence") in ("low", "unknown")
+                   for c in hand):
+                return None
+            deck_ids = getattr(self.deck_mgr, "active_deck_ids", [])
+            deck_cards = [self.db.cards[cid] for cid in deck_ids
+                          if cid in self.db.cards]
+            if len(deck_cards) < 20:
+                return None
+            from mulligan import advise_mulligan
+            return advise_mulligan(hand, deck_cards)

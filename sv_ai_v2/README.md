@@ -46,11 +46,14 @@ python main.py --mode train --episodes 500
 | `python compile_effects_llm.py --provider local` | 卡片效果規則式編譯 |
 | `python main.py --mode import-deck --file <牌表.txt>` | 文字牌表匯入（中/日文卡名，格式見 `examples/deck_example.txt`） |
 | `python main.py --mode build-meta [--offline]` | 主流構築日文卡名→card_id 對應 |
+| `python main.py --mode bench [--bench-iters N]` | ISMCTS 延遲量測（合成狀態，不需進遊戲） |
 
 ## 快捷鍵（live 模式）
 
 - **Alt+S**：分析當前局面，顯示建議步驟與預估勝率
 - **Alt+H**：記牌器側邊欄收合/展開（我方剩餘牌庫、對手構築推斷）
+- **換牌建議**：開局換牌階段自動顯示保留/換掉建議（規則式，依使用中牌組費用曲線；階段未確認時不顯示）
+- **對局紀錄**：每局自動寫入 `data/match_log.jsonl`（結果/對手推斷/辨識信心統計，不含截圖）
 - 停止 live：切到 PowerShell/啟動視窗按 **Ctrl+C**
 
 ## 常見問題

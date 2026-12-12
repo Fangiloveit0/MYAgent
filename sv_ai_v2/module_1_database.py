@@ -1020,7 +1020,27 @@ class CardDatabase:
             json.dump(self.cards, f, ensure_ascii=False, indent=2)
 
     def card_to_feature_vector(self, card: dict) -> np.ndarray:
-        """將單張卡片轉為 16 維正規化物理特徵向量，供 DeepSets 網路使用"""
+        """將單張卡片轉為 16 維正規化物理特徵向量，供 DeepSets 網路使用。
+
+        Step 17 熱路徑快取：ISMCTS 每葉節點編碼手牌，同一張卡
+        反覆建向量。以 (id, cost, atk, hp, type) 為鍵快取唯讀
+        基準向量並回傳複本（呼叫端會覆寫 vec[0] 為即時費用，
+        不可回傳快取本體）。keywords/effects 視為卡片靜態資料；
+        crawl/compile 更新卡片時 cost/atk/hp/type 變化會使鍵
+        不同而自動失效。無 id 的合成卡不快取。
+        """
+        cid = card.get("id")
+        cache_key = None
+        if cid:
+            cache_key = (str(cid), card.get("cost", 0),
+                         card.get("atk", 0), card.get("hp", 0),
+                         card.get("type"))
+            cache = getattr(self, "_feature_cache", None)
+            if cache is None:
+                cache = self._feature_cache = {}
+            hit = cache.get(cache_key)
+            if hit is not None:
+                return hit.copy()
         vec = np.zeros(ITEM_DIM, dtype=np.float32)
         kw = card.get("keywords", [])
         eff = card.get("effects", {})
@@ -1040,6 +1060,10 @@ class CardDatabase:
         vec[13] = float(eff.get("ramp", 0))
         vec[14] = (eff.get("buff_atk", 0) + eff.get("buff_hp", 0)) / 8.0
         vec[15] = eff.get("sevo_face", 0) / 5.0
+        if cache_key is not None:
+            if len(cache) >= 8192:
+                cache.clear()
+            cache[cache_key] = vec.copy()
         return vec
 
     def create_starter_seed(self):
