@@ -1921,6 +1921,10 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         games_per_agent = max(1, int(games_per_agent))
         agents_per_class = parse_agents_per_class(agents_per_class)
         workers = parse_sandbox_workers(workers)
+        if isinstance(max_rounds, bool):
+            # Step68: Qt clicked(False) 誤傳防護，bool 不是輪數，
+            # 視為未指定（依時長無限運行到上限/使用者停止）
+            max_rounds = None
         if max_rounds is not None:
             max_rounds = max(1, int(max_rounds))
         hours_value = None if hours is None else float(hours)
