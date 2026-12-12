@@ -34,6 +34,7 @@ import importlib
 import json
 import os
 import re
+import time
 from urllib.parse import parse_qs, quote, urlparse
 
 DECK_TOKEN_COUNT = 40
@@ -82,6 +83,27 @@ HASH_GUIDANCE = (
     "請至 Deck Portal 開啟分享連結後貼回本頁匯入，"
     "或使用官方 QR code 匯入。"
 )
+
+
+def auto_deck_name(class_name_zh=None, existing_names=(), when=None):
+    """Step57 自動命名（純函式）：職業_日期，如 皇家_20261212。
+
+    職業未知時用「牌組_日期」不亂猜職業；與既有名稱衝突時
+    依序加 _2、_3。when 可注入（epoch 秒或 YYYYMMDD 字串，測試用）。
+    """
+    if isinstance(when, str) and re.fullmatch(r"\d{8}", when.strip()):
+        date = when.strip()
+    else:
+        stamp = time.time() if when is None else when
+        date = time.strftime("%Y%m%d", time.localtime(stamp))
+    base = f"{str(class_name_zh or '').strip() or '牌組'}_{date}"
+    existing = {str(n) for n in (existing_names or ())}
+    if base not in existing:
+        return base
+    suffix = 2
+    while f"{base}_{suffix}" in existing:
+        suffix += 1
+    return f"{base}_{suffix}"
 
 
 # ---------------------------------------------------------------------------
@@ -814,6 +836,14 @@ def _finish_import(result, ids, manager, name, import_active):
     """恰好 40 張時的匯入收尾（設使用中 / ids-only）。"""
     result["scanned_count"] = DECK_TOKEN_COUNT
     result["deck_ids"] = list(ids)
+    if not str(name or "").strip():
+        # Step57：未命名自動以職業_日期命名（hash class 已解析）
+        existing = []
+        saved = getattr(manager, "saved_decks", None)
+        if isinstance(saved, dict):
+            existing = list(saved)
+        name = auto_deck_name(result.get("class_name_zh"), existing)
+        result["auto_name"] = name
     if not import_active:
         result.update({"ok": True, "count": DECK_TOKEN_COUNT,
                        "name": name})
@@ -835,7 +865,8 @@ def _finish_import(result, ids, manager, name, import_active):
             detail = raw.get("error") if isinstance(raw, dict) else raw
             result["error"] = f"掃描到 40 張但匯入驗證未通過：{detail}"
         elif hasattr(manager, "save_deck"):
-            deck_name = name or "shared_deck"
+            deck_name = name or auto_deck_name(
+                result.get("class_name_zh"))
             manager.save_deck(deck_name, ids)
             result.update({"ok": True, "count": 40, "name": deck_name})
             return result
