@@ -6,13 +6,38 @@
 - evaluate_policies 交替先後手與構築配對，勝率以
   (勝 + 0.5*和) / 局數 計；步數上限內未分勝負記和局。
 - 結果 append 至 data/train_eval.jsonl；退步判定為兩階段檢定
-  （Step 21 B2）：第一階段 20 局勝率 >=45% 直接通過；<45%
-  不立即判退步，須加跑至累計 100 局，總勝率 <42% 才判退步。
-  20 局下 45% 的抽樣噪音極大（標準誤約 11%），單階段門檻
-  會把實力相當的新權重約三成誤殺；第二階段以 100 局把
-  標準誤壓至約 5%，且只在第一階段未通過時才付出額外成本。
+  （Step 21 B2，Step 26C 以二項分布精確計算重新校準）：
+  第一階段 30 局勝率 >=45%（>=14 勝）直接通過；<45% 不立即
+  判退步，須加跑至累計 120 局，總勝率 <43%（<=51 勝）才判
+  退步。校準依據（假設每局獨立、無和局，真實勝率 p；
+  regression_test_operating_characteristics 可重算）：
+
+    p      舊制 20局45%->100局42%    新制 30局45%->120局43%
+           判退步   期望局數          判退步   期望局數
+    0.55    0.2%     30.5             0.3%     42.2
+    0.50    2.8%     40.1   <-誤殺    4.2%     56.3
+    0.45   15.8%     53.1            23.8%     75.2
+    0.40   44.1%     67.6   <-漏放   59.4%     94.3
+    0.35   72.3%     81.0            85.5%    108.6
+    0.30   88.3%     90.9            95.9%    116.4
+
+  舊制主漏放源是第一階段太短：p=0.35 時仍有 23.8% 機率
+  在 20 局拿到 >=9 勝直接放行、永不加跑，p=0.40（退步
+  10 個百分點）攔截率僅 44%。新制把第一階段拉長至 30 局、
+  累計 120 局、最終門檻 42%->43%，攔截率提升至
+  p=0.40 時 59%、p=0.35 時 86%；代價是實力相當（p=0.50）
+  時誤殺 2.8%->4.2%、期望評估局數 40->56 局。誤殺後果僅
+  保留舊權重（新權重存 candidate 可手動還原），漏放則讓
+  退步權重成為正式權重並污染後續 --resume 基準，故接受
+  略高誤殺換取攔截率；評估局為貪婪 policy（無 MCTS），
+  成本遠低於訓練 episodes。和局以 0.5 勝計時實際變異
+  小於二項模型，上表為保守估計。
+- Step 26C：評估配對與訓練課程後段一致（使用者牌組加權，
+  見 curriculum.eval_pair_indices）；加跑局以 pair_offset
+  延續排程。課程停用/無使用者牌組時沿用舊版均勻輪替。
 """
 import json
+import math
 import os
 import random
 import time
@@ -23,11 +48,11 @@ from config import ACTION_SIZE, DATA_DIR
 from module_2_simulator import SVHeadlessEnv
 
 TRAIN_EVAL_PATH = os.path.join(DATA_DIR, "train_eval.jsonl")
-# Step 21 B2 兩階段退步檢定門檻
-REGRESSION_WINRATE = 0.45        # 第一階段通過門檻（20 局）
-REGRESSION_STAGE1_GAMES = 20     # 第一階段局數
-REGRESSION_FINAL_WINRATE = 0.42  # 第二階段退步門檻（累計 100 局）
-REGRESSION_FINAL_GAMES = 100     # 第二階段累計局數
+# Step 21 B2 兩階段退步檢定門檻（Step 26C 二項校準，見檔頭）
+REGRESSION_WINRATE = 0.45        # 第一階段通過門檻（30 局 >=14 勝）
+REGRESSION_STAGE1_GAMES = 30     # 第一階段局數（預設 --eval-games）
+REGRESSION_FINAL_WINRATE = 0.43  # 第二階段退步門檻（累計 120 局 <=51 勝）
+REGRESSION_FINAL_GAMES = 120     # 第二階段累計局數
 REGRESSION_MIN_GAMES = 10        # 舊常數保留（相容引用）
 MAX_EVAL_STEPS = 600
 
@@ -47,7 +72,7 @@ def make_random_policy(rng: random.Random = None):
 def make_greedy_policy(evaluator, db):
     """貪婪 policy：evaluator logits 遮罩合法動作後取 argmax。
 
-    評估用貪婪而非 MCTS：每步一次 forward，20 局成本遠低於
+    評估用貪婪而非 MCTS：每步一次 forward，30 局成本遠低於
     訓練本身；新舊權重同條件比較，勝率差異仍具判別力。
     """
 
@@ -62,21 +87,41 @@ def make_greedy_policy(evaluator, db):
 
 
 def evaluate_policies(decks: list, policy_a, policy_b,
-                      games: int = 20, seed: int = None,
-                      max_steps: int = MAX_EVAL_STEPS) -> dict:
+                      games: int = REGRESSION_STAGE1_GAMES,
+                      seed: int = None,
+                      max_steps: int = MAX_EVAL_STEPS,
+                      user_deck_index: int = None,
+                      curriculum_enabled: bool = True,
+                      user_deck_weight: float = None,
+                      pair_offset: int = 0) -> dict:
     """policy_a vs policy_b 對弈 games 局（交替先後手/構築）。
 
     decks 為卡片 dict 清單的清單（至少 1 套；>=2 時輪替配對）。
     回傳 {games, wins, losses, draws, winrate}（以 policy_a 視角）。
+    Step 26C：user_deck_index 指定使用者牌組且課程啟用時，
+    配對採課程後段加權排程（curriculum.eval_pair_indices，
+    與訓練後段分布一致）；pair_offset 為排程起始序號，
+    退步檢定加跑時傳第一階段局數以延續排程、不重演配對。
+    未指定使用者牌組/課程停用時沿用舊版均勻輪替
+    （i0=g%n, i1=(g+1)%n）。配對 (i0, i1) 為
+    (policy_a 牌組, policy_b 牌組)，先後手逐局交替。
     """
     if not decks or games <= 0:
         return {"games": 0, "wins": 0, "losses": 0, "draws": 0,
                 "winrate": None}
+    from curriculum import eval_pair_indices
     rng = random.Random(seed)
     wins = losses = draws = 0
     for g in range(games):
-        i0 = g % len(decks)
-        i1 = (g + 1) % len(decks) if len(decks) > 1 else i0
+        pair = eval_pair_indices(
+            int(pair_offset) + g, len(decks),
+            user_index=user_deck_index,
+            enabled=curriculum_enabled, weight=user_deck_weight)
+        if pair is not None:
+            i0, i1 = pair
+        else:
+            i0 = g % len(decks)
+            i1 = (g + 1) % len(decks) if len(decks) > 1 else i0
         a_is_first = (g % 2 == 0)
         deck_first, deck_second = (decks[i0], decks[i1]) if a_is_first \
             else (decks[i1], decks[i0])
@@ -120,10 +165,12 @@ def _eval_games_winrate(vs_old):
 
 
 def needs_regression_extension(vs_old: dict | None) -> bool:
-    """第一階段未通過、須加跑至累計 100 局才判定（純函式）。
+    """第一階段未通過、須加跑至累計 120 局才判定（純函式）。
 
-    20 局（或任何 <100 局）勝率 <45% 時回 True；勝率 >=45%
-    已通過、或已累計 >=100 局可直接判定，皆回 False。
+    30 局（或任何 <120 局）勝率 <45% 時回 True；勝率 >=45%
+    已通過、或已累計 >=120 局可直接判定，皆回 False。
+    校準數字以預設第一階段 30 局為準（見檔頭）；使用者以
+    --eval-games 改小第一階段會提高漏放率。
     """
     games, winrate = _eval_games_winrate(vs_old)
     if winrate is None or games <= 0:
@@ -137,9 +184,9 @@ def regression_decision(vs_old: dict | None) -> str:
     """兩階段檢定結論（純函式）：pass/extend/regression/unknown。
 
     - unknown：無評估資料，不判定。
-    - pass：<100 局且勝率 >=45%，或 >=100 局且總勝率 >=42%。
-    - extend：<100 局且勝率 <45%，須加跑至 100 局。
-    - regression：>=100 局且總勝率 <42%。
+    - pass：<120 局且勝率 >=45%，或 >=120 局且總勝率 >=43%。
+    - extend：<120 局且勝率 <45%，須加跑至 120 局。
+    - regression：>=120 局且總勝率 <43%。
     """
     games, winrate = _eval_games_winrate(vs_old)
     if winrate is None or games <= 0:
@@ -153,11 +200,65 @@ def regression_decision(vs_old: dict | None) -> str:
 def is_regression(vs_old: dict | None) -> bool:
     """新權重退步最終判定（Step 21 B2 兩階段，純函式）。
 
-    僅累計 >=100 局且總勝率 <42% 才判退步；20 局勝率 >=45%
+    僅累計 >=120 局且總勝率 <43% 才判退步；30 局勝率 >=45%
     通過、<45% 屬待加跑（needs_regression_extension），
     皆不判退步，避免小樣本噪音誤殺新權重。
     """
     return regression_decision(vs_old) == "regression"
+
+
+def _binom_pmf(n: int, k: int, p: float) -> float:
+    if k < 0 or k > n:
+        return 0.0
+    return math.comb(n, k) * p ** k * (1.0 - p) ** (n - k)
+
+
+def _binom_cdf(n: int, k: int, p: float) -> float:
+    if k < 0:
+        return 0.0
+    if k >= n:
+        return 1.0
+    return sum(_binom_pmf(n, i, p) for i in range(k + 1))
+
+
+def regression_test_operating_characteristics(
+        true_winrate: float,
+        stage1_games: int = REGRESSION_STAGE1_GAMES,
+        stage1_winrate: float = REGRESSION_WINRATE,
+        final_games: int = REGRESSION_FINAL_GAMES,
+        final_winrate: float = REGRESSION_FINAL_WINRATE) -> dict:
+    """兩階段檢定操作特性（純函式，Step 26C 校準依據）。
+
+    假設每局獨立、無和局、真實勝率 p：精確二項計算
+    regression_prob（判退步機率：p=0.5 時即誤殺率，
+    p<0.5 時即攔截率，1-此值為漏放率）、extension_prob
+    （第一階段未通過、觸發加跑機率）與 expected_games
+    （期望總評估局數）。預設參數即現行門檻
+    30 局 45% -> 累計 120 局 43%，數字見檔頭表。
+    """
+    p = min(1.0, max(0.0, float(true_winrate)))
+    stage1_games = max(1, int(stage1_games))
+    final_games = max(stage1_games, int(final_games))
+    # 第一階段加跑：勝場 k 滿足 k/stage1 < stage1_winrate
+    k1_max = max([k for k in range(stage1_games + 1)
+                  if k / stage1_games < stage1_winrate],
+                 default=-1)
+    # 最終判退步：總勝場 k 滿足 k/final < final_winrate
+    k2_max = max([k for k in range(final_games + 1)
+                  if k / final_games < final_winrate],
+                 default=-1)
+    extension_prob = _binom_cdf(stage1_games, k1_max, p)
+    regression_prob = sum(
+        _binom_pmf(stage1_games, k, p)
+        * _binom_cdf(final_games - stage1_games, k2_max - k, p)
+        for k in range(k1_max + 1))
+    return {
+        "true_winrate": p,
+        "regression_prob": regression_prob,
+        "extension_prob": extension_prob,
+        "expected_games": stage1_games + extension_prob
+        * (final_games - stage1_games),
+    }
 
 
 def merge_eval_results(*results) -> dict:

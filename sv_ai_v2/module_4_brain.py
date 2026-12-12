@@ -17,7 +17,12 @@ from module_3_belief_tracker import OpponentBeliefTracker
 
 
 class SetEncoder(nn.Module):
-    """DeepSets 置換不變集合編碼器：消除手牌與場上從者排列順序干擾"""
+    """DeepSets 置換不變集合編碼器：消除手牌與場上從者排列順序干擾。
+
+    Step26A：輸入佈局見 config（ITEM_DIM=16 不變，board 空通道
+    補齊、手牌打包）；mask 以列絕對值和判空位，hand 類型碼/
+    board 存在位保證真實項目非零。佈局變更後舊權重需重訓。
+    """
     def __init__(self, item_dim: int = ITEM_DIM, hidden_dim: int = 64):
         super().__init__()
         self.phi = nn.Sequential(nn.Linear(item_dim, hidden_dim), nn.LayerNorm(hidden_dim), nn.GELU())
@@ -358,8 +363,10 @@ def choose_planned_action(votes, legal_mask, action_q=None,
     """
     votes = np.asarray(votes, dtype=np.float64).reshape(-1)
     mask = np.asarray(legal_mask).reshape(-1)
+    # Step26D：159 為保留動作，mask 誤設時亦不可選/不可
+    # 計入 meaningful（防呆改選時曾可能建議 159）。
     legal = [int(a) for a in np.flatnonzero(mask)
-             if a < len(votes)]
+             if a < len(votes) and a <= 158]
     if not legal:
         return 158, {"overridden": False, "allowed_end_turn": True,
                      "meaningful_actions": [],
@@ -699,12 +706,11 @@ def deck_pair_indices(ep: int, num_decks: int) -> tuple:
 
     以 ep 決定 (i, j)，i!=j（num_decks>=2），長期每個構築與
     每種對手組合皆會出現，避免 random.choices 配對偏斜。
+    Step 26C：邏輯移至 curriculum.uniform_pair_indices，
+    本函式保留相容介面；課程配對見 curriculum_pair_indices。
     """
-    if num_decks <= 1:
-        return (0, 0)
-    i = (ep - 1) % num_decks
-    offset = 1 + ((ep - 1) // num_decks) % (num_decks - 1)
-    return (i, (i + offset) % num_decks)
+    from curriculum import uniform_pair_indices
+    return uniform_pair_indices(ep, num_decks)
 
 
 def checkpoint_path(weights_path: str = None) -> str:
@@ -819,19 +825,36 @@ def handle_regression_weights(model, old_state=None,
 
 
 def run_train_evaluation(db: CardDatabase, decks: list, model, device,
-                         old_state=None, eval_games: int = 20,
+                         old_state=None, eval_games: int = 30,
                          seed: int = None, weights_path: str = None,
                          episodes: int = 0,
-                         deck_names: list = None) -> dict:
-    """訓練後評估（Step 18/21 B2）：新 vs 舊（若有）+ 新 vs 隨機。
+                         deck_names: list = None,
+                         user_deck_index: int = None,
+                         curriculum: dict = None) -> dict:
+    """訓練後評估（Step 18/21 B2，Step 26C 校準）：新 vs 舊/隨機。
 
-    退步採兩階段檢定：第一階段 eval_games（預設 20）局勝率
-    >=45% 通過；<45% 加跑至累計 100 局，總勝率 <42% 才判
-    退步。退步時還原正式權重與記憶體模型為舊權重（優先於
+    退步採兩階段檢定：第一階段 eval_games（預設 30）局勝率
+    >=45% 通過；<45% 加跑至累計 120 局，總勝率 <43% 才判
+    退步（二項校準數字見 train_eval 檔頭）。Step 26C：評估
+    配對與訓練課程後段一致（user_deck_index + curriculum
+    設定傳入 evaluate_policies，加跑以 pair_offset 延續
+    排程）；curriculum 為 curriculum_summary dict 或
+    normalize_curriculum dict，記錄進 train_eval.jsonl。
+    退步時還原正式權重與記憶體模型為舊權重（優先於
     candidate 存檔，見 handle_regression_weights）；未退步
     保留新權重（備份 .prev.pt 仍保留供手動還原）。
     結果 append data/train_eval.jsonl。回傳評估 record。
     """
+    from curriculum import normalize_curriculum
+    curr = normalize_curriculum(
+        (curriculum or {}).get("enabled", True),
+        (curriculum or {}).get("split"),
+        (curriculum or {}).get("user_deck_weight"))
+    pair_kwargs = {
+        "user_deck_index": user_deck_index,
+        "curriculum_enabled": curr["enabled"],
+        "user_deck_weight": curr["user_deck_weight"],
+    }
     from train_eval import (REGRESSION_FINAL_GAMES, append_train_eval,
                             evaluate_policies, format_eval_summary,
                             is_regression, make_greedy_policy,
@@ -853,9 +876,10 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
                 make_torch_evaluator(old_model, device), db)
             vs_old = evaluate_policies(
                 decks, new_policy, old_policy,
-                games=eval_games, seed=seed)
-            # Step 21 B2：第一階段 <45% 加跑至累計 100 局再判定；
-            # 加跑用不同 seed 避免重演第一階段的洗牌序列。
+                games=eval_games, seed=seed, **pair_kwargs)
+            # Step 21 B2/26C：第一階段 <45% 加跑至累計 120 局
+            # 再判定；加跑用不同 seed 避免重演洗牌序列，
+            # pair_offset 延續課程配對排程不重演牌組配對。
             # 加跑失敗保留第一階段結果（不判退步、不丟資料）。
             if needs_regression_extension(vs_old):
                 vs_old_stage1 = dict(vs_old)
@@ -870,7 +894,8 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
                     more = evaluate_policies(
                         decks, new_policy, old_policy, games=extra,
                         seed=(seed + 100003) if seed is not None
-                        else None)
+                        else None,
+                        pair_offset=vs_old["games"], **pair_kwargs)
                     vs_old = merge_eval_results(vs_old, more)
                 except Exception as e:
                     print(f"[Brain V2] 警告：退步加跑評估失敗（{e}），"
@@ -881,7 +906,7 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
     vs_random = evaluate_policies(
         decks, new_policy,
         make_random_policy(random.Random(seed)),
-        games=eval_games, seed=seed)
+        games=eval_games, seed=seed, **pair_kwargs)
     regression = is_regression(vs_old)
     record = {
         "episodes": int(episodes),
@@ -893,6 +918,9 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
         "weights": weights_path,
         "deck_count": len(decks),
         "deck_names": deck_names or [],
+        # Step 26C：課程設定與使用者牌組索引（評估配對依據）
+        "curriculum": curriculum if curriculum is not None else curr,
+        "user_deck_index": user_deck_index,
         "backup": prev_weights_path(weights_path)
         if os.path.exists(prev_weights_path(weights_path)) else None,
     }
@@ -923,13 +951,23 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      archetypes_path: str = None, sims: int = 32,
                      seed: int = None, resume: bool = False,
                      checkpoint_every: int = 50, lr: float = 1e-3,
-                     eval_games: int = 20):
+                     eval_games: int = 30,
+                     curriculum: bool = True,
+                     curriculum_split: float = 0.6,
+                     user_deck_weight: float = 3.0):
     """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
 
     value target 加入 reward shaping（血量差/場面價值，±0.15）。
     契約不變：GLOBAL_DIM=18、ACTION_SIZE=160、張量 shape 不變。
     Step 18：訓練前備份舊權重（.prev.pt），結束自動評估
     新 vs 舊/隨機（eval_games<=0 略過），退步保留舊權重。
+    Step 26C 課程（預設啟用）：本次 train 前 curriculum_split
+    （預設 60%）episodes 全牌組均勻輪替，後段使用者牌組
+    （decks[0]）槽位權重 user_deck_weight（預設 x3）；
+    進度以本次 episodes 計，--resume 每次執行重跑課程、
+    checkpoint 累計不受影響（見 curriculum.py）。
+    無使用者牌組時課程自動退回均勻輪替。評估配對與課程
+    後段一致（run_train_evaluation）。
     """
     if seed is not None:
         random.seed(seed)
@@ -986,6 +1024,30 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     print(f"[Brain V2] 開始 DeepSets 置換不變網路自我對弈訓練 "
           f"(裝置: {device}, GLOBAL_DIM: {GLOBAL_DIM}, "
           f"牌組來源: {source} x{len(decks)})", flush=True)
+    # Step 26C：課程排程統計（精確佔比）印出供使用者核對；
+    # 無使用者牌組時 user_index=None，配對退回均勻輪替。
+    from curriculum import (curriculum_pair_indices,
+                            curriculum_summary)
+    user_deck_index = 0 if user_deck else None
+    curr_summary = curriculum_summary(
+        episodes, len(decks), user_index=user_deck_index,
+        enabled=curriculum, split=curriculum_split,
+        weight=user_deck_weight)
+    if curr_summary["enabled"] and user_deck:
+        print(f"[Brain V2] 訓練課程：前 {curr_summary['front_episodes']} "
+              f"episodes 均勻配對，後 {curr_summary['back_episodes']} "
+              f"episodes 使用者牌組權重 "
+              f"x{curr_summary['user_deck_weight']:g}"
+              f"（後段含使用者牌組對局 "
+              f"{(curr_summary['back_user_pair_fraction'] or 0) * 100:.1f}%、"
+              f"全程 {(curr_summary['user_pair_fraction'] or 0) * 100:.1f}%）",
+              flush=True)
+    elif curr_summary["enabled"]:
+        print("[Brain V2] 訓練課程：無使用者牌組，"
+              "全程均勻配對（課程加權不生效）。", flush=True)
+    else:
+        print("[Brain V2] 訓練課程：已停用（--no-curriculum），"
+              "全程均勻配對。", flush=True)
     if str(device) == "cpu":
         print("[Brain V2] 提示：CPU 訓練較慢，每個 episode 含多次 "
               "MCTS 搜尋，可能需數十秒至數分鐘；進度會逐 episode "
@@ -997,7 +1059,15 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     for ep in range(1, episodes + 1):
         for group in optimizer.param_groups:
             group["lr"] = lr_for_episode(lr, ep, episodes)
-        i0, i1 = deck_pair_indices(start_episode + ep, len(decks))
+        # Step 26C：課程配對（前段均勻索引以累計 episode
+        # 連續，後段使用者牌組加權；停用時等同舊輪替）
+        i0, i1 = curriculum_pair_indices(
+            ep, episodes, len(decks),
+            user_index=user_deck_index,
+            enabled=curr_summary["enabled"],
+            split=curr_summary["split"],
+            weight=curr_summary["user_deck_weight"],
+            base_episode=start_episode + ep)
         d0, d1 = decks[i0], decks[i1]
         env = SVHeadlessEnv(d0, d1)
         traj = []
@@ -1056,7 +1126,9 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 episodes=start_episode + episodes,
                 deck_names=([USER_DECK_NAME] if user_deck else [])
                 + [f"meta#{i}" for i in range(
-                    len(decks) - (1 if user_deck else 0))])
+                    len(decks) - (1 if user_deck else 0))],
+                user_deck_index=user_deck_index,
+                curriculum=curr_summary)
         except Exception as e:
             print(f"[Brain V2] 警告：訓練評估失敗（{e}），"
                   "權重與備份不受影響。")

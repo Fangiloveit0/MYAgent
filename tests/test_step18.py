@@ -246,12 +246,12 @@ class TestTrainEval(unittest.TestCase):
         self.assertEqual(res["games"], 2)
 
     def test_regression_threshold_and_min_games(self):
-        # Step 21 B2 兩階段：20 局 <45% 待加跑不判退步，
-        # 累計 100 局總勝率 <42% 才判退步。
+        # Step 21 B2 兩階段（Step 26C 校準）：30 局 <45%
+        # 待加跑不判退步，累計 120 局總勝率 <43% 才判退步。
         self.assertFalse(is_regression(
-            {"games": 20, "winrate": 0.40}))
+            {"games": 30, "winrate": 0.40}))
         self.assertTrue(is_regression(
-            {"games": 100, "winrate": 0.40}))
+            {"games": 120, "winrate": 0.40}))
         self.assertFalse(is_regression(
             {"games": 20, "winrate": 0.50}))
         self.assertFalse(is_regression(

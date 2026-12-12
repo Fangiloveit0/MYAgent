@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 25）
+# sv_ai_v2 狀態總覽（Step 26）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌建議、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、打包準備、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -12,7 +12,10 @@ effects_v2 附加欄位向後相容（舊 cards.json 可讀、sim 預設行為�
 ROI校準、OCR數值、手牌辨識、crawl 993張、compile 993張、build-meta 8套40/40（13套待重跑）、train 500ep、overlay/記牌器顯示、Nai皇家牌表匯入。
 ## Step25
 live計數器FSM累積（證據回合基線對稱/連携場上差分對帳/融合素材累計，快照寫入ISMCTS，狀態列明示推估）；act_cost扣PP與價值閘門、cost_reduce duration三軌、choose-one局面評分選最佳、tutor曲線評分；Gemini審查Step24採納修正（防呆擴大至攻擊/進化/額外PP、特殊模式latch、uncertain優勢制、勝率未校準門檻一致）；補齊step24底本缺失的Step23 simulator修正與test_step23未執行問題。538項測試全過。詳見STEP25_REPORT.md。
+## Step26
+board特徵通道補齊（費用/潛行/威壓/進化序數/限制碼/受傷/免傷，hand打包）——輸入分布改變，舊權重需重訓；TOKEN_STAT_MAP靜態3種+動態卡池表，具名token查表填身材、未知維持needs_llm；filter_cost exact/min/max legal mask真正過濾；cost_reduce duration完整化（對手回合到期/until_next_turn_end/區域變更清除）；訓練課程（前60%均勻、後40%使用者牌組x3）與評估門檻校準（30局45%→120局43%，攔截率大幅提升）；Gemini審查Step25採納7項。608項測試全過。詳見STEP26_REPORT.md。
 ## 待實機驗證
+Step26 重編譯TOKEN涵蓋/重訓後建議品質/課程輸出與評估耗時；
 Step25 計數器推估準確度/特殊模式latch/防呆擴大建議；
 Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防呆與勝率顯示、職業圖示與牌庫數字diag裁切（ROI推估待確認）；Step20 對局偵測（選單等待/進對局切換/剩餘牌庫扣手牌/對手推斷 prior）、Step21 overlay 版面、Step22 重編譯後 live 建議品質、live完整對局截圖、bench含forward耗時、mulligan ROI、職業徽章模板、場上辨識門檻、13套build-meta、打包exe。
 ## 後續路線

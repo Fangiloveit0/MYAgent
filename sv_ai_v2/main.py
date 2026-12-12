@@ -160,10 +160,25 @@ if __name__ == "__main__":
                              "bench 推薦寫入；live 會依實測微調）")
     parser.add_argument("--no-write-config", action="store_true",
                         help="bench: 不寫入 ismcts_config.json")
-    parser.add_argument("--eval-games", type=int, default=20,
-                        help="train: 結束後評估局數"
-                             "（新 vs 舊/隨機各 N 局，預設 20；"
+    parser.add_argument("--eval-games", type=int, default=30,
+                        help="train: 結束後評估第一階段局數"
+                             "（新 vs 舊/隨機各 N 局，預設 30；"
+                             "新 vs 舊勝率 <45%% 時加跑至累計 "
+                             "120 局、總勝率 <43%% 判退步；"
                              "0 略過評估）")
+    # Step 26C：訓練課程（前段均勻、後段使用者牌組加權）
+    parser.add_argument("--curriculum", action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help="train: 訓練課程開關（預設啟用；"
+                             "--no-curriculum 全程均勻配對）")
+    parser.add_argument("--curriculum-split", type=float, default=0.6,
+                        help="train: 課程前段（均勻配對）佔本次 "
+                             "episodes 比例（預設 0.6，後段使用者"
+                             "牌組加權）")
+    parser.add_argument("--user-deck-weight", type=float, default=3.0,
+                        help="train: 課程後段使用者牌組"
+                             "（examples/nai_deck.txt）槽位權重"
+                             "（預設 3，每套主流構築權重 1）")
     parser.add_argument("--episodes", type=int, default=400)
     parser.add_argument("--resume", action="store_true",
                         help="train: 自 checkpoint 續訓（含 optimizer 狀態）")
@@ -220,7 +235,10 @@ if __name__ == "__main__":
             db.create_starter_seed()
         train_offline_v2(db, episodes=args.episodes, resume=args.resume,
                          checkpoint_every=args.checkpoint_every,
-                         lr=args.lr, eval_games=args.eval_games)
+                         lr=args.lr, eval_games=args.eval_games,
+                         curriculum=args.curriculum,
+                         curriculum_split=args.curriculum_split,
+                         user_deck_weight=args.user_deck_weight)
     elif args.mode == "diag":
         if not db.cards:
             db.create_starter_seed()
