@@ -48,6 +48,7 @@ python main.py --mode train --episodes 500
 | `python main.py --mode import-deck --file <牌表.txt>` | 文字牌表匯入（中/日文卡名，格式見 `examples/deck_example.txt`） |
 | `python main.py --mode build-meta [--offline]` | 主流構築日文卡名→card_id 對應 |
 | `python main.py --mode bench [--bench-iters N] [--sims N]` | ISMCTS 延遲量測（合成狀態）；推薦 sims 寫入 `data/ismcts_config.json` |
+| `python main.py --mode match-report` | 對局紀錄統計（勝率/對手構築分布/辨識信心） |
 | `python main.py --mode live [--sims N]` | sims 手動覆寫（預設讀 ismcts_config 並依實測微調，目標 Alt+S < 1 秒） |
 
 ## 快捷鍵（live 模式）

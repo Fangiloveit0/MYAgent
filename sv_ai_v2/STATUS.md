@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 22）
+# sv_ai_v2 狀態總覽（Step 23）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌建議、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、打包準備、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -10,3 +10,6 @@ ROI校準、OCR數值、手牌辨識、crawl 993張、compile 993張、build-met
 Step20 對局偵測（選單等待/進對局切換/剩餘牌庫扣手牌/對手推斷 prior）、Step21 overlay 版面、Step22 重編譯後 live 建議品質、live完整對局截圖、bench含forward耗時、mulligan ROI、職業徽章模板、場上辨識門檻、13套build-meta、打包exe。
 ## 後續路線
 實機回報修正 → 以真實 cards.json skill_text 重跑 effects 盤點（盛行率加權）→ 長期訓練累積 → 打包發布決策。
+
+## Step23
+訓練配對加入 Nai 證據連携皇家（與13套輪替、評估含該牌組）；sims預設48/目標500ms（bench實測44ms@sims20保守提高）；--mode match-report 對局統計；Gemini審查採納第一批修正（rng逐sim重播種、幽靈反擊/drain、PP鎖定、未知條件False、rally_this_turn、證據對稱、untargetable、set_cost順序）。待實機：bench新推薦、train含使用者牌組、match-report輸出、live計數器累積（延後設計）。

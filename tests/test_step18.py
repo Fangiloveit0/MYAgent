@@ -282,7 +282,7 @@ class TestAdaptiveSims(unittest.TestCase):
     def test_clamp(self):
         self.assertEqual(clamp_sims(1), 4)
         self.assertEqual(clamp_sims(999), 64)
-        self.assertEqual(clamp_sims("x"), 20)
+        self.assertEqual(clamp_sims("x"), 48)  # Step23 預設
         self.assertEqual(clamp_sims(20), 20)
 
     def test_recommend_scales_down_when_slow(self):
@@ -310,14 +310,14 @@ class TestAdaptiveSims(unittest.TestCase):
     def test_config_roundtrip_and_corrupt(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "ismcts_config.json")
-            self.assertEqual(load_ismcts_config(path)["sims"], 20)
+            self.assertEqual(load_ismcts_config(path)["sims"], 48)  # Step23 預設
             save_ismcts_config({"sims": 12, "source": "bench-real",
                                 "measured_ms": 1500.0}, path=path)
             cfg = load_ismcts_config(path)
             self.assertEqual(cfg["sims"], 12)
             self.assertEqual(cfg["source"], "bench-real")
             open(path, "w").write("{broken")
-            self.assertEqual(load_ismcts_config(path)["sims"], 20)
+            self.assertEqual(load_ismcts_config(path)["sims"], 48)  # Step23 預設
 
     def test_bench_writes_recommended_config(self):
         # Step 21 S2: stub 不寫設定；以假真實模型量測驗證寫入路徑，
