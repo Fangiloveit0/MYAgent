@@ -319,18 +319,22 @@ def _acts(r): return [a['action_type'] for b in r['branches'] for a in b['action
 
 class TestStep21Effects(unittest.TestCase):
     def test_wb_mechanics_flagged(self):
+        # Step22: WB 機制/雙方抽/隨機目標已支援（計數器近似），不再標記
         for t in ["策動：抽1張牌。", "證據_2：回復自己的主戰者3點生命。",
                   "融合：將手牌中1張從者與此卡融合，自身獲得+2/+2。",
                   "連携_3：抽1張牌。", "雙方玩家各抽1張牌。",
                   "入場曲 給予隨機1個敵方從者3點傷害。"]:
-            self.assertTrue(_c(t)['needs_llm'], t)
+            self.assertFalse(_c(t)['needs_llm'], t)
     def test_unknown_condition_flagged(self):
-        self.assertTrue(_c("入場曲 若自己的生命值為10以下，抽2張牌。")['needs_llm'])
+        # Step22: 生命門檻已支援；真正未知條件仍標記
+        self.assertFalse(_c("入場曲 若自己的生命值為10以下，抽2張牌。")['needs_llm'])
+        self.assertTrue(_c("入場曲 若對手手牌有法術，抽1張牌。")['needs_llm'])
         self.assertFalse(_c("入場曲 抽1張牌。")['needs_llm'])
     def test_turn_start_flagged_not_end(self):
+        # Step22: start_of_turn trigger 已支援
         r = _c("自己回合開始時，回復自己的主戰者2點生命。")
-        self.assertTrue(r['needs_llm'])
-        self.assertNotIn('end_of_turn', [b['trigger'] for b in r['branches']])
+        self.assertFalse(r['needs_llm'])
+        self.assertEqual([b['trigger'] for b in r['branches']], ['start_of_turn'])
     def test_keyword_context_not_static(self):
         r = _c("入場曲 若敵方場上有守護從者，破壞1個敵方從者。")
         self.assertNotIn('ward', r['keywords'])
@@ -347,7 +351,8 @@ class TestStep21Effects(unittest.TestCase):
         self.assertEqual([b['condition_type'] for b in r['branches']],
                          ['none', 'super_evolved_state'])
     def test_evolve_target_flagged(self):
-        self.assertTrue(_c("進化時，破壞1個敵方從者。")['needs_llm'])
+        # Step22: 非 fanfare 指定目標以最佳目標近似，不再標記
+        self.assertFalse(_c("進化時，破壞1個敵方從者。")['needs_llm'])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
