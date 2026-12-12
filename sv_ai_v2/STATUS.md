@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 27）
+# sv_ai_v2 狀態總覽（Step 28）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、打包準備、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -14,6 +14,10 @@ ROI校準、OCR數值、手牌辨識、crawl 993張、compile 993張、build-met
 live計數器FSM累積（證據回合基線對稱/連携場上差分對帳/融合素材累計，快照寫入ISMCTS，狀態列明示推估）；act_cost扣PP與價值閘門、cost_reduce duration三軌、choose-one局面評分選最佳、tutor曲線評分；Gemini審查Step24採納修正（防呆擴大至攻擊/進化/額外PP、特殊模式latch、uncertain優勢制、勝率未校準門檻一致）；補齊step24底本缺失的Step23 simulator修正與test_step23未執行問題。538項測試全過。詳見STEP25_REPORT.md。
 ## Step27（換牌實機校準，詳見 STEP27_REPORT.md）
 根因：舊決定鈕ROI在中央下方（實機右側x1650-1850/y430-650）、舊偵測要求血量/手牌資訊列且被決定鈕藍色觸發is_my_turn否決、手牌槽位與KEEP/CHANGE格位不對齊，建議從未顯示。新校準：CHANGE y180-480/KEEP y580-970各4格（x340-550/610-820/880-1090/1150-1360）、決定鈕、行動順序面板x1590-1890/y820-960、標題/中央提示寬帶。多訊號計分（標題各2/提示2/決定文字2/藍色比例1/行動順序1，≥5認定；結束回合文字使藍色不計分防對局誤判），先攻/後攻OCR投票餵FSM；8格卡名橫幅OCR（KEEP先於CHANGE）+影像統計空位偵測；張數與先後手預期（4/5）不符、有卡未辨識或無牌組時扣留建議並於狀態列明示（截圖後攻僅可見4張，第5張位置待確認不臆測）。建議補後攻曲線足留一張5費、證據引擎（gain_evidence）保留；overlay每卡綠/紅框+理由標籤、面板移左欄、換牌時不畫記牌器；diag印分數/訊號/藍色比例/8格統計並存data/mulligan_*.png裁切。620項測試全過。
+## Step26
+board/hand特徵通道全利用（舊權重語意改變需重訓）、TOKEN_STAT_MAP靜態+動態卡池表、filter_cost mask與duration雙軌、訓練課程（後段使用者牌組x3）、評估門檻30局45%→120局43%、Gemini審查Step25採納7項。608項測試全過。詳見STEP26_REPORT.md。
+## Step28
+緊急更正：先/後攻起手皆4張（後攻補償Bonus PP），expected恆4、is_second僅行動順序面板判定（移除張數推斷）、後攻策略理由改Bonus PP；simulator/訓練稽核無後攻5張假設。換牌容錯：滿4完整建議（後攻不扣留）、張數異常/低信心給部分建議+不確定標示。Gemini審查Step26-27採納4+自查3。訓練速度stub量測4.17→6.47 eps/s（+55%，無torch不含NN）、進度列episodes/sec、--sims接train。679項測試全過。詳見STEP28_REPORT.md。
 ## 待實機驗證
 Step25 計數器推估準確度/特殊模式latch/防呆擴大建議；
 Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防呆與勝率顯示、職業圖示與牌庫數字diag裁切（ROI推估待確認）；Step20 對局偵測（選單等待/進對局切換/剩餘牌庫扣手牌/對手推斷 prior）、Step21 overlay 版面、Step22 重編譯後 live 建議品質、live完整對局截圖、bench含forward耗時、換牌diag裁切與分數/藍色比例/空位門檻、後攻第5張位置、live換牌標記截圖、先攻換牌、職業徽章模板、場上辨識門檻、13套build-meta、打包exe。

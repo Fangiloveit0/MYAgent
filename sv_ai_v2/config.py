@@ -177,13 +177,16 @@ def hand_slot_boxes(count: int) -> list:
 # 上方框內」位於兩區之間（y480-580）。CHANGE/KEEP 標題
 # 位置未精確量測，取寬帶搜尋（CHANGE 上方 y100-185、
 # KEEP 上方 y485-585，後者與中央提示同帶，以關鍵字區分）。
-# 注意：後攻起手 5 張，截圖 8 格僅可見 4 張，第 5 張位置
-# 未確認——不臆測額外格位；辨識張數與先後手預期不符時
-# 不顯示建議，diag 印出各格統計供實機確認。
+# Step 28B 更正：WB 先攻/後攻起手皆 4 張，後攻補償是
+# Bonus PP（額外 PP）而非多一張牌；截圖 8 格可見 4 張即
+# 完整起手，不存在第 5 格。先後手只能由行動順序面板判定，
+# 不可由辨識張數推斷。辨識張數 != 4 時給部分建議並標示
+# 不確定（mulligan.advise_mulligan_partial）。
 MULLIGAN_SLOT_X_PX = ((340, 550), (610, 820),
                       (880, 1090), (1150, 1360))
 MULLIGAN_CHANGE_Y_PX = (180, 480)
 MULLIGAN_KEEP_Y_PX = (580, 970)
+MULLIGAN_EXPECTED_COUNT = 4
 
 
 def mulligan_slot_boxes() -> dict:
@@ -195,7 +198,6 @@ def mulligan_slot_boxes() -> dict:
                 for x1, x2 in MULLIGAN_SLOT_X_PX]
     return {"change": _boxes(MULLIGAN_CHANGE_Y_PX),
             "keep": _boxes(MULLIGAN_KEEP_Y_PX)}
-
 
 ROI_MAP = {
     "opp_hp": (0.563, 0.085, 0.604, 0.145),

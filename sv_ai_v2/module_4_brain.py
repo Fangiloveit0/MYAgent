@@ -682,12 +682,18 @@ def _load_weights(model, path, device) -> bool:
 
 def format_train_progress(ep: int, episodes: int, elapsed: float,
                           buffer_size: int, steps: int = 0) -> str:
-    """訓練進度列（Step 7，純函式）：episode/耗時/平均/ETA。"""
+    """訓練進度列（Step 7，純函式）：episode/耗時/平均/ETA。
+
+    Step28C：加 episodes/sec（ep/elapsed，elapsed<=0 時 0.000，
+    不除零）；ETA 維持以平均秒/episode 推估剩餘。
+    """
     avg = elapsed / ep if ep > 0 else 0.0
     eta = avg * max(0, episodes - ep)
+    eps_per_sec = ep / elapsed if ep > 0 and elapsed > 0 else 0.0
     return (f"[Brain V2] 訓練進度 {ep}/{episodes} | "
             f"本局 {steps} 步 | 樣本池: {buffer_size} | "
             f"已耗時 {elapsed:.0f}s | 平均 {avg:.1f}s/episode | "
+            f"{eps_per_sec:.3f} episodes/sec | "
             f"預估剩餘 {eta:.0f}s")
 
 
@@ -1053,6 +1059,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
               "MCTS 搜尋，可能需數十秒至數分鐘；進度會逐 episode "
               "印出，長時間無新進度才需懷疑卡住。", flush=True)
     train_start = time.monotonic()
+    # Step28C：evaluator 全程重用（原版每步 run_single_... 內
+    # 新建，堆疊緩衝每葉節點重新 np.stack 配置）；緩衝在
+    # forward 同步完成後才被下一葉覆寫，重用安全（Step17
+    # evaluate_states_batch 契約），搜尋/訓練語意不變。
+    # model 物件不變，optimizer 更新權重自動反映於後續推論。
+    train_evaluator = make_torch_evaluator(model, device)
     # 進度間隔：小規模逐 episode 印，大規模約印 20 次
     progress_every = 1 if episodes <= 20 else max(1, episodes // 20)
     checkpoint_every = max(1, int(checkpoint_every or 50))
@@ -1075,7 +1087,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         while not env.done:
             hidden_pool = env.hands[1 - env.active] + env.decks[1 - env.active]
             pi, _ = run_single_determinized_tree(
-                env, model, db, device, hidden_pool, sims=sims)
+                env, model, db, device, hidden_pool, sims=sims,
+                evaluator=train_evaluator)  # Step28C 重用緩衝
             traj.append((env.encode_structured_state(db), pi, env.active,
                          reward_shaping(env, env.active)))
             env.step(int(np.random.choice(ACTION_SIZE, p=pi)))
@@ -1091,7 +1104,10 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             z = 1.0 if env.winner == player else -1.0
             target = float(max(-1.0, min(1.0, z + shaping)))
             buffer.append((state_tuple, pi, target))
-        buffer = buffer[-25000:]
+        # Step28C：原地截斷取代 buffer[-25000:] 每 episode
+        # 複製整份 list（內容/順序相同，僅超限時搬移）。
+        if len(buffer) > 25000:
+            del buffer[:len(buffer) - 25000]
 
         if len(buffer) >= 128:
             batch = random.sample(buffer, 128)
@@ -1114,8 +1130,13 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             print(format_train_progress(
                 ep, episodes, time.monotonic() - train_start,
                 len(buffer), steps=len(traj)), flush=True)
+    # Step28C：完成列加 episodes/sec
+    _train_elapsed = time.monotonic() - train_start
+    _eps_rate = (episodes / _train_elapsed
+                 if _train_elapsed > 0 else 0.0)
     print(f"[Brain V2] 訓練完成：{episodes} episodes，"
-          f"總耗時 {time.monotonic() - train_start:.0f}s，"
+          f"總耗時 {_train_elapsed:.0f}s"
+          f"（{_eps_rate:.3f} episodes/sec），"
           f"權重已存至 {MODEL_WEIGHTS_PATH}", flush=True)
     # Step 18: 結束自動評估；退步時還原舊權重（見 run_train_evaluation）
     if eval_games and int(eval_games) > 0:

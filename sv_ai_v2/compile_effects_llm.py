@@ -327,8 +327,10 @@ def _filter_cost_kwargs(text: str) -> dict:
     舊形狀不變）。供指定/隨機/全體目標、檢索、減費共用。
     """
     if m := re.search(r"費用(?:為)?(\d+)\s*(?:至|到|~|～|-)\s*(\d+)", text):
-        return {"filter_cost_min": int(m.group(1)),
-                "filter_cost_max": int(m.group(2))}
+        # Step28A 自查：反序範圍（5至3）正規化，避免 min>max
+        # 使所有目標被 mask 全擋。
+        lo, hi = sorted((int(m.group(1)), int(m.group(2))))
+        return {"filter_cost_min": lo, "filter_cost_max": hi}
     if m := re.search(r"費用(?:為)?(\d+)(以下|以上)", text):
         key = "filter_cost_max" if m.group(2) == "以下" \
             else "filter_cost_min"

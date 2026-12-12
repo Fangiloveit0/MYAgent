@@ -553,41 +553,41 @@ def _mdeck(specs, filler_low=0, filler_cost=5):
 class TestA1MulliganCaps(unittest.TestCase):
     def test_kept_low_cap_3(self):
         hand = [_mcard("a", 1), _mcard("b", 2), _mcard("c", 2),
-                _mcard("d", 2), _mcard("e", 7)]
+                _mcard("d", 2)]
         deck = _mdeck([("a", 1, 3), ("b", 2, 3), ("c", 2, 3),
                        ("d", 2, 3), ("e", 7, 3)])
-        advice = advise_mulligan(hand, deck)
+        advice = advise_mulligan(hand, deck, is_second=False)
         self.assertEqual(sorted(advice["keep"]), [0, 1, 2])
         self.assertIn(3, advice["replace"])
 
     def test_three_cost_cap_2(self):
         # 高曲線牌組（低費占比 0）3 費視同低費，但至多保留 2 張
         hand = [_mcard("a", 3), _mcard("b", 3), _mcard("c", 3),
-                _mcard("d", 3), _mcard("e", 7)]
+                _mcard("d", 3)]
         deck = _mdeck([("a", 3, 3), ("b", 3, 3), ("c", 3, 3),
                        ("d", 3, 3), ("e", 7, 3)], filler_cost=6)
-        advice = advise_mulligan(hand, deck)
+        advice = advise_mulligan(hand, deck, is_second=False)
         self.assertEqual(sorted(advice["keep"]), [0, 1])
 
     def test_engine_counts_toward_kept_key(self):
         # 低費引擎保留後計 kept_key，稀有核心不再額外保留
         hand = [_mcard("a", 1),
                 _mcard("eng", 2, effects={"draw": 1}),
-                _mcard("rare", 4), _mcard("f", 6), _mcard("g", 7)]
+                _mcard("rare", 4), _mcard("f", 6)]
         deck = _mdeck([("a", 1, 3), ("eng", 2, 3), ("rare", 4, 1),
                        ("f", 6, 3), ("g", 7, 3)], filler_low=9)
-        advice = advise_mulligan(hand, deck)
+        advice = advise_mulligan(hand, deck, is_second=False)
         self.assertEqual(sorted(advice["keep"]), [0, 1])
         self.assertIn(2, advice["replace"])
 
     def test_second_engine_not_kept(self):
         hand = [_mcard("a", 1), _mcard("b", 2),
                 _mcard("e1", 4, effects={"draw": 2}),
-                _mcard("e2", 5, effects={"ramp": 1}),
-                _mcard("f", 7)]
+                _mcard("e2", 5, effects={"ramp": 1})]
         deck = _mdeck([("a", 1, 3), ("b", 2, 3), ("e1", 4, 3),
                        ("e2", 5, 3), ("f", 7, 3)], filler_low=9)
-        advice = advise_mulligan(hand, deck)
+        # Step 28B: 後攻亦 4 張，is_second 明確傳入
+        advice = advise_mulligan(hand, deck, is_second=True)
         self.assertEqual(sorted(advice["keep"]), [0, 1, 2])
         self.assertIn(3, advice["replace"])
 
@@ -613,11 +613,10 @@ class TestA1MulliganCaps(unittest.TestCase):
     def test_engine_priority_within_low_cap(self):
         # 同費用引擎先佔低費名額，普通 2 費被上限擠掉
         hand = [_mcard("a", 2), _mcard("b", 2), _mcard("c", 2),
-                _mcard("eng", 2, effects={"draw": 1}),
-                _mcard("d", 7)]
+                _mcard("eng", 2, effects={"draw": 1})]
         deck = _mdeck([("a", 2, 3), ("b", 2, 3), ("c", 2, 3),
                        ("eng", 2, 3), ("d", 7, 3)])
-        advice = advise_mulligan(hand, deck)
+        advice = advise_mulligan(hand, deck, is_second=False)
         self.assertEqual(sorted(advice["keep"]), [0, 1, 3])
         self.assertIn(2, advice["replace"])
 

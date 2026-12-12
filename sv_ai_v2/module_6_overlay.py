@@ -144,19 +144,44 @@ def tracker_panel_lines(panel: dict | None,
 
 
 def mulligan_panel_lines(advice: dict | None) -> list[tuple[str, str]]:
-    """把換牌建議轉為 (文字, 樣式) 列（Step 17 純函式）。
+    """把換牌建議轉為 (文字, 樣式) 列（Step 17/28B 純函式）。
 
-    advice 為 None（階段未確認/條件不足）回空清單，overlay
-    不繪製、不臆測。樣式: title / keep / replace / muted。
+    advice 為 None（階段未確認/完全無辨識/無牌組）回空清單，
+    overlay 不繪製。部分建議（partial）在標題下加不確定
+    警告列（缺/多張、低信心、僅供參考）；低信心/未辨識卡
+    keep=None 顯示 [不確定] 不給確定標記。樣式: title / keep / replace /
+    uncertain / muted。
     """
     if not advice:
         return []
     lines = [(advice.get("summary", "換牌建議"), "title")]
-    for card in advice.get("cards") or []:
-        mark = "保留" if card.get("keep") else "換掉"
-        style = "keep" if card.get("keep") else "replace"
+    if advice.get("partial"):
+        notes = []
+        if advice.get("missing_count"):
+            notes.append(
+                f"缺{advice['missing_count']}張未辨識")
+        if advice.get("excess_count"):
+            notes.append(f"多{advice['excess_count']}張")
+        if advice.get("uncertain_count"):
+            notes.append(
+                f"{advice['uncertain_count']}張不確定")
         lines.append((
-            f"[{mark}] {card.get('cost', 0)}費 "
+            "⚠ 部分建議（不確定）"
+            + ("：" + "、".join(notes) if notes else "")
+            + "，僅供參考",
+            "uncertain",
+        ))
+    for card in advice.get("cards") or []:
+        keep = card.get("keep")
+        if keep is None:
+            mark, style = "不確定", "uncertain"
+        else:
+            mark = "保留" if keep else "換掉"
+            style = "keep" if keep else "replace"
+        cost = card.get("cost")
+        cost_text = f"{cost}費" if cost is not None else "?費"
+        lines.append((
+            f"[{mark}] {cost_text} "
             f"{_truncate_name(card.get('name', '?'), 12)}"
             f" — {card.get('reason', '')}",
             style,
@@ -166,16 +191,22 @@ def mulligan_panel_lines(advice: dict | None) -> list[tuple[str, str]]:
 
 
 # Step 27: 換牌卡位標記顏色（保留綠/換掉紅）與標籤尺寸
+# Step 28B: 不確定（低信心/未辨識）琥珀色、虛線框
 MULLIGAN_KEEP_COLOR = "#00e676"
 MULLIGAN_REPLACE_COLOR = "#ff5252"
+MULLIGAN_UNCERTAIN_COLOR = "#ffab00"
 
 
 def mulligan_mark_label(mark: dict) -> list:
-    """卡位標記文字兩列（Step 27 純函式）：保留/換掉+費用、
-    理由（截斷至 13 字，格寬 210px 內可讀）。"""
-    label = mark.get("label") or ("保留" if mark.get("keep")
-                                  else "換掉")
-    return [f"{label} {mark.get('cost', 0)}費",
+    """卡位標記文字兩列（Step 27/28B 純函式）：保留/換掉/
+    不確定+費用、理由（截斷至 13 字，格寬 210px 內可讀）。"""
+    keep = mark.get("keep")
+    label = mark.get("label") or (
+        "不確定" if keep is None
+        else "保留" if keep else "換掉")
+    cost = mark.get("cost")
+    cost_text = f"{cost}費" if cost is not None else "?費"
+    return [f"{label} {cost_text}",
             _truncate_name(mark.get("reason", ""), 13)]
 
 
@@ -479,9 +510,10 @@ class TacticalOverlay(QWidget):
         return QColor(15, 23, 42, overlay_panel_alpha(self.overlay_config))
 
     def _paint_mulligan_marks(self, p: QPainter):
-        """Step 27: 在每張卡格位畫保留（綠）/換掉（紅）框與
-        標籤（格底內側，不遮卡名橫幅）。無 marks（legacy
-        建議）不畫，僅面板列示。"""
+        """Step 27/28B: 在每張卡格位畫保留（綠）/換掉（紅）/
+        不確定（琥珀）框與標籤（格底內側，不遮卡名橫幅）；
+        不確定卡用虛線框明示未確認。無 marks
+        （legacy 建議）不畫，僅面板列示。"""
         marks = (self.mulligan_advice or {}).get("marks") or []
         sizes = overlay_font_sizes(self.overlay_config)
         for mark in marks:
@@ -492,9 +524,15 @@ class TacticalOverlay(QWidget):
             rect = QRect(int(x1 * self.W), int(y1 * self.H),
                          int((x2 - x1) * self.W),
                          int((y2 - y1) * self.H))
-            color = QColor(MULLIGAN_KEEP_COLOR if mark.get("keep")
-                           else MULLIGAN_REPLACE_COLOR)
-            p.setPen(QPen(color, 4))
+            keep = mark.get("keep")
+            color = QColor(
+                MULLIGAN_UNCERTAIN_COLOR if keep is None
+                else MULLIGAN_KEEP_COLOR if keep
+                else MULLIGAN_REPLACE_COLOR)
+            if keep is None:
+                p.setPen(QPen(color, 4, Qt.PenStyle.DashLine))
+            else:
+                p.setPen(QPen(color, 4))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(rect, 10, 10)
             lines = mulligan_mark_label(mark)
@@ -528,6 +566,7 @@ class TacticalOverlay(QWidget):
             "title": (QColor("#ffab00"), sizes["title"], QFont.Weight.Bold),
             "keep": (QColor("#00e676"), sizes["row"], QFont.Weight.Normal),
             "replace": (QColor("#ff8a80"), sizes["row"], QFont.Weight.Normal),
+            "uncertain": (QColor("#ffab00"), sizes["row"], QFont.Weight.Bold),
             "muted": (QColor("#94a3b8"), sizes["muted"], QFont.Weight.Normal),
         }
         text_y = y + PANEL_PADDING + sizes["title"] + 3

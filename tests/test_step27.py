@@ -4,7 +4,9 @@
 多訊號計分偵測（標題/提示/決定鈕藍色/行動順序，非換牌不
 顯示）、先攻/後攻解析、8 格卡名橫幅 OCR 辨識與空位偵測、
 證據連携皇家建議原則（低費/3費保留、後攻留一張5費、9費與
-重複換掉、先後手差異）、張數與預期不符扣留建議、overlay
+重複換掉、先後手差異；Step 28B 更正先攻/後攻起手皆
+4 張、後攻補償 Bonus PP，張數 != 4/未辨識的部分建議
+容錯詳見 test_step28b）、overlay
 卡位標記與面板位置、diag 格式化、background tick 整合
 （進入換牌/靜止重用/離開去抖清除）。
 執行：python3 tests/test_step27.py（在 step27/ 目錄下）
@@ -483,9 +485,10 @@ class TestSignalScoring(unittest.TestCase):
         self.assertIsNone(parse_turn_order("您的行動順序"))
         self.assertIsNone(parse_turn_order("先攻 後攻"))
         self.assertIsNone(parse_turn_order(None))
-        self.assertEqual(expected_mulligan_count(True), 5)
+        # Step 28B 更正：先攻/後攻皆 4 張，未知亦 4
+        self.assertEqual(expected_mulligan_count(True), 4)
         self.assertEqual(expected_mulligan_count(False), 4)
-        self.assertIsNone(expected_mulligan_count(None))
+        self.assertEqual(expected_mulligan_count(None), 4)
 
 
 class TestSlotOccupancy(unittest.TestCase):
@@ -520,16 +523,16 @@ class TestAdvicePrinciples(unittest.TestCase):
         return advise_mulligan(hand, self.deck, is_second=is_second)
 
     def test_second_keeps_one_five_when_curve_secured(self):
-        # 截圖情境補一張低費（第5張僅為邏輯測試，不臆測實機）：
-        # 保留設計師+低費+天命子彈，換重複設計師+9費偵探
+        # 後攻 4 張（Bonus PP 節奏）：曲線保留 2 張時留一張
+        # 5 費天命子彈，換 9 費偵探
         advice = self._advice(
-            ["designer", "low1", "designer", "detective", "bullet"])
+            ["designer", "low1", "detective", "bullet"],
+            is_second=True)
         by_pos = [(c["name"], c["keep"]) for c in advice["cards"]]
         self.assertEqual(by_pos, [
             ("淘氣的設計師", True), ("理想鄉的使者", True),
-            ("淘氣的設計師", False), ("表裡偵探", False),
-            ("天命子彈", True)])
-        self.assertIn("後攻", advice["cards"][4]["reason"])
+            ("表裡偵探", False), ("天命子彈", True)])
+        self.assertIn("Bonus PP", advice["cards"][3]["reason"])
 
     def test_first_player_replaces_five(self):
         advice = self._advice(
@@ -540,13 +543,15 @@ class TestAdvicePrinciples(unittest.TestCase):
     def test_second_five_replaced_without_curve(self):
         # 曲線未足（僅設計師一張前期牌）5費換掉找低費
         advice = self._advice(
-            ["designer", "bullet", "detective", "high6", "high7"])
+            ["designer", "bullet", "detective", "high6"],
+            is_second=True)
         self.assertIn(1, advice["replace"])
         self.assertIn(0, advice["keep"])
 
     def test_second_only_one_five_kept(self):
         advice = self._advice(
-            ["low1", "designer", "bullet", "bullet", "detective"])
+            ["low1", "designer", "bullet", "bullet"],
+            is_second=True)
         bullet_keeps = [c["keep"] for c in advice["cards"]
                         if c["name"] == "天命子彈"]
         self.assertEqual(bullet_keeps.count(True), 1)
@@ -587,39 +592,49 @@ class TestSlotIdentification(unittest.TestCase):
         self.assertEqual(detect_mulligan_screen(
             {"decide_blue_ratio": 0.0})["is_mulligan"], False)
 
-    def test_count_mismatch_withheld(self):
-        # 截圖後攻僅可見 4 張：不臆測第5張，扣留建議
+    def test_second_full_hand_advice_not_withheld(self):
+        # Step 28B 更正：後攻起手亦 4 張，截圖 4 張即完整，
+        # 滿 4 張後攻建議正常顯示、不扣留、非部分建議。
         p = _perception()
         detail = p.diagnose_mulligan(_mulligan_frame(SCREENSHOT))
         self.assertTrue(detail["screen"]["is_mulligan"])
         self.assertEqual(detail["occupied_count"], 4)
-        self.assertEqual(detail["expected_count"], 5)
-        self.assertIsNone(detail["advice"])
-        self.assertIn("不符", detail["withheld_reason"])
+        self.assertEqual(detail["expected_count"], 4)
+        advice = detail["advice"]
+        self.assertIsNotNone(advice)
+        self.assertFalse(advice["partial"])
+        self.assertTrue(advice["is_second"])
+        self.assertIn("後手", advice["summary"])
+        self.assertEqual(len(advice["marks"]), 4)
+        self.assertIsNone(detail["withheld_reason"])
 
     def test_full_hand_advice_with_marks(self):
-        placements = dict(SCREENSHOT)
-        placements[("keep", 1)] = "low1"
+        placements = {("keep", 0): "designer",
+                      ("keep", 1): "low1",
+                      ("change", 0): "detective",
+                      ("change", 1): "bullet"}
         p = _perception()
         detail = p.diagnose_mulligan(_mulligan_frame(placements))
         advice = detail["advice"]
         self.assertIsNotNone(advice)
-        self.assertEqual(len(advice["marks"]), 5)
+        self.assertFalse(advice["partial"])
+        self.assertEqual(len(advice["marks"]), 4)
         marks = {(m["zone"], m["slot_index"]): m
                  for m in advice["marks"]}
         self.assertTrue(marks[("keep", 0)]["keep"])
+        self.assertTrue(marks[("keep", 1)]["keep"])
         self.assertFalse(marks[("change", 0)]["keep"])
-        self.assertFalse(marks[("change", 1)]["keep"])
-        self.assertTrue(marks[("change", 2)]["keep"])
+        self.assertTrue(marks[("change", 1)]["keep"])
         self.assertEqual(marks[("keep", 0)]["label"], "保留")
-        self.assertEqual(marks[("change", 1)]["label"], "換掉")
+        self.assertEqual(marks[("change", 0)]["label"], "換掉")
 
-    def test_unknown_occupied_withheld(self):
-        # 有卡但卡名讀不到（顏色不在編碼表）-> 扣留
+    def test_unknown_occupied_partial_advice(self):
+        # Step 28B 刻意變更（原 test_unknown_occupied_withheld）：
+        # 有卡但卡名讀不到（顏色不在編碼表）-> 該卡標不確定、
+        # 其餘已辨識卡仍給部分建議，不再完全扣留
         frame = _mulligan_frame({("keep", 0): "designer",
                                  ("keep", 1): "low1",
-                                 ("keep", 2): "low2",
-                                 ("keep", 3): "mid4"})
+                                 ("keep", 2): "low2"})
         box = config.mulligan_slot_boxes()["change"][0]
         x1, y1 = int(box[0] * 1920), int(box[1] * 1080)
         x2, y2 = int(box[2] * 1920), int(box[3] * 1080)
@@ -629,13 +644,19 @@ class TestSlotIdentification(unittest.TestCase):
             240, 10).astype(np.uint8)
         p = _perception()
         detail = p.diagnose_mulligan(frame)
-        self.assertEqual(detail["occupied_count"], 5)
-        self.assertIsNone(detail["advice"])
-        self.assertIn("未辨識", detail["withheld_reason"])
+        self.assertEqual(detail["occupied_count"], 4)
+        advice = detail["advice"]
+        self.assertIsNotNone(advice)
+        self.assertTrue(advice["partial"])
+        self.assertEqual(advice["uncertain_count"], 1)
+        uncertain = [m for m in advice["marks"]
+                     if m["keep"] is None]
+        self.assertEqual(len(uncertain), 1)
+        self.assertEqual(uncertain[0]["label"], "不確定")
+        self.assertIn("僅供參考", advice["summary"])
 
     def test_no_deck_withheld(self):
         placements = dict(SCREENSHOT)
-        placements[("keep", 1)] = "low1"
         p = _perception()
         p.deck_mgr = types.SimpleNamespace(active_deck_ids=[])
         detail = p.diagnose_mulligan(_mulligan_frame(placements))
@@ -648,14 +669,13 @@ class TestFSMAndTick(unittest.TestCase):
         fsm = MatchLifecycleTracker(_FakeBelief())
         fsm.update({"in_match": True, "is_mulligan": True,
                     "mulligan_screen": True, "my_hp": None,
-                    "opp_hp": None, "hand_count": 5,
+                    "opp_hp": None, "hand_count": 4,
                     "is_first_player": False})
         self.assertEqual(fsm.phase, MatchPhase.MULLIGAN)
         self.assertFalse(fsm.is_first_player)
 
     def test_background_tick_mulligan_flow(self):
         placements = dict(SCREENSHOT)
-        placements[("keep", 1)] = "low1"
         frame = _mulligan_frame(placements)
         p = _perception()
         p.camera = types.SimpleNamespace(grab=lambda: frame)
@@ -664,7 +684,8 @@ class TestFSMAndTick(unittest.TestCase):
         self.assertIn("換牌階段（後攻）", status)
         advice = p.mulligan_advice()
         self.assertIsNotNone(advice)
-        self.assertEqual(len(advice["marks"]), 5)
+        self.assertEqual(len(advice["marks"]), 4)
+        self.assertFalse(advice["partial"])
         self.assertFalse(p.fsm.is_first_player)
         # 靜止畫面第二 tick：重用探測/辨識，建議保留
         status = p.background_tick()
@@ -711,15 +732,17 @@ class TestOverlayAndDiag(unittest.TestCase):
         x, y, w, h = mulligan_panel_rect(1920, 1080, 7, None)
         self.assertLessEqual(x + w, 340)  # 不侵入第一格卡片
         lines = mulligan_panel_lines({
-            "summary": "換牌建議（後手）：保留 3 張、換掉 2 張",
+            "summary": "換牌建議（後手）：保留 2 張、換掉 2 張",
             "cards": [{"name": "淘氣的設計師", "cost": 3,
                        "keep": True, "reason": "3費補足前期曲線"}]})
         self.assertEqual(lines[0][1], "title")
         self.assertIn("保留", lines[1][0])
 
     def test_compact_status_keeps_mulligan(self):
-        text = ("對局 #1 | 換牌階段（後攻） | 辨識到 4 張，"
-                "與後攻預期 5 張不符，不顯示建議（格位待實機確認）")
+        # Step 28B: 部分建議摘要（含不確定）同樣完整保留
+        text = ("對局 #1 | 換牌階段（後攻） | 部分換牌建議"
+                "（後手，不確定）：保留 1 張、換掉 3 張；"
+                "缺1張未辨識，建議僅供參考")
         self.assertEqual(compact_status_text(text), text)
 
     def test_format_diag(self):
@@ -730,7 +753,9 @@ class TestOverlayAndDiag(unittest.TestCase):
         self.assertIn("決定鈕藍色比例", text)
         self.assertIn("KEEP#0", text)
         self.assertIn("CHANGE#1", text)
-        self.assertIn("扣留理由", text)
+        # Step 28B 更正：截圖後攻 4 張即完整，完整建議顯示
+        self.assertIn("佔據格 4 張（預期 4", text)
+        self.assertNotIn("部分建議", text)
         self.assertIn("mulligan_*.png", text)
 
 

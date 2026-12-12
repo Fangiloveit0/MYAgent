@@ -276,8 +276,11 @@ class TestEvidence(unittest.TestCase):
 
     def test_first_player_sequence(self):
         fsm = MatchLifecycleTracker(make_belief())
+        # Step 28B 更正：起手皆 4 張，先後手由行動順序面板
+        # 明確值傳入，不由手牌張數推斷
         tick(fsm, my_turn=False, max_pp=0, is_mulligan=True,
-             hand_ids=["a", "b", "c", "d"])
+             hand_ids=["a", "b", "c", "d"],
+             is_first_player=True)
         self.assertEqual(fsm.phase, MatchPhase.MULLIGAN)
         self.assertTrue(fsm.is_first_player)
         self.assertEqual(fsm.evidence_count, [0, 0])  # 換牌不啟動
@@ -297,7 +300,8 @@ class TestEvidence(unittest.TestCase):
     def test_second_player_sequence(self):
         fsm = MatchLifecycleTracker(make_belief())
         tick(fsm, my_turn=False, max_pp=0, is_mulligan=True,
-             hand_ids=["a", "b", "c", "d", "e"])
+             hand_ids=["a", "b", "c", "d"],
+             is_first_player=False)
         self.assertFalse(fsm.is_first_player)
         tick(fsm, my_turn=False, max_pp=0)  # 對手 T1
         self.assertEqual(fsm.evidence_count, [0, 1])
@@ -629,7 +633,7 @@ class TestDetectionMatrix(unittest.TestCase):
             dict(base, opp_board_count=1)))
         self.assertFalse(detect_mulligan_phase(
             dict(base, mulligan_btn_text="開始")))
-        solo = dict(base, my_hp=25, opp_hp=25, hand_count=5)
+        solo = dict(base, my_hp=25, opp_hp=25, hand_count=4)
         self.assertTrue(detect_mulligan_phase(solo))
         detail = detect_in_match(dict(
             NORMAL_OBS, my_cur_pp=0, my_max_pp=0, pp_ok=False,

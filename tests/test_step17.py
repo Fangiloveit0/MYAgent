@@ -293,14 +293,16 @@ class TestMulliganAdvice(unittest.TestCase):
         self.assertEqual(sorted(advice["replace"]), [2, 3])
 
     def test_second_player_keeps_engine(self):
+        # Step 28B 更正：後攻亦 4 張，先後手由行動順序面板
+        # 明確傳入 is_second，不由張數推斷
         engine = _card("eng", 4, effects={"draw": 2})
         hand = [_card("a", 1), _card("b", 2), engine,
-                _card("c", 7), _card("d", 6)]
-        advice = advise_mulligan(hand, self.deck)
+                _card("c", 7)]
+        advice = advise_mulligan(hand, self.deck,
+                                 is_second=True)
         self.assertTrue(advice["is_second"])
         self.assertIn(2, advice["keep"])
         self.assertIn(3, advice["replace"])
-        self.assertIn(4, advice["replace"])
 
     def test_duplicate_mid_cost_replaced(self):
         hand = [_card("a", 2), _card("x", 4),
@@ -355,7 +357,10 @@ class TestPhaseDetection(unittest.TestCase):
     def test_mulligan_all_signals(self):
         self.assertTrue(detect_mulligan_phase(self._obs()))
         self.assertTrue(detect_mulligan_phase(
-            self._obs(hand_count=5, mulligan_btn_text="換牌確定")))
+            self._obs(hand_count=4, mulligan_btn_text="換牌確定")))
+        # Step 28B 更正：起手皆 4 張，5 張非換牌起手
+        self.assertFalse(detect_mulligan_phase(
+            self._obs(hand_count=5)))
 
     def test_mulligan_rejects_turn1(self):
         # Turn 1 正常對局：回合鈕亮藍 / 無按鈕文字 -> 非換牌

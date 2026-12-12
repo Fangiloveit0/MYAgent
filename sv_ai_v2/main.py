@@ -155,9 +155,11 @@ if __name__ == "__main__":
     parser.add_argument("--bench-iters", type=int, default=10,
                         help="bench: Alt+S 分析量測次數（預設 10）")
     parser.add_argument("--sims", type=int, default=None,
-                        help="live/bench: ISMCTS sims 手動覆寫"
-                             "（預設讀 data/ismcts_config.json，"
-                             "bench 推薦寫入；live 會依實測微調）")
+                        help="live/bench/train: ISMCTS sims 手動覆寫"
+                             "（live/bench 預設讀 "
+                             "data/ismcts_config.json，bench 推薦"
+                             "寫入、live 會依實測微調；train 未指定"
+                             "維持預設 32，調低可加速訓練）")
     parser.add_argument("--no-write-config", action="store_true",
                         help="bench: 不寫入 ismcts_config.json")
     parser.add_argument("--eval-games", type=int, default=30,
@@ -233,7 +235,9 @@ if __name__ == "__main__":
     elif args.mode == "train":
         if not db.cards:
             db.create_starter_seed()
+        # Step28C：--sims 可覆寫 train 每步搜尋量（預設 32 不變）
         train_offline_v2(db, episodes=args.episodes, resume=args.resume,
+                         sims=args.sims if args.sims else 32,
                          checkpoint_every=args.checkpoint_every,
                          lr=args.lr, eval_games=args.eval_games,
                          curriculum=args.curriculum,
