@@ -570,7 +570,8 @@ def detect_mulligan_phase(obs: dict) -> bool:
     必要條件：雙方血量 OCR 明確讀到且相等、介於 20..30
     （一般 20/20；Step 24 單人模式 25/25）、我方 max_pp<=1、
     雙方場上皆空、非我方回合（結束回合鈕未亮藍）、換牌按鈕
-    ROI OCR 含關鍵字、手牌 4 或 5 張。Turn 1 正常對局會因
+    ROI OCR 含關鍵字、手牌 4 張（先攻/後攻皆 4 張）。
+    Turn 1 正常對局會因
     按鈕文字/回合鈕訊號不符而排除。
     """
     if not obs:
@@ -587,7 +588,7 @@ def detect_mulligan_phase(obs: dict) -> bool:
         return False
     if obs.get("is_my_turn"):
         return False
-    if obs.get("hand_count") not in (4, 5):
+    if obs.get("hand_count") != 4:
         return False
     btn_text = obs.get("mulligan_btn_text") or ""
     return any(kw in btn_text for kw in MULLIGAN_BTN_KEYWORDS)
@@ -975,12 +976,15 @@ class MatchLifecycleTracker:
         return list(self.evidence_count)
 
     def _infer_first_player(self, obs: dict, entered: bool = False):
-        """先後手推斷（Step 25A，保守：證據不足維持 unknown）。
+        """先後手推斷（Step 25A/28B，保守：證據不足維持 unknown）。
 
-        優先序：obs 明確值 > 換牌手牌 4/5 > 開局對手先行動
-        （進入對局即對手回合且 max_pp<=1、或我方 T1 對手已有
-        場上/墓地）> 開局雙方牌庫張數（36/35，OCR 未校準僅
-        輔助）。中盤加入不推斷，證據對手基線保守低估 1。
+        優先序：obs 明確值（換牌階段由行動順序面板 OCR 投票
+        傳入）> 開局對手先行動（進入對局即對手回合且
+        max_pp<=1、或我方 T1 對手已有場上/墓地）。
+        Step 28B 更正：先攻/後攻起手皆 4 張、後攻補償是
+        Bonus PP，手牌/牌庫張數不可推斷先後手（舊 mulligan_
+        hand 4/5 與牌庫 36/35 路徑已移除）。中盤加入不推斷，
+        證據對手基線保守低估 1。
         """
         self._ensure_counters()
         explicit = obs.get("is_first_player")
@@ -990,12 +994,10 @@ class MatchLifecycleTracker:
             return
         if self.is_first_player is not None:
             return
-        hand_count = obs.get("hand_count")
-        if hand_count is None and obs.get("hand_ids") is not None:
-            hand_count = len(obs["hand_ids"])
-        if obs.get("is_mulligan") and hand_count in (4, 5):
-            self.is_first_player = hand_count == 4
-            self.first_player_source = "mulligan_hand"
+        if obs.get("is_mulligan"):
+            # 換牌階段回合尚未開始，is_my_turn=False 不代表
+            # 對手先行動；先後手僅接受行動順序面板明確值
+            # （上方 explicit），讀不到維持未知，不以張數推斷。
             return
         max_pp = obs.get("my_max_pp") or 0
         if self.turn <= 1 and max_pp <= 1:
@@ -1011,16 +1013,6 @@ class MatchLifecycleTracker:
                     and not self._had_my_turn):
                 self.is_first_player = False
                 self.first_player_source = "opp_turn_first"
-                return
-            my_deck, opp_deck = (obs.get("my_deck_count"),
-                                 obs.get("opp_deck_count"))
-            if (obs.get("my_deck_count_ok")
-                    and obs.get("opp_deck_count_ok")
-                    and isinstance(my_deck, (int, float))
-                    and isinstance(opp_deck, (int, float))
-                    and {int(my_deck), int(opp_deck)} == {35, 36}):
-                self.is_first_player = int(my_deck) == 36
-                self.first_player_source = "deck_count"
                 return
 
     def observe_board_state(self, my_count=None, opp_count=None,
@@ -1474,7 +1466,8 @@ class MatchLifecycleTracker:
             if self.phase != MatchPhase.MULLIGAN:
                 self.reset_match("開局換牌介面")
                 self.phase = MatchPhase.MULLIGAN
-            # Step 25A: 換牌手牌 4=先手/5=後手，計數器維持 0
+            # Step 28B: 先後手僅由行動順序面板明確值傳入
+            # （起手皆 4 張，不以張數推斷）；計數器維持 0
             # （回合尚未開始，證據基線不啟動）。
             self._infer_first_player(obs, entered=True)
             return
@@ -2393,7 +2386,7 @@ class ScreenPerception:
         if (my_hp_ok and opp_hp_ok and my_hp == opp_hp
                 and 20 <= my_hp <= MAX_LEADER_HP
                 and my_max_pp <= 1 and not is_my_turn
-                and hand_count in (4, 5)):
+                and hand_count == 4):
             opp_board_boxes = self.detect_board_boxes(frame, "opp")
             phase_obs["opp_board_count"] = len(opp_board_boxes)
             if not opp_board_boxes:
@@ -2417,7 +2410,7 @@ class ScreenPerception:
         legacy_possible = (
             my_hp_ok and opp_hp_ok and my_hp == opp_hp
             and 20 <= my_hp <= MAX_LEADER_HP
-            and my_max_pp <= 1 and hand_count in (4, 5))
+            and my_max_pp <= 1 and hand_count == 4)
         probe_gate = (in_mulligan_phase
                       or not getattr(self, "in_match", False)
                       or legacy_possible or is_mulligan)
@@ -3020,19 +3013,22 @@ class ScreenPerception:
             for zone in ("keep", "change") for box in boxes[zone])
 
     def identify_mulligan_slots(self, frame: np.ndarray) -> list:
-        """辨識換牌 8 格（Step 27）：KEEP 區先、CHANGE 區後
-        （同名重複時 KEEP 區那張先佔保留名額，標記與使用者
-        目前擺放一致）。每格以卡名橫幅 OCR 為主（比照手牌
-        identify_hand_slot：橫幅約格頂 y+10~60、費用圓圈
-        消歧、pHash 輔助）；格高超過卡片比例（KEEP 區
-        390px）時取頂部 300/210 比例裁切對齊橫幅相對位置。
+        """辨識換牌 8 格（Step 27 校準；先攻/後攻起手皆 4 張，
+        8 格可見 4 張即完整，不存在第 5 格）。
+
+        KEEP 區先、CHANGE 區後（同名重複時 KEEP 區那張先佔
+        保留名額，標記與使用者目前擺放一致）。每格以卡名
+        橫幅 OCR 為主（比照手牌 identify_hand_slot：橫幅約
+        格頂 y+10~60、費用圓圈消歧、pHash 輔助）；格高超過
+        卡片比例（KEEP 區 390px）時取頂部 300/210 比例裁切
+        對齊橫幅相對位置。
 
         空位判定：卡名命中即有卡；統計明確空位且無卡名
         命中為空（純 pHash 命中不推翻空位統計）；其餘
-        （高變化無卡名）視為有卡未辨識，建議將被扣留。
-        回傳每格 dict（zone/index/box/box_px/banner_px/
-        stats/occupancy/occupied/card/ocr_name/ocr_cost/
-        method/confidence/name_match/phash_best）。
+        （高變化無卡名）視為有卡未辨識（部分建議標不確定）。
+        回傳每格 dict（zone/index/box/box_px/banner_px/stats/
+        occupancy/occupied/card/ocr_name/ocr_cost/method/
+        confidence/name_match/phash_best）。
         """
         from mulligan import classify_slot_occupancy
         h_frame, w_frame = frame.shape[:2]
@@ -3083,41 +3079,69 @@ class ScreenPerception:
 
     def _build_mulligan_advice(self, slots: list, is_second,
                                is_second_source: str = None):
-        """由格位辨識組換牌建議；條件不足回 (None, 扣留理由)。
+        """由格位辨識組換牌建議；回 (advice, 扣留理由)。
 
-        扣留條件（不臆測、不顯示）：佔據張數與先後手預期
-        不符（先攻 4/後攻 5；截圖後攻僅可見 4 張時即屬
-        此類，第 5 張位置待實機確認）、有卡未辨識或低
-        信心、未匯入使用中牌組。建議含 marks（卡位標記）。
+        Step 28B 更正+容錯：先攻/後攻起手皆 4 張（後攻補償
+        Bonus PP），先後手只能由行動順序面板判定（is_second
+        傳入），不可由張數推斷。辨識滿 4 張且皆已辨識時給
+        完整建議（後攻亦然，不扣留）；辨識張數 != 4、有卡
+        未辨識或低信心、先後手未知時，仍對已辨識卡給部分
+        建議，摘要明示缺/多張與不確定；低信心/未辨識卡標
+        不確定、不給確定標記。僅完全無已辨識卡或未匯入
+        使用中牌組時扣留，並明示理由。建議含 marks。
         """
         from mulligan import (advise_mulligan,
+                              advise_mulligan_partial,
                               build_mulligan_marks,
                               expected_mulligan_count)
-        occupied = [s for s in slots or [] if s.get("occupied")]
-        expected = expected_mulligan_count(is_second)
-        if expected is not None and len(occupied) != expected:
-            side = "後攻" if is_second else "先攻"
-            return None, (f"辨識到 {len(occupied)} 張，與{side}"
-                          f"預期 {expected} 張不符，不顯示建議"
-                          "（格位待實機確認）")
-        if expected is None and len(occupied) not in (4, 5):
-            return None, (f"辨識到 {len(occupied)} 張，非起手"
-                          "4/5 張，不顯示建議")
-        unknown = [s for s in occupied
-                   if not s.get("card")
-                   or s["card"].get("id") in (None, "unknown_hand")
-                   or s.get("confidence") in ("low", "unknown")]
-        if unknown:
-            where = "、".join(
-                f"{s['zone'].upper()}#{s['index']}"
-                for s in unknown)
-            return None, f"{where} 未辨識或低信心，不顯示建議"
+        slots = list(slots or [])
+        occupied = [s for s in slots if s.get("occupied")]
         deck_cards = self._mulligan_deck_cards()
         if len(deck_cards) < 20:
             return None, "未匯入使用中牌組，不顯示換牌建議"
-        hand = [s["card"] for s in occupied]
-        advice = advise_mulligan(hand, deck_cards,
-                                 is_second=is_second)
+        if not occupied:
+            return None, ("未辨識到任何換牌卡片，"
+                          "不顯示建議")
+        entries = []
+        for slot in occupied:
+            card = slot.get("card")
+            low = slot.get("confidence") in ("low", "unknown")
+            if card and card.get("id") not in (None,
+                                               "unknown_hand") \
+                    and not low:
+                entries.append({"card": card, "uncertain": False})
+            elif card and card.get("id") not in (None,
+                                                 "unknown_hand"):
+                entries.append({
+                    "card": card, "uncertain": True,
+                    "display_name": f"疑似{card.get('name', '?')}",
+                    "display_cost": card.get("cost"),
+                    "uncertain_reason": (
+                        "低信心辨識，不給確定標記"),
+                })
+            else:
+                entries.append({
+                    "card": None, "uncertain": True,
+                    "display_name": "未辨識",
+                    "display_cost": slot.get("ocr_cost"),
+                    "uncertain_reason": (
+                        "有卡未辨識，不給確定標記"),
+                })
+        if not any(not e["uncertain"] for e in entries):
+            return None, (f"已佔據 {len(occupied)} 張皆未辨識或"
+                          "低信心，無已辨識卡可建議，不顯示建議")
+        expected = expected_mulligan_count(is_second)
+        perfect = (is_second is not None
+                   and len(occupied) == expected
+                   and not any(e["uncertain"] for e in entries))
+        if perfect:
+            advice = advise_mulligan(
+                [e["card"] for e in entries], deck_cards,
+                is_second=is_second)
+        else:
+            advice = advise_mulligan_partial(
+                entries, deck_cards, is_second=is_second,
+                expected_count=expected)
         if advice is None:
             return None, "手牌/牌組條件不足，不顯示換牌建議"
         advice["marks"] = build_mulligan_marks(advice, occupied)
@@ -3125,15 +3149,15 @@ class ScreenPerception:
         advice["is_second_source"] = (
             is_second_source
             or ("order_panel" if is_second is not None
-                else "hand_count"))
+                else "unknown"))
         return advice, None
 
     def diagnose_mulligan(self, frame: np.ndarray) -> dict:
-        """換牌 diag（Step 27）：強制探測（不受藍色預門檻
-        限制）+ 8 格辨識 + 建議/扣留理由，供 calibrator
-        印出分數與存裁切圖校準。advice 僅在偵測達門檻時
-        給出；advice_preview 為未達門檻時的預覽（不顯示
-        於 overlay），方便校準時對照。"""
+        """換牌 diag（Step 27/28B）：強制探測（不受藍色預
+        門檻限制）+ 8 格辨識 + 完整/部分建議或扣留理由，
+        供 calibrator 印出分數與存裁切圖校準。advice 僅在
+        偵測達門檻時給出；advice_preview 為未達門檻時的
+        預覽（不顯示於 overlay），方便校準時對照。"""
         from mulligan import expected_mulligan_count
         screen = self.probe_mulligan_screen(frame)
         slots = self.identify_mulligan_slots(frame)
@@ -3146,12 +3170,17 @@ class ScreenPerception:
                         f"{screen.get('threshold')}"
                         + (f"；{withheld}" if withheld else ""))
             advice = None
+        shown = advice or preview
         return {
             "screen": screen, "slots": slots,
             "occupied_count": sum(1 for s in slots
                                   if s["occupied"]),
+            "identified_count": (shown or {}).get(
+                "identified_count"),
             "expected_count": expected_mulligan_count(
                 screen.get("is_second")),
+            "partial": bool((shown or {}).get("partial")),
+            "uncertain": bool((shown or {}).get("uncertain")),
             "advice": advice, "advice_preview": preview,
             "withheld_reason": withheld,
         }
@@ -3185,13 +3214,17 @@ class ScreenPerception:
             self, "_mulligan_slot_pattern", None)
         static_ticks = getattr(self, "_mulligan_static_ticks", 0)
         # 重辨識條件：首次/格位佔據型態變化/畫面明顯變化；
-        # 建議被扣留時靜止畫面每 4 tick 重試（拖曳動畫中
-        # 辨識失敗後，落定靜止仍能自行恢復，不必等畫面再變）
+        # 建議被扣留或僅部分建議（Step 28B 缺張/低信心）時
+        # 靜止畫面每 4 tick 重試（拖曳動畫中辨識失敗後，落定
+        # 靜止仍能自行恢復完整建議，不必等畫面再變）
+        last_advice = getattr(self, "last_mulligan_advice", None)
+        needs_retry = last_advice is None or bool(
+            last_advice.get("partial")
+            or last_advice.get("uncertain_count"))
         reidentify = (
             not cached_slots or pattern_changed
             or change_ratio >= 0.012
-            or (self.last_mulligan_advice is None
-                and static_ticks >= 4))
+            or (needs_retry and static_ticks >= 4))
         if held and cached_slots:
             reidentify = False
         if reidentify:
@@ -3221,6 +3254,9 @@ class ScreenPerception:
         self.last_hand_cards = hand_cards
         self.last_hand_ids = [c["id"] for c in hand_cards]
         self.hand_observed = bool(occupied)
+        # Step 28B 更正：起手皆 4 張，張數不可推斷先後手；
+        # 不餵 hand_count 給 FSM，先後手僅以行動順序面板
+        # 投票的明確值傳入（下方 is_first_player）。
         fsm_obs = {
             "in_match": True, "is_mulligan": True,
             "mulligan_screen": True,
@@ -3228,8 +3264,7 @@ class ScreenPerception:
             "opp_hp": phase_obs.get("opp_hp"),
             "my_max_pp": phase_obs.get("my_max_pp"),
             "is_my_turn": False,
-            "hand_count": len(occupied)
-            if len(occupied) in (4, 5) else None,
+            "hand_count": None,
             "hand_cards": hand_cards,
         }
         if is_second is not None \
@@ -3247,13 +3282,15 @@ class ScreenPerception:
                 f" | {summary}")
 
     def mulligan_advice(self) -> dict | None:
-        """換牌建議（Step 17/27）：僅 FSM 確認換牌階段時回傳。
+        """換牌建議（Step 17/27/28B）：僅 FSM 確認換牌階段時回傳。
 
-        Step 27 快取路徑：換牌畫面 8 格辨識組成的建議（含
-        marks 卡位標記）。無快取時退回 legacy 手牌路徑。
-        條件任一不符回 None（overlay 不顯示、不臆測）：非
-        MULLIGAN 階段、手牌非 4/5 張或含低信心/未辨識卡、
-        未匯入使用中牌組。
+        快取路徑：換牌畫面 8 格辨識組成的完整或部分建議
+        （含 marks 卡位標記；部分建議摘要明示不確定）。
+        無快取時退回 legacy 手牌嚴格路徑（先後手取 FSM 已知
+        值，源自行動順序面板；未知以先攻規則估計並註明）。
+        回 None（overlay 不顯示）：非 MULLIGAN 階段、格位路徑
+        已扣留（完全無已辨識卡/未匯入牌組），或 legacy 手牌
+        非 4 張/含低信心卡/未匯入牌組。
         """
         with self._perception_lock():
             if self.fsm.phase != MatchPhase.MULLIGAN:
@@ -3262,11 +3299,11 @@ class ScreenPerception:
             if cached:
                 return dict(cached)
             if getattr(self, "last_mulligan_slots", None):
-                # 已走格位辨識但建議被扣留（張數不符/未辨識）：
-                # 不退回 legacy 以殘缺手牌給建議。
+                # 已走格位辨識但建議被扣留（完全無已辨識卡/
+                # 未匯入牌組）：不退回 legacy 另給建議。
                 return None
             hand = list(getattr(self, "last_hand_cards", []) or [])
-            if len(hand) not in (4, 5):
+            if len(hand) != 4:
                 return None
             if any(c.get("id") in (None, "unknown_hand")
                    or c.get("id_confidence") in ("low", "unknown")
@@ -3276,4 +3313,9 @@ class ScreenPerception:
             if len(deck_cards) < 20:
                 return None
             from mulligan import advise_mulligan
-            return advise_mulligan(hand, deck_cards)
+            is_first = getattr(self.fsm, "is_first_player", None)
+            return advise_mulligan(
+                hand, deck_cards,
+                is_second=(not is_first
+                           if isinstance(is_first, bool)
+                           else None))

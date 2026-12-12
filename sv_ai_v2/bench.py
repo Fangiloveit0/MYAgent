@@ -223,6 +223,52 @@ def bench_micro(iters: int = 2000) -> dict:
     return out
 
 
+def bench_train_stub(episodes: int = 3, sims: int = 32,
+                     seed: int = 28) -> dict:
+    """Step28C：stub 訓練 episodes/sec 量測（合成牌組）。
+
+    模仿 train_offline_v2 每步成本結構：每實步做 sims 次葉節點
+    機械（clone + legal_mask + encode）+ 根狀態 encode +
+    legal_mask + step，動作隨機合法。**不含** NN forward/
+    backward、optimizer 與 checkpoint，故為完整訓練速度的
+    上限參考（無 torch 環境亦可量）；完整數字以 train 進度列
+    的 episodes/sec 為準。回傳 {episodes, sims, avg_steps,
+    elapsed_sec, episodes_per_sec, includes_nn=False}。
+    """
+    db = synthetic_db()
+    cards = list(db.cards.values())
+    deck = [cards[i % len(cards)] for i in range(40)]
+    episodes = max(1, int(episodes))
+    sims = max(0, int(sims))
+    total_steps = 0
+    t0 = time.perf_counter()
+    for ep in range(episodes):
+        random.seed(seed + ep)
+        env = SVHeadlessEnv(list(deck), list(deck))
+        steps = 0
+        while not env.done and steps < 400:
+            for _ in range(sims):
+                sim = env.clone()
+                sim.get_legal_mask()
+                sim.encode_structured_state(db)
+            env.encode_structured_state(db)
+            legal = np.flatnonzero(env.get_legal_mask())
+            env.step(int(random.choice(legal)),
+                     skip_validation=True)
+            steps += 1
+        total_steps += steps
+    elapsed = time.perf_counter() - t0
+    return {
+        "episodes": episodes,
+        "sims": sims,
+        "avg_steps": round(total_steps / episodes, 2),
+        "elapsed_sec": round(elapsed, 3),
+        "episodes_per_sec": round(episodes / elapsed, 3)
+        if elapsed > 0 else 0.0,
+        "includes_nn": False,
+    }
+
+
 def bench_real_model(iters: int = 5, sims: int = 20) -> dict | None:
     """有 torch 時以真實網路量測含 forward 的完整延遲。
 
@@ -296,6 +342,12 @@ def run_bench(iters: int = 10, sims: int = None,
           f"legal_mask {micro['legal_mask_us']}us | "
           f"encode {micro['encode_us']}us | "
           f"clone+step {micro['clone_step_us']}us")
+    # Step28C：stub 訓練速度（不含 NN，完整數字見 train 進度列）
+    train_stub = bench_train_stub(episodes=3, sims=bench_sims)
+    print(f"[Bench] stub 訓練（sims={train_stub['sims']}、"
+          f"平均 {train_stub['avg_steps']} 步/episode、不含 NN "
+          f"forward/backward）: "
+          f"{train_stub['episodes_per_sec']} episodes/sec")
     stub = bench_plan(iters=iters, sims=bench_sims)
     print(f"[Bench] Alt+S 分析（stub evaluator，不含 NN forward）"
           f"x{stub['n']}: 中位數 {stub['median_ms']}ms | "
@@ -333,7 +385,8 @@ def run_bench(iters: int = 10, sims: int = None,
         print("[Bench] stub 量測不含 NN forward，推薦僅供參考，"
               "不寫入設定檔（避免樂觀 sims 污染 live）；"
               "請在有 torch 的實機重跑 --mode bench。")
-    return {"micro": micro, "stub": stub, "real": real,
+    return {"micro": micro, "train_stub": train_stub,
+            "stub": stub, "real": real,
             "recommended_sims": recommended, "bench_sims": bench_sims,
             "source": rec["source"], "measured_ms": rec["measured_ms"],
             "config_written": config_written,

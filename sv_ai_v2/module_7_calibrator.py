@@ -77,11 +77,12 @@ def format_diag_summary(db=None, belief=None,
 
 
 def format_mulligan_diag(detail: dict) -> list:
-    """格式化換牌 diag 結果（Step 27 純函式）。
+    """格式化換牌 diag 結果（Step 27/28B 純函式）。
 
     印出多訊號分數/各訊號命中/決定鈕藍色比例/先後手、
-    各 ROI OCR 原文、8 格佔據統計與辨識結果、建議或
-    扣留理由，供實機校準 ROI 與門檻。
+    各 ROI OCR 原文、8 格佔據統計與辨識結果、完整或
+    部分建議（含不確定原因）或扣留理由，供實機校準。
+    先攻/後攻起手皆 4 張，預期張數恆 4。
     """
     detail = detail or {}
     screen = detail.get("screen") or {}
@@ -106,7 +107,8 @@ def format_mulligan_diag(detail: dict) -> list:
         lines.append(f"[Diag] OCR {key}: {texts.get(key)!r}")
     lines.append(
         f"[Diag] 佔據格 {detail.get('occupied_count')} 張"
-        f"（預期 {detail.get('expected_count')}）")
+        f"（預期 {detail.get('expected_count')}，"
+        f"已辨識 {detail.get('identified_count')}）")
     for slot in detail.get("slots") or []:
         stats = slot.get("stats") or {}
         card = slot.get("card")
@@ -131,12 +133,18 @@ def format_mulligan_diag(detail: dict) -> list:
     shown = advice or preview
     if shown:
         tag = "建議" if advice else "建議預覽（未達偵測門檻，不顯示）"
+        if shown.get("partial"):
+            tag += "（部分建議，不確定，僅供參考）"
         lines.append(f"[Diag] {tag}: {shown.get('summary')}")
+        for reason in shown.get("uncertain_reasons") or []:
+            lines.append(f"[Diag] 不確定原因: {reason}")
         for mark in shown.get("marks") or []:
+            cost = mark.get("cost")
             lines.append(
                 f"  [{mark.get('label')}] "
                 f"{str(mark.get('zone')).upper()}"
-                f"#{mark.get('slot_index')} {mark.get('cost')}費 "
+                f"#{mark.get('slot_index')} "
+                f"{cost if cost is not None else '?'}費 "
                 f"{mark.get('name')} — {mark.get('reason')}")
     if detail.get("withheld_reason"):
         lines.append(f"[Diag] 扣留理由: {detail['withheld_reason']}")
@@ -241,7 +249,7 @@ def run_roi_diagnostic(perception: ScreenPerception):
 
     # Step 27: 換牌 ROI 對位（標題/提示/決定鈕/行動順序/8格）
     # 與多訊號分數；在換牌畫面執行 check 可直接核對框位。
-    print("  [換牌 ROI（Step 27）]")
+    print("  [換牌 ROI（Step 27/28B）]")
     for name in ("mulligan_change_title", "mulligan_keep_title",
                  "mulligan_prompt", "mulligan_btn",
                  "mulligan_order_panel"):
@@ -410,8 +418,9 @@ def run_identify_diagnostic(perception: ScreenPerception,
                       "標示單人/特殊模式）")
     except Exception as exc:
         print(f"[Diag] 職業徽章裁切失敗: {exc}")
-    # Step 27: 換牌 diag（分數/訊號/8格統計/建議或扣留理由
-    # + ROI 與格位裁切存檔），在換牌畫面執行 diag 校準。
+    # Step 27/28B: 換牌 diag（分數/訊號/8格統計/完整或
+    # 部分建議或扣留理由 + ROI 與格位裁切存檔），在換牌
+    # 畫面執行 diag 校準。
     try:
         detail = perception.diagnose_mulligan(frame)
         for name in ("mulligan_change_title", "mulligan_keep_title",

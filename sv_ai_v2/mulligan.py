@@ -2,7 +2,8 @@
 
 依使用中牌組費用曲線與先後手，給出每張起始手牌的保留/換掉
 建議與理由。原則（不臆測卡片強度，只用費用曲線與通用訊號）：
-- 低費曲線優先：先手 4 張、後手 5 張（+額外 PP），確保前
+- 低費曲線優先：先攻/後攻起手皆 4 張（Step 28B 更正；
+  後攻補償是 Bonus PP 額外 PP，不是多一張牌），確保前
   2-3 回合有牌可打，避免前期空過。
 - 關鍵卡保留：低費抽牌/跳費引擎、或牌組中稀有（1-2 張）的
   中費核心卡，後手可保留一張；引擎卡計入關鍵卡名額。
@@ -13,9 +14,16 @@
 - 牌組曲線本身偏高（低費卡稀少）時放寬保留門檻，避免把
   唯一能打的牌換掉換回更差的曲線。
 
-無法確定時回 None（不顯示建議）：手牌張數非 4/5、含未辨識
-卡、無使用中牌組。先後手由手牌張數判定（先手 4、後手 5），
-呼叫端也可明確傳入 is_second。
+嚴格版 advise_mulligan 無法確定時回 None：手牌張數非 4、
+含未辨識卡、無使用中牌組。先後手只能由呼叫端依行動順序
+面板明確傳入 is_second，不可由張數推斷（皆 4 張）；未知
+時以先攻規則估計並標示不確定。
+
+Step 28B 容錯：advise_mulligan_partial 對已辨識卡給部分
+建議（辨識張數 != 4、含低信心/未辨識卡時不完全扣留），
+摘要明示缺/多張與「建議僅供參考」；低信心/未辨識卡標
+不確定、不給確定保留/換掉。完全無已辨識卡或無牌組仍
+回 None 由呼叫端扣留並明示理由。
 
 Step 27 換牌畫面校準（Nai 實機截圖）：新增多訊號計分
 （CHANGE/KEEP 標題、中央提示、「決定」鈕文字+藍色、
@@ -56,32 +64,21 @@ def deck_curve(deck_cards: list) -> dict:
     }
 
 
-def advise_mulligan(hand_cards: list, deck_cards: list,
-                    is_second: bool = None) -> dict | None:
-    """回傳換牌建議 dict；條件不足回 None（不顯示、不臆測）。
+def _mulligan_verdicts(hand: list, deck: list,
+                       is_second: bool):
+    """保留/換掉裁決核心（純函式，Step 28B 自 advise_mulligan
+    抽出供部分建議共用同一套曲線/名額規則）。
 
-    hand_cards: 起始手牌卡 dict 清單（4 或 5 張，皆已辨識）。
-    deck_cards: 使用中牌組完整 40 張卡 dict 清單。
-    回傳 {is_second, keep:[idx], replace:[idx],
-          cards:[{index,name,cost,keep,reason}], curve, summary}
+    hand 皆為已辨識卡（張數不限，名額規則對任意張數成立）；
+    回傳 (verdict {hand idx: (keep, reason)}, curve)。
     """
-    hand = list(hand_cards or [])
-    deck = list(deck_cards or [])
-    if len(hand) not in (4, 5) or len(deck) < 20:
-        return None
-    if any(not c or c.get("id") in (None, "unknown_hand")
-           for c in hand):
-        return None
-    if is_second is None:
-        is_second = len(hand) == 5
     curve = deck_curve(deck)
     deck_counts = Counter(str(c.get("id")) for c in deck)
     # 曲線偏高（<=2 費占比 <25%）時放寬：3 費視同低費保留
     low_threshold = 3 if curve["low_ratio"] < 0.25 else 2
-    # 後手有額外 PP 與多一張牌，可保留一張中費關鍵卡
+    # 後攻有 Bonus PP（額外 PP）節奏優勢，可保留一張中費關鍵卡
     key_cost_cap = 5 if is_second else 4
 
-    decisions = []
     kept_low = 0
     kept_key = 0
     # Step 27: 中費（>=4）關鍵名額獨立計數。低費/3費引擎
@@ -140,12 +137,12 @@ def advise_mulligan(hand_cards: list, deck_cards: list,
         elif is_second and cost == 5 and not duplicate \
                 and kept_low >= 2 and kept_mid_key < 1:
             # Step 27 證據連携皇家原則：5 費以上原則換掉，
-            # 但後攻多一張牌+額外 PP，前期曲線已保留 2 張
-            # （<=3 費）時可留一張 5 費銜接中盤；曲線未足
-            # 或先手則換掉找低費。中費名額保證只留一張
+            # 但後攻有 Bonus PP 節奏優勢，前期曲線已保留
+            # 2 張（<=3 費）時可留一張 5 費銜接中盤；曲線
+            # 未足或先攻則換掉找低費。中費名額保證只留一張
             # 中高費（4/5費引擎/稀有已佔名額時不再額外留；
             # 3費證據引擎不佔中費名額）。
-            keep, reason = True, "後攻曲線已足，保留一張5費"
+            keep, reason = True, "後攻Bonus PP節奏，曲線已足保留一張5費"
             kept_key += 1
             kept_mid_key += 1
         elif cost >= 6:
@@ -167,6 +164,35 @@ def advise_mulligan(hand_cards: list, deck_cards: list,
         idx = order[0]
         verdict[idx] = (True, "保底保留最低費，避免全換")
 
+    return verdict, curve
+
+
+def advise_mulligan(hand_cards: list, deck_cards: list,
+                    is_second: bool = None) -> dict | None:
+    """回傳換牌建議 dict；條件不足回 None（不顯示、不臆測）。
+
+    hand_cards: 起始手牌卡 dict 清單（先攻/後攻皆 4 張，
+    皆已辨識）。is_second 只能由行動順序面板判定後傳入，
+    不可由張數推斷；None 時以先攻規則估計並標示不確定。
+    deck_cards: 使用中牌組完整 40 張卡 dict 清單。
+    回傳 {is_second, keep:[idx], replace:[idx],
+          cards:[{index,name,cost,keep,reason,uncertain}],
+          curve, summary, partial, uncertain, missing_count,
+          excess_count, uncertain_count, expected_count,
+          occupied_count, identified_count, uncertain_reasons}
+    張數不符/含未辨識卡的容錯路徑見 advise_mulligan_partial。
+    """
+    hand = list(hand_cards or [])
+    deck = list(deck_cards or [])
+    if len(hand) != 4 or len(deck) < 20:
+        return None
+    if any(not c or c.get("id") in (None, "unknown_hand")
+           for c in hand):
+        return None
+    side_unknown = is_second is None
+    if side_unknown:
+        is_second = False
+    verdict, curve = _mulligan_verdicts(hand, deck, is_second)
     cards = []
     for idx, card in enumerate(hand):
         keep, reason = verdict[idx]
@@ -176,13 +202,17 @@ def advise_mulligan(hand_cards: list, deck_cards: list,
             "cost": int(card.get("cost", 0)),
             "keep": keep,
             "reason": reason,
+            "uncertain": False,
         })
-        decisions.append(keep)
     keep_idx = [c["index"] for c in cards if c["keep"]]
     replace_idx = [c["index"] for c in cards if not c["keep"]]
     side = "後手" if is_second else "先手"
     summary = (f"換牌建議（{side}）：保留 {len(keep_idx)} 張、"
                f"換掉 {len(replace_idx)} 張")
+    reasons = []
+    if side_unknown:
+        reasons.append("先後手未知，以先攻規則估計")
+        summary += "（先後手未知，以先攻規則估計，僅供參考）"
     return {
         "is_second": bool(is_second),
         "keep": keep_idx,
@@ -190,6 +220,128 @@ def advise_mulligan(hand_cards: list, deck_cards: list,
         "cards": cards,
         "curve": curve,
         "summary": summary,
+        "partial": False,
+        "uncertain": side_unknown,
+        "missing_count": 0,
+        "excess_count": 0,
+        "uncertain_count": 0,
+        "expected_count": 4,
+        "occupied_count": len(hand),
+        "identified_count": len(hand),
+        "uncertain_reasons": reasons,
+        "side_unknown": side_unknown,
+    }
+
+
+def advise_mulligan_partial(entries: list, deck_cards: list,
+                            is_second: bool = None,
+                            expected_count: int = 4) -> dict | None:
+    """部分換牌建議（Step 28B 容錯，純函式）。
+
+    entries 與已佔據格一一對齊，每筆 {card（dict|None）,
+    uncertain（bool）, uncertain_reason, display_name,
+    display_cost}：card 有效且 uncertain=False 者為已辨識卡，
+    以同一套曲線/名額規則給確定保留/換掉；低信心/未辨識者
+    不參與名額計算，cards 中 keep=None、uncertain=True，
+    不給確定標記（其實際身分可能改變曲線判斷，故整體標
+    不確定）。辨識張數 != 4（缺/多）同樣只標不確定、不
+    扣留。
+
+    回 None 的情況僅：無牌組（<20 張）或完全無已辨識卡——
+    呼叫端據此扣留並明示理由。先後手只能由行動順序面板
+    判定（is_second 傳入），不可由張數推斷（先攻/後攻皆
+    4 張）；未知時以先攻規則估計並在摘要註明。
+    """
+    entries = list(entries or [])
+    deck = list(deck_cards or [])
+    if len(deck) < 20 or not entries:
+        return None
+    definite_pos = [
+        i for i, e in enumerate(entries)
+        if e and not e.get("uncertain") and e.get("card")
+        and e["card"].get("id") not in (None, "unknown_hand")]
+    if not definite_pos:
+        return None
+    side_assumed = is_second is None
+    if side_assumed:
+        is_second = False
+    if expected_count is None:
+        expected_count = 4
+    missing = max(0, expected_count - len(entries))
+    excess = max(0, len(entries) - expected_count)
+    uncertain_count = len(entries) - len(definite_pos)
+    hand = [entries[i]["card"] for i in definite_pos]
+    verdict, curve = _mulligan_verdicts(hand, deck, is_second)
+    verdict_by_pos = {pos: verdict[j]
+                      for j, pos in enumerate(definite_pos)}
+    cards = []
+    for i, entry in enumerate(entries):
+        entry = entry or {}
+        if i in verdict_by_pos:
+            keep, reason = verdict_by_pos[i]
+            card = entry["card"]
+            cards.append({
+                "index": i,
+                "name": card.get("name", "?"),
+                "cost": int(card.get("cost", 0)),
+                "keep": keep,
+                "reason": reason,
+                "uncertain": False,
+            })
+        else:
+            card = entry.get("card") or {}
+            cards.append({
+                "index": i,
+                "name": entry.get("display_name")
+                        or card.get("name") or "未辨識",
+                "cost": entry.get("display_cost"),
+                "keep": None,
+                "reason": entry.get("uncertain_reason")
+                          or "低信心或未辨識，不給確定標記",
+                "uncertain": True,
+            })
+    keep_idx = [c["index"] for c in cards if c["keep"] is True]
+    replace_idx = [c["index"] for c in cards
+                   if c["keep"] is False]
+    reasons = []
+    if missing:
+        reasons.append(f"缺{missing}張未辨識")
+    if excess:
+        reasons.append(f"多{excess}張（可能誤辨）")
+    if uncertain_count:
+        reasons.append(
+            f"{uncertain_count}張低信心/未辨識不給確定標記")
+    if side_assumed:
+        reasons.append("先後手未知，以先攻規則估計")
+    partial = bool(missing or excess or uncertain_count
+                   or side_assumed)
+    side = "後手" if is_second else "先手"
+    summary = (f"換牌建議（{side}）：保留 {len(keep_idx)} 張、"
+               f"換掉 {len(replace_idx)} 張")
+    if partial:
+        summary = (f"部分換牌建議（{side}，不確定）："
+                   f"保留 {len(keep_idx)} 張、"
+                   f"換掉 {len(replace_idx)} 張；"
+                   + "；".join(reasons) + "，建議僅供參考")
+    elif reasons:
+        summary += "（" + "；".join(reasons) + "）"
+    return {
+        "is_second": bool(is_second),
+        "keep": keep_idx,
+        "replace": replace_idx,
+        "cards": cards,
+        "curve": curve,
+        "summary": summary,
+        "partial": partial,
+        "uncertain": bool(partial or reasons),
+        "missing_count": missing,
+        "excess_count": excess,
+        "uncertain_count": uncertain_count,
+        "expected_count": expected_count,
+        "occupied_count": len(entries),
+        "identified_count": len(definite_pos),
+        "uncertain_reasons": reasons,
+        "side_assumed": side_assumed,
     }
 
 
@@ -283,11 +435,11 @@ def score_mulligan_signals(obs: dict) -> dict:
     }
 
 
-def expected_mulligan_count(is_second) -> int | None:
-    """先攻起手 4 張、後攻 5 張；先後手未知回 None。"""
-    if is_second is None:
-        return None
-    return 5 if is_second else 4
+def expected_mulligan_count(is_second=None) -> int:
+    """起手預期張數：先攻/後攻皆 4 張（Step 28B 更正，
+    後攻補償是 Bonus PP 不是多一張）；先後手未知亦為 4。
+    is_second 參數保留相容呼叫端，不影響回傳。"""
+    return 4
 
 
 # 格位空位分類門檻（未實機校準，diag 印統計供微調）：
@@ -327,10 +479,13 @@ def classify_slot_occupancy(stats: dict) -> str:
 def build_mulligan_marks(advice: dict, slots: list) -> list:
     """把建議對齊到格位，組 overlay 卡位標記（純函式）。
 
-    slots 為已佔據格清單（與 advice 手牌順序一致），每筆
-    含 zone/index/box。回傳 [{box, zone, slot_index, keep,
-    label（保留/換掉）, reason, name, cost}]；advice 或
-    slots 缺失/長度不符回空清單（不畫錯位標記）。
+    slots 為已佔據格清單（與 advice cards 順序一致），每筆
+    含 zone/index/box。
+    回傳 [{box, zone, slot_index, keep（True/False/None）,
+    label（保留/換掉/不確定）, reason, name, cost,
+    uncertain, partial}]；keep=None 為低信心/
+    未辨識卡，不給確定標記。advice 或 slots 缺失/長度
+    不符回空清單（不畫錯位標記）。
     """
     if not advice or not slots:
         return []
@@ -341,15 +496,22 @@ def build_mulligan_marks(advice: dict, slots: list) -> list:
     for card, slot in zip(cards, slots):
         if not slot or not slot.get("box"):
             return []
-        keep = bool(card.get("keep"))
+        keep = card.get("keep")
+        if keep is not None:
+            keep = bool(keep)
+        label = ("不確定" if keep is None
+                 else "保留" if keep else "換掉")
         marks.append({
             "box": tuple(slot["box"]),
             "zone": slot.get("zone"),
             "slot_index": slot.get("index"),
             "keep": keep,
-            "label": "保留" if keep else "換掉",
+            "label": label,
             "reason": card.get("reason", ""),
             "name": card.get("name", "?"),
-            "cost": card.get("cost", 0),
+            "cost": card.get("cost"),
+            "uncertain": bool(card.get("uncertain"))
+                         or keep is None,
+            "partial": bool(advice.get("partial")),
         })
     return marks

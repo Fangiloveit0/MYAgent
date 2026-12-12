@@ -52,8 +52,12 @@ def lookup_token(name, extra_map=None):
     key = normalize_token_name(name)
     if not key:
         return None
-    if extra_map and key in extra_map:
-        return dict(extra_map[key])
+    if extra_map:
+        # Step28A 自查：extra_map 鍵未正規化（呼叫端手建表含
+        # 引號/空白）時亦能命中，不只認 build_token_stat_map 產出。
+        for k, v in extra_map.items():
+            if normalize_token_name(k) == key:
+                return dict(v)
     hit = TOKEN_STAT_MAP.get(key)
     return dict(hit) if hit else None
 
@@ -75,12 +79,24 @@ def build_token_stat_map(cards):
         name = normalize_token_name(card.get("name"))
         if not name:
             continue
+        # Step28A 自查：atk/hp 缺失或 hp<=0/atk<0 的髒資料不收
+        # （原版缺欄位以 0 收表，召喚出 0 血 token）；cost 缺失
+        # 維持 None 不臆測 0 費（與靜態表原則一致）；keywords
+        # 為字串時不拆字元。
+        if card.get("atk") is None or card.get("hp") is None:
+            continue
         try:
-            atk, hp = int(card.get("atk", 0)), int(card.get("hp", 0))
-            cost = int(card.get("cost", 0))
+            atk, hp = int(card["atk"]), int(card["hp"])
+            cost = (None if card.get("cost") is None
+                    else int(card["cost"]))
         except (TypeError, ValueError):
             continue
-        kw = tuple(sorted(card.get("keywords") or []))
+        if atk < 0 or hp <= 0 or (cost is not None and cost < 0):
+            continue
+        raw_kw = card.get("keywords") or []
+        if isinstance(raw_kw, str):
+            raw_kw = [raw_kw]
+        kw = tuple(sorted(str(k) for k in raw_kw))
         entry = {"atk": atk, "hp": hp, "cost": cost,
                  "keywords": list(kw), "source": "card_pool"}
         prev = by_name.get(name)
