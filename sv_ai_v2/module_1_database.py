@@ -1534,6 +1534,20 @@ def normalize_card_name(text) -> str:
     return s.strip().lower()
 
 
+def clean_ocr_card_name(text) -> str:
+    """清理手牌橫幅 OCR 文字（Step 9，純函式）。
+
+    格位偏移時橫幅裁切會混入費用圓圈數字與鄰卡片段，實機
+    diag 讀到「神域1」「1神域的！9」「9奧夜花台·釋」。
+    卡名本身不含阿拉伯數字，故先去除所有數字與標點/空白，
+    只留文字字元（中日文/假名/拉丁字母）再比對：
+    「神域1」→「神域」、「1神域的！9」→「神域的」。
+    """
+    s = normalize_card_name(text)
+    s = re.sub(r"[0-9０-９]+", "", s)
+    return s
+
+
 def _edit_distance(a: str, b: str) -> int:
     if a == b:
         return 0
@@ -1551,20 +1565,45 @@ def _edit_distance(a: str, b: str) -> int:
     return prev[-1]
 
 
+def _lcs_len(a: str, b: str) -> int:
+    """最長共同子序列長度（容忍 OCR 插入錯字，如「台」代「·」）。"""
+    if not a or not b:
+        return 0
+    prev = [0] * (len(b) + 1)
+    for ca in a:
+        cur = [0]
+        for j, cb in enumerate(b, 1):
+            cur.append(prev[j - 1] + 1 if ca == cb
+                       else max(prev[j], cur[j - 1]))
+        prev = cur
+    return prev[-1]
+
+
 def card_name_similarity(ocr_text, card_name) -> float:
-    """OCR 文字與卡名的相似度 0..1（編輯距離 + 子字串加成）。"""
-    a, b = normalize_card_name(ocr_text), normalize_card_name(card_name)
+    """OCR 文字與卡名的相似度 0..1（Step 9 放寬）。
+
+    OCR 先經 clean_ocr_card_name 清理（去費用數字/標點）。
+    計分取三者最高：
+    - 編輯距離相似度（錯字容忍）
+    - 子字串：清理後文字（長度>=2）為卡名子字串時給高分
+      0.78+0.22*覆蓋率（「神域」→「神域的物證」約 0.87；
+      單字子字串不給此加成，避免「的/之」亂命中）
+    - LCS 比例*0.92（「奧夜花台釋」vs「奧夜花釋鋼」約 0.74）
+    同分歧義（如「神域」同時命中多張神域卡）由 match_card_name
+    的 margin/candidates 呈現，交雙證據裁決，不在此硬分高下。
+    """
+    a, b = clean_ocr_card_name(ocr_text), normalize_card_name(card_name)
     if not a or not b:
         return 0.0
     if a == b:
         return 1.0
     dist = _edit_distance(a, b)
     score = 1.0 - dist / max(len(a), len(b))
-    # 橫幅可能被鄰卡/費用圓圈遮住尾字：OCR 為卡名前綴或子字串時
-    # 依覆蓋比例給分，避免長卡名被編輯距離過度懲罰。
-    if a in b or b in a:
-        cover = min(len(a), len(b)) / max(len(a), len(b))
-        score = max(score, 0.55 + 0.45 * cover)
+    if len(a) >= 2 and a in b:
+        score = max(score, 0.78 + 0.22 * len(a) / len(b))
+    elif len(b) >= 2 and b in a:
+        score = max(score, 0.78 + 0.22 * len(b) / len(a))
+    score = max(score, 0.92 * _lcs_len(a, b) / max(len(a), len(b)))
     return round(max(0.0, min(1.0, score)), 4)
 
 
@@ -1576,17 +1615,21 @@ def match_card_name(ocr_text, cards: dict,
                     min_score: float = 0.55) -> dict | None:
     """以 OCR 卡名在卡池中模糊比對，回傳最佳候選或 None。
 
-    回傳 {"card", "id", "name", "score", "second_score", "margin"}。
-    門檻 min_score 以下視為未辨識（不亂猜）；同名多張（異畫/
-    衍生物）取分數最高者，同分優先中文名、非衍生物。
+    回傳 {"card", "id", "name", "score", "second_score", "margin",
+    "candidates", "cleaned"}。candidates 為達門檻的不同卡名
+    候選（每卡名取最佳一張，同分優先中文名、非衍生物），供
+    雙證據裁決：OCR 只讀到「神域」時多張神域卡同分，
+    margin=0 呈現歧義，由 pHash 候選在 candidates 中挑一致者。
+    門檻 min_score 以下視為未辨識（不亂猜）。
     """
-    if not normalize_card_name(ocr_text) or not cards:
+    cleaned = clean_ocr_card_name(ocr_text)
+    if not cleaned or not cards:
         return None
     scored = []
     for cid, info in cards.items():
         name = (info or {}).get("name") or ""
         score = card_name_similarity(ocr_text, name)
-        if score <= 0:
+        if score < min_score:
             continue
         # 同分排序鍵：中文名優先、非 token 優先
         bonus = (0 if _has_kana(name) else 1,
@@ -1595,13 +1638,20 @@ def match_card_name(ocr_text, cards: dict,
     if not scored:
         return None
     scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
-    best_score, _, best_id, best_info = scored[0]
-    if best_score < min_score:
-        return None
-    second = next((s for s, _, cid, _ in scored[1:] if cid != best_id
-                   and normalize_card_name((cards.get(cid) or {}).get("name"))
-                   != normalize_card_name(best_info.get("name"))), 0.0)
-    return {"card": best_info, "id": best_id,
-            "name": best_info.get("name", ""),
-            "score": best_score, "second_score": second,
-            "margin": round(best_score - second, 4)}
+    # 每個不同卡名只留最佳一張（同名 token/異畫不佔候選位）
+    candidates, seen_names = [], set()
+    for score, _bonus, cid, info in scored:
+        key = normalize_card_name(info.get("name"))
+        if key in seen_names:
+            continue
+        seen_names.add(key)
+        candidates.append({"card": info, "id": cid,
+                           "name": info.get("name", ""),
+                           "score": score})
+    best = candidates[0]
+    second = candidates[1]["score"] if len(candidates) > 1 else 0.0
+    return {"card": best["card"], "id": best["id"],
+            "name": best["name"],
+            "score": best["score"], "second_score": second,
+            "margin": round(best["score"] - second, 4),
+            "candidates": candidates[:5], "cleaned": cleaned}
