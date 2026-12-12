@@ -175,8 +175,15 @@ if __name__ == "__main__":
         # Step 17/18: 合成狀態量測，不需卡片庫；推薦 sims
         # 寫入 ismcts_config.json（--no-write-config 略過）
         from bench import run_bench
-        run_bench(iters=args.bench_iters, sims=args.sims,
-                  write_config=not args.no_write_config)
+        try:
+            run_bench(iters=args.bench_iters, sims=args.sims,
+                      write_config=not args.no_write_config)
+        except Exception as e:
+            print(f"[Bench] 量測失敗：{e}")
+            print("[Bench] 若缺模型權重，請先訓練："
+                  "python main.py --mode train --episodes 500；"
+                  "stub 量測結果仍可參考。")
+            sys.exit(1)
         sys.exit(0)
     db = CardDatabase()
     if args.mode == "build-meta":
@@ -207,8 +214,21 @@ if __name__ == "__main__":
             print("[Deck] 請以 --file 指定文字牌表檔案，"
                   "格式見 examples/deck_example.txt")
             sys.exit(2)
-        with open(args.file, "r", encoding="utf-8") as f:
-            deck_text = f.read()
+        # Step 19: 檔案不存在/編碼錯誤印中文修復提示，不丟 traceback
+        # （常見原因：尚未 git pull 更新，牌表檔還不在本機）
+        try:
+            with open(args.file, "r", encoding="utf-8") as f:
+                deck_text = f.read()
+        except FileNotFoundError:
+            print(f"[Deck] 找不到牌表檔案：{args.file}")
+            print("[Deck] 請確認：1) 已在 sv_ai_v2 目錄執行；"
+                  "2) 已 git pull 更新到最新版（雙擊 update.bat）；"
+                  "3) 路徑拼字正確，例如 examples\\nai_deck.txt")
+            sys.exit(2)
+        except UnicodeDecodeError:
+            print(f"[Deck] 牌表檔案編碼不是 UTF-8：{args.file}，"
+                  "請以 UTF-8 重新存檔後再匯入。")
+            sys.exit(2)
         deck_mgr = PlayerDeckManager(db)
         result = deck_mgr.import_deck_text(deck_text,
                                            name=args.deck_name)

@@ -22,7 +22,8 @@ python -m playwright install chromium
 
 ```powershell
 python main.py --mode crawl        # 抓取官網卡片資料庫（約 993 張）
-python main.py --mode build-meta   # 8 套主流構築 card_id 對應
+python main.py --mode build-meta   # 13 套主流構築 card_id 對應
+python compile_effects_llm.py --provider local  # 效果編譯（更新後重跑）
 python main.py --mode import-deck --file meta_decks\06_midrange_abysscraft.txt
 python main.py --mode train --episodes 500
 ```
@@ -33,7 +34,7 @@ python main.py --mode train --episodes 500
 |---|---|
 | `start_live.bat` | 啟動即時輔助（live） |
 | `start_train.bat` | 離線訓練（可輸入局數，預設 500，自動續訓） |
-| `update.bat` | git pull + build-meta 更新 |
+| `update.bat` | git pull + build-meta + 效果編譯更新 |
 
 ## 模式指令表
 
