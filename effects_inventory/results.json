@@ -1,42 +1,100 @@
 {
   "stats": {
-    "total": 222,
-    "needs_llm": 8,
-    "needs_llm_rate": 0.036036036036036036,
-    "coverage": 0.963963963963964,
+    "total": 332,
+    "needs_llm": 53,
+    "needs_llm_rate": 0.15963855421686746,
+    "coverage": 0.8403614457831325,
     "by_outcome": {
-      "ok_parsed": 214,
-      "correctly_flagged": 8
+      "ok_parsed": 279,
+      "correctly_flagged": 53
     },
     "by_schema": {
-      "expressible": {
-        "n": 164,
+      "exact": {
+        "n": 210,
         "needs_llm": 0,
         "coverage": 1.0
       },
       "approx": {
-        "n": 50,
+        "n": 69,
         "needs_llm": 0,
         "coverage": 1.0
       },
-      "partial": {
-        "n": 0,
-        "needs_llm": 0,
-        "coverage": null
-      },
       "gap": {
-        "n": 8,
-        "needs_llm": 8,
+        "n": 53,
+        "needs_llm": 53,
         "coverage": 0.0
       }
     },
     "category_ranking": [
+      {
+        "cat": "未知觸發",
+        "n": 10,
+        "needs_llm": 10,
+        "silent": 0,
+        "uncovered_rate": 1.0
+      },
+      {
+        "cat": "替代形態",
+        "n": 8,
+        "needs_llm": 6,
+        "silent": 0,
+        "uncovered_rate": 0.75
+      },
+      {
+        "cat": "對抗性雜項",
+        "n": 10,
+        "needs_llm": 6,
+        "silent": 0,
+        "uncovered_rate": 0.6
+      },
+      {
+        "cat": "交換手牌/手牌干擾",
+        "n": 6,
+        "needs_llm": 5,
+        "silent": 0,
+        "uncovered_rate": 0.8333333333333334
+      },
+      {
+        "cat": "紋章/倒數",
+        "n": 6,
+        "needs_llm": 5,
+        "silent": 0,
+        "uncovered_rate": 0.8333333333333334
+      },
+      {
+        "cat": "具名token",
+        "n": 8,
+        "needs_llm": 4,
+        "silent": 0,
+        "uncovered_rate": 0.5
+      },
+      {
+        "cat": "條件丟棄",
+        "n": 10,
+        "needs_llm": 4,
+        "silent": 0,
+        "uncovered_rate": 0.4
+      },
       {
         "cat": "Step70新機制",
         "n": 21,
         "needs_llm": 4,
         "silent": 0,
         "uncovered_rate": 0.19047619047619047
+      },
+      {
+        "cat": "X點依數量變化",
+        "n": 21,
+        "needs_llm": 4,
+        "silent": 0,
+        "uncovered_rate": 0.19047619047619047
+      },
+      {
+        "cat": "沉默/失去能力",
+        "n": 6,
+        "needs_llm": 2,
+        "silent": 0,
+        "uncovered_rate": 0.3333333333333333
       },
       {
         "cat": "召喚衍生物",
@@ -46,22 +104,15 @@
         "uncovered_rate": 0.2222222222222222
       },
       {
-        "cat": "X點依數量變化",
+        "cat": "選擇模式",
         "n": 9,
         "needs_llm": 1,
         "silent": 0,
         "uncovered_rate": 0.1111111111111111
       },
       {
-        "cat": "守衛/gap",
-        "n": 13,
-        "needs_llm": 1,
-        "silent": 0,
-        "uncovered_rate": 0.07692307692307693
-      },
-      {
         "cat": "WB機制(策動/證據/融合/連携)",
-        "n": 9,
+        "n": 27,
         "needs_llm": 0,
         "silent": 0,
         "uncovered_rate": 0.0
@@ -97,6 +148,20 @@
       {
         "cat": "增益/減益",
         "n": 16,
+        "needs_llm": 0,
+        "silent": 0,
+        "uncovered_rate": 0.0
+      },
+      {
+        "cat": "多段複合",
+        "n": 10,
+        "needs_llm": 0,
+        "silent": 0,
+        "uncovered_rate": 0.0
+      },
+      {
+        "cat": "守衛/gap",
+        "n": 13,
         "needs_llm": 0,
         "silent": 0,
         "uncovered_rate": 0.0
@@ -193,13 +258,6 @@
         "uncovered_rate": 0.0
       },
       {
-        "cat": "選擇模式",
-        "n": 3,
-        "needs_llm": 0,
-        "silent": 0,
-        "uncovered_rate": 0.0
-      },
-      {
         "cat": "隨機傷害",
         "n": 5,
         "needs_llm": 0,
@@ -207,95 +265,108 @@
         "uncovered_rate": 0.0
       }
     ],
-    "flagged_with_partial_actions": 5,
-    "flagged_no_actions": 3,
-    "approx_count": 30,
-    "exact_count": 164,
+    "flagged_with_partial_actions": 33,
+    "flagged_no_actions": 20,
+    "approx_count": 69,
+    "exact_count": 210,
+    "silent_ids": [],
+    "over_flagged_ids": [],
+    "step72c_new": 110,
     "action_type_dist": {
-      "draw": 53,
-      "dmg_face": 18,
-      "dmg_follower": 16,
-      "heal": 13,
-      "gain_keyword": 13,
-      "destroy_opp_follower": 12,
-      "summon_follower": 12,
-      "buff_self": 8,
-      "buff_follower": 8,
-      "add_to_hand": 8,
-      "buff_all_ally": 7,
-      "destroy_follower": 6,
-      "dmg_all_opp": 5,
-      "bounce_follower": 5,
+      "draw": 95,
+      "dmg_face": 32,
+      "summon_follower": 29,
+      "dmg_follower": 21,
+      "destroy_opp_follower": 21,
+      "heal": 19,
+      "gain_keyword": 18,
+      "discard_hand": 12,
+      "buff_self": 10,
+      "add_to_hand": 10,
+      "destroy_follower": 9,
+      "buff_follower": 9,
+      "buff_all_ally": 8,
+      "dmg_all_opp": 6,
+      "bounce_follower": 6,
+      "transform_follower": 5,
+      "destroy_amulet": 5,
       "cost_reduce_hand": 4,
       "cost_reduce_self": 4,
       "tutor": 4,
-      "transform_follower": 4,
+      "buff_ally": 3,
       "restore_pp": 3,
       "copy_to_hand": 3,
+      "remove_keyword": 3,
+      "silence": 3,
       "draw_until": 2,
-      "buff_ally": 2,
       "ramp": 2,
       "copy_follower": 2,
       "banish_follower": 2,
+      "fuse": 2,
       "add_earth_sigil": 2,
-      "discard_hand": 2,
       "shuffle_hand_to_deck": 2,
       "steal_follower": 2,
+      "swap_hands": 2,
+      "reanimate": 2,
       "set_cost_self": 1,
       "reduce_opp_pp": 1,
-      "fuse": 1,
       "spellboost_hand": 1,
       "gain_max_hp": 1,
       "gain_ep": 1,
       "gain_sep": 1,
-      "destroy_amulet": 1,
-      "remove_keyword": 1,
       "evolve_follower": 1,
       "super_evolve_follower": 1,
-      "reanimate": 1,
       "summon_from_deck": 1
     },
     "trigger_dist": {
-      "fanfare": 185,
-      "last_words": 7,
-      "act": 5,
-      "strike": 3,
-      "super_evolve": 3,
-      "end_of_turn": 2,
-      "opp_end_of_turn": 2,
+      "fanfare": 264,
+      "last_words": 15,
+      "act": 8,
+      "unsupported": 8,
+      "strike": 4,
+      "super_evolve": 4,
+      "end_of_turn": 3,
+      "opp_end_of_turn": 3,
+      "start_of_turn": 2,
+      "attacked": 2,
       "evolve": 2,
+      "spell_played": 2,
       "ally_follower_entered": 2,
-      "start_of_turn": 1,
-      "attacked": 1,
       "strike_destroy": 1,
       "ally_follower_destroyed": 1,
       "follower_damaged": 1,
-      "spell_played": 1
+      "self_entered": 1,
+      "card_drawn": 1
     },
     "condition_dist": {
-      "none": 186,
-      "threshold": 13,
-      "rally": 2,
-      "combo": 2,
-      "skybound": 2,
-      "unsupported": 2,
-      "evidence": 1,
+      "none": 261,
+      "threshold": 21,
+      "unsupported": 9,
+      "rally": 5,
+      "evidence": 4,
+      "skybound": 4,
+      "combo": 3,
+      "enhance": 3,
+      "earth_rite": 2,
+      "burial_rite": 2,
+      "necromancy": 2,
+      "overflow": 2,
+      "faith": 2,
       "rally_this_turn": 1,
-      "earth_rite": 1,
-      "burial_rite": 1,
-      "necromancy": 1,
-      "overflow": 1,
       "spellboost": 1,
       "super_evolved_state": 1,
-      "faith": 1,
-      "enhance": 1
+      "fusion": 1
     },
     "complex_marker_hits": {
+      "倒數": 6,
+      "紋章": 3,
       "相同攻擊力與生命值": 1,
       "等同於被破壞": 1,
-      "交換手牌": 1,
-      "倒數": 1,
-      "紋章": 1
+      "免疫": 1,
+      "攻擊力變為": 1,
+      "額外回合": 1,
+      "手牌上限+": 1,
+      "取而代之": 1
     }
   },
   "rows": [
@@ -303,7 +374,7 @@
       "cat": "隨機傷害",
       "expect_flag": false,
       "id": "rdmg01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 給予隨機1個敵方從者3點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -338,7 +409,7 @@
       "cat": "隨機傷害",
       "expect_flag": false,
       "id": "rdmg02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予隨機的敵方從者2點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -373,7 +444,7 @@
       "cat": "隨機傷害",
       "expect_flag": false,
       "id": "rdmg03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 給予隨機2個敵方從者各2點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -409,7 +480,7 @@
       "cat": "指定/全體/直傷",
       "expect_flag": false,
       "id": "dmg01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予1個敵方從者4點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -444,7 +515,7 @@
       "cat": "指定/全體/直傷",
       "expect_flag": false,
       "id": "dmg02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予敵方全體從者2點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -479,7 +550,7 @@
       "cat": "指定/全體/直傷",
       "expect_flag": false,
       "id": "dmg03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予所有從者3點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -514,7 +585,7 @@
       "cat": "指定/全體/直傷",
       "expect_flag": false,
       "id": "dmg04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予敵方主戰者3點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -549,7 +620,7 @@
       "cat": "指定/全體/直傷",
       "expect_flag": false,
       "id": "dmg05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "對敵方主戰者造成5點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -584,7 +655,7 @@
       "cat": "指定/全體/直傷",
       "expect_flag": false,
       "id": "dmg06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予自己的主戰者2點傷害，抽2張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -626,7 +697,7 @@
       "cat": "指定破壞",
       "expect_flag": false,
       "id": "des01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "破壞1個敵方從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -661,7 +732,7 @@
       "cat": "指定破壞",
       "expect_flag": false,
       "id": "des02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "破壞隨機1個敵方從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -696,7 +767,7 @@
       "cat": "指定破壞",
       "expect_flag": false,
       "id": "des03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "破壞敵方全體從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -769,7 +840,7 @@
       "cat": "指定破壞",
       "expect_flag": false,
       "id": "des05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "破壞1個自己的從者，抽2張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -811,7 +882,7 @@
       "cat": "指定破壞",
       "expect_flag": false,
       "id": "des06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "消滅1個敵方從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -846,7 +917,7 @@
       "cat": "回復",
       "expect_flag": false,
       "id": "heal01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "回復自己的主戰者4點生命。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -881,7 +952,7 @@
       "cat": "回復",
       "expect_flag": false,
       "id": "heal02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的主戰者回復3點生命。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -916,7 +987,7 @@
       "cat": "回復",
       "expect_flag": false,
       "id": "heal03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "回復1個自己的從者3點生命。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -951,7 +1022,7 @@
       "cat": "回復",
       "expect_flag": false,
       "id": "heal04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "回復自己的主戰者至上限。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -987,7 +1058,7 @@
       "cat": "抽牌",
       "expect_flag": false,
       "id": "draw01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 抽2張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1021,7 +1092,7 @@
       "cat": "抽牌",
       "expect_flag": false,
       "id": "draw02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "抽取一張卡片。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1055,7 +1126,7 @@
       "cat": "抽牌",
       "expect_flag": false,
       "id": "draw03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "雙方玩家各抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1090,7 +1161,7 @@
       "cat": "抽牌",
       "expect_flag": false,
       "id": "draw04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "抽牌直到手牌有5張。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1124,7 +1195,7 @@
       "cat": "召喚衍生物",
       "expect_flag": false,
       "id": "sum01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 召喚2個1/1的妖精。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1159,7 +1230,7 @@
       "cat": "召喚衍生物",
       "expect_flag": false,
       "id": "sum02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "召喚1個3/2的騎士。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1233,7 +1304,7 @@
       "cat": "召喚衍生物",
       "expect_flag": false,
       "id": "sum04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "召喚1個2/2並具有【守護】的騎士。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1287,7 +1358,7 @@
       "cat": "召喚衍生物",
       "expect_flag": false,
       "id": "sum06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "在敵方場上召喚1個1/1的骷髏。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1323,7 +1394,7 @@
       "cat": "給予關鍵字",
       "expect_flag": false,
       "id": "kw01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "【守護】",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1340,7 +1411,7 @@
       "cat": "給予關鍵字",
       "expect_flag": false,
       "id": "kw02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 自身獲得【突進】。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1375,7 +1446,7 @@
       "cat": "給予關鍵字",
       "expect_flag": false,
       "id": "kw03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予1個自己的從者【疾馳】。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1410,7 +1481,7 @@
       "cat": "給予關鍵字",
       "expect_flag": false,
       "id": "kw04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的全體從者獲得【守護】。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1483,7 +1554,7 @@
       "cat": "給予關鍵字",
       "expect_flag": false,
       "id": "kw06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "獲得【疾馳】與【吸血】。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1526,7 +1597,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 自身獲得+2/+2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1561,7 +1632,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予1個自己的從者+3/+1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1596,7 +1667,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的全體從者獲得+1/+1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1631,7 +1702,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予1個敵方從者-2/-2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1666,7 +1737,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自身的攻擊力+2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1701,7 +1772,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的全體從者攻擊力+1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1736,7 +1807,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff07",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "1個敵方從者獲得-3/0。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1771,7 +1842,7 @@
       "cat": "費用增減/PP",
       "expect_flag": false,
       "id": "cost01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的手牌中所有法術的費用-1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1806,7 +1877,7 @@
       "cat": "費用增減/PP",
       "expect_flag": false,
       "id": "cost02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "此卡的費用減少1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1840,7 +1911,7 @@
       "cat": "費用增減/PP",
       "expect_flag": false,
       "id": "cost03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "若場上有土之印，此卡的費用變為1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1874,7 +1945,7 @@
       "cat": "費用增減/PP",
       "expect_flag": false,
       "id": "cost04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "回復2點PP。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1908,7 +1979,7 @@
       "cat": "費用增減/PP",
       "expect_flag": false,
       "id": "cost05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "PP最大值+1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -1942,7 +2013,7 @@
       "cat": "費用增減/PP",
       "expect_flag": false,
       "id": "cost06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "獲得1個PP最大值。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2051,7 +2122,7 @@
       "cat": "加入手牌/檢索",
       "expect_flag": false,
       "id": "add02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "從牌組中檢索1張費用為2的從者，加入手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2165,7 +2236,7 @@
       "cat": "複製",
       "expect_flag": false,
       "id": "copy01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "複製1個自己的從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2200,7 +2271,7 @@
       "cat": "複製",
       "expect_flag": false,
       "id": "copy02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "將此卡的複製加入手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2280,7 +2351,7 @@
       "cat": "返回手牌/放逐/變身",
       "expect_flag": false,
       "id": "bounce01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "將1個敵方從者返回手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2315,7 +2386,7 @@
       "cat": "返回手牌/放逐/變身",
       "expect_flag": false,
       "id": "bounce02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "將自己的全體從者返回手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2387,7 +2458,7 @@
       "cat": "返回手牌/放逐/變身",
       "expect_flag": false,
       "id": "bounce04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "使1個敵方從者變身為1/1的青蛙。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2686,7 +2757,7 @@
       "cat": "WB機制(策動/證據/融合/連携)",
       "expect_flag": false,
       "id": "wb05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "連携_3：抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2757,7 +2828,7 @@
       "cat": "既有機制條件",
       "expect_flag": false,
       "id": "mech01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "連擊_2 入場曲 抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2791,7 +2862,7 @@
       "cat": "既有機制條件",
       "expect_flag": false,
       "id": "mech02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "土之秘術_1 入場曲 破壞1個敵方從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2826,7 +2897,7 @@
       "cat": "既有機制條件",
       "expect_flag": false,
       "id": "mech03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "葬送 入場曲 抽2張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2860,7 +2931,7 @@
       "cat": "既有機制條件",
       "expect_flag": false,
       "id": "mech04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "死靈術_4 入場曲 召喚1個2/2的殭屍。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2895,7 +2966,7 @@
       "cat": "既有機制條件",
       "expect_flag": false,
       "id": "mech05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "覺醒 入場曲 自身獲得+2/+2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2930,7 +3001,7 @@
       "cat": "既有機制條件",
       "expect_flag": false,
       "id": "mech06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "魔力增幅3次以上時，給予敵方主戰者5點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2965,7 +3036,7 @@
       "cat": "既有機制條件",
       "expect_flag": false,
       "id": "mech07",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "手牌中的卡片進行魔力增幅1次。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -2999,7 +3070,7 @@
       "cat": "既有機制條件",
       "expect_flag": false,
       "id": "mech08",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 獲得1個土之印。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3033,7 +3104,7 @@
       "cat": "回合開始/結束",
       "expect_flag": false,
       "id": "turn01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己回合結束時，抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3067,7 +3138,7 @@
       "cat": "回合開始/結束",
       "expect_flag": false,
       "id": "turn02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己回合開始時，回復自己的主戰者2點生命。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3102,7 +3173,7 @@
       "cat": "回合開始/結束",
       "expect_flag": false,
       "id": "turn03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "敵方回合結束時，給予敵方主戰者1點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3137,7 +3208,7 @@
       "cat": "回合開始/結束",
       "expect_flag": false,
       "id": "turn04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己回合結束時，破壞此從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3172,7 +3243,7 @@
       "cat": "攻擊時",
       "expect_flag": false,
       "id": "strike01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "攻擊時，給予敵方主戰者2點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3207,7 +3278,7 @@
       "cat": "攻擊時",
       "expect_flag": false,
       "id": "strike02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "攻擊時，抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3241,7 +3312,7 @@
       "cat": "攻擊時",
       "expect_flag": false,
       "id": "strike03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "被攻擊時，給予攻擊者2點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3276,7 +3347,7 @@
       "cat": "攻擊時",
       "expect_flag": false,
       "id": "strike04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "攻擊並破壞敵方從者時，抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3310,7 +3381,7 @@
       "cat": "謝幕曲",
       "expect_flag": false,
       "id": "lw01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "謝幕曲 抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3344,7 +3415,7 @@
       "cat": "謝幕曲",
       "expect_flag": false,
       "id": "lw02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "謝幕曲 召喚1個2/2的殭屍。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3379,7 +3450,7 @@
       "cat": "謝幕曲",
       "expect_flag": false,
       "id": "lw03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "謝幕曲 給予敵方全體從者1點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3414,7 +3485,7 @@
       "cat": "謝幕曲",
       "expect_flag": false,
       "id": "lw04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "謝幕曲 將1張「骷髏」加入手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3488,7 +3559,7 @@
       "cat": "進化/超進化",
       "expect_flag": false,
       "id": "evo02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "超進化時，給予敵方主戰者3點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3523,7 +3594,7 @@
       "cat": "進化/超進化",
       "expect_flag": false,
       "id": "evo03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "超進化時，自己的全體從者獲得+2/+2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3558,7 +3629,7 @@
       "cat": "進化/超進化",
       "expect_flag": false,
       "id": "evo04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 抽1張牌。若自己已超進化，則額外給予敵方主戰者2點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3610,7 +3681,7 @@
       "cat": "進化/超進化",
       "expect_flag": false,
       "id": "evo05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "進化時，自身獲得【疾馳】。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3645,7 +3716,7 @@
       "cat": "條件分支",
       "expect_flag": false,
       "id": "cond01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 若自己的生命值為10以下，抽2張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3679,7 +3750,7 @@
       "cat": "條件分支",
       "expect_flag": false,
       "id": "cond02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 若場上有3個以上的自己的從者，自身獲得+2/+2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3714,7 +3785,7 @@
       "cat": "條件分支",
       "expect_flag": false,
       "id": "cond03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 若手牌為5張以上，給予敵方全體從者2點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3749,7 +3820,7 @@
       "cat": "條件分支",
       "expect_flag": false,
       "id": "cond04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 若敵方場上有守護從者，破壞1個敵方從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3784,7 +3855,7 @@
       "cat": "條件分支",
       "expect_flag": false,
       "id": "cond05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "若自己的墓地有10張以上的卡片，此卡費用-2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3818,7 +3889,7 @@
       "cat": "條件分支",
       "expect_flag": false,
       "id": "cond06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 若本回合中已使用的卡片為2張以上，抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3852,7 +3923,7 @@
       "cat": "X點依數量變化",
       "expect_flag": false,
       "id": "var01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予敵方主戰者X點傷害。X為自己的場上從者數量。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3888,7 +3959,7 @@
       "cat": "X點依數量變化",
       "expect_flag": false,
       "id": "var02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予1個敵方從者等同於自己手牌張數的傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3943,7 +4014,7 @@
       "cat": "X點依數量變化",
       "expect_flag": false,
       "id": "var04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自身獲得+X/+X。X為墓地卡片數量。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -3980,7 +4051,7 @@
       "cat": "X點依數量變化",
       "expect_flag": false,
       "id": "var05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予敵方全體從者等同於土之印數量的傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4016,7 +4087,7 @@
       "cat": "X點依數量變化",
       "expect_flag": false,
       "id": "var06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "回復自己的主戰者等同於場上從者數量的生命。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4086,7 +4157,7 @@
       "cat": "其他常駐/限制",
       "expect_flag": false,
       "id": "misc03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "此從者不能攻擊。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4204,7 +4275,7 @@
       "cat": "其他常駐/限制",
       "expect_flag": false,
       "id": "misc07",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "奪取1個敵方從者的操控權。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4239,7 +4310,7 @@
       "cat": "其他常駐/限制",
       "expect_flag": false,
       "id": "misc08",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的生命上限+5。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4273,7 +4344,7 @@
       "cat": "其他常駐/限制",
       "expect_flag": false,
       "id": "misc09",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的從者被破壞時，抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4307,7 +4378,7 @@
       "cat": "複合效果",
       "expect_flag": false,
       "id": "multi01",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 抽1張牌，回復自己的主戰者2點生命，給予敵方主戰者2點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4357,7 +4428,7 @@
       "cat": "複合效果",
       "expect_flag": false,
       "id": "multi02",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "【疾馳】【吸血】",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4375,7 +4446,7 @@
       "cat": "複合效果",
       "expect_flag": false,
       "id": "multi03",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "【土之印】",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4390,7 +4461,7 @@
       "cat": "複合效果",
       "expect_flag": false,
       "id": "multi04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 土之印+1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4424,7 +4495,7 @@
       "cat": "複合效果",
       "expect_flag": false,
       "id": "multi05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予1個敵方從者3點傷害並抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4466,7 +4537,7 @@
       "cat": "隨機傷害",
       "expect_flag": false,
       "id": "rdmg04",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予隨機1個從者3點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4501,7 +4572,7 @@
       "cat": "隨機傷害",
       "expect_flag": false,
       "id": "rdmg05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "破壞隨機1個從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4536,7 +4607,7 @@
       "cat": "指定/全體/直傷",
       "expect_flag": false,
       "id": "dmg07",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "敵方主戰者受到3點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4571,7 +4642,7 @@
       "cat": "指定/全體/直傷",
       "expect_flag": false,
       "id": "dmg08",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "所有敵方從者受到2點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4606,7 +4677,7 @@
       "cat": "指定/全體/直傷",
       "expect_flag": false,
       "id": "dmg09",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予所有自己的從者1點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4642,7 +4713,7 @@
       "expect_flag": false,
       "id": "dmg10",
       "note": "對手同義詞正規化",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予對手主戰者3點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4678,7 +4749,7 @@
       "expect_flag": false,
       "id": "des07",
       "note": "對手同義詞正規化",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "破壞1個對手的從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4714,7 +4785,7 @@
       "expect_flag": false,
       "id": "des08",
       "note": "Step26B 費用下限",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "破壞1個費用為5以上的敵方從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4751,7 +4822,7 @@
       "expect_flag": false,
       "id": "des09",
       "note": "Step26B 隨機費用過濾",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "破壞隨機1個費用為3以下的敵方從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4787,7 +4858,7 @@
       "cat": "回復",
       "expect_flag": false,
       "id": "heal05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的全體從者回復2點生命。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4822,7 +4893,7 @@
       "cat": "回復",
       "expect_flag": false,
       "id": "heal06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "回復所有自己的從者2點生命。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4857,7 +4928,7 @@
       "cat": "回復",
       "expect_flag": false,
       "id": "heal07",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "回復敵方主戰者3點生命。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4892,7 +4963,7 @@
       "cat": "回復",
       "expect_flag": false,
       "id": "heal08",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的生命值回復至上限。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4928,7 +4999,7 @@
       "cat": "抽牌",
       "expect_flag": false,
       "id": "draw05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "抽牌直到手牌上限。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4962,7 +5033,7 @@
       "cat": "召喚衍生物",
       "expect_flag": false,
       "id": "sum07",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 召喚2個1/1並具有【突進】的妖精。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -4998,7 +5069,7 @@
       "expect_flag": false,
       "id": "sum08",
       "note": "雙召喚省略動詞",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "召喚1個1/1的妖精與1個2/2的騎士。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5042,7 +5113,7 @@
       "expect_flag": false,
       "id": "sum09",
       "note": "Step26A token 查表",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "召喚1個「妖精」。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5077,7 +5148,7 @@
       "cat": "給予關鍵字",
       "expect_flag": false,
       "id": "kw07",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予1個敵方從者【守護】。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5112,7 +5183,7 @@
       "cat": "給予關鍵字",
       "expect_flag": false,
       "id": "kw08",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予敵方全體從者【守護】。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5148,7 +5219,7 @@
       "expect_flag": false,
       "id": "kw09",
       "note": "多關鍵字賦予非常駐",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予1個自己的從者【突進】與【吸血】。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5191,7 +5262,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff08",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "敵方全體從者獲得-2/-2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5226,7 +5297,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff09",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予敵方全體從者-1/-1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5298,7 +5369,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff11",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "所有從者獲得+1/+1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5334,7 +5405,7 @@
       "expect_flag": false,
       "id": "buff12",
       "note": "全體意涵",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的從者獲得+1/+1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5369,7 +5440,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff13",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予1個敵方從者+2/+2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5404,7 +5475,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff14",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "1個自己的從者獲得-2/-2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5439,7 +5510,7 @@
       "cat": "增益/減益",
       "expect_flag": false,
       "id": "buff15",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的全體從者獲得-1/-1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5512,7 +5583,7 @@
       "cat": "費用增減/PP",
       "expect_flag": false,
       "id": "cost08",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自己的PP回復2點。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5546,7 +5617,7 @@
       "cat": "費用增減/PP",
       "expect_flag": false,
       "id": "cost09",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "這張卡的費用減少2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5580,7 +5651,7 @@
       "cat": "費用增減/PP",
       "expect_flag": false,
       "id": "cost10",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "手牌中費用為3以上的卡片費用-1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5616,7 +5687,7 @@
       "expect_flag": false,
       "id": "cost11",
       "note": "Step25B duration",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "本回合中，手牌中所有卡片的費用-1。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5652,7 +5723,7 @@
       "expect_flag": false,
       "id": "cost12",
       "note": "Step25B duration",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "下個自己的回合中，手牌中所有法術的費用-2。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5768,7 +5839,7 @@
       "expect_flag": false,
       "id": "add05",
       "note": "牌組來源=檢索",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "從自己的牌組中隨機將1張費用為2的從者加入手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5805,7 +5876,7 @@
       "cat": "加入手牌/檢索",
       "expect_flag": false,
       "id": "add06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "從牌組中將1張法術加入手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5842,7 +5913,7 @@
       "expect_flag": false,
       "id": "add07",
       "note": "Step26B 費用範圍",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "檢索1張費用為2至4的從者，加入手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5881,7 +5952,7 @@
       "expect_flag": false,
       "id": "add08",
       "note": "無引號 token 查表",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "將1張妖精加入手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -5919,7 +5990,7 @@
       "expect_flag": false,
       "id": "add09",
       "note": "語序變體",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "將「妖精」1張加入手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6039,7 +6110,7 @@
       "cat": "返回手牌/放逐/變身",
       "expect_flag": false,
       "id": "bounce05",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "放逐敵方全體從者。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6074,7 +6145,7 @@
       "cat": "返回手牌/放逐/變身",
       "expect_flag": false,
       "id": "bounce06",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "將隨機1個敵方從者返回其持有者手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6109,7 +6180,7 @@
       "cat": "返回手牌/放逐/變身",
       "expect_flag": false,
       "id": "bounce07",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "使1個敵方從者返回手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6144,7 +6215,7 @@
       "cat": "返回手牌/放逐/變身",
       "expect_flag": false,
       "id": "bounce08",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "將所有從者返回手牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6179,7 +6250,7 @@
       "cat": "返回手牌/放逐/變身",
       "expect_flag": false,
       "id": "bounce09",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "自身變身為3/3的巨像。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6216,7 +6287,7 @@
       "cat": "返回手牌/放逐/變身",
       "expect_flag": false,
       "id": "bounce10",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "使自己的全體從者變身為1/1的青蛙。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6254,7 +6325,7 @@
       "expect_flag": false,
       "id": "bounce11",
       "note": "Step26A token 查表",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "使1個敵方從者變身為「殭屍」。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6291,7 +6362,7 @@
       "cat": "其他常駐/限制",
       "expect_flag": false,
       "id": "misc10",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "奪取敵方全體從者的操控權。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6327,7 +6398,7 @@
       "expect_flag": false,
       "id": "misc11",
       "note": "先棄後抽執行序",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "捨棄所有手牌，抽3張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6369,7 +6440,7 @@
       "expect_flag": false,
       "id": "misc12",
       "note": "先洗後抽執行序",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "將所有手牌洗回牌組，抽5張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6411,7 +6482,7 @@
       "expect_flag": false,
       "id": "choose03",
       "note": "Step25B choose 依局面選最佳",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "選擇1個模式：破壞1個敵方從者；或抽2張牌；或回復自己的主戰者4點生命。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6482,7 +6553,7 @@
       "expect_flag": false,
       "id": "wb07",
       "note": "Step25B 策動費用",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "策動_2：抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6518,7 +6589,7 @@
       "expect_flag": false,
       "id": "wb08",
       "note": "Step25B 策動費用",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "支付2點PP策動：給予敵方主戰者2點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6555,7 +6626,7 @@
       "expect_flag": false,
       "id": "wb09",
       "note": "Step25B 可重複策動",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "策動：抽1張牌。（可重複策動）",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6590,7 +6661,7 @@
       "cat": "條件分支",
       "expect_flag": false,
       "id": "cond07",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 若自己的場上沒有從者，抽2張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6624,7 +6695,7 @@
       "cat": "條件分支",
       "expect_flag": false,
       "id": "cond08",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 若敵方場上沒有從者，抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6635,7 +6706,7 @@
           "trigger": "fanfare",
           "condition_type": "threshold",
           "condition_threshold": 0,
-          "condition_metric": "my_board",
+          "condition_metric": "opp_board",
           "condition_op": "==",
           "choose_group": 0,
           "actions": [
@@ -6658,7 +6729,7 @@
       "cat": "條件分支",
       "expect_flag": false,
       "id": "cond09",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 若自己的手牌為0張，抽3張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6693,7 +6764,7 @@
       "expect_flag": false,
       "id": "cond10",
       "note": "敵方生命門檻",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "入場曲 若敵方生命值為10以下，給予敵方主戰者3點傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6764,7 +6835,7 @@
       "cat": "X點依數量變化",
       "expect_flag": false,
       "id": "var07",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予敵方主戰者等同於自己墓地卡片數量的傷害。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6800,7 +6871,7 @@
       "cat": "X點依數量變化",
       "expect_flag": false,
       "id": "var08",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "給予敵方全體從者X點傷害。X為土之印數量。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6836,7 +6907,7 @@
       "cat": "X點依數量變化",
       "expect_flag": false,
       "id": "var09",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "抽等同於自己手牌張數的牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6908,7 +6979,7 @@
       "expect_flag": false,
       "id": "strike06",
       "note": "被破壞=謝幕曲",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "此從者被破壞時，抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -6943,7 +7014,7 @@
       "expect_flag": false,
       "id": "turn05",
       "note": "對手同義詞",
-      "schema": "expressible",
+      "schema": "exact",
       "text": "對手的回合結束時，抽1張牌。",
       "needs_llm": false,
       "outcome": "ok_parsed",
@@ -7016,6 +7087,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "破壞1個敵方護符，抽1張牌。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7059,6 +7131,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "破壞1個攻擊力為3以下的敵方從者。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "opp_follower",
@@ -7096,6 +7169,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "給予1個生命值為2以下的敵方從者3點傷害，抽1張牌。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7140,6 +7214,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "移除1個敵方從者的【守護】，抽1張牌。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "opp_follower",
@@ -7183,6 +7258,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "受到傷害時，抽1張牌。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7218,6 +7294,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "使用法術時，抽1張牌。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7253,6 +7330,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "自己的從者進場時，抽1張牌。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7288,6 +7366,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "破壞2個敵方從者。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "opp_follower",
@@ -7325,6 +7404,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "給予2個敵方從者各3點傷害。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "opp_follower",
@@ -7362,6 +7442,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "不能被攻擊。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7378,6 +7459,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "不會被能力破壞，抽1張牌。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7413,6 +7495,7 @@
       "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
       "schema": "approx",
       "text": "入場曲 若自己的場上有護符，抽1張牌。",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7443,13 +7526,13 @@
     },
     {
       "cat": "守衛/gap",
-      "expect_flag": true,
+      "expect_flag": false,
       "id": "gap13",
-      "note": "交換手牌無 action",
-      "schema": "gap",
+      "note": "交換手牌無 action Step72已支援",
+      "schema": "exact",
       "text": "抽1張牌，交換手牌。",
-      "needs_llm": true,
-      "outcome": "correctly_flagged",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
       "target_mode": "none",
       "keywords": [],
       "branches": [
@@ -7466,25 +7549,29 @@
               "value": 1,
               "secondary_value": 0,
               "keyword": ""
+            },
+            {
+              "action_type": "swap_hands",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "both_players"
             }
           ]
         }
       ],
       "action_types": [
-        "draw"
+        "draw",
+        "swap_hands"
       ],
-      "unparsed_segments": [
-        "抽1張牌，交換手牌。"
-      ],
-      "complex_markers_hit": [
-        "交換手牌"
-      ]
+      "unparsed_segments": [],
+      "complex_markers_hit": []
     },
     {
       "id": "s70mouse",
       "cat": "Step70新機制",
       "text": "【突進】當這張卡片進入戰場時，如果自己戰場上其他原始消費為1的卡片張數為2以上，則會使這張卡片+2/+1。",
-      "schema": "expressible",
+      "schema": "exact",
       "expect_flag": false,
       "note": "Step70",
       "needs_llm": false,
@@ -7495,7 +7582,7 @@
       ],
       "branches": [
         {
-          "trigger": "fanfare",
+          "trigger": "self_entered",
           "condition_type": "threshold",
           "condition_threshold": 2,
           "condition_metric": "my_other_board_original_cost_1_count",
@@ -7522,7 +7609,7 @@
       "id": "s70otherbuff",
       "cat": "Step70新機制",
       "text": "入場曲 給予自己的其他從者全體+2/+0。",
-      "schema": "expressible",
+      "schema": "exact",
       "expect_flag": false,
       "note": "Step70",
       "needs_llm": false,
@@ -7558,7 +7645,7 @@
       "id": "s70otherkw",
       "cat": "Step70新機制",
       "text": "入場曲 使自己的其他從者全體獲得突進。",
-      "schema": "expressible",
+      "schema": "exact",
       "expect_flag": false,
       "note": "Step70",
       "needs_llm": false,
@@ -7594,7 +7681,7 @@
       "id": "s70barrier",
       "cat": "Step70新機制",
       "text": "【障壁】【光紋】",
-      "schema": "expressible",
+      "schema": "exact",
       "expect_flag": false,
       "note": "Step70",
       "needs_llm": false,
@@ -7615,6 +7702,7 @@
       "schema": "approx",
       "expect_flag": false,
       "note": "Step70",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7650,6 +7738,7 @@
       "schema": "approx",
       "expect_flag": false,
       "note": "Step70",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7685,6 +7774,7 @@
       "schema": "approx",
       "expect_flag": false,
       "note": "Step70",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7720,6 +7810,7 @@
       "schema": "approx",
       "expect_flag": false,
       "note": "Step70",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7831,7 +7922,7 @@
       "id": "s70evolve",
       "cat": "Step70新機制",
       "text": "入場曲 使1個自己的從者進化。",
-      "schema": "expressible",
+      "schema": "exact",
       "expect_flag": false,
       "note": "Step70",
       "needs_llm": false,
@@ -7870,6 +7961,7 @@
       "schema": "approx",
       "expect_flag": false,
       "note": "Step70",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "my_follower",
@@ -7906,6 +7998,7 @@
       "schema": "approx",
       "expect_flag": false,
       "note": "Step70",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -7995,7 +8088,7 @@
       "id": "s70pp",
       "cat": "Step70新機制",
       "text": "入場曲 抽1張牌。回復自己的PP 2點。",
-      "schema": "expressible",
+      "schema": "exact",
       "expect_flag": false,
       "note": "Step70",
       "needs_llm": false,
@@ -8037,7 +8130,7 @@
       "id": "s70random",
       "cat": "Step70新機制",
       "text": "入場曲 隨機給予1個敵方從者3點傷害。",
-      "schema": "expressible",
+      "schema": "exact",
       "expect_flag": false,
       "note": "Step70",
       "needs_llm": false,
@@ -8073,7 +8166,7 @@
       "id": "s70choose",
       "cat": "Step70新機制",
       "text": "選擇1個敵方從者。給予其3點傷害。",
-      "schema": "expressible",
+      "schema": "exact",
       "expect_flag": false,
       "note": "Step70",
       "needs_llm": false,
@@ -8094,7 +8187,7 @@
               "value": 3,
               "secondary_value": 0,
               "keyword": "",
-              "target": "chosen_opp_follower"
+              "target": "attacker"
             }
           ]
         }
@@ -8112,6 +8205,7 @@
       "schema": "approx",
       "expect_flag": false,
       "note": "Step70",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -8149,6 +8243,7 @@
       "schema": "approx",
       "expect_flag": false,
       "note": "Step70",
+      "approx": true,
       "needs_llm": false,
       "outcome": "ok_parsed",
       "target_mode": "none",
@@ -8181,7 +8276,7 @@
       "id": "s70adahime",
       "cat": "Step70新機制",
       "text": "【入場曲】從自己的牌組中隨機召喚2個不同名稱的原始消費2以下的夜魔從者到自己的戰場上。當自己的其他夜魔從者進入戰場時，給予其【突進】。【超進化時】給予自己戰場上其他夜魔從者全體+2/+2。",
-      "schema": "expressible",
+      "schema": "exact",
       "expect_flag": false,
       "note": "徒姬實例",
       "needs_llm": false,
@@ -8253,6 +8348,4274 @@
         "buff_all_ally"
       ],
       "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "disc01",
+      "cat": "條件丟棄",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 若捨棄1張手牌，則抽2張牌。",
+      "src": "step72c",
+      "note": "捨棄作為條件成本無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "unsupported",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "discard_hand",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "discard_hand"
+      ],
+      "unparsed_segments": [
+        "若捨棄1張手牌，則抽2張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "disc02",
+      "cat": "條件丟棄",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 捨棄1張費用為3以上的手牌，抽2張牌。",
+      "src": "step72c",
+      "note": "捨棄費用過濾無欄位；實測捨棄整段遺失僅剩抽牌（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "discard_hand",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "filter_cost_min": 3
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "discard_hand"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "disc03",
+      "cat": "條件丟棄",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 捨棄所有法術手牌，每捨棄1張抽1張牌。",
+      "src": "step72c",
+      "note": "依捨棄張數抽牌無編碼；實測僅剩固定抽牌（靜默）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "捨棄所有法術手牌，每捨棄1張抽1張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "disc04",
+      "cat": "條件丟棄",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "謝幕曲 捨棄1張手牌。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "last_words",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "discard_hand",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "discard_hand"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "disc05",
+      "cat": "條件丟棄",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "入場曲 若手牌中有法術，捨棄該法術，破壞1個敵方從者。",
+      "src": "step72c",
+      "note": "指定捨棄該法術無編碼；實測捨棄遺失、破壞無條件化（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "threshold",
+          "condition_threshold": 1,
+          "condition_metric": "my_hand_spell",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "destroy_opp_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower"
+            },
+            {
+              "action_type": "discard_hand",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "filter_type": "spell"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "destroy_opp_follower",
+        "discard_hand"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "disc06",
+      "cat": "條件丟棄",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "策動：捨棄1張手牌，給予敵方主戰者2點傷害。",
+      "src": "step72c",
+      "approx": true,
+      "note": "策動無費用標示以一次性自動觸發近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "act",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            },
+            {
+              "action_type": "discard_hand",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_face",
+        "discard_hand"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "disc07",
+      "cat": "條件丟棄",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 捨棄2張手牌，召喚1個3/3的騎士。",
+      "src": "step72c",
+      "note": "實測多出 summon_from_deck(source=hand) 額外召喚（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 3,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "騎士"
+            },
+            {
+              "action_type": "discard_hand",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower",
+        "discard_hand"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "disc08",
+      "cat": "條件丟棄",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 敵方捨棄1張手牌。",
+      "src": "step72c",
+      "note": "discard_hand 僅自己；實測誤編為自己捨棄（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "discard_hand",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "discard_hand"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "disc09",
+      "cat": "條件丟棄",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 若本回合已捨棄手牌，抽1張牌。",
+      "src": "step72c",
+      "note": "本回合捨棄紀錄無 condition，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "unsupported",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "若本回合已捨棄手牌，抽1張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "disc10",
+      "cat": "條件丟棄",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 捨棄1張手牌；若捨棄的是從者，抽2張牌。",
+      "src": "step72c",
+      "note": "依捨棄卡種類分支無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "unsupported",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "discard_hand",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "discard_hand"
+      ],
+      "unparsed_segments": [
+        "捨棄1張手牌；若捨棄的是從者，抽2張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "trig01",
+      "cat": "未知觸發",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "當自己的護符被破壞時，抽1張牌。",
+      "src": "step72c",
+      "note": "無此 trigger；實測誤歸 fanfare（靜默）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "unsupported",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "當自己的護符被破壞時，抽1張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "trig02",
+      "cat": "未知觸發",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "當敵方抽牌時，給予敵方主戰者1點傷害。",
+      "src": "step72c",
+      "note": "敵方抽牌 trigger 未建模，應標記（實測有標記）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "card_drawn",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_face"
+      ],
+      "unparsed_segments": [
+        "當敵方"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "trig03",
+      "cat": "未知觸發",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "當自己的主戰者回復生命時，抽1張牌。",
+      "src": "step72c",
+      "note": "回復 trigger 未建模，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "unsupported",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "當自己的主戰者",
+        "，抽1張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "trig04",
+      "cat": "未知觸發",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "當手牌張數變為0時，抽3張牌。",
+      "src": "step72c",
+      "note": "狀態變化 trigger 未建模；實測誤歸 fanfare（靜默）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "unsupported",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 3,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "當手牌張數變為0時，抽3張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "trig05",
+      "cat": "未知觸發",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "當自己的從者獲得【守護】時，抽1張牌。",
+      "src": "step72c",
+      "note": "獲得關鍵字 trigger 未建模；實測誤歸 fanfare 且多出 gain_keyword（靜默）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "unsupported",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "gain_keyword",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "ward",
+              "target": "self"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "gain_keyword"
+      ],
+      "unparsed_segments": [
+        "當自己的從者獲得守護時，抽1張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "trig06",
+      "cat": "未知觸發",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "當PP最大值增加時，抽1張牌。",
+      "src": "step72c",
+      "note": "PP 變化 trigger 未建模；實測誤歸 fanfare（靜默）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "unsupported",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "當PP最大值增加時，抽1張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "trig07",
+      "cat": "未知觸發",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "敵方使用法術時，抽1張牌。",
+      "src": "step72c",
+      "note": "敵方法術 trigger 未建模，應標記（實測有標記）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "unsupported",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "，抽1張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "trig08",
+      "cat": "未知觸發",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "當自己的從者被返回手牌時，抽1張牌。",
+      "src": "step72c",
+      "note": "返回手牌 trigger 未建模；實測誤歸 fanfare（靜默）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "unsupported",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "當自己的從者被返回手牌時，抽1張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "trig09",
+      "cat": "未知觸發",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "當墓地卡片增加時，抽1張牌。",
+      "src": "step72c",
+      "note": "墓地變化 trigger 未建模；實測誤歸 fanfare（靜默）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "unsupported",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "當墓地卡片增加時，抽1張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "trig10",
+      "cat": "未知觸發",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "當此卡被加入手牌時，其費用-1。",
+      "src": "step72c",
+      "note": "手牌中觸發未建模，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "當此卡被加入手牌時，其費用-1。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "alt01",
+      "cat": "替代形態",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "【激奏_3】召喚1個2/2的騎士。",
+      "src": "step72c",
+      "note": "激奏替代形態無形態選擇編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "unsupported",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 2,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "騎士"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower"
+      ],
+      "unparsed_segments": [
+        "激奏_3召喚1個2/2的騎士。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "alt02",
+      "cat": "替代形態",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "【結晶_1】【倒數_3】【謝幕曲】抽2張牌。",
+      "src": "step72c",
+      "note": "結晶+倒數替代形態，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "last_words",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "結晶_1倒數_3"
+      ],
+      "complex_markers_hit": [
+        "倒數"
+      ]
+    },
+    {
+      "id": "alt03",
+      "cat": "替代形態",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "【激奏_2】破壞1個敵方從者。",
+      "src": "step72c",
+      "note": "激奏替代形態，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "unsupported",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "destroy_opp_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "destroy_opp_follower"
+      ],
+      "unparsed_segments": [
+        "激奏_2破壞1個敵方從者。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "alt04",
+      "cat": "替代形態",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "此卡可作為2費護符使用，【倒數_2】【謝幕曲】召喚1個1/1的妖精。",
+      "src": "step72c",
+      "note": "護符形態+倒數，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "last_words",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 1,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "妖精"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower"
+      ],
+      "unparsed_segments": [
+        "此卡可作為2費護符使用，倒數_2"
+      ],
+      "complex_markers_hit": [
+        "倒數"
+      ]
+    },
+    {
+      "id": "alt05",
+      "cat": "替代形態",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "【爆能強化_8】破壞敵方全體從者。",
+      "src": "step72c",
+      "approx": true,
+      "note": "爆能強化以 enhance 條件近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "enhance",
+          "condition_threshold": 8,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "destroy_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "all_opp_followers"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "destroy_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "alt06",
+      "cat": "替代形態",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "【爆能強化_6】抽2張牌，回復自己的主戰者3點生命。",
+      "src": "step72c",
+      "approx": true,
+      "note": "爆能強化以 enhance 條件近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "enhance",
+          "condition_threshold": 6,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "heal",
+              "value": 3,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "my_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "heal"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "alt07",
+      "cat": "替代形態",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "若以激奏使用此卡，抽1張牌。",
+      "src": "step72c",
+      "note": "使用形態條件無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "unsupported",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "若以激奏使用此卡，抽1張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "alt08",
+      "cat": "替代形態",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "【結晶_2】抽1張牌。",
+      "src": "step72c",
+      "note": "結晶替代形態，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "unsupported",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "結晶_2抽1張牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "sil01",
+      "cat": "沉默/失去能力",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 使1個敵方從者失去所有能力。",
+      "src": "step72c",
+      "note": "沉默無 action，應標記 Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "silence",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "silence"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "sil02",
+      "cat": "沉默/失去能力",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 敵方全體從者失去所有能力。",
+      "src": "step72c",
+      "note": "全體沉默無 action，應標記 Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "silence",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "all_opp_followers"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "silence"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "sil03",
+      "cat": "沉默/失去能力",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 使1個敵方從者失去【守護】。",
+      "src": "step72c",
+      "note": "單一關鍵字移除 remove_keyword",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "remove_keyword",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "ward",
+              "target": "chosen_opp_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "remove_keyword"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "sil04",
+      "cat": "沉默/失去能力",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 移除1個敵方從者的所有關鍵字。",
+      "src": "step72c",
+      "note": "移除全部關鍵字無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "移除1個敵方從者的所有關鍵字。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "sil05",
+      "cat": "沉默/失去能力",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 使1個自己的從者失去所有能力，獲得+3/+3。",
+      "src": "step72c",
+      "note": "沉默段遺失僅剩增益，應標記 Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "my_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "buff_ally",
+              "value": 3,
+              "secondary_value": 3,
+              "keyword": "",
+              "target": "chosen_my_follower"
+            },
+            {
+              "action_type": "silence",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_my_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "buff_ally",
+        "silence"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "sil06",
+      "cat": "沉默/失去能力",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "給予1個敵方從者【謝幕曲】抽1張牌。",
+      "src": "step72c",
+      "note": "授予謝幕曲無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "last_words",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [
+        "給予1個敵方從者"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "emb01",
+      "cat": "紋章/倒數",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 使自己獲得『紋章：烈焰』。每當自己使用法術時，給予敵方主戰者1點傷害。",
+      "src": "step72c",
+      "note": "紋章常駐效果無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "spell_played",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_face"
+      ],
+      "unparsed_segments": [
+        "使自己獲得『紋章：烈焰』。每"
+      ],
+      "complex_markers_hit": [
+        "紋章"
+      ]
+    },
+    {
+      "id": "emb02",
+      "cat": "紋章/倒數",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 使敵方獲得『紋章：詛咒』。",
+      "src": "step72c",
+      "note": "紋章無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "使敵方獲得『紋章：詛咒』。"
+      ],
+      "complex_markers_hit": [
+        "紋章"
+      ]
+    },
+    {
+      "id": "emb03",
+      "cat": "紋章/倒數",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "【倒數_3】【謝幕曲】給予敵方主戰者3點傷害。",
+      "src": "step72c",
+      "note": "倒數護符無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "last_words",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 3,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_face"
+      ],
+      "unparsed_segments": [
+        "倒數_3"
+      ],
+      "complex_markers_hit": [
+        "倒數"
+      ]
+    },
+    {
+      "id": "emb04",
+      "cat": "紋章/倒數",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 將1個護符的倒數-1。",
+      "src": "step72c",
+      "note": "倒數增減無 action，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "將1個護符的倒數-1。"
+      ],
+      "complex_markers_hit": [
+        "倒數"
+      ]
+    },
+    {
+      "id": "emb05",
+      "cat": "紋章/倒數",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 破壞1個自己的護符，抽2張牌。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "destroy_amulet",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_my_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "destroy_amulet"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "emb06",
+      "cat": "紋章/倒數",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "自己回合開始時，此護符的倒數-1。倒數變為0時，破壞此護符，抽2張牌。",
+      "src": "step72c",
+      "note": "倒數歸零觸發無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "start_of_turn",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "destroy_amulet",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "self"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "destroy_amulet"
+      ],
+      "unparsed_segments": [
+        "，此護符的倒數-1。倒數變為0時，破壞此護符，抽2張牌。"
+      ],
+      "complex_markers_hit": [
+        "倒數"
+      ]
+    },
+    {
+      "id": "swap01",
+      "cat": "交換手牌/手牌干擾",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 與敵方交換手牌。",
+      "src": "step72c",
+      "note": "交換手牌無 action，應標記 Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "swap_hands",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "both_players"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "swap_hands"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "swap02",
+      "cat": "交換手牌/手牌干擾",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 交換雙方場上1個從者的操控權。",
+      "src": "step72c",
+      "note": "交換操控權無 action，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "交換雙方場上1個從者的操控權。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "swap03",
+      "cat": "交換手牌/手牌干擾",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 將自己的手牌與牌組頂3張交換。",
+      "src": "step72c",
+      "note": "手牌與牌組交換無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "將自己的手牌與牌組頂3張交換。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "swap04",
+      "cat": "交換手牌/手牌干擾",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 奪取敵方1張手牌。",
+      "src": "step72c",
+      "note": "奪取手牌無 action，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "奪取敵方1張手牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "swap05",
+      "cat": "交換手牌/手牌干擾",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 將敵方手牌洗入其牌組，敵方抽相同張數的牌。",
+      "src": "step72c",
+      "note": "敵方洗牌重抽無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "將敵方手牌洗入其牌組，敵方抽相同張數的牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "swap06",
+      "cat": "交換手牌/手牌干擾",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 觀看敵方手牌，捨棄其中1張。",
+      "src": "step72c",
+      "note": "觀看/指定敵方手牌無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "觀看敵方手牌，捨棄其中1張。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "tok01",
+      "cat": "具名token",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 召喚1個「鋼鐵巨像」與1個「妖精」。",
+      "src": "step72c",
+      "note": "鋼鐵巨像身材未知，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 0,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "鋼鐵巨像"
+            },
+            {
+              "action_type": "summon_follower",
+              "value": 1,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "妖精"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower",
+        "summon_follower"
+      ],
+      "unparsed_segments": [
+        "召喚1個「鋼鐵巨像」與1個「妖精」。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "tok02",
+      "cat": "具名token",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 召喚2個「骷髏」。",
+      "src": "step72c",
+      "note": "token 查表 1/1",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 1,
+              "secondary_value": 2,
+              "keyword": "",
+              "token_name": "骷髏"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "tok03",
+      "cat": "具名token",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 將1張「鋼鐵巨像」加入手牌。",
+      "src": "step72c",
+      "note": "具名生成卡身分未知，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "add_to_hand",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "source": "generated",
+              "token_name": "鋼鐵巨像"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "add_to_hand"
+      ],
+      "unparsed_segments": [
+        "將1張「鋼鐵巨像」加入手牌。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "tok04",
+      "cat": "具名token",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 召喚1個「騎士」並給予其【守護】。",
+      "src": "step72c",
+      "note": "騎士身材歧義（AMBIGUOUS_TOKEN_NAMES），應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 0,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "騎士"
+            },
+            {
+              "action_type": "gain_keyword",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "ward",
+              "target": "attacker"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower",
+        "gain_keyword"
+      ],
+      "unparsed_segments": [
+        "召喚1個「騎士」並給予其守護。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "tok05",
+      "cat": "具名token",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "謝幕曲 召喚1個「殭屍」。",
+      "src": "step72c",
+      "note": "token 查表 2/2",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "last_words",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 2,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "殭屍"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "tok06",
+      "cat": "具名token",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 使1個敵方從者變身為「鋼鐵巨像」。",
+      "src": "step72c",
+      "note": "變身具名身材未知，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "transform_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower",
+              "token_name": "鋼鐵巨像"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "transform_follower"
+      ],
+      "unparsed_segments": [
+        "使1個敵方從者變身為「鋼鐵巨像」。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "tok07",
+      "cat": "具名token",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 召喚1個5/5的「鋼鐵巨像」。",
+      "src": "step72c",
+      "note": "明文身材可解析",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 5,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "「鋼鐵巨像」"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "tok08",
+      "cat": "具名token",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 將2張「妖精」加入手牌。",
+      "src": "step72c",
+      "note": "token 查表",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "add_to_hand",
+              "value": 2,
+              "secondary_value": 1,
+              "keyword": "",
+              "source": "generated",
+              "token_name": "妖精",
+              "hp_value": 1
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "add_to_hand"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var10",
+      "cat": "X點依數量變化",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 給予敵方主戰者X點傷害。X為本回合已使用的卡片張數。",
+      "src": "step72c",
+      "note": "value_source 無本回合使用張數，應標記 Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader",
+              "value_source": "combo_count"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_face"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var11",
+      "cat": "X點依數量變化",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 抽X張牌。X為自己場上護符的數量。",
+      "src": "step72c",
+      "note": "value_source 無護符數量，應標記 Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "value_source": "my_amulet_count"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var12",
+      "cat": "X點依數量變化",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 自身獲得+X/+0。X為敵方場上從者數量。",
+      "src": "step72c",
+      "note": "value_source 無敵方場上數量，應標記 Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "buff_self",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "self",
+              "value_source": "opp_board_count"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "buff_self"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var13",
+      "cat": "X點依數量變化",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 給予1個敵方從者等同於其攻擊力的傷害。",
+      "src": "step72c",
+      "note": "依目標攻擊力無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "給予1個敵方從者等同於其攻擊力的傷害。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var14",
+      "cat": "X點依數量變化",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 回復自己的主戰者等同於本回合被破壞的自己的從者數量的生命。",
+      "src": "step72c",
+      "note": "實測 value_source 誤映射 my_board_count（靜默）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "回復自己的主戰者等同於本回合被破壞的自己的從者數量的生命。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var15",
+      "cat": "X點依數量變化",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 召喚X個1/1的妖精。X為自己的手牌張數。",
+      "src": "step72c",
+      "note": "召喚數量依 X 無編碼，應標記 Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 1,
+              "secondary_value": 1,
+              "keyword": "",
+              "secondary_source": "my_hand_count"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var16",
+      "cat": "X點依數量變化",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 給予敵方全體從者X點傷害。X為自己的PP最大值。",
+      "src": "step72c",
+      "note": "value_source 無 PP 最大值，應標記 Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_follower",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "all_opp_followers",
+              "value_source": "max_pp"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var17",
+      "cat": "X點依數量變化",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 此卡費用減少X。X為墓地中法術的數量。",
+      "src": "step72c",
+      "note": "減費依數量無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "此卡費用減少X。X為墓地中法術的數量。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var18",
+      "cat": "X點依數量變化",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 給予敵方主戰者等同於敵方場上從者數量的傷害。",
+      "src": "step72c",
+      "note": "實測 value_source 誤映射 my_board_count（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader",
+              "value_source": "opp_board_count"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_face"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var19",
+      "cat": "X點依數量變化",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 破壞X個敵方從者。X為土之印數量。",
+      "src": "step72c",
+      "note": "破壞數量依 X 無編碼，應標記 Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "destroy_opp_follower",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower",
+              "value_source": "earth_sigils"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "destroy_opp_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var20",
+      "cat": "X點依數量變化",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 給予1個敵方從者X點傷害。X為自己的墓地卡片數量。",
+      "src": "step72c",
+      "note": "value_source=my_graveyard",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_follower",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower",
+              "value_source": "my_graveyard"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "var21",
+      "cat": "X點依數量變化",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 抽X張牌。X為敵方手牌張數。",
+      "src": "step72c",
+      "note": "實測 value_source 誤映射 my_hand_count（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "value_source": "opp_hand_count"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "choose04",
+      "cat": "選擇模式",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "選擇1個模式：召喚1個2/2的騎士；或破壞1個敵方從者。",
+      "src": "step72c",
+      "approx": true,
+      "note": "choose 以局面啟發式選最佳近似玩家選擇",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 2,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "騎士"
+            }
+          ]
+        },
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "destroy_opp_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower",
+        "destroy_opp_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "choose05",
+      "cat": "選擇模式",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "選擇2個模式：抽1張牌；回復自己的主戰者3點生命；或給予敵方主戰者2點傷害。",
+      "src": "step72c",
+      "note": "choose-2 無編碼；實測誤編 choose-1 且前兩項合併（靜默）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        },
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "heal",
+              "value": 3,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "my_leader"
+            }
+          ]
+        },
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "heal",
+        "dmg_face"
+      ],
+      "unparsed_segments": [
+        "選擇2個模式：抽1張牌；回復自己的主戰者3點生命；或給予敵方主戰者2點傷害。"
+      ],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "choose06",
+      "cat": "選擇模式",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "入場曲 選擇1個自己的從者，使其獲得【突進】或【守護】。",
+      "src": "step72c",
+      "note": "關鍵字二選一無編碼；實測兩者全給且目標誤為自身（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "my_follower",
+      "keywords": [
+        "ward"
+      ],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "gain_keyword",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "rush",
+              "target": "chosen_my_follower"
+            }
+          ]
+        },
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "gain_keyword",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "ward",
+              "target": "chosen_my_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "gain_keyword",
+        "gain_keyword"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "choose07",
+      "cat": "選擇模式",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "選擇1個模式：捨棄1張手牌，抽2張牌；或回復自己的主戰者4點生命。",
+      "src": "step72c",
+      "approx": true,
+      "note": "choose 啟發式近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "discard_hand",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        },
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "heal",
+              "value": 4,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "my_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "discard_hand",
+        "heal"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "choose08",
+      "cat": "選擇模式",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "入場曲 若場上有護符，選擇1個模式：抽2張牌；或破壞1個敵方從者。",
+      "src": "step72c",
+      "note": "條件+choose 組合；實測條件遺失（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "threshold",
+          "condition_threshold": 1,
+          "condition_metric": "my_amulet_count",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        },
+        {
+          "trigger": "fanfare",
+          "condition_type": "threshold",
+          "condition_threshold": 1,
+          "condition_metric": "my_amulet_count",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "destroy_opp_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "destroy_opp_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "choose09",
+      "cat": "選擇模式",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "選擇1個敵方從者，給予其2點傷害；或給予敵方主戰者2點傷害。",
+      "src": "step72c",
+      "approx": true,
+      "note": "choose 啟發式近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "dmg_follower",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_my_follower"
+            }
+          ]
+        },
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 1,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_follower",
+        "dmg_face"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "multi06",
+      "cat": "多段複合",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 抽1張牌，給予1個敵方從者2點傷害，回復自己的主戰者2點生命。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "dmg_follower",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower"
+            },
+            {
+              "action_type": "heal",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "my_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "dmg_follower",
+        "heal"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "multi07",
+      "cat": "多段複合",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "【守護】入場曲 抽1張牌。謝幕曲 召喚1個2/2的殭屍。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [
+        "ward"
+      ],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        },
+        {
+          "trigger": "last_words",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 2,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "殭屍"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "summon_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "multi08",
+      "cat": "多段複合",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 破壞1個敵方從者。超進化時，破壞敵方全體從者。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "destroy_opp_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower"
+            }
+          ]
+        },
+        {
+          "trigger": "super_evolve",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "destroy_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "all_opp_followers"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "destroy_opp_follower",
+        "destroy_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "multi09",
+      "cat": "多段複合",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "攻擊時，抽1張牌。被攻擊時，給予攻擊者1點傷害。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "strike",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        },
+        {
+          "trigger": "attacked",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_follower",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "attacker"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "dmg_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "multi10",
+      "cat": "多段複合",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 若自己的生命值為10以下，抽2張牌；否則，給予敵方主戰者2點傷害。",
+      "src": "step72c",
+      "note": "else 分支無編碼；實測兩段同條件全執行（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "threshold",
+          "condition_threshold": 10,
+          "condition_metric": "my_hp",
+          "condition_op": "<=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        },
+        {
+          "trigger": "fanfare",
+          "condition_type": "threshold",
+          "condition_threshold": 10,
+          "condition_metric": "my_hp",
+          "condition_op": ">",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "dmg_face"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "multi11",
+      "cat": "多段複合",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 抽2張牌。若手牌為7張以上，捨棄1張手牌。",
+      "src": "step72c",
+      "note": "第二段條件；實測條件套用到全段含無條件抽牌（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        },
+        {
+          "trigger": "fanfare",
+          "condition_type": "threshold",
+          "condition_threshold": 7,
+          "condition_metric": "my_hand",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "discard_hand",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "discard_hand"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "multi12",
+      "cat": "多段複合",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "自己回合結束時，回復自己的主戰者1點生命。敵方回合結束時，給予敵方主戰者1點傷害。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "end_of_turn",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "heal",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "my_leader"
+            }
+          ]
+        },
+        {
+          "trigger": "opp_end_of_turn",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "heal",
+        "dmg_face"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "multi13",
+      "cat": "多段複合",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 召喚1個1/1的妖精，給予自己的全體從者+1/+1，抽1張牌。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "buff_all_ally",
+              "value": 1,
+              "secondary_value": 1,
+              "keyword": "",
+              "target": "all_my_followers"
+            },
+            {
+              "action_type": "summon_follower",
+              "value": 1,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "妖精"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "buff_all_ally",
+        "summon_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "multi14",
+      "cat": "多段複合",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "謝幕曲 抽1張牌，給予敵方主戰者2點傷害。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "last_words",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "dmg_face",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "dmg_face"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "multi15",
+      "cat": "多段複合",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 破壞1個敵方護符，破壞1個敵方從者，抽1張牌。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "destroy_opp_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower"
+            },
+            {
+              "action_type": "destroy_amulet",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "destroy_opp_follower",
+        "destroy_amulet"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb10",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "策動_1：召喚1個1/1的妖精。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "act",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 1,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "妖精"
+            }
+          ],
+          "act_cost": 1
+        }
+      ],
+      "action_types": [
+        "summon_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb11",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "策動：破壞1個自己的護符，抽2張牌。",
+      "src": "step72c",
+      "approx": true,
+      "note": "策動無費用標示以一次性自動觸發近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "act",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "destroy_amulet",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_my_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "destroy_amulet"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb12",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "證據_3：破壞1個敵方從者。",
+      "src": "step72c",
+      "approx": true,
+      "note": "證據以計數器近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "evidence",
+          "condition_threshold": 3,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "destroy_opp_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "destroy_opp_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb13",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "證據_1：抽1張牌。證據_3：再抽2張牌。",
+      "src": "step72c",
+      "note": "雙證據門檻；實測合併為證據>=1 全執行（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "evidence",
+          "condition_threshold": 1,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        },
+        {
+          "trigger": "fanfare",
+          "condition_type": "evidence",
+          "condition_threshold": 3,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "draw"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb14",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "融合：將手牌中1張法術與此卡融合，抽2張牌。",
+      "src": "step72c",
+      "note": "法術融合對象；實測融合段遺失僅剩抽牌（靜默） Step72已支援",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "fuse",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "fuse"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb15",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "融合_2：自身獲得【疾馳】。",
+      "src": "step72c",
+      "approx": true,
+      "note": "融合以出牌時消耗手牌近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "fusion",
+          "condition_threshold": 2,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "gain_keyword",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "storm",
+              "target": "self"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "gain_keyword"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb16",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "連携_2：給予敵方主戰者2點傷害。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "rally",
+          "condition_threshold": 2,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_face"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb17",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "連携_5：召喚1個3/3的騎士，抽1張牌。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "rally",
+          "condition_threshold": 5,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "summon_follower",
+              "value": 3,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "騎士"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "summon_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb18",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "【信仰_3】回復自己的主戰者2點生命。",
+      "src": "step72c",
+      "approx": true,
+      "note": "信仰以計數器近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "faith",
+          "condition_threshold": 3,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "heal",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "my_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "heal"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb19",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "【奧義】破壞敵方全體從者。",
+      "src": "step72c",
+      "approx": true,
+      "note": "奧義以計數器近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "skybound",
+          "condition_threshold": 10,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "destroy_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "all_opp_followers"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "destroy_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb20",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "【解放奧義】給予敵方主戰者10點傷害。",
+      "src": "step72c",
+      "approx": true,
+      "note": "解放奧義以計數器近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "skybound",
+          "condition_threshold": 15,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 10,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_face"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb21",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "【協作_5】自身獲得+1/+1。",
+      "src": "step72c",
+      "approx": true,
+      "note": "協作以連携計數近似",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "rally",
+          "condition_threshold": 5,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "buff_self",
+              "value": 1,
+              "secondary_value": 1,
+              "keyword": "",
+              "target": "self"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "buff_self"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb22",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "土之秘術_2 入場曲 召喚1個2/2的魔像。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "earth_rite",
+          "condition_threshold": 2,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 2,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "魔像"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb23",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "死靈術_6 入場曲 破壞1個敵方從者，抽1張牌。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "opp_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "necromancy",
+          "condition_threshold": 6,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "destroy_opp_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_opp_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "destroy_opp_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb24",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "葬送 入場曲 召喚1個1/1的骷髏。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "burial_rite",
+          "condition_threshold": 1,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "summon_follower",
+              "value": 1,
+              "secondary_value": 1,
+              "keyword": "",
+              "token_name": "骷髏"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "summon_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb25",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "覺醒 入場曲 給予敵方全體從者3點傷害。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "overflow",
+          "condition_threshold": 7,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_all_opp",
+              "value": 3,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "all_opp_followers"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_all_opp"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb26",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "連擊_3 入場曲 給予敵方主戰者3點傷害。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "combo",
+          "condition_threshold": 3,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "dmg_face",
+              "value": 3,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "opp_leader"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "dmg_face"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "wb27",
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 【亡者召還_5】抽1張牌。",
+      "src": "step72c",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 1,
+              "secondary_value": 0,
+              "keyword": ""
+            },
+            {
+              "action_type": "reanimate",
+              "value": 5,
+              "secondary_value": 1,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw",
+        "reanimate"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "adv01",
+      "cat": "對抗性雜項",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 此從者免疫傷害。",
+      "src": "step72c",
+      "note": "免疫無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "此從者免疫傷害。"
+      ],
+      "complex_markers_hit": [
+        "免疫"
+      ]
+    },
+    {
+      "id": "adv02",
+      "cat": "對抗性雜項",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 使1個敵方從者的攻擊力變為0。",
+      "src": "step72c",
+      "note": "攻防設定值無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "使1個敵方從者的攻擊力變為0。"
+      ],
+      "complex_markers_hit": [
+        "攻擊力變為"
+      ]
+    },
+    {
+      "id": "adv03",
+      "cat": "對抗性雜項",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 獲得額外回合。",
+      "src": "step72c",
+      "note": "額外回合無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "獲得額外回合。"
+      ],
+      "complex_markers_hit": [
+        "額外回合"
+      ]
+    },
+    {
+      "id": "adv04",
+      "cat": "對抗性雜項",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 自己的手牌上限+2。",
+      "src": "step72c",
+      "note": "手牌上限無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "自己的手牌上限+2。"
+      ],
+      "complex_markers_hit": [
+        "手牌上限+"
+      ]
+    },
+    {
+      "id": "adv05",
+      "cat": "對抗性雜項",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 若此從者將被破壞，取而代之將其返回手牌。",
+      "src": "step72c",
+      "note": "替代破壞無編碼，應標記",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [],
+      "action_types": [],
+      "unparsed_segments": [
+        "若此從者將被破壞，取而代之將其返回手牌。"
+      ],
+      "complex_markers_hit": [
+        "取而代之"
+      ]
+    },
+    {
+      "id": "adv06",
+      "cat": "對抗性雜項",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 自己的其他從者全體獲得-1/-1。",
+      "src": "step72c",
+      "note": "all_other_my_followers 減益應可解析（實測過度標記）",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "buff_follower",
+              "value": -1,
+              "secondary_value": -1,
+              "keyword": "",
+              "target": "all_other_my_followers"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "buff_follower"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "adv07",
+      "cat": "對抗性雜項",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 若土之印為3個以上，抽2張牌。",
+      "src": "step72c",
+      "note": "earth_sigils 門檻應可解析（實測過度標記）",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "threshold",
+          "condition_threshold": 3,
+          "condition_metric": "earth_sigils",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "adv08",
+      "cat": "對抗性雜項",
+      "schema": "exact",
+      "expect_flag": false,
+      "text": "入場曲 若自己的生命值為20，抽2張牌。",
+      "src": "step72c",
+      "note": "my_hp 等值門檻應可解析（實測過度標記）",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "threshold",
+          "condition_threshold": 20,
+          "condition_metric": "my_hp",
+          "condition_op": "==",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "draw",
+              "value": 2,
+              "secondary_value": 0,
+              "keyword": ""
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "draw"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "adv09",
+      "cat": "對抗性雜項",
+      "schema": "approx",
+      "expect_flag": false,
+      "text": "入場曲 移除自己的全體從者的【守護】。",
+      "src": "step72c",
+      "approx": true,
+      "note": "全體移除關鍵字以逐一移除近似（實測過度標記）",
+      "needs_llm": false,
+      "outcome": "ok_parsed",
+      "target_mode": "none",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "remove_keyword",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "ward",
+              "target": "all_my_followers"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "remove_keyword"
+      ],
+      "unparsed_segments": [],
+      "complex_markers_hit": []
+    },
+    {
+      "id": "adv10",
+      "cat": "對抗性雜項",
+      "schema": "gap",
+      "expect_flag": true,
+      "text": "入場曲 將1個自己的從者返回手牌，其費用變為0。",
+      "src": "step72c",
+      "note": "返回後費用歸零無編碼；實測費用段遺失（靜默）",
+      "needs_llm": true,
+      "outcome": "correctly_flagged",
+      "target_mode": "my_follower",
+      "keywords": [],
+      "branches": [
+        {
+          "trigger": "fanfare",
+          "condition_type": "none",
+          "condition_threshold": 0,
+          "condition_metric": "",
+          "condition_op": ">=",
+          "choose_group": 0,
+          "actions": [
+            {
+              "action_type": "bounce_follower",
+              "value": 0,
+              "secondary_value": 0,
+              "keyword": "",
+              "target": "chosen_my_follower"
+            }
+          ]
+        }
+      ],
+      "action_types": [
+        "bounce_follower"
+      ],
+      "unparsed_segments": [
+        "將1個自己的從者返回手牌，其費用變為0。"
+      ],
       "complex_markers_hit": []
     }
   ]

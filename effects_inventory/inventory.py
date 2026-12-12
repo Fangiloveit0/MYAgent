@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Step70：effects needs_llm 盤點（最新6彈句式強化後重跑）。
+"""Step72C：effects needs_llm 盤點（合成語料擴大至 332 例）。
 
 以合成中文語料 corpus.json 跑 compile_with_local_heuristic，
 統計 needs_llm 比例、exact/approx/flagged 分類、未覆蓋句式排行、
@@ -76,7 +76,7 @@ def main():
     flagged = [r for r in rows if r["needs_llm"]]
     by_outcome = Counter(r["outcome"] for r in rows)
     by_schema = {}
-    for schema in ("expressible", "approx", "partial", "gap"):
+    for schema in ("exact", "approx", "gap"):
         sub = [r for r in rows if r["schema"] == schema]
         n_flag = sum(r["needs_llm"] for r in sub)
         by_schema[schema] = {
@@ -106,9 +106,14 @@ def main():
         "category_ranking": ranking,
         "flagged_with_partial_actions": sum(1 for r in flagged if r["action_types"]),
         "flagged_no_actions": sum(1 for r in flagged if not r["action_types"]),
-        "approx_count": sum(1 for r in rows if r.get("approx")),
+        "approx_count": sum(1 for r in rows if r["schema"] == "approx"),
         "exact_count": sum(1 for r in rows
-                           if r["schema"] == "expressible" and not r["needs_llm"]),
+                           if r["schema"] == "exact" and not r["needs_llm"]),
+        "silent_ids": [r["id"] for r in rows
+                       if r["outcome"] == "silent_misparse"],
+        "over_flagged_ids": [r["id"] for r in rows
+                             if r["outcome"] == "over_flagged"],
+        "step72c_new": sum(1 for r in rows if r.get("src") == "step72c"),
         "action_type_dist": dict(Counter(
             a for r in rows for a in r["action_types"]).most_common()),
         "trigger_dist": dict(Counter(
@@ -129,12 +134,12 @@ def main():
         return f"{x:.1%}"
 
     lines = [
-        "# Step70 effects needs_llm 盤點（最新6彈句式強化後）",
+        "# Step72C effects needs_llm 盤點（合成語料 332 例）",
         "",
         f"- 語料：合成中文技能文字 {total} 例（`corpus.json`，模仿 WB 卡面句式，"
         "非真實卡表；類別件數為設計配比，不代表實卡盛行率）",
-        "- 編譯器：`../sv_ai_v2/compile_effects_llm.py` 的 `compile_with_local_heuristic`（Step70 擴充）",
-        "- 對照：Step34A 語料 201 例 needs_llm 16；Step70 同 201 例 needs_llm 4（原 gap01-12 已支援），擴充至 222 例後 needs_llm 8（全為 gap）、靜默 0、過度標記 0",
+        "- 編譯器：`../sv_ai_v2/compile_effects_llm.py` 的 `compile_with_local_heuristic`",
+        "- 對照：Step70 語料 222 例 needs_llm 8、靜默 0、過度標記 0；Step72C 新增 110 例對抗性句式（src=step72c）後之統計如下，靜默/過度標記為本輪新發現，待編譯器修正（本輪不改編譯器）",
         f"- 分類：exact（完整解析）{stats['exact_count']}、approx（文件化近似）"
         f"{stats['approx_count']}、needs_llm {len(flagged)}；"
         "approx 不計入 exact，覆蓋率含 approx 須連同此行解讀",
@@ -153,19 +158,18 @@ def main():
         "| schema | 例數 | needs_llm | 覆蓋率 |",
         "|---|---|---|---|",
     ]
-    for schema, label in (("expressible", "expressible（完整可表達）"),
+    for schema, label in (("exact", "exact（完整可表達）"),
                           ("approx", "approx（文件化近似）"),
-                          ("partial", "partial（部分，語意遺失）"),
-                          ("gap", "gap（無法表達）")):
+                          ("gap", "gap（無法表達，應標 needs_llm）")):
         if by_schema[schema]["n"] == 0:
             continue
         s = by_schema[schema]
         lines.append(f"| {label} | {s['n']} | {s['needs_llm']} | {pct(s['coverage'])} |")
     lines += [
         "",
-        "解讀：approx 為已支援但語意經文件化近似（計數器/第一選項/佔位身材等，"
-        "見 STEP70_REPORT 近似清單）；gap 被標記是正確行為，"
-        "真正的問題是其中未被標記的靜默誤解析。",
+        "解讀：approx 為已支援但語意經文件化近似且主效果保留（計數器/"
+        "choose 啟發式/佔位身材等）；gap 被標記是正確行為，真正的問題"
+        "是其中未被標記的靜默誤解析（整段遺失/錯邊/錯觸發/錯 metric）。",
         "",
         "## 未覆蓋句式類型排行（needs_llm 件數）",
         "",
@@ -194,19 +198,17 @@ def main():
         f"- conditions：{stats['condition_dist']}",
         f"- _COMPLEX_MARKERS 命中：{stats['complex_marker_hits']}",
         "",
-        "## Step70 結論與剩餘缺口",
+        "## Step72C 結論與剩餘缺口",
         "",
-        "- Step70 新增：其他原始消費條件、其他從者 target、多指定、"
-        "攻防過濾、障壁/光紋、不能被攻擊/不會被能力破壞、進化/"
-        "超進化 action、亡者召還、破壞護符、移除關鍵字、信仰/"
-        "奧義/爆能強化/協作條件、進場/使用法術/抽牌/受傷 trigger；"
-        "未知條件與激奏/結晶/消失/紋章安全抑制（unsupported），"
-        "不無條件誤觸。",
-        "- 仍標 needs_llm（不臆測）：具名衍生物身材未知、召喚等同"
-        "被破壞身材、抽等同被破壞費用、交換手牌、激奏/結晶替代"
-        "形態、紋章/倒數、牌堆無重複等未知條件——需形態選擇編碼"
-        "或 LLM 補編譯。真實最新 6 彈覆蓋率以 Nai 本機重新 crawl"
-        " 後 compile 的 effects_audit_report.txt 為準。",
+        "- 本輪僅擴大語料與盤點，不改編譯器；靜默誤解析與過度標記"
+        "清單如上，供主代理排修正優先序（靜默優先：未知觸發誤歸"
+        "fanfare、條件/捨棄/融合段遺失、敵我 metric 誤映射、"
+        "choose-2/else/雙門檻合併）。",
+        "- 仍正確標 needs_llm（不臆測）：激奏/結晶替代形態、紋章/"
+        "倒數、沉默、交換手牌、具名 token 身材未知、X 依未支援"
+        "數量來源等——需 schema 擴充或 LLM 補編譯。真實最新 6 彈"
+        "覆蓋率以 Nai 本機重新 crawl 後 compile 的 "
+        "effects_audit_report.txt 為準；合成語料類別配比不代表實卡盛行率。",
     ]
 
     with open(os.path.join(HERE, "REPORT.md"), "w", encoding="utf-8") as f:
@@ -215,6 +217,8 @@ def main():
     print(f"total={total} needs_llm={len(flagged)} coverage={stats['coverage']:.1%} "
           f"outcomes={dict(by_outcome)}")
     print("ranking:", [(r["cat"], r["needs_llm"], r["n"], r["silent"]) for r in ranking])
+    print("silent:", stats["silent_ids"])
+    print("over_flagged:", stats["over_flagged_ids"])
 
 
 if __name__ == "__main__":

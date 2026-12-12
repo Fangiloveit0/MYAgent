@@ -1,4 +1,5 @@
 import random
+import re
 import numpy as np
 from config import (ACTION_SIZE, ITEM_DIM, GLOBAL_DIM, MAX_HAND, MAX_BOARD,
                     ROI_MAP, board_slot_boxes)
@@ -29,7 +30,7 @@ _FANFARE_FILTER_CACHE: dict = {}
 _LEGACY_TARGET_OPP = frozenset({
     "destroy_opp_follower", "dmg_follower", "destroy_follower",
     "banish_follower", "bounce_follower", "transform_follower",
-    "steal_follower", "buff_follower"})
+    "steal_follower", "buff_follower", "silence"})
 # Step28A（Gemini #4）：heal 不列入——execute 中 heal target=""
 # 是回復主戰者而非指定我方從者，列入會使無費用過濾的 heal
 # 誤觸發「有未過濾指定效果」而丟棄同卡的費用約束。
@@ -128,6 +129,9 @@ class Follower:
         "temp_keywords", "temp_buffs",
         # Step71：是否已計入本場同名進場歷史（排除自身用）
         "entered_recorded",
+        # Step72B：沉默（失去所有能力）與本回合進場（突進/疾馳
+        # 被沉默或變身後重算攻擊權用）
+        "silenced", "entered_this_turn", "temp_silence_state",
     )
 
     def __init__(self, card: dict, summon_sick: bool = True):
@@ -138,7 +142,14 @@ class Follower:
         self.max_hp = self.hp
         self.card_data = card
 
-        kw = card.get("keywords", [])
+        # Step72B：常駐關鍵字可能只在 effects_v2.keywords
+        # （token/感知快照），與 card.keywords 合併判定，
+        # 原版僅 barrier 看 v2，守護/疾馳等會遺失。
+        kw = list(card.get("keywords", []) or [])
+        for _k in (card.get("effects_v2") or {}).get(
+                "keywords") or []:
+            if _k not in kw:
+                kw.append(_k)
         self.ward = "ward" in kw
         self.bane = "bane" in kw
         self.drain = "drain" in kw
@@ -162,17 +173,29 @@ class Follower:
         self.must_be_targeted = bool(v2.get(
             "must_be_targeted", card.get("must_be_targeted", False)))
         self.extra_attack_used = False
+        self.silenced = bool(card.get("silenced", False))
+        self.temp_silence_state = None
+        self.entered_this_turn = bool(summon_sick)
         self.temp_keywords = []
         self.temp_buffs = []
         self.entered_recorded = False
 
-        if "storm" in kw:
+        if "storm" in kw and not self.silenced:
             self.can_attack, self.can_face = True, True
-        elif "rush" in kw:
+        elif "rush" in kw and not self.silenced:
             self.can_attack, self.can_face = True, False
         else:
             self.can_attack = not summon_sick
             self.can_face = not summon_sick
+        if self.silenced:
+            self.ward = self.bane = self.drain = False
+            self.ambush = self.intimidate = self.barrier = False
+            self.untargetable = self.immune_damage = False
+            self.cannot_attack = self.double_attack = False
+            self.cannot_be_attacked = False
+            self.cannot_be_destroyed_by_effects = False
+            self.must_be_targeted = False
+            self.sevo_face = 0
 
     def apply_keyword(self, kw: str, duration: str = ""):
         if duration == "until_end_of_turn":
@@ -194,6 +217,21 @@ class Follower:
             self.intimidate = True
         elif kw == "barrier":
             self.barrier = True
+        # Step72B：授予常駐型能力以偽關鍵字編碼（編譯器約定）
+        elif kw == "cannot_be_attacked":
+            self.cannot_be_attacked = True
+        elif kw == "untargetable":
+            self.untargetable = True
+        elif kw == "immune_damage":
+            self.immune_damage = True
+        elif kw == "cannot_attack":
+            self.cannot_attack = True
+        elif kw == "cannot_be_destroyed_by_effects":
+            self.cannot_be_destroyed_by_effects = True
+        elif kw == "must_be_targeted":
+            self.must_be_targeted = True
+        elif kw == "double_attack":
+            self.double_attack = True
 
     def remove_keyword(self, kw: str):
         """Step70 移除關鍵字（守護/必殺/吸血/潛行/威懾/障壁等）。"""
@@ -209,12 +247,84 @@ class Follower:
             self.intimidate = False
         elif kw == "barrier":
             self.barrier = False
+        elif kw == "cannot_be_attacked":
+            self.cannot_be_attacked = False
+        elif kw == "untargetable":
+            self.untargetable = False
+        elif kw == "immune_damage":
+            self.immune_damage = False
+        elif kw == "cannot_attack":
+            self.cannot_attack = False
+        elif kw == "cannot_be_destroyed_by_effects":
+            self.cannot_be_destroyed_by_effects = False
+        elif kw == "must_be_targeted":
+            self.must_be_targeted = False
+        elif kw == "double_attack":
+            self.double_attack = False
         elif kw == "storm":
             self.can_face = False
+            # Step72B：本回合進場且無突進時，失去疾馳即
+            # 不能攻擊（原版仍可攻擊從者）。
+            card = getattr(self, "card_data", None) or {}
+            innate = set(card.get("keywords") or []) | set(
+                (card.get("effects_v2") or {}).get(
+                    "keywords") or [])
+            if getattr(self, "entered_this_turn", False) \
+                    and "rush" not in innate \
+                    and "rush" not in getattr(
+                        self, "temp_keywords", []):
+                self.can_attack = False
         elif kw == "rush":
-            pass  # 突進僅進場回合有意義，不回溯攻擊權
+            # Step72B：本回合進場且無疾馳（can_face）時，
+            # 失去突進即不能攻擊。
+            if getattr(self, "entered_this_turn", False) \
+                    and not self.can_face:
+                self.can_attack = False
         self.temp_keywords = [k for k in getattr(
             self, "temp_keywords", []) if k != kw]
+
+    def silence(self, duration: str = ""):
+        """Step72B 沉默：失去所有能力（關鍵字/常駐旗標/效果分支）。
+
+        攻防數值（含已獲得的 +/- 與進化加成）保留，與 WB
+        「失去所有能力」一致；暫時增益的到期扣除仍保留
+        temp_buffs。疾馳/突進消失後，攻擊權依是否本回合
+        進場重算：本回合進場者不能攻擊，已在場者可正常
+        攻擊（含主戰者）。cannot_attack 等限制一併解除。
+        原 card_data 不改（返回手牌後恢復原卡能力）；
+        silenced 旗標由 execute_compiled_branches 中央守衛
+        阻擋其一切 trigger 分支。之後新獲得的關鍵字仍生效。
+        """
+        # Step72B：until_end_of_turn 沉默到期恢復（快照原狀態；
+        # 已永久沉默者不快照，到期不誤恢復）。
+        if duration == "until_end_of_turn" and not self.silenced:
+            self.temp_silence_state = {
+                k: getattr(self, k) for k in (
+                    "ward", "bane", "drain", "ambush", "intimidate",
+                    "barrier", "untargetable", "immune_damage",
+                    "cannot_attack", "double_attack",
+                    "cannot_be_attacked",
+                    "cannot_be_destroyed_by_effects",
+                    "must_be_targeted", "sevo_face",
+                    "can_attack", "can_face")}
+            self.temp_silence_state["temp_keywords"] = list(
+                self.temp_keywords)
+        self.silenced = True
+        self.ward = self.bane = self.drain = False
+        self.ambush = self.intimidate = self.barrier = False
+        self.untargetable = self.immune_damage = False
+        self.cannot_attack = self.double_attack = False
+        self.cannot_be_attacked = False
+        self.cannot_be_destroyed_by_effects = False
+        self.must_be_targeted = False
+        self.sevo_face = 0
+        self.temp_keywords = []
+        if getattr(self, "entered_this_turn", False):
+            self.can_attack = False
+            self.can_face = False
+        elif self.can_attack:
+            # 已在場且尚未攻擊：失去疾馳不影響正常攻擊權
+            self.can_face = True
 
     def clone(self) -> "Follower":
         f = Follower.__new__(Follower)
@@ -244,6 +354,11 @@ class Follower:
                 self.cannot_be_destroyed_by_effects
             f.must_be_targeted = self.must_be_targeted
             f.entered_recorded = self.entered_recorded
+            f.silenced = self.silenced
+            f.entered_this_turn = self.entered_this_turn
+            f.temp_silence_state = (
+                dict(self.temp_silence_state)
+                if self.temp_silence_state else None)
         except AttributeError:
             f.ambush = getattr(self, "ambush", False)
             f.intimidate = getattr(self, "intimidate", False)
@@ -265,6 +380,11 @@ class Follower:
             f.must_be_targeted = getattr(self, "must_be_targeted", False)
             f.entered_recorded = getattr(
                 self, "entered_recorded", False)
+            f.silenced = getattr(self, "silenced", False)
+            f.entered_this_turn = getattr(
+                self, "entered_this_turn", False)
+            _tss = getattr(self, "temp_silence_state", None)
+            f.temp_silence_state = dict(_tss) if _tss else None
         return f
 
     def remove_temp_effects(self):
@@ -281,9 +401,11 @@ class Follower:
             self.max_hp = max(1, self.max_hp - hp)
         self.temp_buffs = []
         card = getattr(self, "card_data", None) or {}
-        innate = set(card.get("keywords") or [])
-        innate.update((card.get("effects_v2") or {}).get(
-            "keywords") or [])
+        innate = set() if getattr(self, "silenced", False) else \
+            set(card.get("keywords") or [])
+        if not getattr(self, "silenced", False):
+            innate.update((card.get("effects_v2") or {}).get(
+                "keywords") or [])
         for kw in getattr(self, "temp_keywords", []):
             if kw in innate:
                 continue
@@ -306,7 +428,23 @@ class Follower:
                 self.intimidate = False
             elif kw == "barrier":
                 self.barrier = False
+            elif kw in ("cannot_be_attacked", "untargetable",
+                        "immune_damage", "cannot_attack",
+                        "cannot_be_destroyed_by_effects",
+                        "must_be_targeted", "double_attack"):
+                # 偽關鍵字暫時授予到期；卡片本體常駐旗標保留
+                v2 = card.get("effects_v2") or {}
+                if not (v2.get(kw) or card.get(kw)):
+                    setattr(self, kw, False)
         self.temp_keywords = []
+        # Step72B：暫時沉默到期恢復能力快照
+        state = getattr(self, "temp_silence_state", None)
+        if state:
+            self.temp_silence_state = None
+            self.silenced = False
+            for k, v in state.items():
+                if k != "temp_keywords":
+                    setattr(self, k, v)
 
     def write_feature_vector(self, vec: np.ndarray) -> None:
         """把特徵直接寫入既有列（Step 17：encode 熱路徑免配置）。
@@ -392,6 +530,12 @@ class SVHeadlessEnv:
         "entered_name_counts",
         # Step71：開局留換各方實際換掉張數（回放/診斷）
         "mulligan_replaced",
+        # Step72B：護符實體（倒數/謝幕曲/回合觸發）與紋章
+        # （主戰者常駐效果，不佔場上格、不計 amulet_count）。
+        # amulet_entities[side]=[{"card":dict,"countdown":int|None}]
+        # amulet_count 仍為計數真相（感知/手刻 env 可只有計數，
+        # entities 為已知身分的子集）。
+        "amulet_entities", "emblems",
         # Step28C：_ensure_state 已補齊旗標（熱路徑免逐欄 getattr）
         "_state_ready",
     )
@@ -431,6 +575,8 @@ class SVHeadlessEnv:
         self.evolve_count = [0, 0]
         self.entered_name_counts = [{}, {}]
         self.mulligan_replaced = [0, 0]
+        self.amulet_entities = [[], []]
+        self.emblems = [[], []]
         self.pending_act = [[], []]
         self._trigger_depth = 0
         self.decks = [list(deck0 or []), list(deck1 or [])]
@@ -537,6 +683,11 @@ class SVHeadlessEnv:
                 self, "entered_name_counts", [{}, {}])]
         env.mulligan_replaced = list(getattr(
             self, "mulligan_replaced", [0, 0]))
+        env.amulet_entities = [
+            [dict(e) for e in side] for side in getattr(
+                self, "amulet_entities", [[], []])]
+        env.emblems = [list(x) for x in getattr(
+            self, "emblems", [[], []])]
         # Step28C：clone 已逐欄補齊 Step22/23 欄位（缺欄位用
         # 預設），故標記 ready；唯 rng 為 None 的手刻 env 例外，
         # 交 _ensure_state 補播種（與原版行為相同）。
@@ -570,6 +721,8 @@ class SVHeadlessEnv:
                 ("evolve_count", [0, 0]),
                 ("entered_name_counts", [{}, {}]),
                 ("mulligan_replaced", [0, 0]),
+                ("amulet_entities", [[], []]),
+                ("emblems", [[], []]),
                 ("_trigger_depth", 0)):
             if getattr(self, attr, None) is None:
                 setattr(self, attr, default)
@@ -845,7 +998,7 @@ class SVHeadlessEnv:
                    for k in ("filter_cost", "filter_cost_min",
                              "filter_cost_max", "filter_atk_min",
                              "filter_atk_max", "filter_hp_min",
-                             "filter_hp_max"))
+                             "filter_hp_max", "filter_class_id"))
 
     @staticmethod
     def _stat_filter_ok(act: dict, follower) -> bool:
@@ -859,6 +1012,20 @@ class SVHeadlessEnv:
             if bound >= 0 and (val < bound if is_min else val > bound):
                 return False
         return True
+
+    @staticmethod
+    def _class_filter_ok(act: dict, follower) -> bool:
+        """Step72B 職業過濾（mask 與 resolve 共用判定）。"""
+        want = SVHeadlessEnv._filter_int(act.get("filter_class_id"))
+        if want < 0:
+            return True
+        card = getattr(follower, "card_data", None) or {}
+        have = card.get("class_id", card.get(
+            "clan", card.get("class", card.get("raw_class"))))
+        try:
+            return int(have) == want
+        except (TypeError, ValueError):
+            return False
 
     def _fanfare_target_filters(self, card: dict, tgt_mode: str):
         """出牌指定目標的費用過濾約束（Step26B，供 legal mask）。
@@ -928,6 +1095,38 @@ class SVHeadlessEnv:
             return None, untargeted_alt
         return constraints, untargeted_alt
 
+    @staticmethod
+    def _is_emblem_card(card: dict) -> bool:
+        """Step72B 紋章判定：effects_v2/card 的 is_emblem 旗標。
+
+        紋章是主戰者常駐效果，不佔場上格、不計護符數；
+        未標旗標的「獲得紋章」分支若編譯器以 unsupported
+        抑制，sim 不執行（安全抑制，不臆測紋章內容）。
+        """
+        v2 = card.get("effects_v2") or {}
+        return bool(v2.get("is_emblem") or card.get("is_emblem"))
+
+    @staticmethod
+    def _card_countdown(card: dict):
+        """Step72B 倒數護符倒數值：欄位優先，卡文【倒數_N】次之。
+
+        回傳 int 或 None（非倒數護符）。欄位名容忍
+        countdown / countdown_value（card 與 effects_v2）。
+        """
+        v2 = card.get("effects_v2") or {}
+        for src in (v2, card):
+            for key in ("countdown", "countdown_value"):
+                val = src.get(key)
+                if val is not None:
+                    try:
+                        return max(0, int(val))
+                    except (TypeError, ValueError):
+                        pass
+        text = str(card.get("skill_text")
+                   or card.get("raw_text") or "")
+        m = re.search(r"倒數[_\s：:]*(\d+)", text)
+        return int(m.group(1)) if m else None
+
     def get_legal_mask(self) -> np.ndarray:
         self._ensure_state()
         mask = np.zeros(ACTION_SIZE, dtype=np.float32)
@@ -942,7 +1141,8 @@ class SVHeadlessEnv:
             # Step 24: 護符同樣佔場上格，滿場不可打出（舊版僅
             # 擋從者，護符會被建議打出後 step 失敗）。
             if card.get("type") in ("follower", "amulet") \
-                    and len(board) >= MAX_BOARD:
+                    and len(board) >= MAX_BOARD \
+                    and not self._is_emblem_card(card):
                 continue
             tgt_mode = card.get("target", "none")
             if tgt_mode in ("opp_follower", "my_follower"):
@@ -969,6 +1169,7 @@ class SVHeadlessEnv:
                         self._cost_filter_ok(
                             a, self._follower_cost(f))
                         and self._stat_filter_ok(a, f)
+                        and self._class_filter_ok(a, f)
                         for a in constraints))]
                 for j in targetable:
                     mask[i * 13 + (offset + j)] = 1.0
@@ -984,9 +1185,15 @@ class SVHeadlessEnv:
         can_evo = (p == 0 and self.turn >= 5) or (p == 1 and self.turn >= 4)
         can_sevo = (p == 0 and self.turn >= 7) or (p == 1 and self.turn >= 6)
         for i in range(len(board)):
-            if can_evo and self.ep[p] > 0:
+            # Step72B：已進化者不可再進化、已超進化者不可再
+            # 超進化（原版 mask 未檢查，可重複進化同一從者）；
+            # 已進化者仍可超進化（與效果進化 action 一致）。
+            if can_evo and self.ep[p] > 0 and not getattr(
+                    board[i], "evolved", False):
                 mask[117 + i] = 1.0
-            if can_sevo and self.sep[p] > 0 and not board[i].immune_turn:
+            if can_sevo and self.sep[p] > 0 \
+                    and not board[i].immune_turn \
+                    and not getattr(board[i], "super_evolved", False):
                 mask[122 + i] = 1.0
 
         def _attackable(t):
@@ -1090,16 +1297,7 @@ class SVHeadlessEnv:
             if not (self._cost_filter_ok(act, self._follower_cost(f))
                     and self._stat_filter_ok(act, f)):
                 return False
-            want_class = self._filter_int(act.get("filter_class_id"))
-            if want_class >= 0:
-                card = getattr(f, "card_data", None) or {}
-                have = card.get("class_id", card.get(
-                    "clan", card.get("class", card.get("raw_class"))))
-                try:
-                    return int(have) == want_class
-                except (TypeError, ValueError):
-                    return False
-            return True
+            return self._class_filter_ok(act, f)
 
         def best(board, side):
             cand = [(i, f) for i, f in enumerate(board)
@@ -1147,15 +1345,35 @@ class SVHeadlessEnv:
             idx = chosen_my
             if idx is None or idx < 0:
                 idx = t_idx - 8 if 8 <= t_idx <= 12 else -1
+            got = []
             if 0 <= idx < len(self.boards[p]):
                 f = self.boards[p][idx]
-                ok = eligible(f) and not getattr(f, "untargetable", False)
-                return [(p, f)] if ok else []
-            return [] if strict else best(self.boards[p], p)
+                if eligible(f) and not getattr(
+                        f, "untargetable", False):
+                    got = [(p, f)]
+            elif not strict:
+                got = best(self.boards[p], p)
+            # Step72B 多指定（我方）：其餘名額選最佳合法目標
+            # 不重複（原版只有 chosen_opp 支援 target_count>1）
+            if count > 1 and got:
+                pool = [f for f in self.boards[p]
+                        if f is not got[0][1] and eligible(f)
+                        and not getattr(f, "untargetable", False)]
+                pool.sort(key=lambda f: f.atk + f.hp, reverse=True)
+                got += [(p, f) for f in pool[:count - 1]]
+            return got
         if target == "chosen_any_follower":
             # 無動作編碼可指定任一從者：最佳敵方、次弱我方近似
             got = best(self.boards[opp], opp)
             if got:
+                if count > 1:
+                    pool = [f for f in self.boards[opp]
+                            if f is not got[0][1] and eligible(f)
+                            and not getattr(
+                                f, "untargetable", False)]
+                    pool.sort(key=lambda f: f.atk + f.hp,
+                              reverse=True)
+                    got += [(opp, f) for f in pool[:count - 1]]
                 return got
             cand = [f for f in self.boards[p]
                     if eligible(f)
@@ -1407,6 +1625,15 @@ class SVHeadlessEnv:
                         if f is self_follower and i < len(clone.boards[p]):
                             clone_follower = clone.boards[p][i]
                             break
+                # Step72B：context_follower（攻擊者等）須映射到
+                # clone，否則 choose 評估會改到本體從者。
+                clone_context = None
+                if context_follower is not None:
+                    for _side in (0, 1):
+                        for i, f in enumerate(self.boards[_side]):
+                            if f is context_follower and i < len(
+                                    clone.boards[_side]):
+                                clone_context = clone.boards[_side][i]
                 fake = dict(card)
                 fake["effects_v2"] = {
                     **(card.get("effects_v2") or {}),
@@ -1414,7 +1641,8 @@ class SVHeadlessEnv:
                 executed = clone.execute_compiled_branches(
                     fake, trigger=trigger, t_idx=t_idx, owner=owner,
                     self_follower=clone_follower, chosen_opp=chosen_opp,
-                    chosen_my=chosen_my, context_follower=context_follower)
+                    chosen_my=chosen_my,
+                    context_follower=clone_context)
                 if not executed:
                     continue
                 score = clone._evaluate_state(p)
@@ -1598,6 +1826,33 @@ class SVHeadlessEnv:
                 break
         return executed
 
+    def _damage_leader(self, side, amount) -> int:
+        """Step72B 統一主戰者傷害並觸發 leader_damaged。
+
+        原版只有 dmg_face action 觸發，戰鬥打臉/舊版直傷/
+        超進化打臉皆不觸發。amount<=0 不觸發。
+        """
+        if amount <= 0:
+            return 0
+        self.hp[side] -= amount
+        if self._trigger_depth < 8:
+            self._trigger_depth += 1
+            try:
+                for f in list(self.boards[side]):
+                    if f.hp > 0:
+                        self.execute_compiled_branches(
+                            f.card_data, trigger="leader_damaged",
+                            owner=side, self_follower=f)
+                # 紋章的 leader_damaged 常駐效果
+                self._ensure_state()
+                for emblem in list(self.emblems[side]):
+                    self.execute_compiled_branches(
+                        emblem, trigger="leader_damaged",
+                        owner=side)
+            finally:
+                self._trigger_depth -= 1
+        return amount
+
     def _damage_follower(self, side, follower, amount) -> int:
         """Step70 統一從者傷害：免傷/障壁（首次歸零並失去）。"""
         if amount <= 0 or getattr(follower, "immune_damage", False) \
@@ -1683,6 +1938,18 @@ class SVHeadlessEnv:
         （舊呼叫端忽略回傳值，相容）。
         """
         self._ensure_state()
+        # Step72B 安全抑制：未知/替代形態觸發永不執行
+        # （激奏/結晶/紋章獲得等未建模形態由編譯器標
+        # unsupported，sim 不得無條件誤觸）。
+        if trigger in ("unsupported", "accelerate",
+                       "crystallize", "emblem"):
+            return 0
+        # Step72B 沉默：被沉默從者的所有能力分支不執行
+        # （謝幕曲/攻擊時/回合觸發等皆然）。self_follower
+        # 為 None 的法術/護符/紋章不受影響。
+        if self_follower is not None and getattr(
+                self_follower, "silenced", False):
+            return 0
         p = self.active if owner is None else owner
         opp = 1 - p
         v2 = card.get("effects_v2")
@@ -1695,6 +1962,9 @@ class SVHeadlessEnv:
         chosen_choose = {}  # group -> 選中 branch id（Step25B）
         executed_count = 0
         for br in v2.get("branches", []):
+            if self_follower is not None and getattr(
+                    self_follower, "silenced", False):
+                break  # 執行中被沉默：後續分支不再發動
             if br.get("trigger") != trigger:
                 continue
             group = int(br.get("choose_group", 0))
@@ -1741,13 +2011,17 @@ class SVHeadlessEnv:
                     self.earth_sigils[p] -= thresh
                 elif ctype == "necromancy":
                     self.graveyard[p] -= thresh
+                    # Step72B：消耗墓地須同步移除身分，否則
+                    # 亡者召還仍可拉回已被死靈術消耗的卡。
+                    del self.graveyard_cards[p][:thresh]
                 else:
                     fodder = [i for i, c in enumerate(self.hands[p])
                               if c.get("type") == "follower"]
                     fodder.sort(key=lambda i: self._effective_cost(self.hands[p][i]))
                     for idx in sorted(fodder[:max(1, thresh)], reverse=True):
-                        self.hands[p].pop(idx)
+                        buried = self.hands[p].pop(idx)
                         self.graveyard[p] += 1
+                        self.graveyard_cards[p].append(buried)
             elif not self._condition_met(
                     br, p, card, self_follower=self_follower):
                 continue
@@ -1794,11 +2068,28 @@ class SVHeadlessEnv:
                 elif atype == "draw_until":
                     self._draw_cards(p, max(0, val - len(self.hands[p])))
                 elif atype == "discard_hand":
-                    # 玩家選擇近似：rng 隨機捨棄
-                    for _ in range(min(val, len(self.hands[p]))):
-                        idx = self.rng.randrange(len(self.hands[p]))
-                        self.hands[p].pop(idx)
-                        self.graveyard[p] += 1
+                    # 玩家選擇近似：rng 隨機捨棄；Step72B target
+                    # 決定陣營（雙方/敵方），filter_type/費用
+                    # 過濾可捨牌池（原版一律捨自己任意牌）。
+                    sides = ([p, opp] if target == "both_players"
+                             else [opp] if target == "opp_leader"
+                             else [p])
+                    for side in sides:
+                        for _ in range(val):
+                            pool = [i for i, c in enumerate(
+                                self.hands[side])
+                                if (not act.get("filter_type")
+                                    or c.get("type") == act.get(
+                                        "filter_type"))
+                                and self._cost_filter_ok(
+                                    act, int(c.get("cost", 0)
+                                             or 0))]
+                            if not pool:
+                                break
+                            idx = pool[self.rng.randrange(len(pool))]
+                            self.graveyard_cards[side].append(
+                                self.hands[side].pop(idx))
+                            self.graveyard[side] += 1
                 elif atype == "shuffle_hand_to_deck":
                     for _ in range(min(val, len(self.hands[p]))):
                         idx = self.rng.randrange(len(self.hands[p]))
@@ -1806,26 +2097,13 @@ class SVHeadlessEnv:
                             self.hands[p].pop(idx)))
                     self.rng.shuffle(self.decks[p])
                 elif atype == "dmg_face":
-                    hurt = []
                     if target == "my_leader":
-                        self.hp[p] -= val; hurt = [p]
+                        self._damage_leader(p, val)
                     elif target == "both_leaders":
-                        self.hp[p] -= val
-                        self.hp[opp] -= val; hurt = [p, opp]
+                        self._damage_leader(p, val)
+                        self._damage_leader(opp, val)
                     else:
-                        self.hp[opp] -= val; hurt = [opp]
-                    if val > 0 and self._trigger_depth < 8:
-                        self._trigger_depth += 1
-                        try:
-                            for side in hurt:
-                                for f in list(self.boards[side]):
-                                    if f.hp > 0:
-                                        self.execute_compiled_branches(
-                                            f.card_data,
-                                            trigger="leader_damaged",
-                                            owner=side, self_follower=f)
-                        finally:
-                            self._trigger_depth -= 1
+                        self._damage_leader(opp, val)
                 elif atype in ("dmg_follower", "dmg_all_opp"):
                     default = ("all_opp_followers" if atype == "dmg_all_opp"
                                else "chosen_opp_follower")
@@ -1837,6 +2115,11 @@ class SVHeadlessEnv:
                     if target in ("", "my_leader"):
                         self.hp[p] = min(self.max_hp_leader[p], self.hp[p] + val)
                     elif target == "opp_leader":
+                        self.hp[opp] = min(self.max_hp_leader[opp],
+                                           self.hp[opp] + val)
+                    elif target == "both_leaders":
+                        self.hp[p] = min(self.max_hp_leader[p],
+                                          self.hp[p] + val)
                         self.hp[opp] = min(self.max_hp_leader[opp],
                                            self.hp[opp] + val)
                     else:
@@ -1868,10 +2151,11 @@ class SVHeadlessEnv:
                     self._cleanup_dead_followers(opp)
                 elif atype in ("destroy_opp_follower", "destroy_follower"):
                     for _side, f in targets("chosen_opp_follower"):
+                        # Step72B：超進化免傷（immune_turn）只免
+                        # 傷害，不免能力破壞（原版誤擋破壞）。
                         if not getattr(
                                 f, "cannot_be_destroyed_by_effects",
-                                False) and not getattr(
-                                f, "immune_turn", False):
+                                False):
                             f.hp = 0
                     self._cleanup_dead_followers(p)
                     self._cleanup_dead_followers(opp)
@@ -1897,7 +2181,21 @@ class SVHeadlessEnv:
                         tpl = self._token_template(act, val, kw,
                                                    "變身衍生物")
                         new_f = Follower(tpl, summon_sick=True)
-                        new_f.can_attack, new_f.can_face = f.can_attack, f.can_face
+                        # Step72B：變身保留進場回合身分，攻擊權
+                        # 依新形態關鍵字重算（變身為疾馳可打臉；
+                        # 已攻擊過者 can_attack=False 不恢復）。
+                        new_f.entered_this_turn = getattr(
+                            f, "entered_this_turn", False)
+                        new_f.entered_recorded = getattr(
+                            f, "entered_recorded", False)
+                        if not f.can_attack and not getattr(
+                                f, "entered_this_turn", False):
+                            new_f.can_attack = False
+                            new_f.can_face = False
+                        elif not new_f.entered_this_turn:
+                            new_f.can_attack = f.can_attack
+                            new_f.can_face = f.can_face or \
+                                new_f.can_face
                         self.boards[side][idx] = new_f
                 elif atype == "steal_follower":
                     for side, f in targets("chosen_opp_follower"):
@@ -1965,12 +2263,18 @@ class SVHeadlessEnv:
                                 break
                             clone = f.clone()
                             kws = clone.card_data.get("keywords", [])
-                            clone.can_attack = "storm" in kws or "rush" in kws
-                            clone.can_face = "storm" in kws
+                            if getattr(clone, "silenced", False):
+                                clone.can_attack = False
+                                clone.can_face = False
+                            else:
+                                clone.can_attack = \
+                                    "storm" in kws or "rush" in kws
+                                clone.can_face = "storm" in kws
                             clone.extra_attack_used = False
                             # Step71：複製體是新進場實例，不繼承
                             # 原體的 entered_recorded 歷史登記。
                             clone.entered_recorded = False
+                            clone.entered_this_turn = True
                             self.boards[p].append(clone)
                             self._record_follower_entered(p, clone)
                 elif atype == "copy_to_hand":
@@ -1991,6 +2295,25 @@ class SVHeadlessEnv:
                             if self.graveyard[p] <= 0:
                                 break
                             self.graveyard[p] -= 1
+                            # Step72B：墓地有身分時回收真卡
+                            # （依 filter_type/token_name 隨機抽），
+                            # 無身分才維持生成卡近似。
+                            pool = [c for c in
+                                    self.graveyard_cards[p]
+                                    if (not act.get("filter_type")
+                                        or c.get("type") == act.get(
+                                            "filter_type"))
+                                    and (not act.get("token_name")
+                                         or c.get("name") == act.get(
+                                             "token_name"))]
+                            if pool:
+                                chosen = pool[self.rng.randrange(
+                                    len(pool))]
+                                self.graveyard_cards[p].remove(chosen)
+                                self.hands[p].append(
+                                    self._reset_cost_mods(
+                                        dict(chosen)))
+                                continue
                         self.hands[p].append(self._generated_card(act))
                 elif atype == "tutor":
                     # Step25B：依費用曲線/手牌需求評分選檢索目標
@@ -2035,7 +2358,7 @@ class SVHeadlessEnv:
                     self.earth_sigils[p] += val
                 elif atype == "spellboost_hand":
                     self._apply_spellboost_to_hand(p, val)
-                elif atype == "cost_reduce_hand":
+                elif atype in ("cost_reduce_hand", "cost_increase_hand"):
                     # Step25B/26B duration 三軌+雙軌：
                     # until_end_of_turn→temp（任一玩家回合結束
                     # 到期，含對手回合中觸發者）、next_turn→
@@ -2066,16 +2389,21 @@ class SVHeadlessEnv:
                         "permanent": ("cost_reduction",),
                         "": ("cost_reduction",),
                     }.get(duration, ("cost_reduction_temp",))
+                    # Step72B cost_increase_hand：費用+N 以負
+                    # 減費同軌道表示，target 決定陣營手牌。
+                    side = opp if target == "opp_leader" else p
+                    delta = -val if atype == "cost_increase_hand" \
+                        else val
                     new_hand = []
-                    for c in self.hands[p]:
+                    for c in self.hands[side]:
                         if (not ftype or c.get("type") == ftype) and \
                                 self._cost_filter_ok(
                                     act, int(c.get("cost", 0))):
                             c = dict(c)
                             for key in keys:
-                                c[key] = int(c.get(key, 0)) + val
+                                c[key] = int(c.get(key, 0)) + delta
                         new_hand.append(c)
-                    self.hands[p] = new_hand
+                    self.hands[side] = new_hand
                 elif atype in ("cost_reduce_self", "set_cost_self"):
                     pass  # 靜態費用修正由 _effective_cost 讀取
                 elif atype == "gain_max_hp":
@@ -2141,19 +2469,57 @@ class SVHeadlessEnv:
                         self._record_follower_entered(p, new_f)
                 elif atype == "destroy_amulet":
                     # 護符無完整實體：以 amulet_count/土之印計數近似
-                    sides = ([p] if target in (
-                        "chosen_my_follower", "random_my_follower",
-                        "all_my_followers")
-                        else [opp] if target in (
-                            "chosen_opp_follower",
-                            "random_opp_follower", "all_opp_followers")
-                        else [p, opp])
+                    # Step72B：self=自己護符（策動自毀）；任一
+                    # 指定優先破壞敵方護符；隨機任一依護符數
+                    # 比例抽陣營（原版 self/任一誤作雙方全拆）。
+                    if target in ("chosen_my_follower",
+                                  "random_my_follower",
+                                  "all_my_followers", "self"):
+                        sides = [p]
+                    elif target in ("chosen_opp_follower",
+                                    "random_opp_follower",
+                                    "all_opp_followers"):
+                        sides = [opp]
+                    elif target == "chosen_any_follower":
+                        sides = [opp] if (self.amulet_count[opp]
+                                          + self.earth_sigils[opp]
+                                          ) else [p]
+                    elif target == "random_follower":
+                        total_p = self.amulet_count[p] \
+                            + self.earth_sigils[p]
+                        total_o = self.amulet_count[opp] \
+                            + self.earth_sigils[opp]
+                        if total_p + total_o == 0:
+                            sides = []
+                        else:
+                            sides = [opp if self.rng.randrange(
+                                total_p + total_o) < total_o else p]
+                    else:
+                        sides = [p, opp]
                     for side in sides:
                         total = self.amulet_count[side] \
                             + self.earth_sigils[side]
                         n = total if str(target).startswith("all") \
                             else min(total, max(
                                 1, int(act.get("target_count", 1))))
+                        # Step72B：已知身分護符優先被破壞並觸發
+                        # 其謝幕曲、進墓地（原版只扣計數）；
+                        # 其次土之印，最後未知計數。
+                        while n > 0 and self.amulet_entities[side]:
+                            entity = self.amulet_entities[side].pop()
+                            self.amulet_count[side] = max(
+                                0, self.amulet_count[side] - 1)
+                            self.graveyard[side] += 1
+                            self.graveyard_cards[side].append(
+                                entity["card"])
+                            if entity["card"] in \
+                                    self.pending_act[side]:
+                                self.pending_act[side].remove(
+                                    entity["card"])
+                            n -= 1
+                            self.execute_compiled_branches(
+                                entity["card"],
+                                trigger="last_words", owner=side)
                         cut_sigil = min(self.earth_sigils[side], n)
                         self.earth_sigils[side] -= cut_sigil
                         self.amulet_count[side] = max(
@@ -2161,6 +2527,20 @@ class SVHeadlessEnv:
                 elif atype == "remove_keyword" and kw:
                     for _side, f in targets("chosen_opp_follower"):
                         f.remove_keyword(kw)
+                elif atype == "silence":
+                    # Step72B 沉默（與編譯器約定 action 名稱）：
+                    # 預設指定敵方從者，target 可隨機/全體/我方。
+                    for _side, f in targets("chosen_opp_follower"):
+                        f.silence(act.get("duration", ""))
+                elif atype == "swap_hands":
+                    # Step72B 交換手牌（與編譯器約定）：雙方手牌
+                    # 整體互換；費用修正/增幅綁卡片實例隨牌移動。
+                    self.hands[p], self.hands[opp] = \
+                        self.hands[opp], self.hands[p]
+                elif atype == "gain_rally":
+                    # Step72B 連携數+N（編譯器約定）
+                    self.rally_count[p] += val
+                    self.rally_this_turn[p] += val
                 elif atype == "gain_faith":
                     self.faith_count[p] += val
                 elif atype == "fuse":
@@ -2168,7 +2548,8 @@ class SVHeadlessEnv:
                               if c.get("type") == "follower"]
                     fodder.sort(key=lambda i: self._effective_cost(self.hands[p][i]))
                     for idx in sorted(fodder[:val], reverse=True):
-                        self.hands[p].pop(idx)
+                        self.graveyard_cards[p].append(
+                            self.hands[p].pop(idx))
                         self.graveyard[p] += 1
                     self.fusion_count[p] += val
         return executed_count
@@ -2176,22 +2557,21 @@ class SVHeadlessEnv:
     def _execute_legacy_effects(self, card: dict, t_idx: int):
         p, opp = self.active, 1 - self.active
         eff = card.get("effects", {})
-        for _ in range(eff.get("draw", 0)):
-            if self.decks[p] and len(self.hands[p]) < MAX_HAND:
-                self.hands[p].append(
-                    self._reset_cost_mods(self.decks[p].pop()))
-        self.hp[opp] -= eff.get("dmg_face", 0)
+        self._draw_cards(p, int(eff.get("draw", 0)))
+        self._damage_leader(opp, int(eff.get("dmg_face", 0)))
         self._ensure_state()
         self.hp[p] = min(self.max_hp_leader[p], self.hp[p] + eff.get("heal", 0))
         if eff.get("ramp", 0) and self.max_pp[p] < 10:
             self.max_pp[p] += 1
         dmg_f = eff.get("dmg_follower", 0)
         if dmg_f > 0:
+            # Step72B：舊版傷害同樣受障壁/免傷與受傷觸發約束
             if 2 <= t_idx <= 6 and (t_idx - 2) < len(self.boards[opp]):
-                self.boards[opp][t_idx - 2].hp -= dmg_f
+                self._damage_follower(
+                    opp, self.boards[opp][t_idx - 2], dmg_f)
             elif card.get("target") == "none":
-                for f in self.boards[opp]:
-                    f.hp -= dmg_f
+                for f in list(self.boards[opp]):
+                    self._damage_follower(opp, f, dmg_f)
             self._cleanup_dead_followers(opp)
         if 8 <= t_idx <= 12 and (t_idx - 8) < len(self.boards[p]):
             ally = self.boards[p][t_idx - 8]
@@ -2246,9 +2626,25 @@ class SVHeadlessEnv:
 
             if c_type == "spell":
                 self.graveyard[p] += 1
+                self.graveyard_cards[p].append(card)
                 self._apply_spellboost_to_hand(p, 1)
             if c_type == "amulet":
-                self.amulet_count[p] += 1
+                # Step72B：紋章不佔格/不計護符；土之印只計
+                # earth_sigils（fanfare 執行時 +1），原版同時
+                # amulet_count+1 使護符數重複計 2。
+                # 一般/倒數護符登記實體供倒數/謝幕曲/回合觸發。
+                _v2 = card.get("effects_v2") or {}
+                if self._is_emblem_card(card):
+                    self.emblems[p].append(card)
+                elif _v2.get("is_earth_sigil") or card.get(
+                        "is_earth_sigil"):
+                    if not card.get("effects_v2"):
+                        self.earth_sigils[p] += 1
+                else:
+                    self.amulet_count[p] += 1
+                    self.amulet_entities[p].append({
+                        "card": card,
+                        "countdown": self._card_countdown(card)})
             # Step70 連擊含本卡：fanfare 判定前先計數
             self.combo_count[p] += 1
 
@@ -2325,13 +2721,15 @@ class SVHeadlessEnv:
             if f.card_data.get("effects_v2"):
                 self.execute_compiled_branches(f.card_data, trigger="super_evolve", owner=p, self_follower=f)
             else:
-                self.hp[opp] -= f.sevo_face
+                self._damage_leader(opp, f.sevo_face)
 
         elif 127 <= action <= 156:
             rel = action - 127
             atk_idx, tgt_idx = rel // 6, rel % 6
             attacker = self.boards[p][atk_idx]
             attacker.can_attack = False
+            # Step72B：潛伏攻擊後失去（原版永久不可被攻擊）
+            attacker.ambush = False
 
             defender = (self.boards[opp][tgt_idx - 1]
                         if tgt_idx > 0 else None)
@@ -2351,7 +2749,7 @@ class SVHeadlessEnv:
                 if defender is not None and defender.hp <= 0:
                     self._cleanup_dead_followers(opp)
             elif tgt_idx == 0:
-                self.hp[opp] -= attacker.atk
+                self._damage_leader(opp, attacker.atk)
                 if attacker.drain:
                     self.hp[p] = min(self.max_hp_leader[p],
                                      self.hp[p] + attacker.atk)
@@ -2379,7 +2777,7 @@ class SVHeadlessEnv:
                     defender.hp = 0
                 defender_died = defender.hp <= 0
                 if defender_died and attacker.immune_turn:
-                    self.hp[opp] -= 1
+                    self._damage_leader(opp, 1)
 
                 self._cleanup_dead_followers(p)
                 self._cleanup_dead_followers(opp)
@@ -2403,6 +2801,21 @@ class SVHeadlessEnv:
                 f.immune_turn = False
             for f in list(self.boards[opp]):
                 self.execute_compiled_branches(f.card_data, trigger="opp_end_of_turn", owner=opp, self_follower=f)
+            # Step72B：護符/紋章的回合結束觸發（原版只有從者）
+            self._ensure_state()
+            for entity in list(self.amulet_entities[p]):
+                self.execute_compiled_branches(
+                    entity["card"], trigger="end_of_turn", owner=p)
+            for emblem in list(self.emblems[p]):
+                self.execute_compiled_branches(
+                    emblem, trigger="end_of_turn", owner=p)
+            for entity in list(self.amulet_entities[opp]):
+                self.execute_compiled_branches(
+                    entity["card"], trigger="opp_end_of_turn",
+                    owner=opp)
+            for emblem in list(self.emblems[opp]):
+                self.execute_compiled_branches(
+                    emblem, trigger="opp_end_of_turn", owner=opp)
             for side in (p, opp):
                 for f in self.boards[side]:
                     f.remove_temp_effects()
@@ -2434,10 +2847,11 @@ class SVHeadlessEnv:
                 f.can_attack = True
                 f.can_face = True
                 f.extra_attack_used = False
+                f.entered_this_turn = False
 
             if self.decks[self.active] and len(self.hands[self.active]) < MAX_HAND:
-                self.hands[self.active].append(self._reset_cost_mods(
-                    self.decks[self.active].pop()))
+                # Step72B：回合抽牌同樣觸發 card_drawn
+                self._draw_cards(self.active, 1)
             elif not self.decks[self.active]:
                 self.hp[self.active] = 0
 
@@ -2464,17 +2878,51 @@ class SVHeadlessEnv:
                         if br.get("trigger") == "act")
                     if done == 0 or repeatable:
                         self.pending_act[a].append(act_card)
+                # Step72B 倒數護符：持有者回合開始倒數-1，
+                # 歸零破壞並觸發謝幕曲、進墓地、移除策動佇列。
+                for entity in list(self.amulet_entities[a]):
+                    if entity.get("countdown") is None:
+                        continue
+                    entity["countdown"] -= 1
+                    if entity["countdown"] > 0:
+                        continue
+                    self.amulet_entities[a].remove(entity)
+                    self.amulet_count[a] = max(
+                        0, self.amulet_count[a] - 1)
+                    self.graveyard[a] += 1
+                    self.graveyard_cards[a].append(entity["card"])
+                    if entity["card"] in self.pending_act[a]:
+                        self.pending_act[a].remove(entity["card"])
+                    self.execute_compiled_branches(
+                        entity["card"], trigger="last_words",
+                        owner=a)
                 for f in list(self.boards[a]):
                     if f.hp > 0:
                         self.execute_compiled_branches(
                             f.card_data, trigger="start_of_turn",
                             owner=a, self_follower=f)
                         self._try_act(f.card_data, owner=a, self_follower=f)
+                # Step72B：護符/紋章回合開始觸發
+                for entity in list(self.amulet_entities[a]):
+                    self.execute_compiled_branches(
+                        entity["card"], trigger="start_of_turn",
+                        owner=a)
+                for emblem in list(self.emblems[a]):
+                    self.execute_compiled_branches(
+                        emblem, trigger="start_of_turn", owner=a)
                 for f in list(self.boards[o]):
                     if f.hp > 0:
                         self.execute_compiled_branches(
                             f.card_data, trigger="opp_start_of_turn",
                             owner=o, self_follower=f)
+                for entity in list(self.amulet_entities[o]):
+                    self.execute_compiled_branches(
+                        entity["card"],
+                        trigger="opp_start_of_turn", owner=o)
+                for emblem in list(self.emblems[o]):
+                    self.execute_compiled_branches(
+                        emblem, trigger="opp_start_of_turn",
+                        owner=o)
 
         if self.hp[0] <= 0 or self.hp[1] <= 0 or self.turn > 25:
             self.done = True
