@@ -39,12 +39,13 @@ CR 最高。每個職業固定 10 個 AI；CR 跌破 1000 者
 - 對局策略：預設一步前瞻貪婪（evolution 內建，雙方
   同策略，比較的是構築相對強弱）；可注入 policy/
   evaluator（brain 貪婪）或 play_fn（測試）。
-- 對局回放（Step60）：任一方為該職業目前第 1 名的
-  對局逐動作錄製（sandbox_replay），每輪依精選分數
-  保留前 5 局存 data/sandbox_replays.json（上限 30
-  局），UI 可選對局逐步回放手牌/場面/血量/PP 變化；
-  注入 play_fn 回傳 (outcome, replay) 時同樣收集，
-  只回 outcome 時不捏造回放。
+- 對局展示（Step60/61）：推演中預設不錄製回放、不
+  一直產生資料（record_replays=False）；想看對局時
+  訓練/推演完按 UI「現場推演一局」，即時以目前
+  排行榜前兩名（優先不同職業）打一局展示訓練成果，
+  逐步看手牌/場面/血量/PP，不影響 CR/名單、不存檔
+  （save=True 才存）。需要整夜精選錄製者可開
+  record_replays=True（每輪前 5 局、上限 30 局）。
 
 誠實標示：CR/勝率為貪婪策略自我對局的相對指標，
 非實戰勝率、非遊戲內真實天梯分；局數少時噪音大，
@@ -557,16 +558,19 @@ def run_round(state, db, meta_pool=None,
                   MAX_ELIMINATIONS_PER_CLASS_PER_ROUND),
               rng=None, play_fn=None, policy=None, evaluator=None,
               log_callback=None, should_stop=None,
-              base_dir=None, record_replays=True,
+              base_dir=None, record_replays=False,
               replay_limit_per_round=5,
               replay_store_limit=30) -> dict:
     """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
 
     play_fn(agent_a, agent_b, a_is_first, seed) -> 1/0/-1
     或 (outcome, replay) 可注入測試；未注入用貪婪/brain
-    策略模擬對局並錄製冠軍/精選回放（Step60，任一方為
-    該職業目前第 1 名者，每輪保留前 replay_limit_per_round
-    局，base_dir 給定時存入回放檔上限 replay_store_limit）。
+    策略模擬對局。Step61 起預設不錄製回放（訓練/推演
+    中不一直產生資料）；record_replays=True 才錄冠軍/
+    精選回放（任一方為該職業目前第 1 名者，每輪保留前
+    replay_limit_per_round 局，base_dir 給定時存入回放檔
+    上限 replay_store_limit）。想看對局請用
+    run_showcase_game 現場推演一局。
     should_stop 在局間生效：半輪停止不淘汰（已錄回放照存）。
     """
     rng = rng or random.Random()
@@ -975,6 +979,159 @@ def format_sandbox_summary(result) -> str:
     return "\n".join(lines)
 
 
+
+# ------------------------------------------------------------------
+# 現場推演展示（Step61）
+# ------------------------------------------------------------------
+
+def _showcase_pair(state):
+    """挑現場推演雙方：全體第 1 名 vs 次高且優先不同職業。"""
+    rows = leaderboard(state)
+    if len(rows) < 2:
+        return None
+    by_id = {a["id"]: a for a in state.get("agents") or []}
+    top = by_id.get(rows[0]["id"])
+    opponent = None
+    for row in rows[1:]:
+        cand = by_id.get(row["id"])
+        if cand is not None and int(cand.get("class_id") or 0) != \
+                int(top.get("class_id") or 0):
+            opponent = cand
+            break
+    if opponent is None:
+        opponent = by_id.get(rows[1]["id"])
+    if top is None or opponent is None:
+        return None
+    return top, opponent
+
+
+def format_showcase_summary(result) -> str:
+    """現場推演一局的結果摘要（展示訓練成果用）。"""
+    result = result or {}
+    if not result.get("ok"):
+        lines = [f"現場推演未完成：{result.get('error', '未知錯誤')}"]
+        if result.get("guidance"):
+            lines.append(f"引導：{result['guidance']}")
+        return "\n".join(lines)
+    a, b = result.get("agent_a") or {}, result.get("agent_b") or {}
+    outcome = int(result.get("outcome") or 0)
+    verdict = (f"{a.get('name')} 勝" if outcome > 0 else
+               f"{b.get('name')} 勝" if outcome < 0 else "和局")
+    lines = [
+        "現場推演一局（展示訓練成果，雙方同策略貪婪對局，"
+        "不影響 CR/名單）：",
+        f"  {a.get('class_name')} {a.get('name')}"
+        f"（CR {float(a.get('cr') or 0):.0f}） vs "
+        f"{b.get('class_name')} {b.get('name')}"
+        f"（CR {float(b.get('cr') or 0):.0f}）",
+        f"  結果：{verdict}，共 {result.get('turns')} 回合、"
+        f"{result.get('steps')} 步；用下方上一步/下一步"
+        "逐步看手牌、場面、血量與 PP 變化"
+        "（雙方手牌全公開的上帝視角，模擬對局非實戰）。",
+    ]
+    if result.get("saved_path"):
+        lines.append(f"  已存入回放檔：{result['saved_path']}")
+    else:
+        lines.append("  本局只在記憶體展示，未寫入回放檔。")
+    return "\n".join(lines)
+
+
+def run_showcase_game(db=None, meta_pool=None, state=None,
+                      base_dir=None, seed=None, policy=None,
+                      evaluator=None, save=False,
+                      a_is_first=True) -> dict:
+    """現場推演一局展示訓練成果（Step61）。
+
+    以目前沙盒排行榜第 1 名對次高名（優先不同職業）
+    即時打一局並回傳逐步回放供 UI 播放；不更新 CR/
+    勝負統計/名單，預設不存檔（save=True 才存入
+    data/sandbox_replays.json）。尚無沙盒狀態時以主流
+    池前兩套構築建立臨時族群挑選（不寫沙盒狀態檔）。
+    失敗明示 error/guidance，不捏造對局。
+    """
+    result = {"ok": False, "outcome": 0, "replay": None,
+              "agent_a": None, "agent_b": None, "turns": None,
+              "steps": 0, "saved_path": None,
+              "error": None, "guidance": None, "text": ""}
+    if db is None:
+        try:
+            from module_1_database import CardDatabase
+            db = CardDatabase()
+        except Exception as e:
+            result["error"] = f"卡池載入失敗：{e}"
+            result["guidance"] = "請先跑 crawl / build-meta"
+            result["text"] = format_showcase_summary(result)
+            return result
+    if state is None:
+        state = load_state(base_dir)
+    if state is None or len(state.get("agents") or []) < 2:
+        if meta_pool is None:
+            from evolution import load_meta_pool
+            meta_pool, _warnings = load_meta_pool(db)
+        if not meta_pool or len(meta_pool) < 2:
+            result["error"] = "尚無沙盒紀錄且主流池不足兩套構築"
+            result["guidance"] = ("請先啟動天梯沙盒推演，"
+                                  "或先 crawl + build-meta")
+            result["text"] = format_showcase_summary(result)
+            return result
+        state, _info = create_sandbox_state(
+            db, meta_pool=meta_pool, rng=random.Random(seed))
+    pair = _showcase_pair(state)
+    if pair is None:
+        result["error"] = "沙盒 AI 不足 2 名，無法現場推演"
+        result["guidance"] = "請先啟動天梯沙盒推演建立族群"
+        result["text"] = format_showcase_summary(result)
+        return result
+    agent_a, agent_b = pair
+    from evolution import _resolve_policy
+    from sandbox_replay import (append_replays, record_game,
+                                replay_id, replay_path)
+    pol = _resolve_policy(db, policy=policy, evaluator=evaluator)
+    cards = getattr(db, "cards", db)
+    game_seed = (int(seed) if seed is not None
+                 else random.randrange(2 ** 31))
+    player_names = ([agent_a["name"], agent_b["name"]]
+                    if a_is_first
+                    else [agent_b["name"], agent_a["name"]])
+    try:
+        outcome, replay = record_game(
+            agent_a["deck_ids"], agent_b["deck_ids"], cards, pol,
+            a_is_first=a_is_first, seed=game_seed,
+            meta={"player_names": player_names, "showcase": True,
+                  "agent_a_id": agent_a["id"],
+                  "agent_b_id": agent_b["id"],
+                  "agent_a_name": agent_a["name"],
+                  "agent_b_name": agent_b["name"],
+                  "class_a_name": agent_a.get("class_name"),
+                  "class_b_name": agent_b.get("class_name"),
+                  "cr_a": round(float(agent_a.get("cr") or 0), 1),
+                  "cr_b": round(float(agent_b.get("cr") or 0), 1),
+                  "featured_reason": "現場推演（展示訓練成果）"})
+    except Exception as e:
+        result["error"] = f"現場推演失敗：{e}"
+        result["guidance"] = "請確認卡池與主流構築完整後再試"
+        result["text"] = format_showcase_summary(result)
+        return result
+    replay = dict(replay)
+    replay.setdefault("player_names", player_names)
+    replay["id"] = replay_id(replay)
+    result.update({
+        "ok": True, "outcome": int(outcome), "replay": replay,
+        "agent_a": _agent_summary(agent_a),
+        "agent_b": _agent_summary(agent_b),
+        "turns": replay.get("turns"),
+        "steps": len(replay.get("steps") or []),
+    })
+    if save:
+        try:
+            append_replays([replay], base_dir=base_dir)
+            result["saved_path"] = replay_path(base_dir)
+        except OSError as e:
+            result["guidance"] = f"回放存檔失敗（展示不受影響）：{e}"
+    result["text"] = format_showcase_summary(result)
+    return result
+
+
 # ------------------------------------------------------------------
 # 整夜運行
 # ------------------------------------------------------------------
@@ -989,7 +1146,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                     MAX_ELIMINATIONS_PER_CLASS_PER_ROUND),
                 base_dir=None, seed=None, log_callback=None,
                 should_stop=None, play_fn=None, policy=None,
-                evaluator=None, clock=None, reset=False) -> dict:
+                evaluator=None, clock=None, reset=False,
+                record_replays=False) -> dict:
     """天梯沙盒整夜推演（同步，UI 放背景執行緒）。
 
     hours 為時長上限（預設 8 小時，睡覺運行）；max_rounds
@@ -1105,7 +1263,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             max_eliminations_per_class=max_eliminations_per_class,
             rng=rng, play_fn=play_fn, policy=policy,
             evaluator=evaluator, log_callback=log,
-            should_stop=should_stop, base_dir=base_dir)
+            should_stop=should_stop, base_dir=base_dir,
+            record_replays=record_replays)
         result["warnings"].extend(summary.get("warnings") or [])
         if not summary.get("ok"):
             result["error"] = summary.get("error")

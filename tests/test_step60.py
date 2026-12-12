@@ -260,13 +260,13 @@ class TestReplayStore(unittest.TestCase):
 
 
 class TestSandboxIntegration(unittest.TestCase):
-    def test_default_play_records_champion_replays(self):
+    def test_opt_in_play_records_champion_replays(self):  # Step61 預設不錄製，開啟才錄
         db, pool = make_db_and_pool()
         with tempfile.TemporaryDirectory() as tmp:
             result = ls.run_sandbox(
                 db=db, meta_pool=pool, hours=None, max_rounds=1,
                 games_per_agent=2, agents_per_class=2,
-                base_dir=tmp, seed=5)
+                base_dir=tmp, seed=5, record_replays=True)
             self.assertTrue(result["ok"])
             self.assertGreater(result["replays_recorded"], 0)
             self.assertLessEqual(result["replays_recorded"], 5)
@@ -303,7 +303,8 @@ class TestSandboxIntegration(unittest.TestCase):
             summary = ls.run_round(
                 state, db, meta_pool=pool, games_per_agent=2,
                 agents_per_class=2, rng=random.Random(2),
-                play_fn=play_with_replay, base_dir=tmp)
+                play_fn=play_with_replay, base_dir=tmp,
+                record_replays=True)
             self.assertGreater(summary["replays_recorded"], 0)
             self.assertLessEqual(summary["replays_recorded"], 5)
             self.assertTrue(sr.load_replays(tmp))

@@ -91,6 +91,10 @@ try:
         from PyQt6.QtWidgets import QComboBox
     except Exception:
         QComboBox = None
+    try:  # Step61 錄製開關勾選框；缺席時退回按鈕切換
+        from PyQt6.QtWidgets import QCheckBox
+    except Exception:
+        QCheckBox = None
 except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     _QT_AVAILABLE = False
     _QT_ERROR = _e
@@ -98,6 +102,7 @@ except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     QTimer = QApplication = QFileDialog = None  # type: ignore
     QFrame = QHeaderView = QProgressBar = Qt = QFont = None
     QComboBox = None
+    QCheckBox = None
 
 
 
@@ -1762,7 +1767,7 @@ def start_overnight_training(manager=None, hours=8.0,
 def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
                          games_per_agent=6, base_dir=None,
                          log_callback=None, should_stop=None,
-                         reset=False) -> dict:
+                         reset=False, record_replays=False) -> dict:
     """天梯沙盒（Step59）：每職業 10 AI、CR 配對、淘汰填補。
 
     不需使用中牌組；manager 有 db 時共用卡池，否則
@@ -1775,7 +1780,15 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
         db=db, hours=hours, max_rounds=max_rounds,
         games_per_agent=games_per_agent, base_dir=base_dir,
         log_callback=log_callback, should_stop=should_stop,
-        reset=reset)
+        reset=reset, record_replays=record_replays)
+
+
+def run_sandbox_showcase(manager=None, base_dir=None,
+                         seed=None) -> dict:
+    """現場推演一局展示訓練成果（Step61，不存檔不改 CR）。"""
+    from ladder_sandbox import run_showcase_game
+    db = getattr(manager, "db", None) if manager is not None else None
+    return run_showcase_game(db=db, base_dir=base_dir, seed=seed)
 
 
 def load_sandbox_leaderboard(base_dir=None) -> dict:
@@ -2098,6 +2111,8 @@ class ControlPanel(QWidget):
         self._overnight_thread = None
         self._overnight_stop = False
         self._sandbox_thread = None
+        self._sandbox_showcase_thread = None
+        self._sandbox_record_replays = False
         self._sandbox_stop = False
         self._sandbox_reset_armed = False
         self._sandbox_replays = []  # Step60 冠軍/精選對局回放
@@ -3177,12 +3192,38 @@ class ControlPanel(QWidget):
         layout.addLayout(btn_row)
         # Step60 對局回放：選冠軍/精選對局逐步播放
         replay_hint = QLabel(
-            "對局回放：沙盒自動記錄冠軍/精選對局（每輪保留"
-            "前 5 局、總上限 30 局），選對局後用上一步/"
-            "下一步逐步看手牌、場面、血量與 PP 變化"
-            "（雙方手牌全公開的上帝視角，模擬對局非實戰）。")
+            "對局展示：推演中預設不錄製、不一直產生資料；"
+            "訓練/推演完按「現場推演一局」即時以排行榜"
+            "前兩名打一局展示訓練成果，再用上一步/下一步"
+            "逐步看手牌、場面、血量與 PP 變化（雙方手牌"
+            "全公開的上帝視角，模擬對局非實戰）。")
         replay_hint.setObjectName("hintLabel")
         layout.addWidget(replay_hint)
+        showcase_row = QHBoxLayout()
+        self.sandbox_showcase_btn = QPushButton(
+            "現場推演一局（展示訓練成果）")
+        self.sandbox_showcase_btn.clicked.connect(
+            self._on_sandbox_showcase)
+        showcase_row.addWidget(
+            self._primary(self.sandbox_showcase_btn))
+        self._sandbox_record_replays = False
+        if QCheckBox is not None:
+            self.sandbox_record_checkbox = QCheckBox(
+                "推演中記錄精選回放（預設關）")
+            try:
+                self.sandbox_record_checkbox.setChecked(False)
+                self.sandbox_record_checkbox.stateChanged.connect(
+                    self._on_sandbox_record_toggled)
+            except Exception:
+                pass
+            showcase_row.addWidget(self.sandbox_record_checkbox)
+        else:
+            self.sandbox_record_checkbox = QPushButton(
+                "推演中記錄精選回放：關（預設）")
+            self.sandbox_record_checkbox.clicked.connect(
+                self._on_sandbox_record_toggled)
+            showcase_row.addWidget(self.sandbox_record_checkbox)
+        layout.addLayout(showcase_row)
         replay_row = QHBoxLayout()
         replay_label = QLabel("精選對局")
         replay_label.setObjectName("hintLabel")
@@ -3218,8 +3259,8 @@ class ControlPanel(QWidget):
         step_row.addWidget(self.sandbox_replay_position_label)
         layout.addLayout(step_row)
         self.sandbox_replay_box = self._result_box(
-            "選取精選對局後，逐步回放（手牌/場面/血量/PP）"
-            "將顯示在這裡")
+            "按「現場推演一局」或選取精選對局後，逐步回放"
+            "（手牌/場面/血量/PP）將顯示在這裡")
         layout.addWidget(self.sandbox_replay_box)
         tab.setLayout(layout)
         return tab
@@ -3238,6 +3279,94 @@ class ControlPanel(QWidget):
         edit.setPlaceholderText("輸入回放編號後按重新整理回放")
         return edit
 
+    def _on_sandbox_record_toggled(self, *_args):
+        """推演中記錄精選回放開關（Step61，預設關）。"""
+        checkbox = getattr(self, "sandbox_record_checkbox", None)
+        checked = None
+        is_checked = getattr(checkbox, "isChecked", None)
+        if callable(is_checked):
+            try:
+                checked = bool(is_checked())
+            except Exception:
+                checked = None
+        if checked is None:
+            checked = not bool(getattr(
+                self, "_sandbox_record_replays", False))
+            set_text = getattr(checkbox, "setText", None)
+            if callable(set_text):
+                set_text("推演中記錄精選回放："
+                         + ("開" if checked else "關（預設）"))
+        self._sandbox_record_replays = checked
+        return checked
+
+    def _on_sandbox_showcase(self):
+        """現場推演一局：即時生成展示，不存檔不改 CR。"""
+        thread = getattr(self, "_sandbox_showcase_thread", None)
+        if thread is not None and thread.is_alive():
+            self.sandbox_replay_box.setPlainText(
+                "現場推演進行中，請稍候…")
+            return None
+        self.sandbox_showcase_btn.setEnabled(False)
+        self.sandbox_replay_box.setPlainText(
+            "現場推演中：以目前排行榜前兩名即時打一局"
+            "展示訓練成果…")
+
+        def work():
+            try:
+                outcome = run_sandbox_showcase(
+                    manager=self._deck_manager,
+                    base_dir=self.base_dir)
+            except Exception as e:  # 背景失敗明示不崩 UI
+                outcome = {"ok": False, "error": str(e),
+                           "guidance": "請確認卡池/主流構築完整",
+                           "replay": None,
+                           "text": f"現場推演未完成：{e}"}
+            self._msg_queue.put(("sandbox_showcase_done", outcome))
+
+        self._sandbox_showcase_thread = threading.Thread(
+            target=work, daemon=True, name="sandbox-showcase")
+        self._sandbox_showcase_thread.start()
+        return self._sandbox_showcase_thread
+
+    def _on_sandbox_showcase_done(self, outcome):
+        """現場推演完成：載入回放檢視器（記憶體，不存檔）。"""
+        btn = getattr(self, "sandbox_showcase_btn", None)
+        if btn is not None:
+            btn.setEnabled(True)
+        outcome = outcome or {}
+        replay = outcome.get("replay")
+        if not outcome.get("ok") or not isinstance(replay, dict):
+            self.sandbox_replay_box.setPlainText(
+                outcome.get("text") or "現場推演未完成")
+            return outcome
+        replays = [replay] + [
+            r for r in (getattr(self, "_sandbox_replays", [])
+                        or []) if r.get("id") != replay.get("id")]
+        self._sandbox_replays = replays
+        selector = getattr(self, "sandbox_replay_selector", None)
+        if selector is not None and QComboBox is not None:
+            self._populating_replays = True
+            try:
+                selector.clear()
+                for index, item in enumerate(replays):
+                    from sandbox_replay import format_replay_label
+                    label = format_replay_label(item)
+                    try:
+                        selector.addItem(label, index)
+                    except Exception:
+                        selector.addItem(label)
+                selector.setCurrentIndex(0)
+            except Exception:
+                pass
+            finally:
+                self._populating_replays = False
+        self._sandbox_replay = replay
+        self._sandbox_replay_index = -1
+        self.sandbox_log_box.setPlainText(
+            outcome.get("text") or "現場推演完成")
+        self._show_sandbox_replay_step()
+        return outcome
+
     def refresh_sandbox_replays(self):
         """重新整理精選對局清單並選最新一局顯示開局。"""
         try:
@@ -3254,7 +3383,7 @@ class ControlPanel(QWidget):
                 selector.clear()
                 if not replays:
                     selector.addItem(
-                        "（尚無回放，先啟動沙盒推演）", -1)
+                        "（尚無回放，按現場推演一局）", -1)
                 for index, replay in enumerate(replays):
                     from sandbox_replay import format_replay_label
                     label = format_replay_label(replay)
@@ -3320,8 +3449,8 @@ class ControlPanel(QWidget):
             self._sandbox_replay = replay
         if replay is None:
             self.sandbox_replay_box.setPlainText(
-                "尚無對局回放：啟動天梯沙盒推演後，冠軍/"
-                "精選對局會自動記錄，再回來逐步回放。")
+                "尚無對局展示：按「現場推演一局」即時展示"
+                "訓練成果，或開啟推演中記錄精選回放。")
             return None
         steps = replay.get("steps") or []
         index = int(getattr(self, "_sandbox_replay_index", -1))
@@ -3336,9 +3465,9 @@ class ControlPanel(QWidget):
         if replay is None:
             if box is not None:
                 box.setPlainText(
-                    "尚無對局回放：啟動天梯沙盒推演後，冠軍/"
-                    "精選對局會自動記錄（每輪前 5 局），"
-                    "再選對局逐步回放。")
+                    "尚無對局展示：推演中預設不錄製；按"
+                    "「現場推演一局」即時打一局展示訓練"
+                    "成果，再逐步回放。")
             if label is not None:
                 label.setText("尚無回放")
             return None
@@ -3446,7 +3575,9 @@ class ControlPanel(QWidget):
                 base_dir=self.base_dir,
                 log_callback=lambda msg: self._msg_queue.put(
                     ("sandbox_log", str(msg))),
-                should_stop=lambda: self._sandbox_stop)
+                should_stop=lambda: self._sandbox_stop,
+                record_replays=bool(getattr(
+                    self, "_sandbox_record_replays", False)))
             self._msg_queue.put(("sandbox_done", outcome))
 
         self._sandbox_thread = threading.Thread(
@@ -3704,6 +3835,8 @@ class ControlPanel(QWidget):
                 self.refresh_summary()
             elif kind == "sandbox_log":
                 self.sandbox_log_box.append(payload)
+            elif kind == "sandbox_showcase_done":
+                self._on_sandbox_showcase_done(payload)
             elif kind == "sandbox_done":
                 from ladder_sandbox import format_sandbox_summary
                 self.sandbox_log_box.setPlainText(
