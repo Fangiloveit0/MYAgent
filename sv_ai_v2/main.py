@@ -1,4 +1,24 @@
+import os
 import sys
+
+# Step 29C：啟動工作目錄校正，必須在 import 本地模組之前。
+# 從任意目錄執行 python C:\...\sv_ai_v2\main.py --mode live 時，
+# sys.path[0] 雖已是腳本目錄（本地模組 import 不受影響），但
+# data/、examples/ 等相對路徑以 cwd 為準，cwd 錯誤（例如
+# C:\WINDOWS\system32）會讀錯/寫錯位置。故先把程式目錄
+# （frozen 時 exe 目錄）加入 sys.path，再 chdir 過去並印提示；
+# 所有 --mode 共用此路徑。僅以 __main__ 執行時 chdir，
+# 被 import 時不改變呼叫端 cwd。
+_PROGRAM_DIR = os.path.dirname(os.path.abspath(
+    sys.executable if getattr(sys, "frozen", False) else __file__))
+if _PROGRAM_DIR not in sys.path:
+    sys.path.insert(0, _PROGRAM_DIR)
+from launcher import ensure_workdir, resolve_user_path
+
+ORIGINAL_CWD = os.getcwd()
+if __name__ == "__main__":
+    ORIGINAL_CWD = ensure_workdir(_PROGRAM_DIR)["from"]
+
 import time
 import argparse
 import threading
@@ -236,8 +256,13 @@ if __name__ == "__main__":
         if not db.cards:
             db.create_starter_seed()
         # Step28C：--sims 可覆寫 train 每步搜尋量（預設 32 不變）
+        # Step29（Gemini 審查 Step28 #3，修正版）：明示 None 檢查
+        # 取代真值判斷；但 sims<=0 會使搜尋零步、pi 全零，
+        # np.random.choice(p=pi) 直接拋錯，故下限夾 1（不套
+        # live 的 clamp_sims 上下限，train 允許使用者自訂範圍）。
         train_offline_v2(db, episodes=args.episodes, resume=args.resume,
-                         sims=args.sims if args.sims else 32,
+                         sims=(max(1, args.sims)
+                               if args.sims is not None else 32),
                          checkpoint_every=args.checkpoint_every,
                          lr=args.lr, eval_games=args.eval_games,
                          curriculum=args.curriculum,
@@ -260,14 +285,20 @@ if __name__ == "__main__":
             sys.exit(2)
         # Step 19: 檔案不存在/編碼錯誤印中文修復提示，不丟 traceback
         # （常見原因：尚未 git pull 更新，牌表檔還不在本機）
+        # Step 29C: 啟動時已 chdir 到程式目錄，相對路徑先回原
+        # cwd 解析（使用者輸入當下的語意），找不到才以程式目錄
+        # 解析（例如從別處打 --file examples\nai_deck.txt）。
+        deck_path = resolve_user_path(args.file, ORIGINAL_CWD)
         try:
-            with open(args.file, "r", encoding="utf-8") as f:
+            with open(deck_path, "r", encoding="utf-8") as f:
                 deck_text = f.read()
         except FileNotFoundError:
             print(f"[Deck] 找不到牌表檔案：{args.file}")
-            print("[Deck] 請確認：1) 已在 sv_ai_v2 目錄執行；"
-                  "2) 已 git pull 更新到最新版（雙擊 update.bat）；"
-                  "3) 路徑拼字正確，例如 examples\\nai_deck.txt")
+            print("[Deck] 請確認：1) 已 git pull 更新到最新版"
+                  "（雙擊 update.bat）；"
+                  "2) 路徑拼字正確，例如 examples\\nai_deck.txt"
+                  "（相對路徑以執行指令時所在目錄或 sv_ai_v2 "
+                  "目錄解析）")
             sys.exit(2)
         except UnicodeDecodeError:
             print(f"[Deck] 牌表檔案編碼不是 UTF-8：{args.file}，"

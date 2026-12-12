@@ -53,8 +53,12 @@ def lookup_token(name, extra_map=None):
     if not key:
         return None
     if extra_map:
-        # Step28A 自查：extra_map 鍵未正規化（呼叫端手建表含
-        # 引號/空白）時亦能命中，不只認 build_token_stat_map 產出。
+        # Step29（Gemini 審查 Step28 #5）：正規化鍵先 O(1) 直查
+        # （build_token_stat_map 產出即正規化鍵，為常態路徑），
+        # 未命中才線性掃描未正規化鍵（Step28A 自查的容錯）。
+        hit = extra_map.get(key)
+        if hit is not None:
+            return dict(hit)
         for k, v in extra_map.items():
             if normalize_token_name(k) == key:
                 return dict(v)

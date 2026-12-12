@@ -544,7 +544,8 @@ class TestPartialAdvicePure(unittest.TestCase):
                       "detective"]):
             advice = advise_mulligan_partial(
                 self._entries(cids), self.deck, is_second=None)
-            self.assertFalse(advice["is_second"])
+            # Step29：未知回 None，不冒充確定先手
+            self.assertIsNone(advice["is_second"])
             self.assertTrue(advice["side_assumed"])
             self.assertIn("先後手未知，以先攻規則估計",
                           advice["summary"])
@@ -563,7 +564,8 @@ class TestPartialAdvicePure(unittest.TestCase):
         self.assertIsNone(advise_mulligan(hand[:3], self.deck))
         # 先後手未知不由張數推斷：以先攻估計並標不確定
         unknown = advise_mulligan(hand, self.deck)
-        self.assertFalse(unknown["is_second"])
+        # Step29：未知回 None，不冒充確定先手
+        self.assertIsNone(unknown["is_second"])
         self.assertTrue(unknown["uncertain"])
         self.assertIn("先後手未知", unknown["summary"])
 

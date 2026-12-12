@@ -214,7 +214,9 @@ def advise_mulligan(hand_cards: list, deck_cards: list,
         reasons.append("先後手未知，以先攻規則估計")
         summary += "（先後手未知，以先攻規則估計，僅供參考）"
     return {
-        "is_second": bool(is_second),
+        # Step29（Gemini 審查 Step28 #4）：未知回 None，不把
+        # 估計用的先攻規則冒充確定先手；side_unknown 同步標示。
+        "is_second": None if side_unknown else bool(is_second),
         "keep": keep_idx,
         "replace": replace_idx,
         "cards": cards,
@@ -326,7 +328,9 @@ def advise_mulligan_partial(entries: list, deck_cards: list,
     elif reasons:
         summary += "（" + "；".join(reasons) + "）"
     return {
-        "is_second": bool(is_second),
+        # Step29（Gemini 審查 Step28 #4）：同 advise_mulligan，
+        # 未知回 None（side_assumed 同步標示）。
+        "is_second": None if side_assumed else bool(is_second),
         "keep": keep_idx,
         "replace": replace_idx,
         "cards": cards,

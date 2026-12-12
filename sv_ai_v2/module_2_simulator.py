@@ -17,11 +17,10 @@ _COST_STATIC_CACHE: dict = {}
 # 有快取，但每次呼叫仍建構 sorted(keywords)/flags/sorted(effects)
 # 快取鍵（profile 為 encode 最大成本）。此處以 (id(db), id(card))
 # 快取基準向量，保存 db/card 參照防 id 重用，並以
-# (atk, hp, type, keywords tuple, effects/effects_v2 id、
-# 卡片層旗標) 指紋驗證：數值/關鍵字原地變更自動失效
-# （cost 不入指紋，vec[0] 隨即以即時費用覆寫）；
-# effects/effects_v2 內容視為靜態（同上方 Step17/22 快取假設，
-# compile 更新會產生新 dict）。vec[0] 由 encode 以即時費用覆寫。
+# (atk, hp, type, keywords, effects 內容, effects_v2 keywords
+# 與四旗標) 指紋驗證（Step29 Gemini 審查 #1 補齊：原指紋只記
+# effects/effects_v2 的 id，同 dict 原地修改會 stale）；
+# cost 不入指紋，vec[0] 由 encode 以即時費用覆寫。
 _HAND_FEATURE_CACHE: dict = {}
 # Step28C：fanfare 指定目標過濾的靜態結構快取（branches 與
 # targeted acts 不隨對局狀態變；條件滿足與否仍逐次評估）。
@@ -1897,12 +1896,22 @@ class SVHeadlessEnv:
             # 指紋不符/未命中走原路徑並更新快取。不同 db 物件
             # 分開快取（假 db/不同卡池不互相污染）。
             # 指紋不含 cost：vec[0] 隨即以即時費用覆寫。
+            # Step29（Gemini 審查 Step28 #1）：指紋須涵蓋
+            # card_to_feature_vector 實際讀取的全部輸入——effects
+            # 內容（vec[9:16]）、effects_v2 的 keywords 與四旗標
+            # （flags 以 v2 優先於卡片欄位）。只記 id(effects) 會
+            # 漏掉同 dict 原地修改（compile/動態賦予）造成的
+            # stale 向量。name/craft/card["flags"] 該函式不讀，
+            # 不入指紋。
+            _v2 = c.get("effects_v2") or {}
             fingerprint = (
                 c.get("atk", 0), c.get("hp", 0),
                 c.get("type"), tuple(c.get("keywords") or ()),
-                id(c.get("effects")), id(c.get("effects_v2")),
-                bool(c.get("untargetable")), bool(c.get("immune_damage")),
-                bool(c.get("cannot_attack")), bool(c.get("double_attack")))
+                tuple(sorted((c.get("effects") or {}).items())),
+                tuple(_v2.get("keywords") or ()),
+                tuple(bool(_v2.get(f, c.get(f, False))) for f in
+                      ("untargetable", "immune_damage",
+                       "cannot_attack", "double_attack")))
             cache_key = (id(db), id(c))
             hit = _HAND_FEATURE_CACHE.get(cache_key)
             if hit is not None and hit[0] is db and hit[1] is c \
