@@ -21,7 +21,7 @@ python -m playwright install chromium
 首次資料準備（依序執行）：
 
 ```powershell
-python main.py --mode crawl        # 抓取官網卡片資料庫（約 993 張）
+python main.py --mode crawl --max-pages 60  # 抓取官網完整卡片資料庫（不足一頁自動停）
 python main.py --mode compile --provider local  # 效果編譯（更新後重跑；亦可 python compile_effects_llm.py --provider local）
 python main.py --mode build-meta   # 13 套主流構築 card_id 對應
 python main.py --mode import-deck --file meta_decks\06_midrange_abysscraft.txt
@@ -35,14 +35,15 @@ python main.py --mode train --episodes 500
 | `start_ui.bat` | 操作面板（啟動前自動檢查並 pull 更新） |
 | `start_live.bat` | 啟動即時輔助（live，啟動前自動 pull 更新） |
 | `start_train.bat` | 離線訓練（可輸入局數，預設 500，自動續訓） |
-| `update.bat` | git pull + build-meta + 效果編譯更新 |
-| `setup_all.bat` | 一鍵全流程：更新 → 重編譯效果 → build-meta → bench → train 1000 → calibrate（見下） |
+| `update.bat` | git pull + 重新爬蟲 + build-meta + 最新 6 彈效果編譯 |
+| `setup_all.bat` | 一鍵全流程：更新 → 重新爬蟲 → 重編譯最新 6 彈 → build-meta → bench → train 1000 → calibrate（見下） |
 | `build_exe.bat` | 一鍵打包 exe（PyInstaller onedir，見下方打包章節） |
 
 ### setup_all.bat 一鍵全流程（Step 33）
 
-雙擊 `setup_all.bat` 依序執行六步，逐步印 `[1/6]`～`[6/6]` 進度：
-`git checkout main` + `git pull` → `python compile_effects_llm.py --provider local --force`
+雙擊 `setup_all.bat` 依序執行七步，逐步印 `[1/7]`～`[7/7]` 進度：
+`git checkout main` + `git pull` → `python main.py --mode crawl --max-pages 60`
+→ `python compile_effects_llm.py --provider local --force`（預設只編最新 6 彈，產出 `data/needs_llm_report.txt` 與 `data/effects_audit_report.txt`）
 → `python main.py --mode build-meta` → `python main.py --mode bench`
 → `python main.py --mode train --episodes 1000 --resume`
 → `python main.py --mode calibrate`。預估約 15–40 分鐘（依 CPU，
@@ -50,7 +51,7 @@ train 約 10 分鐘起、calibrate 數分鐘至十餘分鐘），期間 CPU 占�
 遊戲與 live 可能變慢。按 Ctrl+C 可中斷；重新雙擊即可，train 會以
 `--resume` 自 checkpoint 續訓，不必從零開始。
 
-失敗策略：git 更新、效果編譯、build-meta、train 失敗為致命停點，
+失敗策略：git 更新、重新爬蟲、效果編譯、build-meta、train 失敗為致命停點，
 停在該步不跑後續（避免用舊程式碼/舊效果浪費長訓練、或校準到舊權重），
 視窗會印中文錯誤並提示截圖回報；bench 失敗只警告續行（僅延遲量測，
 且排在 train 前尚無權重時本來就可能失敗）；calibrate 失敗警告但整體

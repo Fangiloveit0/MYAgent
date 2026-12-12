@@ -15,8 +15,13 @@
   位於全體牌組 CR 前 5%（見 tier_of 的 all_crs）。
 - K 係數：定位期（前 30 局）K=40 快速定位，之後
   K=24，Legend 以上 K=16（高段穩定、防單局波動跳段）。
-- 對手構築 CR 同步反向更新（零和）：構築被打爆會
-  降分，模型贏它拿的分自然變少，防刷弱者。
+- Step70 分段壓縮：CR 最高 2400；1650 起分段縮小
+  贏分倍率、放大輸分倍率（見 CR_BANDS），分越高
+  越難再漲、輸一局代價越大，防長期沙盒分數無限膨脹。
+  高段因此非嚴格零和（贏家加得比輸家扣得少，整體
+  緩慢通縮）；1650 以下倍率皆 1，維持原零和。
+- 對手構築 CR 同步反向更新：構築被打爆會降分，
+  模型贏它拿的分自然變少，防刷弱者。
 - 配對權重：CR 差高斯權重 + 多樣性下限（每套至少
   保留基礎權重，避免永遠不打遠段對手造成盲區，
   與 Step55 防過擬合對手多樣性一致）。
@@ -39,15 +44,30 @@ except Exception:
 
 LADDER_STATE_REL = os.path.join("data", "ladder_cr.json")
 INITIAL_CR = 1500.0
-CR_SCALE_VERSION = 2  # Step63：起始 CR 1000 -> 1500
+CR_SCALE_VERSION = 3  # Step70：上限 2400 + 分段壓縮（v2=Step63 起始1500）
 _LEGACY_CR_OFFSET = 500.0
 MIN_CR = 100.0
-MAX_CR = 3500.0
+MAX_CR = 2400.0  # Step70：CR 最高 2400
 PLACEMENT_GAMES = 30
 HISTORY_LIMIT = 200
 # Step62 保留上限：對手 CR 條目上限（構築改名/退環境的
 # 舊條目依局數最少淘汰，本輪交手者不刪），不無限累積
 OPPONENT_LIMIT = 200
+
+# Step70 分段壓縮倍率：(段位下限, 贏分倍率, 輸分倍率)。
+# 套用在 Elo 基礎增減分上，依「自己目前 CR」分段：
+# 分越高贏加越少、輸扣越多。同分對手下維持分數所需
+# 勝率約：1650 段 55%、1750 段 60%、1850 段 66%、
+# 2000 段 74%、2200 段 82%——高分必須持續贏多輸少
+# 才守得住，2400 為硬上限。
+CR_BANDS = (
+    (0.0, 1.00, 1.00),
+    (1650.0, 0.90, 1.10),
+    (1750.0, 0.80, 1.20),
+    (1850.0, 0.68, 1.32),
+    (2000.0, 0.52, 1.48),
+    (2200.0, 0.35, 1.65),
+)
 
 # (段位下限, 名稱) 由低到高；Beyond 不在此表（需全體
 # 排名前 5% 的相對條件，單看 CR 無法判定）
@@ -64,7 +84,9 @@ BEYOND_TIER = "Beyond"
 LADDER_HINT = (
     "天梯 CR：模型與每套對手構築各有 CR 分數（初始 "
     "1500），依 CR 接近程度配對、勝負依 Elo 期望增減"
-    "分（贏高分對手加分多、輸低分對手扣分多），段位"
+    "分（贏高分對手加分多、輸低分對手扣分多）；CR 最高 "
+    "2400，1650 起分段壓縮：分越高贏加分越少、輸扣分"
+    "越多。段位"
     "CR<1650 段位顯示「-」、Epic（1650）"
     "→Ultimate（1750）→"
     "Legend（1850）；CR>=1850 且全體前 5% 為 Beyond。"
@@ -147,17 +169,44 @@ def _clamp_cr(cr) -> float:
     return round(min(MAX_CR, max(MIN_CR, float(cr))), 1)
 
 
-def update_cr(cr_a, cr_b, score_a, games_a=0, games_b=0):
-    """一局後雙方新 CR（零和，score_a: 1 勝/0.5 和/0 敗）。
+def cr_band_factors(cr):
+    """Step70 分段壓縮倍率：回 (贏分倍率, 輸分倍率)。
 
-    回傳 (new_a, new_b, delta_a)。K 取雙方各自 K 的
-    平均，保證 delta 互為相反數（零和）。
+    依自己目前 CR 落入 CR_BANDS 哪一段；分越高贏分
+    倍率越小、輸分倍率越大。
     """
+    cr = float(cr)
+    win_f, loss_f = CR_BANDS[0][1], CR_BANDS[0][2]
+    for floor, wf, lf in CR_BANDS:
+        if cr >= floor:
+            win_f, loss_f = wf, lf
+    return win_f, loss_f
+
+
+def _scaled_delta(cr, base_delta) -> float:
+    """Elo 基礎增減分套分段壓縮：正分用贏分倍率、
+    負分用輸分倍率（和局的正/負分同理）。"""
+    win_f, loss_f = cr_band_factors(cr)
+    return base_delta * (win_f if base_delta >= 0 else loss_f)
+
+
+def update_cr(cr_a, cr_b, score_a, games_a=0, games_b=0):
+    """一局後雙方新 CR（score_a: 1 勝/0.5 和/0 敗）。
+
+    回傳 (new_a, new_b, delta_a)，delta_a 為 A 實際
+    增減（已含分段壓縮與 2400 上限截斷）。基礎分依
+    Elo 期望與雙方 K 平均；再依各自 CR 分段壓縮：
+    高分者贏加得少、輸扣得多。1650 以下雙方倍率皆 1
+    時維持零和；高段整體緩慢通縮，防分數膨脹。
+    """
+    cr_a, cr_b = float(cr_a), float(cr_b)
     score_a = min(1.0, max(0.0, float(score_a)))
     exp_a = expected_score(cr_a, cr_b)
     k = (k_factor(cr_a, games_a) + k_factor(cr_b, games_b)) / 2.0
-    delta = round(k * (score_a - exp_a), 1)
-    return _clamp_cr(cr_a + delta), _clamp_cr(cr_b - delta), delta
+    base = k * (score_a - exp_a)
+    new_a = _clamp_cr(cr_a + _scaled_delta(cr_a, base))
+    new_b = _clamp_cr(cr_b + _scaled_delta(cr_b, -base))
+    return new_a, new_b, round(new_a - cr_a, 1)
 
 
 def matchmaking_weights(model_cr, opponent_crs,
@@ -240,6 +289,18 @@ def load_state(base_dir=None) -> dict:
                         pass
                 if "tier" in row and "cr_after" in row:
                     row["tier"] = tier_of(row["cr_after"])
+    # Step70 v3：既有分數不回溯重算，只把超過新上限
+    # 2400 者截斷至 2400（現役最高約 2150，通常無影響）。
+    try:
+        state["model_cr"] = _clamp_cr(state.get("model_cr", INITIAL_CR))
+    except (TypeError, ValueError):
+        state["model_cr"] = INITIAL_CR
+    for entry in state["opponents"].values():
+        if isinstance(entry, dict) and "cr" in entry:
+            try:
+                entry["cr"] = _clamp_cr(entry["cr"])
+            except (TypeError, ValueError):
+                entry["cr"] = INITIAL_CR
     state["cr_scale_version"] = CR_SCALE_VERSION
     return state
 

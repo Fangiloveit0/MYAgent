@@ -40,6 +40,7 @@ from variant_model import (
 )
 from module_1_database import (
     CARD_LIST_API_PAGE_SIZE, CRAWL_MAX_RETRIES, CRAWL_PAGE_DELAY_SEC,
+    DEFAULT_CRAWL_MAX_PAGES,
     CardDatabase, _edit_distance, api_page_offsets,
     build_card_list_api_url, deck_copy_cap, is_deck_card,
     normalize_card_name, should_continue_api_pagination,
@@ -556,7 +557,7 @@ def load_name_ja_cache(path=NAME_JA_CACHE_PATH) -> dict:
         return {}
 
 
-def fetch_api_names(lang="ja", max_pages=40,
+def fetch_api_names(lang="ja", max_pages=DEFAULT_CRAWL_MAX_PAGES,
                     page_delay=CRAWL_PAGE_DELAY_SEC):
     """以指定語言 locale 請求 CardList API，回傳 {card_id: raw}。
 

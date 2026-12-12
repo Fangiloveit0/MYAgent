@@ -1,7 +1,7 @@
 """Step33 子任務 B 測試：setup_all.bat 一鍵全流程靜態檢查。
 
 涵蓋：setup_all.bat 存在與 CRLF/chcp 65001/目錄切換、
-python/git 前置檢查、六步指令順序與逐步進度標籤、
+python/git 前置檢查、七步指令順序（Step70 加 crawl）與逐步進度標籤、
 每步 errorlevel 檢查、致命停點（git/編譯/build-meta/train
 goto :fail 不續行）與警告續行（bench/calibrate 設旗標、
 整體標示未完全成功、結束碼 2）、中文錯誤與截圖回報提示、
@@ -17,10 +17,11 @@ import unittest
 SRC = os.path.abspath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "sv_ai_v2"))
 
-# 六步關鍵指令（第 1 步含 checkout + pull 兩條），順序即流程順序
+# 七步關鍵指令（第 1 步含 checkout + pull 兩條），順序即流程順序
 COMMANDS = [
     "git checkout main",
     "git pull",
+    "python main.py --mode crawl --max-pages 60",  # Step70
     "python compile_effects_llm.py --provider local --force",
     "python main.py --mode build-meta",
     "python main.py --mode bench",
@@ -28,7 +29,7 @@ COMMANDS = [
     "python main.py --mode calibrate --games 90",  # Step37B
 ]
 # 致命停點指令：失敗必須 goto :fail，不得續行後續步驟
-FATAL = COMMANDS[:4] + [COMMANDS[5]]
+FATAL = COMMANDS[:5] + [COMMANDS[6]]
 # 警告續行指令：失敗只設旗標，不 goto :fail
 WARN_ONLY = {
     "python main.py --mode bench": "WARN_BENCH",
@@ -77,7 +78,7 @@ class TestSetupAllBat(unittest.TestCase):
         self.assertLess(self.lines.index('cd /d "%~dp0.."'),
                         self._cmd_index("git checkout main"))
         pull = self._cmd_index("git pull")
-        compile_at = self._cmd_index(COMMANDS[2])
+        compile_at = self._cmd_index(COMMANDS[3])
         cd_back = [i for i, ln in enumerate(self.lines)
                    if ln == 'cd /d "%~dp0"']
         self.assertTrue(any(pull < i < compile_at
@@ -100,16 +101,17 @@ class TestSetupAllBat(unittest.TestCase):
         self.assertIn("python not found", self.bat)
         self.assertIn("add to PATH", self.bat)
 
-    def test_six_steps_in_order_with_progress(self):
+    def test_seven_steps_in_order_with_progress(self):
         positions = [self._cmd_index(c) for c in COMMANDS]
         self.assertEqual(positions, sorted(positions))
-        labels = ["[1/6]", "[2/6]", "[3/6]",
-                  "[4/6]", "[5/6]", "[6/6]"]
+        labels = ["[1/7]", "[2/7]", "[3/7]", "[4/7]",
+                  "[5/7]", "[6/7]", "[7/7]"]
         label_pos = [self.bat.index(lb) for lb in labels]
         self.assertEqual(label_pos, sorted(label_pos))
         # 每步進度標籤出現在該步指令之前
         step_cmds = [COMMANDS[0], COMMANDS[2], COMMANDS[3],
-                     COMMANDS[4], COMMANDS[5], COMMANDS[6]]
+                     COMMANDS[4], COMMANDS[5], COMMANDS[6],
+                     COMMANDS[7]]
         for lb, cmd in zip(labels, step_cmds):
             echo_at = [i for i, ln in enumerate(self.lines)
                        if ln.startswith("echo") and lb in ln]
@@ -172,7 +174,7 @@ class TestSetupAllBat(unittest.TestCase):
         self.assertIn("Ctrl+C", self.bat)
         self.assertIn("resume", self.bat)
         step1_echo = [i for i, ln in enumerate(self.lines)
-                      if ln.startswith("echo") and "[1/6]" in ln][0]
+                      if ln.startswith("echo") and "[1/7]" in ln][0]
         head = "\n".join(self.lines[:step1_echo])
         self.assertIn("Estimated time", head)
         self.assertIn("Ctrl+C", head)
@@ -188,7 +190,7 @@ class TestReadmeSetupAll(unittest.TestCase):
     def test_readme_documents_setup_all(self):
         self.assertIn("setup_all.bat", self.readme)
         section = self.readme.split("setup_all.bat 一鍵全流程", 1)[1]
-        for cmd in ("git pull",
+        for cmd in ("git pull", "--mode crawl --max-pages 60",
                     "compile_effects_llm.py --provider local --force",
                     "--mode build-meta", "--mode bench",
                     "--mode train --episodes 1000 --resume",

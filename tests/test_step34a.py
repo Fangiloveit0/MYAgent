@@ -1,6 +1,6 @@
 """Step34 子任務 A 測試：語料/編譯規則擴充 + 最新 6 彈篩選。
 
-涵蓋：合成語料 201 例靜默誤解析 0/過度標記 0、Step34A 新句式
+涵蓋：合成語料 222 例靜默誤解析 0/過度標記 0、Step34A 新句式
 語意（全體增減益/敵方關鍵字/trigger/EP-SEP/檢索/棄洗全部/
 門檻/守衛 gap）、sim gain_ep/gain_sep 上限、卡包篩選
 （card_set_id 最新 6 彈、skipped_old_pack 保留身材關鍵字且
@@ -74,15 +74,15 @@ class TestCorpus(unittest.TestCase):
         with open(os.path.join(ROOT, "effects_inventory",
                                "corpus.json"), encoding="utf-8") as f:
             entries = json.load(f)["entries"]
-        self.assertEqual(len(entries), 201)
-        self.assertEqual(len({e["id"] for e in entries}), 201)
+        self.assertEqual(len(entries), 222)
+        self.assertEqual(len({e["id"] for e in entries}), 222)
         silent = over = needs = 0
         for e in entries:
             flagged = C(e["text"])["needs_llm"]
             needs += flagged
             silent += e["expect_flag"] and not flagged
             over += not e["expect_flag"] and flagged
-        self.assertEqual((needs, silent, over), (16, 0, 0))
+        self.assertEqual((needs, silent, over), (8, 0, 0))  # Step70
 
 
 class TestNewPatterns(unittest.TestCase):
@@ -95,7 +95,7 @@ class TestNewPatterns(unittest.TestCase):
         cases = {
             "敵方全體從者獲得-2/-2。": ("buff_follower", -2, "all_opp_followers"),
             "所有從者獲得+1/+1。": ("buff_follower", 1, "all_followers"),
-            "自己的其他從者獲得+1/+1。": ("buff_all_ally", 1, "all_my_followers"),
+            "自己的其他從者獲得+1/+1。": ("buff_all_ally", 1, "all_other_my_followers"),  # Step70 排除自身
             "給予1個敵方從者+2/+2。": ("buff_follower", 2, "chosen_opp_follower"),
             "1個自己的從者獲得-2/-2。": ("buff_follower", -2, "chosen_my_follower"),
         }
@@ -117,7 +117,9 @@ class TestNewPatterns(unittest.TestCase):
         self.assertEqual([a["keyword"] for a in acts(comp)],
                          ["rush", "drain"])
         comp = C(f"移除1個敵方從者的{L}守護{R}，抽1張牌。")
-        self.assertTrue(comp["needs_llm"])
+        self.assertFalse(comp["needs_llm"])  # Step70 remove_keyword
+        self.assertIn("remove_keyword",
+                      [a["action_type"] for a in acts(comp)])
         self.assertEqual(comp["keywords"], [])
 
     def test_triggers(self):
@@ -127,16 +129,27 @@ class TestNewPatterns(unittest.TestCase):
                          ["branches"][0]["trigger"], "strike")
         self.assertEqual(C("對手的回合結束時，抽1張牌。")
                          ["branches"][0]["trigger"], "opp_end_of_turn")
-        for text in ("受到傷害時，抽1張牌。", "使用法術時，抽1張牌。",
-                     "自己的從者進場時，抽1張牌。"):
-            self.assertTrue(C(text)["needs_llm"], text)
+        # Step70：三種 trigger 已建模
+        for text, trig in (("受到傷害時，抽1張牌。", "follower_damaged"),
+                           ("使用法術時，抽1張牌。", "spell_played"),
+                           ("自己的從者進場時，抽1張牌。",
+                            "ally_follower_entered")):
+            comp = C(text)
+            self.assertFalse(comp["needs_llm"], text)
+            self.assertEqual(comp["branches"][0]["trigger"], trig, text)
 
     def test_guards_flag_compound_unknown(self):
+        # Step70：護符破壞/攻血過濾/不會被能力破壞/多指定已支援
         for text in ("破壞1個敵方護符，抽1張牌。",
                      "給予1個生命值為2以下的敵方從者3點傷害，抽1張牌。",
                      "不會被能力破壞，抽1張牌。",
                      "破壞2個敵方從者。"):
-            self.assertTrue(C(text)["needs_llm"], text)
+            self.assertFalse(C(text)["needs_llm"], text)
+        # 真未知仍標記且安全抑制
+        comp = C("入場曲 若自己的牌堆中沒有重複的卡，抽2張牌。")
+        self.assertTrue(comp["needs_llm"])
+        self.assertEqual(comp["branches"][0]["condition_type"],
+                         "unsupported")
 
     def test_tutor_and_add_variants(self):
         a = first(C("從自己的牌組中隨機將1張費用為2的從者加入手牌。"))

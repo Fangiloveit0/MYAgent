@@ -1,0 +1,1678 @@
+{
+  "description": "合成中文技能文字語料（模仿 WB 卡面常見句式，非真實卡表）。Step70 擴充：其他原始消費條件、其他從者、障壁/光紋、信仰/奧義/爆能強化、激奏/結晶安全抑制、進化 action、亡者召還、未知條件抑制、紋章 gap 等。schema=expressible/approx/gap；expect_flag=正確行為應標 needs_llm。",
+  "entries": [
+    {
+      "cat": "隨機傷害",
+      "expect_flag": false,
+      "id": "rdmg01",
+      "schema": "expressible",
+      "text": "入場曲 給予隨機1個敵方從者3點傷害。"
+    },
+    {
+      "cat": "隨機傷害",
+      "expect_flag": false,
+      "id": "rdmg02",
+      "schema": "expressible",
+      "text": "給予隨機的敵方從者2點傷害。"
+    },
+    {
+      "cat": "隨機傷害",
+      "expect_flag": false,
+      "id": "rdmg03",
+      "schema": "expressible",
+      "text": "入場曲 給予隨機2個敵方從者各2點傷害。"
+    },
+    {
+      "cat": "指定/全體/直傷",
+      "expect_flag": false,
+      "id": "dmg01",
+      "schema": "expressible",
+      "text": "給予1個敵方從者4點傷害。"
+    },
+    {
+      "cat": "指定/全體/直傷",
+      "expect_flag": false,
+      "id": "dmg02",
+      "schema": "expressible",
+      "text": "給予敵方全體從者2點傷害。"
+    },
+    {
+      "cat": "指定/全體/直傷",
+      "expect_flag": false,
+      "id": "dmg03",
+      "schema": "expressible",
+      "text": "給予所有從者3點傷害。"
+    },
+    {
+      "cat": "指定/全體/直傷",
+      "expect_flag": false,
+      "id": "dmg04",
+      "schema": "expressible",
+      "text": "給予敵方主戰者3點傷害。"
+    },
+    {
+      "cat": "指定/全體/直傷",
+      "expect_flag": false,
+      "id": "dmg05",
+      "schema": "expressible",
+      "text": "對敵方主戰者造成5點傷害。"
+    },
+    {
+      "cat": "指定/全體/直傷",
+      "expect_flag": false,
+      "id": "dmg06",
+      "schema": "expressible",
+      "text": "給予自己的主戰者2點傷害，抽2張牌。"
+    },
+    {
+      "cat": "指定破壞",
+      "expect_flag": false,
+      "id": "des01",
+      "schema": "expressible",
+      "text": "破壞1個敵方從者。"
+    },
+    {
+      "cat": "指定破壞",
+      "expect_flag": false,
+      "id": "des02",
+      "schema": "expressible",
+      "text": "破壞隨機1個敵方從者。"
+    },
+    {
+      "cat": "指定破壞",
+      "expect_flag": false,
+      "id": "des03",
+      "schema": "expressible",
+      "text": "破壞敵方全體從者。"
+    },
+    {
+      "approx": true,
+      "cat": "指定破壞",
+      "expect_flag": false,
+      "id": "des04",
+      "note": "指定目標費用過濾 sim 驗證、mask 不過濾",
+      "schema": "approx",
+      "text": "破壞1個費用為3以下的敵方從者。"
+    },
+    {
+      "cat": "指定破壞",
+      "expect_flag": false,
+      "id": "des05",
+      "schema": "expressible",
+      "text": "破壞1個自己的從者，抽2張牌。"
+    },
+    {
+      "cat": "指定破壞",
+      "expect_flag": false,
+      "id": "des06",
+      "schema": "expressible",
+      "text": "消滅1個敵方從者。"
+    },
+    {
+      "cat": "回復",
+      "expect_flag": false,
+      "id": "heal01",
+      "schema": "expressible",
+      "text": "回復自己的主戰者4點生命。"
+    },
+    {
+      "cat": "回復",
+      "expect_flag": false,
+      "id": "heal02",
+      "schema": "expressible",
+      "text": "自己的主戰者回復3點生命。"
+    },
+    {
+      "cat": "回復",
+      "expect_flag": false,
+      "id": "heal03",
+      "schema": "expressible",
+      "text": "回復1個自己的從者3點生命。"
+    },
+    {
+      "cat": "回復",
+      "expect_flag": false,
+      "id": "heal04",
+      "schema": "expressible",
+      "text": "回復自己的主戰者至上限。"
+    },
+    {
+      "cat": "抽牌",
+      "expect_flag": false,
+      "id": "draw01",
+      "schema": "expressible",
+      "text": "入場曲 抽2張牌。"
+    },
+    {
+      "cat": "抽牌",
+      "expect_flag": false,
+      "id": "draw02",
+      "schema": "expressible",
+      "text": "抽取一張卡片。"
+    },
+    {
+      "cat": "抽牌",
+      "expect_flag": false,
+      "id": "draw03",
+      "schema": "expressible",
+      "text": "雙方玩家各抽1張牌。"
+    },
+    {
+      "cat": "抽牌",
+      "expect_flag": false,
+      "id": "draw04",
+      "schema": "expressible",
+      "text": "抽牌直到手牌有5張。"
+    },
+    {
+      "cat": "召喚衍生物",
+      "expect_flag": false,
+      "id": "sum01",
+      "schema": "expressible",
+      "text": "入場曲 召喚2個1/1的妖精。"
+    },
+    {
+      "cat": "召喚衍生物",
+      "expect_flag": false,
+      "id": "sum02",
+      "schema": "expressible",
+      "text": "召喚1個3/2的騎士。"
+    },
+    {
+      "cat": "召喚衍生物",
+      "expect_flag": true,
+      "id": "sum03",
+      "note": "具名衍生物無身材/能力欄位",
+      "schema": "gap",
+      "text": "召喚1個「鋼鐵巨像」。"
+    },
+    {
+      "cat": "召喚衍生物",
+      "expect_flag": false,
+      "id": "sum04",
+      "schema": "expressible",
+      "text": "召喚1個2/2並具有【守護】的騎士。"
+    },
+    {
+      "cat": "召喚衍生物",
+      "expect_flag": true,
+      "id": "sum05",
+      "schema": "gap",
+      "text": "召喚與被破壞的從者相同攻擊力與生命值的衍生物。"
+    },
+    {
+      "cat": "召喚衍生物",
+      "expect_flag": false,
+      "id": "sum06",
+      "schema": "expressible",
+      "text": "在敵方場上召喚1個1/1的骷髏。"
+    },
+    {
+      "cat": "給予關鍵字",
+      "expect_flag": false,
+      "id": "kw01",
+      "schema": "expressible",
+      "text": "【守護】"
+    },
+    {
+      "cat": "給予關鍵字",
+      "expect_flag": false,
+      "id": "kw02",
+      "schema": "expressible",
+      "text": "入場曲 自身獲得【突進】。"
+    },
+    {
+      "cat": "給予關鍵字",
+      "expect_flag": false,
+      "id": "kw03",
+      "schema": "expressible",
+      "text": "給予1個自己的從者【疾馳】。"
+    },
+    {
+      "cat": "給予關鍵字",
+      "expect_flag": false,
+      "id": "kw04",
+      "schema": "expressible",
+      "text": "自己的全體從者獲得【守護】。"
+    },
+    {
+      "approx": true,
+      "cat": "給予關鍵字",
+      "expect_flag": false,
+      "id": "kw05",
+      "note": "暫時關鍵字移除為旗標近似",
+      "schema": "approx",
+      "text": "直到回合結束為止，自身獲得【必殺】。"
+    },
+    {
+      "cat": "給予關鍵字",
+      "expect_flag": false,
+      "id": "kw06",
+      "schema": "expressible",
+      "text": "獲得【疾馳】與【吸血】。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff01",
+      "schema": "expressible",
+      "text": "入場曲 自身獲得+2/+2。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff02",
+      "schema": "expressible",
+      "text": "給予1個自己的從者+3/+1。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff03",
+      "schema": "expressible",
+      "text": "自己的全體從者獲得+1/+1。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff04",
+      "schema": "expressible",
+      "text": "給予1個敵方從者-2/-2。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff05",
+      "schema": "expressible",
+      "text": "自身的攻擊力+2。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff06",
+      "schema": "expressible",
+      "text": "自己的全體從者攻擊力+1。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff07",
+      "schema": "expressible",
+      "text": "1個敵方從者獲得-3/0。"
+    },
+    {
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost01",
+      "schema": "expressible",
+      "text": "自己的手牌中所有法術的費用-1。"
+    },
+    {
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost02",
+      "schema": "expressible",
+      "text": "此卡的費用減少1。"
+    },
+    {
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost03",
+      "schema": "expressible",
+      "text": "若場上有土之印，此卡的費用變為1。"
+    },
+    {
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost04",
+      "schema": "expressible",
+      "text": "回復2點PP。"
+    },
+    {
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost05",
+      "schema": "expressible",
+      "text": "PP最大值+1。"
+    },
+    {
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost06",
+      "schema": "expressible",
+      "text": "獲得1個PP最大值。"
+    },
+    {
+      "approx": true,
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost07",
+      "note": "敵方 PP 扣減時機近似為立即生效",
+      "schema": "approx",
+      "text": "敵方下個回合的PP最大值-1。"
+    },
+    {
+      "approx": true,
+      "cat": "加入手牌/檢索",
+      "expect_flag": false,
+      "id": "add01",
+      "note": "生成卡身分僅名稱，1/1 佔位",
+      "schema": "approx",
+      "text": "將1張「妖精」加入自己的手牌。"
+    },
+    {
+      "cat": "加入手牌/檢索",
+      "expect_flag": false,
+      "id": "add02",
+      "schema": "expressible",
+      "text": "從牌組中檢索1張費用為2的從者，加入手牌。"
+    },
+    {
+      "approx": true,
+      "cat": "加入手牌/檢索",
+      "expect_flag": false,
+      "id": "add03",
+      "note": "墓地回收身分未知，通用卡近似",
+      "schema": "approx",
+      "text": "將隨機1張自己的從者從墓地加入手牌。"
+    },
+    {
+      "approx": true,
+      "cat": "加入手牌/檢索",
+      "expect_flag": false,
+      "id": "add04",
+      "note": "生成法術無效果佔位",
+      "schema": "approx",
+      "text": "將1張費用為1的法術加入手牌。"
+    },
+    {
+      "cat": "複製",
+      "expect_flag": false,
+      "id": "copy01",
+      "schema": "expressible",
+      "text": "複製1個自己的從者。"
+    },
+    {
+      "cat": "複製",
+      "expect_flag": false,
+      "id": "copy02",
+      "schema": "expressible",
+      "text": "將此卡的複製加入手牌。"
+    },
+    {
+      "approx": true,
+      "cat": "複製",
+      "expect_flag": false,
+      "id": "copy03",
+      "note": "複製對象未指定，隨機我方從者近似",
+      "schema": "approx",
+      "text": "召喚1個與自己的從者相同能力的複製。"
+    },
+    {
+      "cat": "返回手牌/放逐/變身",
+      "expect_flag": false,
+      "id": "bounce01",
+      "schema": "expressible",
+      "text": "將1個敵方從者返回手牌。"
+    },
+    {
+      "cat": "返回手牌/放逐/變身",
+      "expect_flag": false,
+      "id": "bounce02",
+      "schema": "expressible",
+      "text": "將自己的全體從者返回手牌。"
+    },
+    {
+      "approx": true,
+      "cat": "返回手牌/放逐/變身",
+      "expect_flag": false,
+      "id": "bounce03",
+      "note": "任一從者放逐以最佳敵方目標近似",
+      "schema": "approx",
+      "text": "將1個從者放逐。"
+    },
+    {
+      "cat": "返回手牌/放逐/變身",
+      "expect_flag": false,
+      "id": "bounce04",
+      "schema": "expressible",
+      "text": "使1個敵方從者變身為1/1的青蛙。"
+    },
+    {
+      "approx": true,
+      "cat": "選擇模式",
+      "expect_flag": false,
+      "id": "choose01",
+      "note": "choose-one 只執行第一選項",
+      "schema": "approx",
+      "text": "選擇1個模式：抽2張牌；或給予敵方主戰者3點傷害。"
+    },
+    {
+      "approx": true,
+      "cat": "選擇模式",
+      "expect_flag": false,
+      "id": "choose02",
+      "note": "choose-one 只執行第一選項",
+      "schema": "approx",
+      "text": "入場曲 選擇1個自己的從者，給予其+2/+2；或抽1張牌。"
+    },
+    {
+      "approx": true,
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "expect_flag": false,
+      "id": "wb01",
+      "note": "策動下回合開始一次性自動觸發，忽略費用",
+      "schema": "approx",
+      "text": "策動：抽1張牌。"
+    },
+    {
+      "approx": true,
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "expect_flag": false,
+      "id": "wb02",
+      "note": "策動下回合開始一次性自動觸發，忽略費用",
+      "schema": "approx",
+      "text": "策動：給予敵方主戰者2點傷害。"
+    },
+    {
+      "approx": true,
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "expect_flag": false,
+      "id": "wb03",
+      "note": "證據以每回合+1計數器近似",
+      "schema": "approx",
+      "text": "證據_2：回復自己的主戰者3點生命。"
+    },
+    {
+      "approx": true,
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "expect_flag": false,
+      "id": "wb04",
+      "note": "融合以出牌時消耗手牌從者近似",
+      "schema": "approx",
+      "text": "融合：將手牌中1張從者與此卡融合，自身獲得+2/+2。"
+    },
+    {
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "expect_flag": false,
+      "id": "wb05",
+      "schema": "expressible",
+      "text": "連携_3：抽1張牌。"
+    },
+    {
+      "approx": true,
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "expect_flag": false,
+      "id": "wb06",
+      "note": "本回合連携以累計連携>=1近似",
+      "schema": "approx",
+      "text": "若本回合已進行連携，給予敵方全體從者2點傷害。"
+    },
+    {
+      "cat": "既有機制條件",
+      "expect_flag": false,
+      "id": "mech01",
+      "schema": "expressible",
+      "text": "連擊_2 入場曲 抽1張牌。"
+    },
+    {
+      "cat": "既有機制條件",
+      "expect_flag": false,
+      "id": "mech02",
+      "schema": "expressible",
+      "text": "土之秘術_1 入場曲 破壞1個敵方從者。"
+    },
+    {
+      "cat": "既有機制條件",
+      "expect_flag": false,
+      "id": "mech03",
+      "schema": "expressible",
+      "text": "葬送 入場曲 抽2張牌。"
+    },
+    {
+      "cat": "既有機制條件",
+      "expect_flag": false,
+      "id": "mech04",
+      "schema": "expressible",
+      "text": "死靈術_4 入場曲 召喚1個2/2的殭屍。"
+    },
+    {
+      "cat": "既有機制條件",
+      "expect_flag": false,
+      "id": "mech05",
+      "schema": "expressible",
+      "text": "覺醒 入場曲 自身獲得+2/+2。"
+    },
+    {
+      "cat": "既有機制條件",
+      "expect_flag": false,
+      "id": "mech06",
+      "schema": "expressible",
+      "text": "魔力增幅3次以上時，給予敵方主戰者5點傷害。"
+    },
+    {
+      "cat": "既有機制條件",
+      "expect_flag": false,
+      "id": "mech07",
+      "schema": "expressible",
+      "text": "手牌中的卡片進行魔力增幅1次。"
+    },
+    {
+      "cat": "既有機制條件",
+      "expect_flag": false,
+      "id": "mech08",
+      "schema": "expressible",
+      "text": "入場曲 獲得1個土之印。"
+    },
+    {
+      "cat": "回合開始/結束",
+      "expect_flag": false,
+      "id": "turn01",
+      "schema": "expressible",
+      "text": "自己回合結束時，抽1張牌。"
+    },
+    {
+      "cat": "回合開始/結束",
+      "expect_flag": false,
+      "id": "turn02",
+      "schema": "expressible",
+      "text": "自己回合開始時，回復自己的主戰者2點生命。"
+    },
+    {
+      "cat": "回合開始/結束",
+      "expect_flag": false,
+      "id": "turn03",
+      "schema": "expressible",
+      "text": "敵方回合結束時，給予敵方主戰者1點傷害。"
+    },
+    {
+      "cat": "回合開始/結束",
+      "expect_flag": false,
+      "id": "turn04",
+      "schema": "expressible",
+      "text": "自己回合結束時，破壞此從者。"
+    },
+    {
+      "cat": "攻擊時",
+      "expect_flag": false,
+      "id": "strike01",
+      "schema": "expressible",
+      "text": "攻擊時，給予敵方主戰者2點傷害。"
+    },
+    {
+      "cat": "攻擊時",
+      "expect_flag": false,
+      "id": "strike02",
+      "schema": "expressible",
+      "text": "攻擊時，抽1張牌。"
+    },
+    {
+      "cat": "攻擊時",
+      "expect_flag": false,
+      "id": "strike03",
+      "schema": "expressible",
+      "text": "被攻擊時，給予攻擊者2點傷害。"
+    },
+    {
+      "cat": "攻擊時",
+      "expect_flag": false,
+      "id": "strike04",
+      "schema": "expressible",
+      "text": "攻擊並破壞敵方從者時，抽1張牌。"
+    },
+    {
+      "cat": "謝幕曲",
+      "expect_flag": false,
+      "id": "lw01",
+      "schema": "expressible",
+      "text": "謝幕曲 抽1張牌。"
+    },
+    {
+      "cat": "謝幕曲",
+      "expect_flag": false,
+      "id": "lw02",
+      "schema": "expressible",
+      "text": "謝幕曲 召喚1個2/2的殭屍。"
+    },
+    {
+      "cat": "謝幕曲",
+      "expect_flag": false,
+      "id": "lw03",
+      "schema": "expressible",
+      "text": "謝幕曲 給予敵方全體從者1點傷害。"
+    },
+    {
+      "cat": "謝幕曲",
+      "expect_flag": false,
+      "id": "lw04",
+      "schema": "expressible",
+      "text": "謝幕曲 將1張「骷髏」加入手牌。"
+    },
+    {
+      "approx": true,
+      "cat": "進化/超進化",
+      "expect_flag": false,
+      "id": "evo01",
+      "note": "進化指定目標以最佳目標近似",
+      "schema": "approx",
+      "text": "進化時，破壞1個敵方從者。"
+    },
+    {
+      "cat": "進化/超進化",
+      "expect_flag": false,
+      "id": "evo02",
+      "schema": "expressible",
+      "text": "超進化時，給予敵方主戰者3點傷害。"
+    },
+    {
+      "cat": "進化/超進化",
+      "expect_flag": false,
+      "id": "evo03",
+      "schema": "expressible",
+      "text": "超進化時，自己的全體從者獲得+2/+2。"
+    },
+    {
+      "cat": "進化/超進化",
+      "expect_flag": false,
+      "id": "evo04",
+      "schema": "expressible",
+      "text": "入場曲 抽1張牌。若自己已超進化，則額外給予敵方主戰者2點傷害。"
+    },
+    {
+      "cat": "進化/超進化",
+      "expect_flag": false,
+      "id": "evo05",
+      "schema": "expressible",
+      "text": "進化時，自身獲得【疾馳】。"
+    },
+    {
+      "cat": "條件分支",
+      "expect_flag": false,
+      "id": "cond01",
+      "schema": "expressible",
+      "text": "入場曲 若自己的生命值為10以下，抽2張牌。"
+    },
+    {
+      "cat": "條件分支",
+      "expect_flag": false,
+      "id": "cond02",
+      "schema": "expressible",
+      "text": "入場曲 若場上有3個以上的自己的從者，自身獲得+2/+2。"
+    },
+    {
+      "cat": "條件分支",
+      "expect_flag": false,
+      "id": "cond03",
+      "schema": "expressible",
+      "text": "入場曲 若手牌為5張以上，給予敵方全體從者2點傷害。"
+    },
+    {
+      "cat": "條件分支",
+      "expect_flag": false,
+      "id": "cond04",
+      "schema": "expressible",
+      "text": "入場曲 若敵方場上有守護從者，破壞1個敵方從者。"
+    },
+    {
+      "cat": "條件分支",
+      "expect_flag": false,
+      "id": "cond05",
+      "schema": "expressible",
+      "text": "若自己的墓地有10張以上的卡片，此卡費用-2。"
+    },
+    {
+      "cat": "條件分支",
+      "expect_flag": false,
+      "id": "cond06",
+      "schema": "expressible",
+      "text": "入場曲 若本回合中已使用的卡片為2張以上，抽1張牌。"
+    },
+    {
+      "cat": "X點依數量變化",
+      "expect_flag": false,
+      "id": "var01",
+      "schema": "expressible",
+      "text": "給予敵方主戰者X點傷害。X為自己的場上從者數量。"
+    },
+    {
+      "cat": "X點依數量變化",
+      "expect_flag": false,
+      "id": "var02",
+      "schema": "expressible",
+      "text": "給予1個敵方從者等同於自己手牌張數的傷害。"
+    },
+    {
+      "cat": "X點依數量變化",
+      "expect_flag": true,
+      "id": "var03",
+      "schema": "gap",
+      "text": "抽等同於被破壞從者費用的牌。"
+    },
+    {
+      "cat": "X點依數量變化",
+      "expect_flag": false,
+      "id": "var04",
+      "schema": "expressible",
+      "text": "自身獲得+X/+X。X為墓地卡片數量。"
+    },
+    {
+      "cat": "X點依數量變化",
+      "expect_flag": false,
+      "id": "var05",
+      "schema": "expressible",
+      "text": "給予敵方全體從者等同於土之印數量的傷害。"
+    },
+    {
+      "cat": "X點依數量變化",
+      "expect_flag": false,
+      "id": "var06",
+      "schema": "expressible",
+      "text": "回復自己的主戰者等同於場上從者數量的生命。"
+    },
+    {
+      "approx": true,
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc01",
+      "note": "不能被指定以 mask 排除近似",
+      "schema": "approx",
+      "text": "不能被指定為能力目標。"
+    },
+    {
+      "approx": true,
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc02",
+      "note": "免傷含戰鬥傷害近似",
+      "schema": "approx",
+      "text": "不會受到傷害。"
+    },
+    {
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc03",
+      "schema": "expressible",
+      "text": "此從者不能攻擊。"
+    },
+    {
+      "approx": true,
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc04",
+      "note": "雙重攻擊每回合額外一次近似",
+      "schema": "approx",
+      "text": "此從者可以再次攻擊。"
+    },
+    {
+      "approx": true,
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc05",
+      "note": "棄牌選擇以 rng 隨機近似",
+      "schema": "approx",
+      "text": "捨棄1張手牌，抽2張牌。"
+    },
+    {
+      "approx": true,
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc06",
+      "note": "洗回選擇以 rng 隨機近似",
+      "schema": "approx",
+      "text": "將1張手牌洗入牌組，抽1張牌。"
+    },
+    {
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc07",
+      "schema": "expressible",
+      "text": "奪取1個敵方從者的操控權。"
+    },
+    {
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc08",
+      "schema": "expressible",
+      "text": "自己的生命上限+5。"
+    },
+    {
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc09",
+      "schema": "expressible",
+      "text": "自己的從者被破壞時，抽1張牌。"
+    },
+    {
+      "cat": "複合效果",
+      "expect_flag": false,
+      "id": "multi01",
+      "schema": "expressible",
+      "text": "入場曲 抽1張牌，回復自己的主戰者2點生命，給予敵方主戰者2點傷害。"
+    },
+    {
+      "cat": "複合效果",
+      "expect_flag": false,
+      "id": "multi02",
+      "schema": "expressible",
+      "text": "【疾馳】【吸血】"
+    },
+    {
+      "cat": "複合效果",
+      "expect_flag": false,
+      "id": "multi03",
+      "schema": "expressible",
+      "text": "【土之印】"
+    },
+    {
+      "cat": "複合效果",
+      "expect_flag": false,
+      "id": "multi04",
+      "schema": "expressible",
+      "text": "入場曲 土之印+1。"
+    },
+    {
+      "cat": "複合效果",
+      "expect_flag": false,
+      "id": "multi05",
+      "schema": "expressible",
+      "text": "給予1個敵方從者3點傷害並抽1張牌。"
+    },
+    {
+      "cat": "隨機傷害",
+      "expect_flag": false,
+      "id": "rdmg04",
+      "schema": "expressible",
+      "text": "給予隨機1個從者3點傷害。"
+    },
+    {
+      "cat": "隨機傷害",
+      "expect_flag": false,
+      "id": "rdmg05",
+      "schema": "expressible",
+      "text": "破壞隨機1個從者。"
+    },
+    {
+      "cat": "指定/全體/直傷",
+      "expect_flag": false,
+      "id": "dmg07",
+      "schema": "expressible",
+      "text": "敵方主戰者受到3點傷害。"
+    },
+    {
+      "cat": "指定/全體/直傷",
+      "expect_flag": false,
+      "id": "dmg08",
+      "schema": "expressible",
+      "text": "所有敵方從者受到2點傷害。"
+    },
+    {
+      "cat": "指定/全體/直傷",
+      "expect_flag": false,
+      "id": "dmg09",
+      "schema": "expressible",
+      "text": "給予所有自己的從者1點傷害。"
+    },
+    {
+      "cat": "指定/全體/直傷",
+      "expect_flag": false,
+      "id": "dmg10",
+      "note": "對手同義詞正規化",
+      "schema": "expressible",
+      "text": "給予對手主戰者3點傷害。"
+    },
+    {
+      "cat": "指定破壞",
+      "expect_flag": false,
+      "id": "des07",
+      "note": "對手同義詞正規化",
+      "schema": "expressible",
+      "text": "破壞1個對手的從者。"
+    },
+    {
+      "cat": "指定破壞",
+      "expect_flag": false,
+      "id": "des08",
+      "note": "Step26B 費用下限",
+      "schema": "expressible",
+      "text": "破壞1個費用為5以上的敵方從者。"
+    },
+    {
+      "cat": "指定破壞",
+      "expect_flag": false,
+      "id": "des09",
+      "note": "Step26B 隨機費用過濾",
+      "schema": "expressible",
+      "text": "破壞隨機1個費用為3以下的敵方從者。"
+    },
+    {
+      "cat": "回復",
+      "expect_flag": false,
+      "id": "heal05",
+      "schema": "expressible",
+      "text": "自己的全體從者回復2點生命。"
+    },
+    {
+      "cat": "回復",
+      "expect_flag": false,
+      "id": "heal06",
+      "schema": "expressible",
+      "text": "回復所有自己的從者2點生命。"
+    },
+    {
+      "cat": "回復",
+      "expect_flag": false,
+      "id": "heal07",
+      "schema": "expressible",
+      "text": "回復敵方主戰者3點生命。"
+    },
+    {
+      "cat": "回復",
+      "expect_flag": false,
+      "id": "heal08",
+      "schema": "expressible",
+      "text": "自己的生命值回復至上限。"
+    },
+    {
+      "cat": "抽牌",
+      "expect_flag": false,
+      "id": "draw05",
+      "schema": "expressible",
+      "text": "抽牌直到手牌上限。"
+    },
+    {
+      "cat": "召喚衍生物",
+      "expect_flag": false,
+      "id": "sum07",
+      "schema": "expressible",
+      "text": "入場曲 召喚2個1/1並具有【突進】的妖精。"
+    },
+    {
+      "cat": "召喚衍生物",
+      "expect_flag": false,
+      "id": "sum08",
+      "note": "雙召喚省略動詞",
+      "schema": "expressible",
+      "text": "召喚1個1/1的妖精與1個2/2的騎士。"
+    },
+    {
+      "cat": "召喚衍生物",
+      "expect_flag": false,
+      "id": "sum09",
+      "note": "Step26A token 查表",
+      "schema": "expressible",
+      "text": "召喚1個「妖精」。"
+    },
+    {
+      "cat": "給予關鍵字",
+      "expect_flag": false,
+      "id": "kw07",
+      "schema": "expressible",
+      "text": "給予1個敵方從者【守護】。"
+    },
+    {
+      "cat": "給予關鍵字",
+      "expect_flag": false,
+      "id": "kw08",
+      "schema": "expressible",
+      "text": "給予敵方全體從者【守護】。"
+    },
+    {
+      "cat": "給予關鍵字",
+      "expect_flag": false,
+      "id": "kw09",
+      "note": "多關鍵字賦予非常駐",
+      "schema": "expressible",
+      "text": "給予1個自己的從者【突進】與【吸血】。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff08",
+      "schema": "expressible",
+      "text": "敵方全體從者獲得-2/-2。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff09",
+      "schema": "expressible",
+      "text": "給予敵方全體從者-1/-1。"
+    },
+    {
+      "approx": true,
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff10",
+      "note": "近似含自身（buff_all_ally）",
+      "schema": "approx",
+      "text": "自己的其他從者獲得+1/+1。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff11",
+      "schema": "expressible",
+      "text": "所有從者獲得+1/+1。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff12",
+      "note": "全體意涵",
+      "schema": "expressible",
+      "text": "自己的從者獲得+1/+1。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff13",
+      "schema": "expressible",
+      "text": "給予1個敵方從者+2/+2。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff14",
+      "schema": "expressible",
+      "text": "1個自己的從者獲得-2/-2。"
+    },
+    {
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff15",
+      "schema": "expressible",
+      "text": "自己的全體從者獲得-1/-1。"
+    },
+    {
+      "approx": true,
+      "cat": "增益/減益",
+      "expect_flag": false,
+      "id": "buff16",
+      "note": "光環近似本回合",
+      "schema": "approx",
+      "text": "自己的回合中，自身獲得+1/+0。"
+    },
+    {
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost08",
+      "schema": "expressible",
+      "text": "自己的PP回復2點。"
+    },
+    {
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost09",
+      "schema": "expressible",
+      "text": "這張卡的費用減少2。"
+    },
+    {
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost10",
+      "schema": "expressible",
+      "text": "手牌中費用為3以上的卡片費用-1。"
+    },
+    {
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost11",
+      "note": "Step25B duration",
+      "schema": "expressible",
+      "text": "本回合中，手牌中所有卡片的費用-1。"
+    },
+    {
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "cost12",
+      "note": "Step25B duration",
+      "schema": "expressible",
+      "text": "下個自己的回合中，手牌中所有法術的費用-2。"
+    },
+    {
+      "approx": true,
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "ep01",
+      "note": "EP 上限 2 近似",
+      "schema": "approx",
+      "text": "回復1點EP，抽1張牌。"
+    },
+    {
+      "approx": true,
+      "cat": "費用增減/PP",
+      "expect_flag": false,
+      "id": "ep02",
+      "note": "SEP 上限 2 近似",
+      "schema": "approx",
+      "text": "獲得1點SEP。"
+    },
+    {
+      "cat": "加入手牌/檢索",
+      "expect_flag": false,
+      "id": "add05",
+      "note": "牌組來源=檢索",
+      "schema": "expressible",
+      "text": "從自己的牌組中隨機將1張費用為2的從者加入手牌。"
+    },
+    {
+      "cat": "加入手牌/檢索",
+      "expect_flag": false,
+      "id": "add06",
+      "schema": "expressible",
+      "text": "從牌組中將1張法術加入手牌。"
+    },
+    {
+      "cat": "加入手牌/檢索",
+      "expect_flag": false,
+      "id": "add07",
+      "note": "Step26B 費用範圍",
+      "schema": "expressible",
+      "text": "檢索1張費用為2至4的從者，加入手牌。"
+    },
+    {
+      "cat": "加入手牌/檢索",
+      "expect_flag": false,
+      "id": "add08",
+      "note": "無引號 token 查表",
+      "schema": "expressible",
+      "text": "將1張妖精加入手牌。"
+    },
+    {
+      "cat": "加入手牌/檢索",
+      "expect_flag": false,
+      "id": "add09",
+      "note": "語序變體",
+      "schema": "expressible",
+      "text": "將「妖精」1張加入手牌。"
+    },
+    {
+      "approx": true,
+      "cat": "加入手牌/檢索",
+      "expect_flag": false,
+      "id": "add10",
+      "note": "墓地回收身分未知通用卡近似",
+      "schema": "approx",
+      "text": "將1張自己的從者從墓地加入手牌。"
+    },
+    {
+      "approx": true,
+      "cat": "複製",
+      "expect_flag": false,
+      "id": "copy04",
+      "note": "近似複製指定敵方原卡",
+      "schema": "approx",
+      "text": "破壞1個敵方從者並將其加入手牌。"
+    },
+    {
+      "cat": "返回手牌/放逐/變身",
+      "expect_flag": false,
+      "id": "bounce05",
+      "schema": "expressible",
+      "text": "放逐敵方全體從者。"
+    },
+    {
+      "cat": "返回手牌/放逐/變身",
+      "expect_flag": false,
+      "id": "bounce06",
+      "schema": "expressible",
+      "text": "將隨機1個敵方從者返回其持有者手牌。"
+    },
+    {
+      "cat": "返回手牌/放逐/變身",
+      "expect_flag": false,
+      "id": "bounce07",
+      "schema": "expressible",
+      "text": "使1個敵方從者返回手牌。"
+    },
+    {
+      "cat": "返回手牌/放逐/變身",
+      "expect_flag": false,
+      "id": "bounce08",
+      "schema": "expressible",
+      "text": "將所有從者返回手牌。"
+    },
+    {
+      "cat": "返回手牌/放逐/變身",
+      "expect_flag": false,
+      "id": "bounce09",
+      "schema": "expressible",
+      "text": "自身變身為3/3的巨像。"
+    },
+    {
+      "cat": "返回手牌/放逐/變身",
+      "expect_flag": false,
+      "id": "bounce10",
+      "schema": "expressible",
+      "text": "使自己的全體從者變身為1/1的青蛙。"
+    },
+    {
+      "cat": "返回手牌/放逐/變身",
+      "expect_flag": false,
+      "id": "bounce11",
+      "note": "Step26A token 查表",
+      "schema": "expressible",
+      "text": "使1個敵方從者變身為「殭屍」。"
+    },
+    {
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc10",
+      "schema": "expressible",
+      "text": "奪取敵方全體從者的操控權。"
+    },
+    {
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc11",
+      "note": "先棄後抽執行序",
+      "schema": "expressible",
+      "text": "捨棄所有手牌，抽3張牌。"
+    },
+    {
+      "cat": "其他常駐/限制",
+      "expect_flag": false,
+      "id": "misc12",
+      "note": "先洗後抽執行序",
+      "schema": "expressible",
+      "text": "將所有手牌洗回牌組，抽5張牌。"
+    },
+    {
+      "cat": "選擇模式",
+      "expect_flag": false,
+      "id": "choose03",
+      "note": "Step25B choose 依局面選最佳",
+      "schema": "expressible",
+      "text": "選擇1個模式：破壞1個敵方從者；或抽2張牌；或回復自己的主戰者4點生命。"
+    },
+    {
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "expect_flag": false,
+      "id": "wb07",
+      "note": "Step25B 策動費用",
+      "schema": "expressible",
+      "text": "策動_2：抽1張牌。"
+    },
+    {
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "expect_flag": false,
+      "id": "wb08",
+      "note": "Step25B 策動費用",
+      "schema": "expressible",
+      "text": "支付2點PP策動：給予敵方主戰者2點傷害。"
+    },
+    {
+      "cat": "WB機制(策動/證據/融合/連携)",
+      "expect_flag": false,
+      "id": "wb09",
+      "note": "Step25B 可重複策動",
+      "schema": "expressible",
+      "text": "策動：抽1張牌。（可重複策動）"
+    },
+    {
+      "cat": "條件分支",
+      "expect_flag": false,
+      "id": "cond07",
+      "schema": "expressible",
+      "text": "入場曲 若自己的場上沒有從者，抽2張牌。"
+    },
+    {
+      "cat": "條件分支",
+      "expect_flag": false,
+      "id": "cond08",
+      "schema": "expressible",
+      "text": "入場曲 若敵方場上沒有從者，抽1張牌。"
+    },
+    {
+      "cat": "條件分支",
+      "expect_flag": false,
+      "id": "cond09",
+      "schema": "expressible",
+      "text": "入場曲 若自己的手牌為0張，抽3張牌。"
+    },
+    {
+      "cat": "條件分支",
+      "expect_flag": false,
+      "id": "cond10",
+      "note": "敵方生命門檻",
+      "schema": "expressible",
+      "text": "入場曲 若敵方生命值為10以下，給予敵方主戰者3點傷害。"
+    },
+    {
+      "approx": true,
+      "cat": "條件分支",
+      "expect_flag": false,
+      "id": "cond11",
+      "note": "墓地計數含法術近似",
+      "schema": "approx",
+      "text": "若自己的墓地有從者，此卡費用-1。"
+    },
+    {
+      "cat": "X點依數量變化",
+      "expect_flag": false,
+      "id": "var07",
+      "schema": "expressible",
+      "text": "給予敵方主戰者等同於自己墓地卡片數量的傷害。"
+    },
+    {
+      "cat": "X點依數量變化",
+      "expect_flag": false,
+      "id": "var08",
+      "schema": "expressible",
+      "text": "給予敵方全體從者X點傷害。X為土之印數量。"
+    },
+    {
+      "cat": "X點依數量變化",
+      "expect_flag": false,
+      "id": "var09",
+      "schema": "expressible",
+      "text": "抽等同於自己手牌張數的牌。"
+    },
+    {
+      "approx": true,
+      "cat": "攻擊時",
+      "expect_flag": false,
+      "id": "strike05",
+      "note": "攻擊對象限定近似 strike",
+      "schema": "approx",
+      "text": "攻擊敵方主戰者時，抽1張牌。"
+    },
+    {
+      "cat": "攻擊時",
+      "expect_flag": false,
+      "id": "strike06",
+      "note": "被破壞=謝幕曲",
+      "schema": "expressible",
+      "text": "此從者被破壞時，抽1張牌。"
+    },
+    {
+      "cat": "回合開始/結束",
+      "expect_flag": false,
+      "id": "turn05",
+      "note": "對手同義詞",
+      "schema": "expressible",
+      "text": "對手的回合結束時，抽1張牌。"
+    },
+    {
+      "approx": true,
+      "cat": "謝幕曲",
+      "expect_flag": false,
+      "id": "lw05",
+      "note": "離場近似謝幕曲",
+      "schema": "approx",
+      "text": "離場時，抽1張牌。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap01",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "破壞1個敵方護符，抽1張牌。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap02",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "破壞1個攻擊力為3以下的敵方從者。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap03",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "給予1個生命值為2以下的敵方從者3點傷害，抽1張牌。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap04",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "移除1個敵方從者的【守護】，抽1張牌。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap05",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "受到傷害時，抽1張牌。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap06",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "使用法術時，抽1張牌。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap07",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "自己的從者進場時，抽1張牌。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap08",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "破壞2個敵方從者。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap09",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "給予2個敵方從者各3點傷害。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap10",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "不能被攻擊。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap11",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "不會被能力破壞，抽1張牌。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": false,
+      "id": "gap12",
+      "note": "Step70 已支援（見 STEP70_REPORT 近似清單）",
+      "schema": "approx",
+      "text": "入場曲 若自己的場上有護符，抽1張牌。"
+    },
+    {
+      "cat": "守衛/gap",
+      "expect_flag": true,
+      "id": "gap13",
+      "note": "交換手牌無 action",
+      "schema": "gap",
+      "text": "抽1張牌，交換手牌。"
+    },
+    {
+      "id": "s70mouse",
+      "cat": "Step70新機制",
+      "text": "【突進】當這張卡片進入戰場時，如果自己戰場上其他原始消費為1的卡片張數為2以上，則會使這張卡片+2/+1。",
+      "schema": "expressible",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70otherbuff",
+      "cat": "Step70新機制",
+      "text": "入場曲 給予自己的其他從者全體+2/+0。",
+      "schema": "expressible",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70otherkw",
+      "cat": "Step70新機制",
+      "text": "入場曲 使自己的其他從者全體獲得突進。",
+      "schema": "expressible",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70barrier",
+      "cat": "Step70新機制",
+      "text": "【障壁】【光紋】",
+      "schema": "expressible",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70faith",
+      "cat": "Step70新機制",
+      "text": "【信仰_5】抽1張牌。",
+      "schema": "approx",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70sky",
+      "cat": "Step70新機制",
+      "text": "【奧義】抽2張牌。",
+      "schema": "approx",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70sky2",
+      "cat": "Step70新機制",
+      "text": "【解放奧義】抽3張牌。",
+      "schema": "approx",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70enhance",
+      "cat": "Step70新機制",
+      "text": "【爆能強化_7】給予敵方主戰者5點傷害。",
+      "schema": "approx",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70accel",
+      "cat": "Step70新機制",
+      "text": "【激奏_2】抽1張牌。",
+      "schema": "gap",
+      "expect_flag": true,
+      "note": "Step70"
+    },
+    {
+      "id": "s70crystal",
+      "cat": "Step70新機制",
+      "text": "【結晶_2】【倒數_2】【謝幕曲】召喚1個「騎士」。",
+      "schema": "gap",
+      "expect_flag": true,
+      "note": "Step70"
+    },
+    {
+      "id": "s70evolve",
+      "cat": "Step70新機制",
+      "text": "入場曲 使1個自己的從者進化。",
+      "schema": "expressible",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70sevolve",
+      "cat": "Step70新機制",
+      "text": "選擇自己戰場上1個未進化的其他從者，使其超進化。",
+      "schema": "approx",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70reanimate",
+      "cat": "Step70新機制",
+      "text": "入場曲 【亡者召還_4】",
+      "schema": "approx",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70unknowncond",
+      "cat": "Step70新機制",
+      "text": "入場曲 若自己的牌堆中沒有重複的卡，抽2張牌。",
+      "schema": "gap",
+      "expect_flag": true,
+      "note": "Step70"
+    },
+    {
+      "id": "s70emblem",
+      "cat": "Step70新機制",
+      "text": "入場曲 使自己獲得『紋章：試煉』。",
+      "schema": "gap",
+      "expect_flag": true,
+      "note": "Step70"
+    },
+    {
+      "id": "s70pp",
+      "cat": "Step70新機制",
+      "text": "入場曲 抽1張牌。回復自己的PP 2點。",
+      "schema": "expressible",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70random",
+      "cat": "Step70新機制",
+      "text": "入場曲 隨機給予1個敵方從者3點傷害。",
+      "schema": "expressible",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70choose",
+      "cat": "Step70新機制",
+      "text": "選擇1個敵方從者。給予其3點傷害。",
+      "schema": "expressible",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70grave",
+      "cat": "Step70新機制",
+      "text": "入場曲 從自己的墓地中隨機將1張從者加入自己的手牌。",
+      "schema": "approx",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70rally",
+      "cat": "Step70新機制",
+      "text": "【協作_10】抽1張牌。",
+      "schema": "approx",
+      "expect_flag": false,
+      "note": "Step70"
+    },
+    {
+      "id": "s70adahime",
+      "cat": "Step70新機制",
+      "text": "【入場曲】從自己的牌組中隨機召喚2個不同名稱的原始消費2以下的夜魔從者到自己的戰場上。當自己的其他夜魔從者進入戰場時，給予其【突進】。【超進化時】給予自己戰場上其他夜魔從者全體+2/+2。",
+      "schema": "expressible",
+      "expect_flag": false,
+      "note": "徒姬實例"
+    }
+  ]
+}
