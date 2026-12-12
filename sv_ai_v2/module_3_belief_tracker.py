@@ -126,7 +126,12 @@ def parse_deck_text(text: str, cards: dict,
     if not text or not str(text).strip():
         result["error"] = "牌表內容為空"
         return result
-    if re.search(r"https?://", str(text)):
+    # Step 13：連結偵測只看非註解行——meta_decks 牌表檔頭
+    # 註解含來源 URL，曾被誤判為官網牌組連結而匯入失敗。
+    body = "\n".join(
+        ln for ln in str(text).splitlines()
+        if not ln.strip().startswith("#"))
+    if re.search(r"https?://", body):
         result["error"] = ("偵測到連結：官網牌組連結 API 未驗證，"
                            "請改貼文字牌表（卡名 x數量）")
         return result

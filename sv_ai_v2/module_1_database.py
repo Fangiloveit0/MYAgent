@@ -2,6 +2,7 @@ import os
 import re
 import json
 import time
+import unicodedata
 from html import unescape
 from html.parser import HTMLParser
 from io import BytesIO
@@ -1525,13 +1526,19 @@ class CardDatabase:
 # 優先中文名（遊戲語言為繁中）。
 
 def normalize_card_name(text) -> str:
-    """正規化卡名供比對：去空白與常見標點、全形轉半形。"""
+    """正規化卡名供比對：去空白與常見標點、全形轉半形。
+
+    Step 13：NFKC 統一全/半形（＆→&、全形英數→半形、半形
+    片假名→全形），並去除 & 等連接符——實機 build-meta
+    證據顯示雙人卡「恩愛の大地テトラ&ラティカ」等因牌表
+    半形 & 與 API 名稱分隔符不同而對應不到。
+    """
     if not text:
         return ""
-    s = str(text)
+    s = unicodedata.normalize("NFKC", str(text))
     s = s.translate({0x3000: " ", 0xFF0E: ".", 0x30FB: "·",
                      0xFF3F: "_"})
-    s = re.sub(r"[\s\-—–_·・.。,'\"「」『』【】\[\]()（）:：;；!！?？/\\|]+",
+    s = re.sub(r"[\s\-—–_·・.。,'\"「」『』【】\[\]()（）:：;；!！?？/\\|&＆+＋~～]+",
                "", s)
     return s.strip().lower()
 
