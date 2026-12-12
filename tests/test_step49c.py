@@ -170,7 +170,7 @@ class TabOrderTest(unittest.TestCase):
     def test_tab_labels_constant_and_panel_order(self):
         self.assertEqual(cp.TAB_LABELS, (
             "1 匯入牌組", "2 針對性訓練", "3 變體演進",
-            "4 訓練資料庫", "5 訓練進度與準確度"))
+            "4 訓練資料庫", "5 訓練進度與準確度", "6 天梯沙盒"))
         panel = cp.ControlPanel(base_dir=self.tmp.name,
                                 deck_manager=FakeManager())
         labels = [label for _, label in panel.tabs.tabs_added]

@@ -204,7 +204,7 @@ class UiConstructionTest(unittest.TestCase):
         self.assertEqual(panel.style_sheet, cp.LIGHT_THEME_QSS)
         self.assertIn("使用中牌組", panel.summary_label.text())
         self.assertIn("主流 0 套", panel.summary_label.text())
-        self.assertEqual(len(panel.tabs.tabs_added), 5)
+        self.assertEqual(len(panel.tabs.tabs_added), 6)  # Step59 新增天梯沙盒分頁
 
     def test_primary_buttons_and_progress_bars(self):
         panel = self._panel()

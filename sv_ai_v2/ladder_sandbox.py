@@ -1,0 +1,1020 @@
+"""Step59：模擬天梯沙盒（ladder sandbox）。
+
+Nai 的想法：打造一個如同真實天梯的沙盒環境——很多 AI
+各拿一套牌（主流代表構築 + 各變體，含最主流構築），
+依 Step58 天梯 CR 機制配對（CR 接近者對打、勝負 Elo
+零和增減分），睡覺時整夜運行推演，看哪些變體勝率/
+CR 最高。每個職業固定 10 個 AI；CR 跌破 1000 者
+自動淘汰刪除，並自動填補新 AI（未上場的既有變體 /
+演進產出 / 同職業強者交叉 / 突變新變體），維持每
+職業 10 個，族群持續演化。
+
+設計要點（避免噪音誤刪與族群崩壞）：
+- 初始族群：每職業先放全部主流代表表（最主流構築）
+  與既有變體（依 weight 排序、指紋去重）；不足 10 名
+  以同職業強者交叉/突變 1-3 張生成新變體補滿，明示
+  origin/parent，不冒充人工牌表。現環境 13 套主流+
+  28 份變體共 41 套，補 29 名生成變體達 7 職業×10=70。
+- 配對如真實天梯：每輪每名 AI 打 N 局，逐局依 CR
+  接近程度貪婪配對（同原型/立即重賽加懲罰但不禁止
+  鏡像對局），先後攻依雙方先攻局數平衡。
+- 淘汰保護：CR<1000 且已打滿 min_games（預設 30 局，
+  定位期）才淘汰，避免新 AI 幾局噪音就被刪；每輪每
+  職業最多淘汰 3 名（CR 最低優先），其餘低於 1000 者
+  下輪仍面臨淘汰——避免零和下約半數在 1000 以下時
+  單輪一次刪掉半個族群、排行榜失去意義。淘汰者存入
+  封存紀錄（名稱/職業/CR/勝負/勝率/淘汰輪次），不刪
+  任何原始牌表檔，只移出沙盒名單。
+- 填補：淘汰後立即補新 AI 維持每職業 10 名。優先序：
+  未上場的既有變體/代表表（剛被淘汰的構築冷卻不立即
+  回鍋）-> 同職業目前 CR 最高兩名交叉 -> 最高者突變
+  1-3 張（演進產出）。新 AI CR=1000、局數歸零重新
+  定位，指紋與現役名單不重複（重試上限，失敗明示
+  不假裝補滿）。
+- 整夜運行：run_sandbox 以時長上限（預設 8 小時）/
+  最大輪數循環，每輪 checkpoint 原子寫入
+  data/ladder_sandbox.json + log，中斷可續跑；停止
+  要求在局與局之間生效，半輪不淘汰（避免樣本不足
+  誤刪），已打局數與 CR 照常保存。
+- 對局策略：預設一步前瞻貪婪（evolution 內建，雙方
+  同策略，比較的是構築相對強弱）；可注入 policy/
+  evaluator（brain 貪婪）或 play_fn（測試）。
+
+誠實標示：CR/勝率為貪婪策略自我對局的相對指標，
+非實戰勝率、非遊戲內真實天梯分；局數少時噪音大，
+排行榜一律附局數。程式無法阻止 Windows 睡眠，整夜
+運行前請將電源改為「永不睡眠」。
+
+核心契約不變：ACTION_SIZE=160、GLOBAL_DIM=18、
+hand (9,16)、board (5,16)；本模組只組牌與對弈。
+"""
+import hashlib
+import json
+import os
+import random
+import time
+from collections import Counter
+
+try:
+    from config import BASE_DIR as _CONFIG_BASE_DIR
+except Exception:
+    _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+STATE_REL = os.path.join("data", "ladder_sandbox.json")
+LOG_REL = os.path.join("data", "ladder_sandbox_log.txt")
+
+AGENTS_PER_CLASS = 10
+CLASS_IDS = (1, 2, 3, 4, 5, 6, 7)
+CLASS_NAMES_ZH = {1: "精靈", 2: "皇家", 3: "巫師", 4: "龍族",
+                  5: "夢魘", 6: "主教", 7: "超越者"}
+INITIAL_CR = 1000.0
+ELIMINATION_CR = 1000.0
+MIN_GAMES_BEFORE_ELIMINATION = 30
+MAX_ELIMINATIONS_PER_CLASS_PER_ROUND = 3
+DEFAULT_GAMES_PER_AGENT_PER_ROUND = 6
+DEFAULT_HOURS = 8.0
+ELIMINATED_ARCHIVE_LIMIT = 300
+HISTORY_LIMIT = 100
+_REFILL_ATTEMPTS = 60
+
+ORIGIN_LABELS = {
+    "representative": "主流代表",
+    "variant": "既有變體",
+    "evolved_variant": "演進變體",
+    "generated_crossover": "交叉新變體",
+    "generated_mutant": "突變新變體",
+    "refill_variant": "填補變體",
+    "refill_crossover": "填補交叉",
+    "refill_mutant": "填補突變",
+}
+
+SANDBOX_HINT = (
+    "天梯沙盒：每職業 10 個 AI 各拿一套主流/變體構築，"
+    "依 CR 接近程度配對如真實天梯，勝負 Elo 增減分；"
+    "CR 跌破 1000 且打滿 30 局者自動淘汰，並自動填補"
+    "新變體維持每職業 10 名。睡覺時整夜運行，醒來看"
+    "排行榜哪些變體最強。啟動前請把 Windows 電源改為"
+    "「永不睡眠」。CR/勝率為自我對局相對指標，非實戰。")
+
+
+def deck_fingerprint(deck_ids) -> str:
+    key = ",".join(sorted(map(str, deck_ids or [])))
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+def agent_winrate(agent):
+    games = int((agent or {}).get("games") or 0)
+    if games <= 0:
+        return None
+    return round((int(agent.get("wins") or 0)
+                  + 0.5 * int(agent.get("draws") or 0)) / games, 4)
+
+
+def origin_label(agent) -> str:
+    origin = str((agent or {}).get("origin") or "")
+    return ORIGIN_LABELS.get(origin, origin or "未知來源")
+
+
+# ------------------------------------------------------------------
+# 狀態持久化
+# ------------------------------------------------------------------
+
+def state_path(base_dir=None) -> str:
+    return os.path.join(base_dir or _CONFIG_BASE_DIR, STATE_REL)
+
+
+def log_path(base_dir=None) -> str:
+    return os.path.join(base_dir or _CONFIG_BASE_DIR, LOG_REL)
+
+
+def default_state() -> dict:
+    return {"version": 1, "round": 0, "total_games": 0,
+            "next_agent_seq": 1, "agents": [], "eliminated": [],
+            "history": [], "created_at": None, "updated_at": None}
+
+
+def load_state(base_dir=None):
+    """讀沙盒狀態；不存在/損壞回 None（呼叫端決定新建）。"""
+    try:
+        with open(state_path(base_dir), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(
+            data.get("agents"), list):
+        return None
+    state = default_state()
+    for key in state:
+        if key in data:
+            state[key] = data[key]
+    if not isinstance(state["eliminated"], list):
+        state["eliminated"] = []
+    if not isinstance(state["history"], list):
+        state["history"] = []
+    return state
+
+
+def save_state(state, base_dir=None) -> str:
+    path = state_path(base_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+    return path
+
+
+def archive_state(base_dir=None):
+    """封存既有沙盒狀態（改名 .bak-時間戳，不刪除）；無狀態回 None。"""
+    path = state_path(base_dir)
+    if not os.path.exists(path):
+        return None
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    backup = f"{path}.bak-{stamp}"
+    suffix = 2
+    while os.path.exists(backup):
+        backup = f"{path}.bak-{stamp}-{suffix}"
+        suffix += 1
+    os.replace(path, backup)
+    return backup
+
+
+def _append_log(base_dir, message):
+    try:
+        path = log_path(base_dir)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"[{stamp}] {message}\n")
+    except OSError:
+        pass
+
+
+# ------------------------------------------------------------------
+# 族群建立 / 填補
+# ------------------------------------------------------------------
+
+def _candidates_by_class(meta_pool) -> dict:
+    """主流池 -> {class_id: [candidate]}，代表表優先、變體依
+    weight 排序，指紋去重。candidate: name/archetype/slug/
+    class_id/deck_ids/origin。"""
+    by_class = {cid: [] for cid in CLASS_IDS}
+    seen = set()
+    reps, variants = [], []
+    for arch in meta_pool or []:
+        reps.append({
+            "name": arch["name"], "archetype": arch["name"],
+            "slug": arch.get("slug"), "class_id": int(arch["class_id"]),
+            "deck_ids": list(arch["deck_ids"]),
+            "origin": "representative",
+            "sort_key": -float(arch.get("prior") or 0)})
+        for var in arch.get("variants") or []:
+            name = str(var.get("name") or "variant")
+            origin = ("evolved_variant"
+                      if name.startswith("evolved") else "variant")
+            variants.append({
+                "name": f"{arch['name']}/{name}",
+                "archetype": arch["name"],
+                "slug": arch.get("slug"),
+                "class_id": int(arch["class_id"]),
+                "deck_ids": list(var["deck_ids"]),
+                "origin": origin,
+                "sort_key": -float(var.get("weight") or 0)})
+    for cand in sorted(reps, key=lambda c: c["sort_key"]) + \
+            sorted(variants, key=lambda c: c["sort_key"]):
+        fp = deck_fingerprint(cand["deck_ids"])
+        if fp in seen or cand["class_id"] not in by_class:
+            continue
+        seen.add(fp)
+        cand = dict(cand)
+        cand.pop("sort_key", None)
+        by_class[cand["class_id"]].append(cand)
+    return by_class
+
+
+def _new_agent(state, *, name, class_id, archetype, slug, deck_ids,
+               origin, parent_names=None, generation=0,
+               created_round=0) -> dict:
+    seq = int(state.get("next_agent_seq") or 1)
+    state["next_agent_seq"] = seq + 1
+    return {
+        "id": f"agent_{seq:04d}", "name": str(name),
+        "class_id": int(class_id),
+        "class_name": CLASS_NAMES_ZH.get(int(class_id), str(class_id)),
+        "archetype": archetype, "slug": slug,
+        "origin": origin, "parent_names": list(parent_names or []),
+        "generation": int(generation),
+        "deck_ids": [str(c) for c in deck_ids],
+        "fingerprint": deck_fingerprint(deck_ids),
+        "cr": INITIAL_CR, "games": 0, "wins": 0, "losses": 0,
+        "draws": 0, "first_games": 0, "first_wins": 0,
+        "vs_class": {}, "created_round": int(created_round),
+        "status": "active",
+    }
+
+
+def _unique_name(state, base_name) -> str:
+    existing = {a["name"] for a in state.get("agents") or []}
+    if base_name not in existing:
+        return base_name
+    seq = 2
+    while f"{base_name}#{seq}" in existing:
+        seq += 1
+    return f"{base_name}#{seq}"
+
+
+def _generate_variant_deck(state, db, class_id, parents, rng,
+                           existing_fps):
+    """交叉/突變生成新變體牌組；回 (deck_ids, origin, parents)
+    或 None（卡池不足/重試仍重複）。parents: 同職業 agent 或
+    candidate 清單（CR 高者優先由呼叫端排序）。"""
+    from evolution import crossover_decks, mutate_deck
+    if not parents:
+        return None
+    # 母體池取前半（CR 高者優先，呼叫端已排序）隨機抽樣，
+    # 避免每名新變體都由同兩位母體交叉、族群多樣性崩壞。
+    parent_pool = parents[:max(2, (len(parents) + 1) // 2)]
+    for attempt in range(_REFILL_ATTEMPTS):
+        try:
+            if len(parent_pool) >= 2 and rng.random() < 0.5:
+                parent_a, parent_b = rng.sample(parent_pool, 2)
+                deck = crossover_decks(
+                    parent_a["deck_ids"], parent_b["deck_ids"],
+                    db, class_id=class_id, rng=rng)
+                origin = "generated_crossover"
+                parent_names = [parent_a["name"], parent_b["name"]]
+                archetype = parent_a.get("archetype")
+                slug = parent_a.get("slug")
+                generation = max(
+                    int(parent_a.get("generation") or 0),
+                    int(parent_b.get("generation") or 0)) + 1
+            else:
+                parent = rng.choice(parent_pool)
+                deck = mutate_deck(
+                    parent["deck_ids"], db, class_id=class_id, rng=rng)
+                origin = "generated_mutant"
+                parent_names = [parent["name"]]
+                archetype = parent.get("archetype")
+                slug = parent.get("slug")
+                generation = int(parent.get("generation") or 0) + 1
+        except Exception:
+            return None
+        if deck_fingerprint(deck) not in existing_fps:
+            return deck, origin, parent_names, archetype, slug, generation
+    return None
+
+
+def ensure_roster(state, db, meta_pool=None,
+                  agents_per_class=AGENTS_PER_CLASS, rng=None,
+                  created_round=None) -> dict:
+    """補滿每職業 agents_per_class 名（初始建立與淘汰填補共用）。
+
+    填補優先序：未上場既有變體/代表表（已淘汰指紋冷卻
+    不回鍋）-> 同職業強者交叉/突變新變體。回傳
+    {added: [agent 摘要], warnings: [...], roster_counts}。
+    某職業無主流構築可作母體時明示警告、不捏造牌組。
+    """
+    rng = rng or random.Random()
+    if created_round is None:
+        created_round = int(state.get("round") or 0)
+    candidates = _candidates_by_class(meta_pool)
+    eliminated_fps = {e.get("fingerprint")
+                      for e in state.get("eliminated") or []}
+    added, warnings = [], []
+    for class_id in CLASS_IDS:
+        while True:
+            roster = [a for a in state["agents"]
+                      if int(a["class_id"]) == class_id]
+            if len(roster) >= int(agents_per_class):
+                break
+            existing_fps = {a["fingerprint"] for a in state["agents"]}
+            agent = None
+            # 1) 未上場既有構築（代表表/變體/演進變體）
+            for cand in candidates.get(class_id) or []:
+                fp = deck_fingerprint(cand["deck_ids"])
+                if fp in existing_fps or fp in eliminated_fps:
+                    continue
+                origin = cand["origin"]
+                if state.get("round") or state.get("eliminated"):
+                    origin = "refill_variant" \
+                        if origin == "variant" else origin
+                agent = _new_agent(
+                    state, name=_unique_name(state, cand["name"]),
+                    class_id=class_id, archetype=cand["archetype"],
+                    slug=cand["slug"], deck_ids=cand["deck_ids"],
+                    origin=origin, created_round=created_round)
+                break
+            # 2) 交叉/突變新變體（母體：現役強者優先，其次候選）
+            if agent is None:
+                parents = sorted(
+                    roster, key=lambda a: float(a.get("cr") or 0),
+                    reverse=True)
+                if not parents:
+                    parents = list(candidates.get(class_id) or [])
+                generated = _generate_variant_deck(
+                    state, db, class_id, parents, rng, existing_fps)
+                if generated is None:
+                    warnings.append(
+                        f"{CLASS_NAMES_ZH[class_id]}無法補滿 "
+                        f"{agents_per_class} 名（目前 {len(roster)} 名，"
+                        "無主流母體或卡池不足），請先 build-meta")
+                    break
+                deck, origin, parent_names, archetype, slug, gen = \
+                    generated
+                if state.get("eliminated"):
+                    origin = ("refill_crossover"
+                              if origin == "generated_crossover"
+                              else "refill_mutant")
+                seq = int(state.get("next_agent_seq") or 1)
+                base_name = (f"{archetype or CLASS_NAMES_ZH[class_id]}"
+                             f"·新變體{seq}")
+                agent = _new_agent(
+                    state, name=_unique_name(state, base_name),
+                    class_id=class_id, archetype=archetype, slug=slug,
+                    deck_ids=deck, origin=origin,
+                    parent_names=parent_names, generation=gen,
+                    created_round=created_round)
+            state["agents"].append(agent)
+            added.append(_agent_summary(agent))
+    return {"added": added, "warnings": warnings,
+            "roster_counts": roster_counts(state)}
+
+
+def roster_counts(state) -> dict:
+    counts = Counter(int(a["class_id"])
+                     for a in (state or {}).get("agents") or [])
+    return {cid: int(counts.get(cid, 0)) for cid in CLASS_IDS}
+
+
+def create_sandbox_state(db, meta_pool=None,
+                         agents_per_class=AGENTS_PER_CLASS,
+                         rng=None) -> tuple:
+    """新建沙盒族群：每職業 10 名（主流+變體+生成補滿）。"""
+    state = default_state()
+    state["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    info = ensure_roster(state, db, meta_pool=meta_pool,
+                         agents_per_class=agents_per_class, rng=rng,
+                         created_round=0)
+    return state, info
+
+
+# ------------------------------------------------------------------
+# 配對與對局
+# ------------------------------------------------------------------
+
+def pair_agents(agents, rng=None, recent_pairs=None):
+    """一局配對：CR 接近者優先（真實天梯佇列概念）。
+
+    貪婪：CR 最高未配對者先選對手，成本 = CR 差 +
+    同原型懲罰 30 + 立即重賽懲罰 60 + 小隨機擾動；
+    鏡像對局允許但不優先。回傳 (pairs, byes)，
+    pairs 為 (agent_a, agent_b) 清單。
+    """
+    rng = rng or random.Random()
+    recent = {frozenset(p) for p in (recent_pairs or [])}
+    unpaired = sorted(agents or [],
+                      key=lambda a: float(a.get("cr") or 0),
+                      reverse=True)
+    pairs = []
+    while len(unpaired) >= 2:
+        a = unpaired.pop(0)
+        best, best_cost = None, None
+        for b in unpaired:
+            cost = abs(float(a.get("cr") or 0)
+                       - float(b.get("cr") or 0))
+            if a.get("archetype") and \
+                    a.get("archetype") == b.get("archetype"):
+                cost += 30.0
+            if frozenset((a["id"], b["id"])) in recent:
+                cost += 60.0
+            cost += rng.random() * 10.0
+            if best_cost is None or cost < best_cost:
+                best, best_cost = b, cost
+        unpaired.remove(best)
+        pairs.append((a, best))
+    return pairs, unpaired
+
+
+def schedule_round(agents, games_per_agent, rng=None) -> list:
+    """一輪賽程：每名約 games_per_agent 局，逐局 CR 配對。
+
+    回傳 [{a_id, b_id, a_is_first}]；先攻由雙方累計先攻
+    局數較少者擔任（平衡先後攻偏差）。
+    """
+    rng = rng or random.Random()
+    games_per_agent = max(1, int(games_per_agent))
+    by_id = {a["id"]: a for a in agents or []}
+    first_counts = {a["id"]: int(a.get("first_games") or 0)
+                    for a in agents or []}
+    schedule, recent = [], []
+    for _ in range(games_per_agent):
+        pairs, _byes = pair_agents(agents, rng=rng,
+                                   recent_pairs=recent)
+        recent = [(a["id"], b["id"]) for a, b in pairs]
+        for a, b in pairs:
+            a_first = first_counts[a["id"]] <= first_counts[b["id"]]
+            first_id = a["id"] if a_first else b["id"]
+            first_counts[first_id] += 1
+            schedule.append({"a_id": a["id"], "b_id": b["id"],
+                             "a_is_first": bool(a_first)})
+    # 奇數名單 bye 者局數較少屬正常；by_id 保留供除錯
+    _ = by_id
+    return schedule
+
+
+def _default_play(agent_a, agent_b, db, policy, seed, a_is_first):
+    from evolution import _play_one_game
+    cards = getattr(db, "cards", db)
+    return _play_one_game(agent_a["deck_ids"], agent_b["deck_ids"],
+                          cards, policy, a_is_first=a_is_first,
+                          seed=seed)
+
+
+def _record_result(agent_a, agent_b, outcome):
+    """更新雙方 CR（零和）與統計。outcome: 1=A勝/0=和/-1=A敗。"""
+    from ladder_cr import update_cr
+    score_a = 1.0 if outcome > 0 else 0.5 if outcome == 0 else 0.0
+    new_a, new_b, delta = update_cr(
+        agent_a["cr"], agent_b["cr"], score_a,
+        games_a=agent_a["games"], games_b=agent_b["games"])
+    agent_a["cr"], agent_b["cr"] = new_a, new_b
+    for agent, opp, won in ((agent_a, agent_b, outcome > 0),
+                            (agent_b, agent_a, outcome < 0)):
+        agent["games"] += 1
+        if outcome == 0:
+            agent["draws"] += 1
+        elif won:
+            agent["wins"] += 1
+        else:
+            agent["losses"] += 1
+        vs = agent.setdefault("vs_class", {}).setdefault(
+            str(opp["class_id"]),
+            {"games": 0, "wins": 0, "losses": 0, "draws": 0})
+        vs["games"] += 1
+        vs["draws" if outcome == 0 else "wins" if won
+           else "losses"] += 1
+    return delta
+
+
+def eliminate_and_refill(state, db, meta_pool=None,
+                         agents_per_class=AGENTS_PER_CLASS,
+                         elimination_cr=ELIMINATION_CR,
+                         min_games=MIN_GAMES_BEFORE_ELIMINATION,
+                         max_per_class=(
+                             MAX_ELIMINATIONS_PER_CLASS_PER_ROUND),
+                         rng=None) -> dict:
+    """淘汰 CR<門檻者並自動填補，維持每職業 agents_per_class。
+
+    淘汰條件：cr < elimination_cr 且 games >= min_games；
+    每職業依 CR 由低到高最多 max_per_class 名（None 不限）。
+    淘汰者移入封存紀錄，隨後 ensure_roster 補新 AI。
+    """
+    rng = rng or random.Random()
+    round_no = int(state.get("round") or 0)
+    eliminated = []
+    for class_id in CLASS_IDS:
+        candidates = [a for a in state["agents"]
+                      if int(a["class_id"]) == class_id
+                      and float(a.get("cr") or 0) < float(elimination_cr)
+                      and int(a.get("games") or 0) >= int(min_games)]
+        candidates.sort(key=lambda a: float(a.get("cr") or 0))
+        if max_per_class is not None:
+            candidates = candidates[:max(0, int(max_per_class))]
+        for agent in candidates:
+            state["agents"].remove(agent)
+            record = _agent_summary(agent)
+            record.update({
+                "eliminated_round": round_no,
+                "eliminated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "reason": (f"CR {float(agent['cr']):.0f} < "
+                           f"{float(elimination_cr):.0f}"),
+                "deck_ids": list(agent["deck_ids"])})
+            state.setdefault("eliminated", []).append(record)
+            eliminated.append(record)
+    del state["eliminated"][:-ELIMINATED_ARCHIVE_LIMIT]
+    refill = ensure_roster(
+        state, db, meta_pool=meta_pool,
+        agents_per_class=agents_per_class, rng=rng,
+        created_round=round_no)
+    return {"eliminated": eliminated, "refilled": refill["added"],
+            "warnings": refill["warnings"],
+            "roster_counts": refill["roster_counts"]}
+
+
+def run_round(state, db, meta_pool=None,
+              games_per_agent=DEFAULT_GAMES_PER_AGENT_PER_ROUND,
+              agents_per_class=AGENTS_PER_CLASS,
+              elimination_cr=ELIMINATION_CR,
+              min_games=MIN_GAMES_BEFORE_ELIMINATION,
+              max_eliminations_per_class=(
+                  MAX_ELIMINATIONS_PER_CLASS_PER_ROUND),
+              rng=None, play_fn=None, policy=None, evaluator=None,
+              log_callback=None, should_stop=None) -> dict:
+    """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
+
+    play_fn(agent_a, agent_b, a_is_first, seed) -> 1/0/-1
+    可注入測試；未注入用貪婪/brain 策略模擬對局。
+    should_stop 在局間生效：半輪停止不淘汰。
+    """
+    rng = rng or random.Random()
+    round_no = int(state.get("round") or 0) + 1
+
+    def log(message):
+        if log_callback is not None:
+            log_callback(str(message))
+
+    pre_refill = ensure_roster(
+        state, db, meta_pool=meta_pool,
+        agents_per_class=agents_per_class, rng=rng,
+        created_round=int(state.get("round") or 0))
+    for warning in pre_refill["warnings"]:
+        log(f"[天梯沙盒] 警告：{warning}")
+    if len(state["agents"]) < 2:
+        return {"ok": False, "round": round_no, "games": 0,
+                "error": "沙盒 AI 不足 2 名，無法配對",
+                "guidance": "請先 crawl + build-meta 填滿主流構築",
+                "warnings": pre_refill["warnings"]}
+    if play_fn is None:
+        from evolution import _resolve_policy
+        pol = _resolve_policy(db, policy=policy, evaluator=evaluator)
+
+        def play_fn(agent_a, agent_b, a_is_first, seed):
+            return _default_play(agent_a, agent_b, db, pol, seed,
+                                 a_is_first)
+    schedule = schedule_round(state["agents"], games_per_agent,
+                              rng=rng)
+    by_id = {a["id"]: a for a in state["agents"]}
+    games_played, stopped = 0, False
+    for match in schedule:
+        if should_stop is not None and should_stop():
+            stopped = True
+            break
+        agent_a, agent_b = by_id[match["a_id"]], by_id[match["b_id"]]
+        outcome = play_fn(agent_a, agent_b, match["a_is_first"],
+                          rng.randrange(2 ** 31))
+        outcome = 1 if outcome > 0 else -1 if outcome < 0 else 0
+        first_agent = agent_a if match["a_is_first"] else agent_b
+        first_agent["first_games"] = int(
+            first_agent.get("first_games") or 0) + 1
+        if (match["a_is_first"] and outcome > 0) or \
+                (not match["a_is_first"] and outcome < 0):
+            first_agent["first_wins"] = int(
+                first_agent.get("first_wins") or 0) + 1
+        _record_result(agent_a, agent_b, outcome)
+        games_played += 1
+        state["total_games"] = int(state.get("total_games") or 0) + 1
+    summary = {"ok": True, "round": round_no,
+               "games": games_played,
+               "scheduled_games": len(schedule),
+               "stopped": stopped,
+               "pre_refilled": pre_refill["added"],
+               "eliminated": [], "refilled": [],
+               "warnings": list(pre_refill["warnings"]),
+               "roster_counts": roster_counts(state)}
+    if stopped:
+        log(f"[天梯沙盒] 第 {round_no} 輪中途停止"
+            f"（已打 {games_played}/{len(schedule)} 局），"
+            "本輪不淘汰，進度已保存可續跑")
+        state.setdefault("history", []).append(
+            {"round": round_no, "games": games_played,
+             "stopped": True, "eliminated": [], "refilled": []})
+    else:
+        state["round"] = round_no
+        outcome = eliminate_and_refill(
+            state, db, meta_pool=meta_pool,
+            agents_per_class=agents_per_class,
+            elimination_cr=elimination_cr, min_games=min_games,
+            max_per_class=max_eliminations_per_class, rng=rng)
+        summary["eliminated"] = outcome["eliminated"]
+        summary["refilled"] = outcome["refilled"]
+        summary["warnings"] += outcome["warnings"]
+        summary["roster_counts"] = outcome["roster_counts"]
+        top = leaderboard(state, limit=1)
+        summary["top_agent"] = top[0] if top else None
+        state.setdefault("history", []).append({
+            "round": round_no, "games": games_played,
+            "stopped": False,
+            "eliminated": [e["name"] for e in outcome["eliminated"]],
+            "refilled": [r["name"] for r in outcome["refilled"]],
+            "top_agent": (top[0]["name"] if top else None),
+            "top_cr": (top[0]["cr"] if top else None)})
+        log(f"[天梯沙盒] 第 {round_no} 輪完成：{games_played} 局，"
+            f"淘汰 {len(outcome['eliminated'])} 名、"
+            f"填補 {len(outcome['refilled'])} 名新 AI，"
+            f"名單 {sum(outcome['roster_counts'].values())} 名")
+        for record in outcome["eliminated"]:
+            log(f"[天梯沙盒] 淘汰：{record['class_name']} "
+                f"{record['name']}（CR {record['cr']:.0f}、"
+                f"{record['wins']}勝{record['losses']}敗）")
+        for record in outcome["refilled"]:
+            log(f"[天梯沙盒] 新 AI 填補：{record['class_name']} "
+                f"{record['name']}（{record['origin_label']}，"
+                "CR 1000 重新定位）")
+    del state["history"][:-HISTORY_LIMIT]
+    return summary
+
+
+# ------------------------------------------------------------------
+# 排行榜與顯示
+# ------------------------------------------------------------------
+
+def _agent_summary(agent) -> dict:
+    from ladder_cr import tier_of
+    return {
+        "id": agent.get("id"), "name": agent.get("name"),
+        "class_id": int(agent.get("class_id") or 0),
+        "class_name": agent.get("class_name") or CLASS_NAMES_ZH.get(
+            int(agent.get("class_id") or 0), "?"),
+        "archetype": agent.get("archetype"),
+        "slug": agent.get("slug"),
+        "origin": agent.get("origin"),
+        "origin_label": origin_label(agent),
+        "parent_names": list(agent.get("parent_names") or []),
+        "generation": int(agent.get("generation") or 0),
+        "fingerprint": agent.get("fingerprint"),
+        "cr": round(float(agent.get("cr") or 0), 1),
+        "tier": tier_of(float(agent.get("cr") or 0)),
+        "games": int(agent.get("games") or 0),
+        "wins": int(agent.get("wins") or 0),
+        "losses": int(agent.get("losses") or 0),
+        "draws": int(agent.get("draws") or 0),
+        "winrate": agent_winrate(agent),
+        "created_round": int(agent.get("created_round") or 0),
+    }
+
+
+def leaderboard(state, class_id=None, limit=None) -> list:
+    """排行榜：CR 高到低（同分勝率、局數），附名次。"""
+    rows = [_agent_summary(a)
+            for a in (state or {}).get("agents") or []
+            if class_id is None
+            or int(a.get("class_id") or 0) == int(class_id)]
+    rows.sort(key=lambda r: (r["cr"], r["winrate"] or 0, r["games"]),
+              reverse=True)
+    for index, row in enumerate(rows, start=1):
+        row["rank"] = index
+    return rows[:int(limit)] if limit else rows
+
+
+def best_by_winrate(state, min_games=MIN_GAMES_BEFORE_ELIMINATION,
+                    limit=10) -> list:
+    """勝率最高變體（須打滿 min_games，避免小樣本灌水）。"""
+    rows = [r for r in leaderboard(state)
+            if r["games"] >= int(min_games)
+            and r["winrate"] is not None]
+    rows.sort(key=lambda r: (r["winrate"], r["cr"]), reverse=True)
+    return rows[:int(limit)]
+
+
+def _format_row(row) -> str:
+    wr = ("n/a" if row["winrate"] is None
+          else f"{row['winrate'] * 100:.1f}%")
+    return (f"{row['rank']:>2}. [{row['class_name']}] {row['name']}"
+            f"（{row['origin_label']}）CR {row['cr']:.0f}"
+            f"（{row['tier']}）勝率 {wr}"
+            f"（{row['wins']}勝{row['losses']}敗{row['draws']}和，"
+            f"{row['games']} 局）")
+
+
+def format_leaderboard(state, top_n=20, per_class_top=3) -> str:
+    """排行榜文字（UI/CLI 共用純函式）。"""
+    state = state or {}
+    counts = roster_counts(state)
+    total = sum(counts.values())
+    lines = [
+        f"天梯沙盒排行榜：第 {int(state.get('round') or 0)} 輪，"
+        f"累計 {int(state.get('total_games') or 0)} 局，"
+        f"現役 {total} 名 AI（每職業 "
+        + "、".join(f"{CLASS_NAMES_ZH[cid]} {counts[cid]}"
+                    for cid in CLASS_IDS) + "）"]
+    rows = leaderboard(state, limit=top_n)
+    if not rows:
+        lines.append("尚無沙盒 AI：啟動天梯沙盒後自動建立"
+                     "（需先 build-meta 填滿主流構築）。")
+        return "\n".join(lines)
+    lines.append(f"全體前 {len(rows)} 名：")
+    lines.extend("  " + _format_row(r) for r in rows)
+    lines.append("各職業前 "
+                 f"{per_class_top} 名：")
+    for class_id in CLASS_IDS:
+        class_rows = leaderboard(state, class_id=class_id,
+                                 limit=per_class_top)
+        if not class_rows:
+            lines.append(f"  [{CLASS_NAMES_ZH[class_id]}] 無 AI")
+            continue
+        for row in class_rows:
+            lines.append("  " + _format_row(row))
+    best = best_by_winrate(state, limit=5)
+    if best:
+        lines.append("勝率最高（打滿 "
+                     f"{MIN_GAMES_BEFORE_ELIMINATION} 局）：")
+        for row in best:
+            wr = row["winrate"] * 100
+            lines.append(
+                f"  [{row['class_name']}] {row['name']} "
+                f"勝率 {wr:.1f}%（{row['games']} 局，"
+                f"CR {row['cr']:.0f}）")
+    eliminated = state.get("eliminated") or []
+    if eliminated:
+        lines.append(f"累計淘汰 {len(eliminated)} 名，最近淘汰：")
+        for record in eliminated[-5:]:
+            lines.append(
+                f"  [{record.get('class_name')}] {record.get('name')}"
+                f"（第 {record.get('eliminated_round')} 輪，"
+                f"CR {float(record.get('cr') or 0):.0f}，"
+                f"{record.get('wins')}勝{record.get('losses')}敗）")
+    lines.append("註：CR/勝率為貪婪策略自我對局相對指標，"
+                 "非實戰勝率；局數少時噪音大。")
+    return "\n".join(lines)
+
+
+
+def class_champions(state, db=None) -> list:
+    """各職業第 1 名構築（CR 最高）：含勝率/CR 與卡名清單。
+
+    deck_content 依費用->卡名排序、同卡合併張數，卡名
+    中文優先（name/card_name/name_ja），卡池查無明示
+    card_id 不捏造卡名。無 AI 的職業不列（不假裝冠軍）。
+    """
+    cards = getattr(db, "cards", db) or {}
+    champions = []
+    agents = {(a.get("id")): a
+              for a in (state or {}).get("agents") or []}
+    for class_id in CLASS_IDS:
+        rows = leaderboard(state, class_id=class_id, limit=1)
+        if not rows:
+            continue
+        row = rows[0]
+        agent = agents.get(row["id"]) or {}
+        counts = Counter(map(str, agent.get("deck_ids") or []))
+        content = []
+        for cid, qty in counts.items():
+            card = cards.get(cid) or {}
+            name = (card.get("name") or card.get("card_name")
+                    or card.get("name_ja") or cid)
+            try:
+                cost = int(card.get("cost") or 0)
+            except (TypeError, ValueError):
+                cost = 0
+            content.append({"card_id": cid, "name": str(name),
+                            "cost": cost, "count": int(qty)})
+        content.sort(key=lambda e: (e["cost"], e["name"]))
+        champion = dict(row)
+        champion["deck_ids"] = list(agent.get("deck_ids") or [])
+        champion["deck_content"] = content
+        champions.append(champion)
+    return champions
+
+
+def format_class_champions(state=None, db=None,
+                           champions=None) -> str:
+    """各職業第 1 名構築展示（卡名清單/勝率/CR，純函式）。"""
+    if champions is None:
+        champions = class_champions(state, db=db)
+    lines = ["各職業第 1 名構築："]
+    if not champions:
+        lines.append("  尚無沙盒 AI，無冠軍構築可展示。")
+        return "\n".join(lines)
+    for champion in champions:
+        wr = ("n/a" if champion.get("winrate") is None
+              else f"{champion['winrate'] * 100:.1f}%")
+        lines.append(
+            f"[{champion['class_name']}第1名] {champion['name']}"
+            f"（{champion['origin_label']}）"
+            f"CR {champion['cr']:.0f}（{champion['tier']}）"
+            f"勝率 {wr}（{champion['wins']}勝"
+            f"{champion['losses']}敗{champion['draws']}和，"
+            f"{champion['games']} 局）")
+        if champion.get("parent_names"):
+            lines.append("  母體：" + "、".join(
+                champion["parent_names"]))
+        for entry in champion.get("deck_content") or []:
+            lines.append(f"  {entry['cost']}費 {entry['name']} "
+                         f"x{entry['count']}")
+    lines.append("註：冠軍為貪婪策略自我對局相對指標，"
+                 "未經實戰驗證。")
+    return "\n".join(lines)
+
+
+def format_sandbox_summary(result) -> str:
+    result = result or {}
+    if result.get("error"):
+        lines = [f"天梯沙盒未完成：{result['error']}"]
+        if result.get("guidance"):
+            lines.append(f"引導：{result['guidance']}")
+        return "\n".join(lines)
+    lines = [
+        f"天梯沙盒結束（{result.get('stop_reason', '完成')}）："
+        f"本段 {result.get('rounds_run', 0)} 輪、"
+        f"{result.get('games_run', 0)} 局、"
+        f"淘汰 {result.get('eliminated_total', 0)} 名、"
+        f"填補 {result.get('refilled_total', 0)} 名新 AI、"
+        f"耗時 {result.get('elapsed_hours', 0):.2f} 小時"]
+    for warning in result.get("warnings") or []:
+        lines.append(f"警告：{warning}")
+    state = result.get("state") or {}
+    lines.append(format_leaderboard(state))
+    # 推演結束展示各職業第 1 名構築（卡名清單/勝率/CR）
+    lines.append(format_class_champions(
+        state, champions=result.get("champions")))
+    lines.append("詳細 log 見 data/ladder_sandbox_log.txt；"
+                 "狀態存 data/ladder_sandbox.json，中斷可續跑。")
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------------
+# 整夜運行
+# ------------------------------------------------------------------
+
+def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
+                max_rounds=None,
+                games_per_agent=DEFAULT_GAMES_PER_AGENT_PER_ROUND,
+                agents_per_class=AGENTS_PER_CLASS,
+                elimination_cr=ELIMINATION_CR,
+                min_games=MIN_GAMES_BEFORE_ELIMINATION,
+                max_eliminations_per_class=(
+                    MAX_ELIMINATIONS_PER_CLASS_PER_ROUND),
+                base_dir=None, seed=None, log_callback=None,
+                should_stop=None, play_fn=None, policy=None,
+                evaluator=None, clock=None, reset=False) -> dict:
+    """天梯沙盒整夜推演（同步，UI 放背景執行緒）。
+
+    hours 為時長上限（預設 8 小時，睡覺運行）；max_rounds
+    指定時跑滿輪數即停（hours<=0/None 時只看輪數）。
+    既有狀態自動續跑（reset=True 先封存舊狀態再新建，
+    不直接刪除）。每輪 checkpoint 原子寫入。
+    """
+    clock = clock or time.time
+    result = {"ok": False, "stop_reason": None, "rounds_run": 0,
+              "games_run": 0, "eliminated_total": 0,
+              "refilled_total": 0, "elapsed_hours": 0.0,
+              "state": None, "leaderboard": [], "champions": [],
+              "warnings": [],
+              "error": None, "guidance": None}
+    try:
+        games_per_agent = max(1, int(games_per_agent))
+        agents_per_class = max(1, int(agents_per_class))
+        if max_rounds is not None:
+            max_rounds = max(1, int(max_rounds))
+        hours_value = None if hours is None else float(hours)
+    except (TypeError, ValueError):
+        result["error"] = "時長/輪數/局數參數須為數字"
+        return result
+    if (hours_value is None or hours_value <= 0) \
+            and max_rounds is None:
+        result["error"] = "請指定時長上限（小時）或最大輪數"
+        return result
+    rng = random.Random(seed)
+
+    def log(message):
+        _append_log(base_dir, message)
+        if log_callback is not None:
+            log_callback(str(message))
+
+    if db is None:
+        try:
+            from module_1_database import CardDatabase
+            db = CardDatabase()
+        except Exception as e:
+            result["error"] = f"卡池載入失敗：{e}"
+            result["guidance"] = "請先跑 crawl / build-meta"
+            return result
+    if meta_pool is None:
+        from evolution import load_meta_pool
+        meta_pool, warnings = load_meta_pool(db)
+        result["warnings"].extend(warnings)
+    if not meta_pool:
+        result["error"] = "主流池為空，無法建立天梯沙盒 AI"
+        result["guidance"] = "請先 crawl + build-meta 填滿 deck_ids"
+        return result
+
+    if reset:
+        backup = archive_state(base_dir)
+        if backup:
+            log(f"[天梯沙盒] 舊狀態已封存為 {backup}，重新建立族群")
+    state = None if reset else load_state(base_dir)
+    if state is None or not state.get("agents"):
+        state, info = create_sandbox_state(
+            db, meta_pool=meta_pool,
+            agents_per_class=agents_per_class, rng=rng)
+        result["warnings"].extend(info["warnings"])
+        result["refilled_total"] += len(info["added"])
+        counts = info["roster_counts"]
+        log("[天梯沙盒] 族群建立："
+            + "、".join(f"{CLASS_NAMES_ZH[cid]} {counts[cid]} 名"
+                        for cid in CLASS_IDS)
+            + f"，共 {sum(counts.values())} 名 AI"
+            "（主流代表+變體，不足者交叉/突變新變體補滿）")
+    else:
+        log(f"[天梯沙盒] 續跑既有沙盒：第 {state['round']} 輪，"
+            f"現役 {len(state['agents'])} 名，"
+            f"累計 {state['total_games']} 局")
+    result["state"] = state
+    try:
+        save_state(state, base_dir)
+    except OSError as e:
+        log(f"[天梯沙盒] 警告：checkpoint 存檔失敗：{e}")
+
+    start = clock()
+    deadline = (start + hours_value * 3600.0
+                if hours_value and hours_value > 0 else None)
+    log("[天梯沙盒] 啟動推演："
+        + (f"上限 {hours_value} 小時" if deadline else "依輪數")
+        + (f"/{max_rounds} 輪" if max_rounds else "")
+        + f"，每輪每名 {games_per_agent} 局，"
+        f"CR<{float(elimination_cr):.0f} 且打滿 {min_games} 局淘汰"
+        "並自動填補新 AI")
+    while True:
+        if max_rounds is not None \
+                and result["rounds_run"] >= max_rounds:
+            result["stop_reason"] = f"達到最大輪數 {max_rounds}"
+            break
+        if should_stop is not None and should_stop():
+            result["stop_reason"] = "使用者停止"
+            break
+        if deadline is not None and clock() >= deadline:
+            result["stop_reason"] = f"達到時長上限 {hours_value} 小時"
+            break
+        summary = run_round(
+            state, db, meta_pool=meta_pool,
+            games_per_agent=games_per_agent,
+            agents_per_class=agents_per_class,
+            elimination_cr=elimination_cr, min_games=min_games,
+            max_eliminations_per_class=max_eliminations_per_class,
+            rng=rng, play_fn=play_fn, policy=policy,
+            evaluator=evaluator, log_callback=log,
+            should_stop=should_stop)
+        result["warnings"].extend(summary.get("warnings") or [])
+        if not summary.get("ok"):
+            result["error"] = summary.get("error")
+            result["guidance"] = summary.get("guidance")
+            result["stop_reason"] = "配對失敗"
+            break
+        result["games_run"] += int(summary.get("games") or 0)
+        result["eliminated_total"] += len(summary.get("eliminated")
+                                           or [])
+        result["refilled_total"] += len(summary.get("refilled") or [])
+        result["refilled_total"] += len(summary.get("pre_refilled")
+                                         or [])
+        if not summary.get("stopped"):
+            result["rounds_run"] += 1
+        try:
+            save_state(state, base_dir)
+        except OSError as e:
+            log(f"[天梯沙盒] 警告：checkpoint 存檔失敗：{e}")
+        if summary.get("stopped"):
+            result["stop_reason"] = "使用者停止（半輪已保存）"
+            break
+    if result["stop_reason"] is None:
+        result["stop_reason"] = "完成"
+    result["elapsed_hours"] = round(
+        max(0.0, clock() - start) / 3600.0, 4)
+    result["leaderboard"] = leaderboard(state)
+    result["champions"] = class_champions(state, db=db)
+    result["ok"] = result["error"] is None and bool(state["agents"])
+    log(f"[天梯沙盒] 結束：{result['stop_reason']}，"
+        f"本段 {result['rounds_run']} 輪/{result['games_run']} 局，"
+        f"淘汰 {result['eliminated_total']} 名、"
+        f"填補 {result['refilled_total']} 名")
+    return result

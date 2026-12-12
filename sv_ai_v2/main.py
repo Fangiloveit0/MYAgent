@@ -192,7 +192,7 @@ if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "check-meta", "bench", "match-report", "calibrate", "ui"],
+    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "check-meta", "bench", "match-report", "calibrate", "ui", "sandbox"],
                         default="live",
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
                              "並印出 pHash 候選距離；"
@@ -206,7 +206,11 @@ if __name__ == "__main__":
                              "（需先 train 有權重）；"
                              "ui: 操作 UI（匯入使用牌組/新增訓練"
                              "牌組對弈評估/訓練資料庫與進度/"
-                             "自我演進變體，雙擊 start_ui.bat）")
+                             "自我演進變體/天梯沙盒，雙擊 "
+                             "start_ui.bat）；"
+                             "sandbox: 天梯沙盒（每職業10名AI拿"
+                             "主流/變體構築依CR配對，CR<1000淘汰"
+                             "填補新變體，整夜推演看排行榜）")
     # Step 35B：check-meta 指定「今天」以便重現檢查結果
     parser.add_argument("--check-date", type=str, default=None,
                         help="check-meta: 指定今天 YYYY-MM-DD"
@@ -275,8 +279,17 @@ if __name__ == "__main__":
                         help="train: 睡眠持續訓練（整夜循環針對性"
                              "訓練+演進+天梯CR，每輪checkpoint）")
     parser.add_argument("--hours", type=float, default=8.0,
-                        help="train --overnight: 總時長上限（小時，"
-                             "預設 8）")
+                        help="train --overnight / sandbox: 總時長"
+                             "上限（小時，預設 8）")
+    parser.add_argument("--sandbox-rounds", type=int, default=None,
+                        help="sandbox: 最大輪數（未指定依 --hours "
+                             "時長運行，睡覺整夜推演）")
+    parser.add_argument("--sandbox-games", type=int, default=6,
+                        help="sandbox: 每輪每名 AI 局數（預設 6，"
+                             "70 名 AI 每輪共 210 局）")
+    parser.add_argument("--sandbox-reset", action="store_true",
+                        help="sandbox: 封存舊沙盒狀態（不刪除）"
+                             "並重新建立族群")
     parser.add_argument("--no-early-stopping", action="store_true",
                         help="train: 停用驗證集早停（預設啟用："
                              "保留驗證對手、驗證勝率連續回落"
@@ -493,6 +506,19 @@ if __name__ == "__main__":
                              ("weight_decay", args.weight_decay),
                              ("dropout_rate", args.dropout))
                             if v is not None})
+    elif args.mode == "sandbox":
+        # Step59：天梯沙盒整夜推演（不需使用中牌組）
+        if not db.cards:
+            db.create_starter_seed()
+        from ladder_sandbox import (format_sandbox_summary,
+                                    run_sandbox)
+        result = run_sandbox(
+            db=db, hours=args.hours,
+            max_rounds=args.sandbox_rounds,
+            games_per_agent=max(1, args.sandbox_games),
+            reset=args.sandbox_reset, log_callback=print)
+        print(format_sandbox_summary(result))
+        sys.exit(0 if result["ok"] else 1)
     elif args.mode == "calibrate":
         # Step 32：自我對局蒐集 (value, 勝負) 擬合校準；
         # 無權重/樣本不足時 calibration 印中文原因並回失敗，
