@@ -25,6 +25,10 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
       data/decks/ 使用者牌組 + data/training_decks/ 訓練牌組表格。
   5 訓練進度與準確度：權重檔時間/大小、calibration 狀態、
       match_log 統計、train_eval 最新結果。
+  6 天梯沙盒（Step59）：每職業 10 個 AI 拿主流/變體構築
+      依 CR 配對如真實天梯，CR<1000 淘汰並自動填補新
+      變體維持 10 名；排行榜表格 + 啟動/停止（睡眠整夜
+      運行）+ 淘汰填補紀錄，整合在同一 UI 不另開視窗。
 
 後端純函式與 UI 分離（list_training_database / training_status /
 add_training_deck / import_active_deck / evaluate_deck_vs_meta /
@@ -163,7 +167,7 @@ BASE_FONT_SIZE = 15
 # Step49C：分頁順序即 Nai 流程（匯入 → 針對性訓練 → 變體演進），
 # 資料庫/進度為輔助分頁置後。UI 與測試共用此常數，避免字串漂移。
 TAB_LABELS = ("1 匯入牌組", "2 針對性訓練", "3 變體演進",
-              "4 訓練資料庫", "5 訓練進度與準確度")
+              "4 訓練資料庫", "5 訓練進度與準確度", "6 天梯沙盒")
 FLOW_STEPS = ((1, "匯入牌組"), (2, "針對性訓練"), (3, "變體演進"))
 # 平行訓練 worker 數選擇（顯示文字, 傳入值）；-1 = 自動偵測
 WORKER_OPTIONS = (("自動", -1), ("1", 1), ("2", 2), ("4", 4), ("8", 8))
@@ -1753,6 +1757,52 @@ def start_overnight_training(manager=None, hours=8.0,
         should_stop=should_stop)
 
 
+def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
+                         games_per_agent=6, base_dir=None,
+                         log_callback=None, should_stop=None,
+                         reset=False) -> dict:
+    """天梯沙盒（Step59）：每職業 10 AI、CR 配對、淘汰填補。
+
+    不需使用中牌組；manager 有 db 時共用卡池，否則
+    ladder_sandbox 自行載入。回傳 run_sandbox 結果
+    （含 state/leaderboard/淘汰填補統計）。
+    """
+    from ladder_sandbox import run_sandbox
+    db = getattr(manager, "db", None) if manager is not None else None
+    return run_sandbox(
+        db=db, hours=hours, max_rounds=max_rounds,
+        games_per_agent=games_per_agent, base_dir=base_dir,
+        log_callback=log_callback, should_stop=should_stop,
+        reset=reset)
+
+
+def load_sandbox_leaderboard(base_dir=None) -> dict:
+    """讀既有沙盒狀態供排行榜顯示（不建立新狀態）。"""
+    from ladder_sandbox import (format_leaderboard, leaderboard,
+                                load_state)
+    state = load_state(base_dir)
+    if state is None:
+        return {"exists": False, "state": None, "rows": [],
+                "text": "尚無天梯沙盒紀錄：按「啟動天梯沙盒」"
+                        "建立每職業 10 名 AI 族群（需先 "
+                        "build-meta 填滿主流構築）。"}
+    return {"exists": True, "state": state,
+            "rows": leaderboard(state),
+            "text": format_leaderboard(state)}
+
+
+def reset_ladder_sandbox(base_dir=None) -> dict:
+    """重置沙盒：封存舊狀態（不刪除），下次啟動重新建立。"""
+    from ladder_sandbox import archive_state
+    backup = archive_state(base_dir)
+    if backup is None:
+        return {"ok": True, "archived": None,
+                "message": "尚無沙盒狀態，無需重置"}
+    return {"ok": True, "archived": backup,
+            "message": f"舊沙盒狀態已封存為 {backup}，"
+                       "下次啟動將重新建立族群"}
+
+
 # Step54：對手機制明示（反方同步變強 + league 快照池）
 # Step55：正反方零和獎勵 + 防過擬合明示
 try:
@@ -2025,6 +2075,9 @@ class ControlPanel(QWidget):
         self._targeted_thread = None
         self._overnight_thread = None
         self._overnight_stop = False
+        self._sandbox_thread = None
+        self._sandbox_stop = False
+        self._sandbox_reset_armed = False
         self._update_thread = None
         self._update_available = False
         self._update_checker = update_checker or (
@@ -2047,7 +2100,7 @@ class ControlPanel(QWidget):
         # Step49C 流程順序：匯入 → 針對性訓練 → 變體演進 → 資料庫 → 進度
         builders = (self._build_import_tab, self._build_training_tab,
                     self._build_evolution_tab, self._build_database_tab,
-                    self._build_status_tab)
+                    self._build_status_tab, self._build_sandbox_tab)
         for build, label in zip(builders, TAB_LABELS):
             self.tabs.addTab(build(), label)
         layout = QVBoxLayout()
@@ -2085,6 +2138,7 @@ class ControlPanel(QWidget):
         self._timer.start(200)
         self.refresh_database()
         self.refresh_status()
+        self.refresh_sandbox()
         self.refresh_summary()
         if auto_check_update:
             self.check_updates_async()
@@ -3007,6 +3061,217 @@ class ControlPanel(QWidget):
                 self.winrate_bar.setValue(round(winrate * 100))
         return status
 
+    # -- 6 天梯沙盒（Step59，同一 UI 分頁不另開視窗） -------------
+    def _build_sandbox_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout()
+        hint = QLabel(
+            "天梯沙盒：每職業 10 個 AI 各拿一套主流代表/變體"
+            "構築（不足者交叉/突變新變體補滿），依 CR 接近"
+            "程度配對如真實天梯，勝負 Elo 增減分；CR 跌破 "
+            "1000 且打滿 30 局者自動淘汰，並自動填補新 AI "
+            "維持每職業 10 名。睡覺時整夜運行，醒來看排行"
+            "榜哪些變體最強。啟動前請把 Windows 電源改為"
+            "「永不睡眠」；與睡眠持續訓練擇一啟動，避免 "
+            "CPU 互搶。CR/勝率為自我對局相對指標，非實戰。")
+        hint.setObjectName("hintLabel")
+        layout.addWidget(hint)
+        control_row = QHBoxLayout()
+        hours_label = QLabel("時長(小時)")
+        hours_label.setObjectName("hintLabel")
+        control_row.addWidget(hours_label)
+        self.sandbox_hours_edit = QLineEdit()
+        self.sandbox_hours_edit.setText("8")
+        self.sandbox_hours_edit.setPlaceholderText(
+            "沙盒運行時長（預設 8 小時）")
+        control_row.addWidget(self.sandbox_hours_edit)
+        games_label = QLabel("每輪每名局數")
+        games_label.setObjectName("hintLabel")
+        control_row.addWidget(games_label)
+        self.sandbox_games_edit = QLineEdit()
+        self.sandbox_games_edit.setText("6")
+        self.sandbox_games_edit.setPlaceholderText(
+            "每輪每名 AI 局數（預設 6）")
+        control_row.addWidget(self.sandbox_games_edit)
+        self.sandbox_btn = QPushButton("啟動天梯沙盒（睡眠運行）")
+        self.sandbox_btn.clicked.connect(self._on_start_sandbox)
+        control_row.addWidget(self._primary(self.sandbox_btn))
+        self.sandbox_one_round_btn = QPushButton("先跑一輪")
+        self.sandbox_one_round_btn.clicked.connect(
+            lambda: self._on_start_sandbox(max_rounds=1))
+        control_row.addWidget(self.sandbox_one_round_btn)
+        self.sandbox_stop_btn = QPushButton("停止沙盒")
+        self.sandbox_stop_btn.clicked.connect(self._on_stop_sandbox)
+        self.sandbox_stop_btn.setEnabled(False)
+        control_row.addWidget(self.sandbox_stop_btn)
+        layout.addLayout(control_row)
+        self.sandbox_summary_label = QLabel("尚無天梯沙盒紀錄")
+        self.sandbox_summary_label.setObjectName("hintLabel")
+        layout.addWidget(self.sandbox_summary_label)
+        self.sandbox_table = QTableWidget()
+        self.sandbox_table.setColumnCount(9)
+        self.sandbox_table.setHorizontalHeaderLabels(
+            ["名次", "職業", "AI 構築", "來源", "CR", "段位",
+             "勝率", "勝-敗-和", "局數"])
+        try:
+            self.sandbox_table.setSortingEnabled(False)
+            self.sandbox_table.setAlternatingRowColors(True)
+        except Exception:
+            pass
+        try:
+            self.sandbox_table.verticalHeader().setDefaultSectionSize(
+                TABLE_ROW_HEIGHT)
+        except Exception:
+            pass
+        for col, width in enumerate(
+                (60, 80, 340, 110, 80, 80, 90, 110, 70)):
+            try:
+                self.sandbox_table.setColumnWidth(col, width)
+            except Exception:
+                pass
+        layout.addWidget(self.sandbox_table)
+        self.sandbox_progress = self._progress_bar()
+        if self.sandbox_progress is not None:
+            layout.addWidget(self.sandbox_progress)
+        self.sandbox_log_box = self._result_box(
+            "沙盒推演 log、淘汰與填補紀錄將顯示在這裡")
+        layout.addWidget(self.sandbox_log_box)
+        btn_row = QHBoxLayout()
+        self.sandbox_refresh_btn = QPushButton("重新整理排行榜")
+        self.sandbox_refresh_btn.clicked.connect(self.refresh_sandbox)
+        btn_row.addWidget(self._primary(self.sandbox_refresh_btn))
+        self.sandbox_champions_btn = QPushButton(
+            "展示各職業第1名構築")
+        self.sandbox_champions_btn.clicked.connect(
+            self._on_show_sandbox_champions)
+        btn_row.addWidget(self.sandbox_champions_btn)
+        self.sandbox_reset_btn = QPushButton("重置沙盒")
+        self.sandbox_reset_btn.clicked.connect(self._on_reset_sandbox)
+        btn_row.addWidget(self.sandbox_reset_btn)
+        layout.addLayout(btn_row)
+        tab.setLayout(layout)
+        return tab
+
+    def refresh_sandbox(self):
+        """重新整理沙盒排行榜表格（讀既有狀態，不建立新族群）。"""
+        try:
+            info = load_sandbox_leaderboard(self.base_dir)
+        except Exception as e:
+            info = {"exists": False, "rows": [],
+                    "text": f"沙盒狀態讀取失敗：{e}"}
+        rows = info.get("rows") or []
+        state = info.get("state") or {}
+        if info.get("exists"):
+            self.sandbox_summary_label.setText(
+                f"第 {int(state.get('round') or 0)} 輪，"
+                f"累計 {int(state.get('total_games') or 0)} 局，"
+                f"現役 {len(rows)} 名 AI，"
+                f"累計淘汰 {len(state.get('eliminated') or [])} 名")
+        else:
+            self.sandbox_summary_label.setText(
+                "尚無天梯沙盒紀錄（啟動後建立每職業 10 名 AI）")
+        self.sandbox_table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            winrate = ("n/a" if row.get("winrate") is None
+                       else f"{row['winrate'] * 100:.1f}%")
+            values = (row.get("rank"), row.get("class_name"),
+                      row.get("name"), row.get("origin_label"),
+                      f"{float(row.get('cr') or 0):.0f}",
+                      row.get("tier"), winrate,
+                      f"{row.get('wins')}-{row.get('losses')}"
+                      f"-{row.get('draws')}", row.get("games"))
+            for j, value in enumerate(values):
+                self.sandbox_table.setItem(
+                    i, j, QTableWidgetItem(str(value)))
+        return info
+
+    def _on_show_sandbox_champions(self):
+        """展示各職業第 1 名構築（卡名清單/勝率/CR）。"""
+        from ladder_sandbox import (format_class_champions,
+                                    load_state)
+        state = load_state(self.base_dir)
+        if state is None or not state.get("agents"):
+            self.sandbox_log_box.setPlainText(
+                "尚無天梯沙盒紀錄：先啟動沙盒推演，"
+                "結束後即可展示各職業第1名構築。")
+            return None
+        mgr = self._deck_manager
+        text = format_class_champions(
+            state, db=getattr(mgr, "db", None))
+        self.sandbox_log_box.setPlainText(text)
+        return text
+
+    def _on_start_sandbox(self, max_rounds=None):
+        if (getattr(self, "_sandbox_thread", None) is not None
+                and self._sandbox_thread.is_alive()):
+            self.sandbox_log_box.append(
+                "天梯沙盒進行中，請等它完成或按停止")
+            return
+        try:
+            hours = float(
+                self.sandbox_hours_edit.text().strip() or "8")
+            games = max(1, int(
+                self.sandbox_games_edit.text().strip() or "6"))
+            if hours <= 0:
+                raise ValueError
+        except ValueError:
+            self.sandbox_log_box.setPlainText(
+                "時長須為正數（小時），每輪局數須為正整數")
+            return
+        self._sandbox_stop = False
+        self._sandbox_reset_armed = False
+        self.sandbox_reset_btn.setText("重置沙盒")
+        scope = ("先跑一輪" if max_rounds == 1
+                 else f"上限 {hours} 小時")
+        self.sandbox_log_box.setPlainText(
+            f"天梯沙盒啟動（{scope}，每輪每名 {games} 局；"
+            "每職業 10 名 AI、CR 配對、CR<1000 淘汰填補）。"
+            "請確認 Windows 電源已設為永不睡眠。")
+        self.sandbox_btn.setEnabled(False)
+        self.sandbox_one_round_btn.setEnabled(False)
+        self.sandbox_stop_btn.setEnabled(True)
+        self._set_progress(
+            getattr(self, "sandbox_progress", None), True)
+
+        def work():
+            outcome = start_ladder_sandbox(
+                manager=self._deck_manager, hours=hours,
+                max_rounds=max_rounds, games_per_agent=games,
+                base_dir=self.base_dir,
+                log_callback=lambda msg: self._msg_queue.put(
+                    ("sandbox_log", str(msg))),
+                should_stop=lambda: self._sandbox_stop)
+            self._msg_queue.put(("sandbox_done", outcome))
+
+        self._sandbox_thread = threading.Thread(
+            target=work, daemon=True, name="ladder-sandbox")
+        self._sandbox_thread.start()
+
+    def _on_stop_sandbox(self):
+        self._sandbox_stop = True
+        self.sandbox_log_box.append(
+            "已要求停止：將在本局結束後停止"
+            "（半輪不淘汰，進度保存可續跑）…")
+        self.sandbox_stop_btn.setEnabled(False)
+
+    def _on_reset_sandbox(self):
+        if (getattr(self, "_sandbox_thread", None) is not None
+                and self._sandbox_thread.is_alive()):
+            self.sandbox_log_box.append(
+                "沙盒進行中，請先停止再重置")
+            return
+        if not getattr(self, "_sandbox_reset_armed", False):
+            self._sandbox_reset_armed = True
+            self.sandbox_reset_btn.setText(
+                "再按一次確認重置（舊狀態封存不刪除）")
+            return
+        self._sandbox_reset_armed = False
+        self.sandbox_reset_btn.setText("重置沙盒")
+        result = reset_ladder_sandbox(base_dir=self.base_dir)
+        self.sandbox_log_box.setPlainText(result["message"])
+        self.refresh_sandbox()
+
+
     # -- 3 變體演進 -----------------------------------------------------
     def _build_evolution_tab(self):
         tab = QWidget()
@@ -3231,6 +3496,18 @@ class ControlPanel(QWidget):
                 self.refresh_database()
                 self.refresh_status()
                 self.refresh_summary()
+            elif kind == "sandbox_log":
+                self.sandbox_log_box.append(payload)
+            elif kind == "sandbox_done":
+                from ladder_sandbox import format_sandbox_summary
+                self.sandbox_log_box.setPlainText(
+                    format_sandbox_summary(payload))
+                self.sandbox_btn.setEnabled(True)
+                self.sandbox_one_round_btn.setEnabled(True)
+                self.sandbox_stop_btn.setEnabled(False)
+                self._set_progress(
+                    getattr(self, "sandbox_progress", None), False)
+                self.refresh_sandbox()
             elif kind == "eval_log":
                 self.training_result_box.append(payload)
             elif kind == "eval_done":
