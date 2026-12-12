@@ -1182,13 +1182,18 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
 
 
 def load_brain_calibration(path: str = None,
-                           weights_path: str = None):
+                           weights_path: str = None,
+                           weights_loaded: bool = True):
     """載入顯示用勝率校準（Step 32）；不可用回 None。
 
     檔案不存在/損壞/樣本不足（calibration.MIN_SAMPLES）
     或權重綁定不符（重訓更換權重、權重遺失）皆回 None，
     顯示退回未校準標示，不以失效校準假裝已校準。
     """
+    # Step33 S7：權重未載入（隨機模型）不套任何校準，
+    # 含無綁定的手動校準檔，避免標「校準」誤導。
+    if not weights_loaded:
+        return None
     try:
         from calibration import (calibration_matches_weights,
                                  load_calibration)
@@ -1212,7 +1217,8 @@ class TacticalBrainV2:
         self.db = db
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model = SVAlphaNetV2().to(self.device)
-        _load_weights(self.model, MODEL_WEIGHTS_PATH, self.device)
+        self.weights_loaded = _load_weights(
+            self.model, MODEL_WEIGHTS_PATH, self.device)
         self.model.eval()
         # Step 18: sims 自適應。手動 sims 覆寫 > 設定檔 > 預設 20；
         # 分析後依實測耗時微調下一次（目標 Alt+S < target_ms）。
@@ -1232,11 +1238,13 @@ class TacticalBrainV2:
         from calibration import default_calibration_path
         self.calibration_path = default_calibration_path()
         self.calibration = load_brain_calibration(
-            self.calibration_path)
+            self.calibration_path,
+            weights_loaded=self.weights_loaded)
         self._calibration_mtime = self._calibration_file_mtime()
         self.last_win_prob_uncalibrated = False
         self.last_win_prob_calibrated = False
         self.last_calibration_n = None
+        self.last_calibration_games = None
 
     def _calibration_file_mtime(self):
         try:
@@ -1257,7 +1265,9 @@ class TacticalBrainV2:
         mtime = self._calibration_file_mtime()
         if mtime != getattr(self, "_calibration_mtime", None):
             self._calibration_mtime = mtime
-            self.calibration = load_brain_calibration(path)
+            self.calibration = load_brain_calibration(
+                path, weights_loaded=getattr(
+                    self, "weights_loaded", True))
         return getattr(self, "calibration", None)
 
     def plan_turn_safe(
@@ -1346,16 +1356,20 @@ class TacticalBrainV2:
                 calibrated = True
                 calibration_n = int(calib.get("n_samples") or 0) \
                     or None
+                calibration_games = int(
+                    calib.get("n_games") or 0) or None
             else:
                 step_win_prob = value_to_win_prob(mean_val)
                 uncalibrated = is_value_saturated(mean_val)
                 calibrated = False
                 calibration_n = None
+                calibration_games = None
             if step_idx == 1:
                 win_prob = step_win_prob
                 self.last_win_prob_uncalibrated = uncalibrated
                 self.last_win_prob_calibrated = calibrated
                 self.last_calibration_n = calibration_n
+                self.last_calibration_games = calibration_games
 
             # Step 24: 合法動作內選票 + 結束回合防呆（有合法
             # 出牌時不得只建議結束回合，除非 Q/票數明確證明）
@@ -1399,7 +1413,8 @@ class TacticalBrainV2:
                             step_win_prob, prev_win_prob,
                             uncalibrated=uncalibrated,
                             calibrated=calibrated,
-                            calibration_n=calibration_n)
+                            calibration_n=calibration_n,
+                            calibration_games=calibration_games)
             info["action"] = best_act
             info["guard"] = guard
             if guard.get("reason"):

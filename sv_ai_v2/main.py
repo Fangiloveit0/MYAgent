@@ -157,7 +157,7 @@ def run_live_suite(db: CardDatabase, sims: int = None):
                 # Step 24: 勝率顯示下限/未校準標記，不顯示 0.0%
                 # Step 32: 有校準時顯示校準後勝率與樣本數
                 from explain import format_win_prob
-                summary = f"預估勝率: {format_win_prob(win_prob, getattr(brain, 'last_win_prob_uncalibrated', False), calibrated=getattr(brain, 'last_win_prob_calibrated', False), calibration_n=getattr(brain, 'last_calibration_n', None))} | 建議步驟: {len(actions)} | 耗時: {ms}ms | sims: {brain.sims} | {format_counter_state(perception.counter_state_snapshot())} | 對手: {belief.get_top_prediction_label()}"
+                summary = f"預估勝率: {format_win_prob(win_prob, getattr(brain, 'last_win_prob_uncalibrated', False), calibrated=getattr(brain, 'last_win_prob_calibrated', False), calibration_n=getattr(brain, 'last_calibration_n', None), calibration_games=getattr(brain, 'last_calibration_games', None))} | 建議步驟: {len(actions)} | 耗時: {ms}ms | sims: {brain.sims} | {format_counter_state(perception.counter_state_snapshot())} | 對手: {belief.get_top_prediction_label()}"
                 bridge.sig_full_hud.emit(actions, summary)
             time.sleep(0.05)
 
@@ -300,8 +300,9 @@ if __name__ == "__main__":
         result = build_meta(offline=args.offline)
         sys.exit(0 if result["ok"] else 1)
     elif args.mode == "crawl":
-        db.crawl_via_playwright(max_pages=args.max_pages,
-                                detail=args.detail)
+        ok = db.crawl_via_playwright(max_pages=args.max_pages,
+                                     detail=args.detail)
+        sys.exit(0 if ok else 1)
     elif args.mode == "train":
         if not db.cards:
             db.create_starter_seed()
