@@ -31,7 +31,12 @@ def tracker_panel_lines(panel: dict | None) -> list[tuple[str, str]]:
 
     self_sec = panel.get("self") or {}
     total = self_sec.get("total_remaining", 0)
-    lines.append((f"我方牌庫剩餘 {total} 張", "header"))
+    if self_sec.get("estimated"):
+        # Step 7: 未匯入牌組時剩餘為組牌池推估，必須明確標示
+        lines.append((f"我方牌庫剩餘 {total} 張（推估）", "header"))
+        lines.append(("未匯入牌組（顯示為推估）", "muted"))
+    else:
+        lines.append((f"我方牌庫剩餘 {total} 張", "header"))
     rows = self_sec.get("rows") or []
     if not rows:
         lines.append(("（無剩餘卡片資料）", "muted"))

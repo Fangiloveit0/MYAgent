@@ -75,11 +75,48 @@ def token_cards(cards) -> list:
 # （左下/右下），只取插畫主體。
 ART_CROP_FRACTIONS = (0.18, 0.22, 0.82, 0.76)
 
+# Step 7 手牌辨識多比例假設：實機截圖（2026-12-12）手牌「神域的
+# 物證」未辨識。離線實驗（截圖手牌 vs 場上同卡、不同手牌格互比，
+# 標準 DCT pHash）：單一 ART_CROP_FRACTIONS 下同卡不同格距離
+# 16-32、手牌 vs 場上同卡 14-34，遠超門檻 10。原因：手牌卡片
+# 底部被畫面裁切（可見高度僅全卡約 82-100%）、扇形傾斜與鄰卡
+# 重疊使插畫在裁切框內的縮放/偏移與官網全卡圖不一致，pHash 對
+# 垂直縮放與偏移敏感（fy2 偏移 0.1 距離變化可達 16）。
+# 策略：辨識時對查詢裁切套用多組「可見比例」假設——假設裁切框
+# 只看見全卡上方 r 比例，則插畫窗在裁切座標為
+# (0.22/r, 0.76/r)；另加 x 方向 ±0.04 偏移假設（扇形傾斜/格位
+# 誤差）。每張 DB 卡取所有假設的最小距離再做門檻/margin 判斷。
+# DB 雜湊定義不變（仍為全卡圖 ART_CROP_FRACTIONS），既有
+# cards.json 無需重建。實驗中多假設使真卡距離 22->12（vs 場上
+# 參考圖，非官網圖），異卡最小距離仍 >=28，區分度保留。
+ART_QUERY_VISIBLE_RATIOS = (1.0, 0.94, 0.88, 0.82)
+ART_QUERY_X_SHIFTS = (-0.04, 0.0, 0.04)
 
-def crop_art_region(rgb_image: Image.Image) -> Image.Image:
-    """依 ART_CROP_FRACTIONS 裁切中央插畫區域（pHash 唯一入口）。"""
-    w, h = rgb_image.size
+
+def art_query_fractions() -> list:
+    """回傳查詢裁切的插畫窗假設清單（去重、座標夾在 0..1）。"""
     fx1, fy1, fx2, fy2 = ART_CROP_FRACTIONS
+    variants = []
+    for ratio in ART_QUERY_VISIBLE_RATIOS:
+        for shift in ART_QUERY_X_SHIFTS:
+            variant = (round(min(0.95, max(0.0, fx1 + shift)), 4),
+                       round(min(0.95, fy1 / ratio), 4),
+                       round(min(1.0, max(0.05, fx2 + shift)), 4),
+                       round(min(1.0, fy2 / ratio), 4))
+            if variant not in variants:
+                variants.append(variant)
+    return variants
+
+
+def crop_art_region(rgb_image: Image.Image,
+                    fractions: tuple = ART_CROP_FRACTIONS) -> Image.Image:
+    """依 fractions 裁切插畫區域（預設 ART_CROP_FRACTIONS）。
+
+    建庫/錄製固定用預設值；辨識查詢可傳入 art_query_fractions()
+    的假設窗。
+    """
+    w, h = rgb_image.size
+    fx1, fy1, fx2, fy2 = fractions
     return rgb_image.crop((int(w * fx1), int(h * fy1),
                            int(w * fx2), int(h * fy2)))
 
@@ -91,6 +128,18 @@ def compute_art_phash(rgb_image: Image.Image) -> str:
     （官網卡圖 / 遊戲畫面裁切）得到可比對的雜湊。
     """
     return str(imagehash.phash(crop_art_region(rgb_image), hash_size=8))
+
+
+def query_art_hashes(rgb_image: Image.Image) -> list:
+    """查詢裁切的多假設 pHash 清單（Step 7，見 art_query_fractions）。
+
+    回傳 [(fractions, hash_obj), ...]；辨識時對每張 DB 卡取
+    最小距離，容忍手牌底部裁切與扇形傾斜造成的窗位偏移。
+    """
+    return [(fractions,
+             imagehash.phash(crop_art_region(rgb_image, fractions),
+                             hash_size=8))
+            for fractions in art_query_fractions()]
 
 
 # --- 官網卡片資料解析（純函式，離線可測）---
@@ -1399,37 +1448,58 @@ class CardDatabase:
         self.load()
         print(f"[Database] 全卡池建庫完成，共 {len(self.cards)} 張卡片。")
 
+    def rank_crop_candidates(self, bgr_crop: np.ndarray,
+                             top_n: int = 5) -> list:
+        """回傳 pHash 候選排名（無門檻，供診斷模式顯示）。
+
+        每筆 {"id", "name", "dist", "fractions", "card"}，dist 為
+        多假設裁切（Step 7）下的最小距離，fractions 為命中的
+        假設窗。無 hash_index/空裁切回空清單。
+        """
+        if not self.hash_index or bgr_crop is None or bgr_crop.size == 0:
+            return []
+        pil_img = Image.fromarray(cv2.cvtColor(bgr_crop, cv2.COLOR_BGR2RGB))
+        query_hashes = query_art_hashes(pil_img)
+        ranked = []
+        for cid, db_hash, info in self.hash_index:
+            dist, fractions = min(
+                ((q_hash - db_hash, frac) for frac, q_hash in query_hashes),
+                key=lambda x: x[0])
+            ranked.append({"id": cid, "name": info.get("name", "?"),
+                           "dist": int(dist), "fractions": fractions,
+                           "card": info})
+        ranked.sort(key=lambda x: (x["dist"], str(x["id"])))
+        return ranked[:top_n] if top_n else ranked
+
     def identify_crop_detailed(self, bgr_crop: np.ndarray,
                                max_dist: int = 10,
                                min_margin: int = 3) -> dict | None:
-        """pHash 辨識含信心檢查（Step 6）。
+        """pHash 辨識含信心檢查（Step 6 門檻 + Step 7 多假設裁切）。
 
-        回傳 {"card", "dist", "second_dist", "margin"} 或 None：
+        回傳 {"card", "dist", "second_dist", "margin", "fractions"}
+        或 None：
         - 最佳距離 > max_dist：未知，不亂猜。
         - 次佳（不同 card id）與最佳差距 < min_margin：歧義
           （異畫/衍生物插畫相近），回 None 視為 unknown；
           唯一例外是最佳距離 0 且次佳 >0 的完全命中。
+        距離為多假設裁切的最小值（手牌底部裁切/傾斜容忍）。
         辨識池含衍生物（場上 token 也需辨識），與組牌池不同。
         """
-        if not self.hash_index or bgr_crop is None or bgr_crop.size == 0:
+        ranked = self.rank_crop_candidates(bgr_crop, top_n=0)
+        if not ranked:
             return None
-        pil_img = Image.fromarray(cv2.cvtColor(bgr_crop, cv2.COLOR_BGR2RGB))
-        # 與建庫/錄製共用中央插畫裁切（Step 3 pHash 一致性修正）
-        target_hash = imagehash.hex_to_hash(compute_art_phash(pil_img))
-        ranked = sorted(
-            ((target_hash - db_hash, cid, info)
-             for cid, db_hash, info in self.hash_index),
-            key=lambda x: x[0])
-        best_dist, best_cid, best_card = ranked[0]
+        best = ranked[0]
+        best_dist, best_cid = best["dist"], best["id"]
         if best_dist > max_dist:
             return None
         second_dist = next(
-            (d for d, cid, _ in ranked[1:] if cid != best_cid), 64)
+            (r["dist"] for r in ranked[1:] if r["id"] != best_cid), 64)
         margin = second_dist - best_dist
         if margin < min_margin and not (best_dist == 0 and margin >= 1):
             return None
-        return {"card": best_card, "dist": int(best_dist),
-                "second_dist": int(second_dist), "margin": int(margin)}
+        return {"card": best["card"], "dist": int(best_dist),
+                "second_dist": int(second_dist), "margin": int(margin),
+                "fractions": best["fractions"]}
 
     def identify_crop(self, bgr_crop: np.ndarray, max_dist: int = 10,
                       min_margin: int = 3) -> dict | None:

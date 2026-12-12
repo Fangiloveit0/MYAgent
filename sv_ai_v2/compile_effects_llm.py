@@ -355,7 +355,33 @@ def effects_coverage(cards) -> dict:
             fully += 1
     return {"total": len(values), "with_text": with_text,
             "fully_parsed": fully, "needs_llm": needs,
+            "no_text": len(values) - with_text,
             "coverage": (fully / with_text) if with_text else 1.0}
+
+
+def format_coverage_summary(cov: dict) -> list:
+    """覆蓋率統計列（Step 7，純函式）：完整解析/needs_llm/無技能。
+
+    batch 結束時印在最後，避免被進度輸出捲走（實機截圖只見
+    「成功 993 張」未見覆蓋率）。
+    """
+    total = cov.get("total", 0) or 0
+
+    def pct(n):
+        return f"{(n / total * 100 if total else 0):.1f}%"
+
+    return [
+        f"[Compiler] 覆蓋率統計（共 {total} 張）:",
+        f"[Compiler]   完整解析: {cov.get('fully_parsed', 0)} 張 "
+        f"({pct(cov.get('fully_parsed', 0))})",
+        f"[Compiler]   needs_llm（待 LLM 補強）: "
+        f"{cov.get('needs_llm', 0)} 張 ({pct(cov.get('needs_llm', 0))})",
+        f"[Compiler]   無技能文字: {cov.get('no_text', 0)} 張 "
+        f"({pct(cov.get('no_text', 0))})",
+        f"[Compiler]   有技能文字覆蓋率: "
+        f"{cov.get('fully_parsed', 0)}/{cov.get('with_text', 0)} "
+        f"({cov.get('coverage', 0):.1%})",
+    ]
 
 
 
@@ -425,13 +451,11 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
         if force or not info.get("compiled_v2")
         or (provider != "local" and info.get("needs_llm"))
     ]
-    cov = effects_coverage(cards_db)
-    print(f"[Compiler] 規則式覆蓋率: {cov['fully_parsed']}/"
-          f"{cov['with_text']} ({cov['coverage']:.1%})，"
-          f"needs_llm {cov['needs_llm']} 張")
     print(f"[Compiler] 總卡數: {len(cards_db)} | 待編譯卡數: {len(targets)} | 引擎: {provider} ({model_name})")
     if not targets:
         print("[Compiler] 所有卡片皆已完成 v2 編譯，若需重新編譯請加上 --force 參數。")
+        for line in format_coverage_summary(effects_coverage(cards_db)):
+            print(line)
         return
 
     completed = 0
@@ -456,6 +480,9 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
                 print(f"[Compiler] 進度: {completed}/{len(targets)} (失敗: {errors}) -> 已存檔")
 
     print(f"\n[Compiler] 批次編譯完成！成功: {completed - errors} 張，失敗: {errors} 張。")
+    # Step 7: 覆蓋率統計印在最後（以編譯後卡表重算），避免捲走
+    for line in format_coverage_summary(effects_coverage(cards_db)):
+        print(line)
 
 
 if __name__ == "__main__":

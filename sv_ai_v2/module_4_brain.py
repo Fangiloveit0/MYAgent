@@ -2,6 +2,7 @@ import os
 import json
 import math
 import random
+import time
 import numpy as np
 import torch
 import torch.nn as nn
@@ -422,6 +423,17 @@ def _load_weights(model, path, device) -> bool:
         return False
 
 
+def format_train_progress(ep: int, episodes: int, elapsed: float,
+                          buffer_size: int, steps: int = 0) -> str:
+    """訓練進度列（Step 7，純函式）：episode/耗時/平均/ETA。"""
+    avg = elapsed / ep if ep > 0 else 0.0
+    eta = avg * max(0, episodes - ep)
+    return (f"[Brain V2] 訓練進度 {ep}/{episodes} | "
+            f"本局 {steps} 步 | 樣本池: {buffer_size} | "
+            f"已耗時 {elapsed:.0f}s | 平均 {avg:.1f}s/episode | "
+            f"預估剩餘 {eta:.0f}s")
+
+
 def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      archetypes_path: str = None, sims: int = 32,
                      seed: int = None):
@@ -452,11 +464,19 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     buffer = []
     print(f"[Brain V2] 開始 DeepSets 置換不變網路自我對弈訓練 "
           f"(裝置: {device}, GLOBAL_DIM: {GLOBAL_DIM}, "
-          f"牌組來源: {source} x{len(decks)})")
+          f"牌組來源: {source} x{len(decks)})", flush=True)
+    if str(device) == "cpu":
+        print("[Brain V2] 提示：CPU 訓練較慢，每個 episode 含多次 "
+              "MCTS 搜尋，可能需數十秒至數分鐘；進度會逐 episode "
+              "印出，長時間無新進度才需懷疑卡住。", flush=True)
+    train_start = time.monotonic()
+    # 進度間隔：小規模逐 episode 印，大規模約印 20 次
+    progress_every = 1 if episodes <= 20 else max(1, episodes // 20)
     for ep in range(1, episodes + 1):
         d0, d1 = random.choices(decks, k=2)
         env = SVHeadlessEnv(d0, d1)
         traj = []
+        last_heartbeat = time.monotonic()
         while not env.done:
             hidden_pool = env.hands[1 - env.active] + env.decks[1 - env.active]
             pi, _ = run_single_determinized_tree(
@@ -464,6 +484,13 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             traj.append((env.encode_structured_state(db), pi, env.active,
                          reward_shaping(env, env.active)))
             env.step(int(np.random.choice(ACTION_SIZE, p=pi)))
+            # episode 內心跳：CPU 單局可能很久，每 15 秒報一次步數
+            now = time.monotonic()
+            if now - last_heartbeat >= 15.0:
+                last_heartbeat = now
+                print(f"[Brain V2] episode {ep}/{episodes} 進行中 | "
+                      f"已走 {len(traj)} 步 | "
+                      f"已耗時 {now - train_start:.0f}s", flush=True)
 
         for state_tuple, pi, player, shaping in traj:
             z = 1.0 if env.winner == player else -1.0
@@ -486,9 +513,15 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             loss.backward()
             optimizer.step()
 
-        if ep % 50 == 0:
+        if ep % 50 == 0 or ep == episodes:
             torch.save(model.state_dict(), MODEL_WEIGHTS_PATH)
-            print(f"[Brain V2] 訓練進度 {ep}/{episodes} | 樣本池: {len(buffer)}")
+        if ep % progress_every == 0 or ep == episodes:
+            print(format_train_progress(
+                ep, episodes, time.monotonic() - train_start,
+                len(buffer), steps=len(traj)), flush=True)
+    print(f"[Brain V2] 訓練完成：{episodes} episodes，"
+          f"總耗時 {time.monotonic() - train_start:.0f}s，"
+          f"權重已存至 {MODEL_WEIGHTS_PATH}", flush=True)
     return model
 
 

@@ -98,7 +98,10 @@ def run_live_suite(db: CardDatabase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "train", "live"], default="live")
+    parser.add_argument("--mode", choices=["crawl", "train", "live", "diag"],
+                        default="live",
+                        help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
+                             "並印出 pHash 候選距離")
     parser.add_argument("--episodes", type=int, default=400)
     # Step 5: crawl 優先走 CardList API（含完整數值/技能）；
     # --detail 僅在 API 未完整成功、改 DOM fallback 時逐張補詳情
@@ -118,6 +121,14 @@ if __name__ == "__main__":
         if not db.cards:
             db.create_starter_seed()
         train_offline_v2(db, episodes=args.episodes)
+    elif args.mode == "diag":
+        if not db.cards:
+            db.create_starter_seed()
+        from module_7_calibrator import run_identify_diagnostic
+        deck_mgr = PlayerDeckManager(db)
+        belief = OpponentBeliefTracker(db)
+        perception = ScreenPerception(db, deck_mgr, belief)
+        run_identify_diagnostic(perception)
     elif args.mode == "live":
         if not db.cards:
             db.create_starter_seed()

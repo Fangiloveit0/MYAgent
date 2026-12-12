@@ -143,6 +143,27 @@ def choose_board_count(scores: dict, min_score: float = 0.15) -> int:
     return int(best) if scores[best] > min_score else 0
 
 
+MAX_TURN = 15
+
+
+def estimate_turn(current_turn, max_pp) -> int:
+    """以 max_pp 校正回合數（Step 7，純函式）。
+
+    實機截圖頂部顯示 Turn 1/2 但 PP 已 0/6：FSM 僅靠回合切換
+    邊緣累加，漏接切換（背景 tick 間隔/畫面變化門檻）即永久
+    落後。max_pp 每個我方回合 +1（上限 10），故我方回合數
+    ≈ max_pp；跳費（ramp）會使 max_pp 比回合多 1、後攻與
+    Extra PP 亦有 ±1 誤差，皆屬可容忍近似（g_vec turn/15）。
+    只升不降：max_pp OCR 偶發誤讀小值不可把回合拉回去；
+    新對局由 reset_match 歸 1。max_pp<=0（未讀到）不校正。
+    """
+    turn = clamp_int(current_turn, 1, MAX_TURN, 1)
+    pp = clamp_int(max_pp, 0, 10, 0)
+    if pp >= 1:
+        turn = max(turn, pp)
+    return turn
+
+
 def count_earth_sigils(board_cards: list[dict]) -> int:
     """統計場上卡片中 is_earth_sigil 的護符數（純函式，可測試）。
 
@@ -417,6 +438,9 @@ class MatchLifecycleTracker:
             self.reset_match("進入 Turn 1")
 
         self.last_max_pp = max(self.last_max_pp, cur_max_pp)
+        # Step 7: 以 max_pp 校正回合數，避免漏接回合切換邊緣時
+        # turn 永久落後（實機 Turn 2 / PP 0/6）。只升不降。
+        self.turn = estimate_turn(self.turn, cur_max_pp)
         new_phase = MatchPhase.MY_TURN if obs.get("is_my_turn") else MatchPhase.OPP_TURN
         if self.phase == MatchPhase.OPP_TURN and new_phase == MatchPhase.MY_TURN:
             self.turn += 1
@@ -662,6 +686,42 @@ class ScreenPerception:
 
         return cards, boxes
 
+    def diagnose_hand_cards(self, frame: np.ndarray,
+                            top_n: int = 3) -> list:
+        """手牌辨識診斷（Step 7）：逐張回傳裁切與 pHash 候選排名。
+
+        回傳 [{"index", "box"(正規化), "box_px", "crop"(BGR ndarray),
+        "candidates": db.rank_crop_candidates 結果,
+        "identified": identify_crop_detailed 結果或 None}]。
+        格子依資訊列手牌張數置中槽位（與 extract_all_hand_cards
+        的校驗路徑一致）；張數 OCR 失敗時退回滿額模板並由呼叫端
+        提示。供 calibrator --mode identify 存 hand_crop_<i>.png
+        與印出最佳/次佳距離、margin。
+        """
+        h, w, _ = frame.shape
+        hand_count, hc_ok = parse_ocr_int(
+            self._ocr_text(self._crop(frame, ROI_MAP["my_hand_count"])),
+            0, 0, 9)
+        boxes = (hand_slot_boxes(hand_count)
+                 if hc_ok and hand_count > 0
+                 else list(ROI_MAP["my_hand_slots"]))
+        entries = []
+        for idx, box in enumerate(boxes):
+            crop = self._crop(frame, box)
+            candidates = self.db.rank_crop_candidates(crop, top_n=top_n)
+            identified = self.db.identify_crop_detailed(crop)
+            entries.append({
+                "index": idx,
+                "box": box,
+                "box_px": (int(box[0] * w), int(box[1] * h),
+                           int(box[2] * w), int(box[3] * h)),
+                "crop": crop,
+                "candidates": candidates,
+                "identified": identified,
+                "hand_count_ok": bool(hc_ok and hand_count > 0),
+            })
+        return entries
+
     def background_tick(self) -> str:
         if self.camera is None:
             return "未偵測到顯示擷取介面"
@@ -763,6 +823,9 @@ class ScreenPerception:
             self._ocr_text(self._crop(frame, ROI_MAP["my_pp"])))
         if pp_ok:
             env.cur_pp[0], env.max_pp[0] = cur_pp, max_pp
+            # Step 7: snapshot 時同步以 max_pp 校正回合數
+            self.fsm.turn = estimate_turn(self.fsm.turn, max_pp)
+            env.turn = max(1, self.fsm.turn)
         note("my_pp", pp_ok, (env.cur_pp[0], env.max_pp[0]))
 
         hand_cards, hand_boxes = self.extract_all_hand_cards(frame, env.cur_pp[0])
