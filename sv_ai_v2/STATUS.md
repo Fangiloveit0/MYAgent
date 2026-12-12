@@ -92,3 +92,6 @@ UI流程重整+平行訓練：分頁改「1匯入牌組→2針對性訓練→3�
 
 ## Step50
 自動更新（免手打 cd+git pull）：新 auto_update.py（find_repo_root 往上找 .git、check_for_updates git fetch 後 rev-list 比對 HEAD...origin/main、perform_update 只做 pull --ff-only；非 main 分支/工作區髒/分岔/無 git/無 repo 一律明示拒絕不動工作區，不 merge/rebase/reset/stash；SV_AI_NO_AUTO_UPDATE=1 停用；runner 可注入單測）。UI 頂部新增更新狀態列+按鈕：啟動背景檢查顯示已是最新版/有新版落後 N commit，有新版按鈕變「一鍵更新」，更新成功提示關閉重開。start_ui.bat/start_live.bat 啟動前自動 git pull --ff-only（.git 存在且 git 可用才跑，失敗只 [WARNING] 不阻擋，純 ASCII/CRLF 維持）。spec hiddenimports 補 auto_update。66檔1195項test method全過（新增test_step50 11項）。詳見STEP50_REPORT.md。未推送。待實機：雙擊 start_ui.bat 看自動 pull 與頂部更新狀態、一鍵更新後重開。
+
+## Step51
+牌組連結匯入實測修正：deck_import 支援 Nai 真實連結 /<lang>/deck/detail/?hash=（cht/en/ja，is_detail 標示，classify 歸 share_url，QR/貼上同路徑）；掃描備援候選來源依序原連結→/web/Deck/share→/web/Deck/detail→/web/Deck/deckDetail（API 候選未驗證，恰好 40 個卡池 id 才採用），card_id 掃描擴充 cardId/card_id=/data-card-id=；UI placeholder 改 detail 範例。token 解碼研究：4 字元 base64url 整數、早期卡近似 card_id-2663050 但第9-10彈不符，推測伺服器對照表，未臆造解碼表；detail 頁 JS 渲染、API 未查證。67 檔 1202 項全過（新增 test_step51 7 項）。詳見 STEP51_REPORT.md。未推送。待實機：貼 Nai detail 連結匯入看是否掃到 40 張，失敗回傳訊息再改渲染抓取/API 查證。
