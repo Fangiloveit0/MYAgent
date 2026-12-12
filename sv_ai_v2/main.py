@@ -98,7 +98,7 @@ def run_live_suite(db: CardDatabase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "train", "live", "diag", "import-deck"],
+    parser.add_argument("--mode", choices=["crawl", "train", "live", "diag", "import-deck", "build-meta"],
                         default="live",
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
                              "並印出 pHash 候選距離")
@@ -116,10 +116,17 @@ if __name__ == "__main__":
                              "（格式見 examples/deck_example.txt）")
     parser.add_argument("--deck-name", default=None,
                         help="import-deck: 牌組名稱（覆蓋牌表內名稱）")
+    parser.add_argument("--offline", action="store_true",
+                        help="build-meta: 只用本機 cards.json/快取"
+                             "對應日文卡名，不連網")
     args = parser.parse_args()
 
     db = CardDatabase()
-    if args.mode == "crawl":
+    if args.mode == "build-meta":
+        from build_meta import build_meta
+        result = build_meta(offline=args.offline)
+        sys.exit(0 if result["ok"] else 1)
+    elif args.mode == "crawl":
         db.crawl_via_playwright(max_pages=args.max_pages,
                                 detail=args.detail)
     elif args.mode == "train":

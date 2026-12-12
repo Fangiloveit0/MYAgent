@@ -554,7 +554,8 @@ def parse_raw_card(raw: dict, phash_str: str = "") -> dict | None:
         "raw_text": skill_text,
     }
     # 保留 WB API metadata（存在才寫入，不污染種子/舊格式卡片）
-    for key in ("raw_type", "raw_class", "card_set_id", "rarity",
+    for key in ("name_ja", "raw_type", "raw_class", "card_set_id",
+                "rarity",
                 "tribes", "deck_enabled_num", "is_token",
                 "is_include_rotation", "original_card_id",
                 "related_card_ids", "specific_effect_card_ids",
