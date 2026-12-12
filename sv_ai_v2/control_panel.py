@@ -1,11 +1,13 @@
-"""Step 43A/44/45/46/48/49C/50/53/56：sv_ai_v2 操作 UI（PyQt6，繁中，淺色 iOS 主題）。
+"""Step 43A/44/45/46/48/49C/50/53/56/57：sv_ai_v2 操作 UI（PyQt6，繁中，淺色 iOS 主題）。
 
 Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
 針對匯入牌組開發變體自然演進；頂部流程指示依使用中牌組
 是否存在標示目前步驟，未匯入時後兩步明示先匯入。
 分頁：
   1 匯入牌組：只用官方牌組介面（分享連結 / QR 圖片，
-      deck_import），匯入並設為使用中。Step48 移除文字牌表
+      deck_import），匯入並設為使用中；Step57 新增資料庫
+      已有牌組選取（選取即顯示內容、一鍵設為使用中免重匯入）、
+      自動刪除同目錄完全相同重複牌組、未命名自動職業_日期命名。Step48 移除文字牌表
       貼上/選檔入口、Step56 移除 4 碼牌組代碼入口（後端文字
       解析與 4 碼分類保留供內部/QR 內容引導，UI 不暴露）；
       hash token 解碼未驗證，無法轉牌表時明示並引導至
@@ -860,6 +862,383 @@ def format_deck_import_result(result: dict) -> str:
     return "\n".join(lines)
 
 
+
+# ---------------------------------------------------------------------------
+# Step57：牌組資料庫選取 / 自動去重 / 自動命名
+# ---------------------------------------------------------------------------
+
+CLASS_NAMES_ZH = {1: "精靈", 2: "皇家", 3: "巫師", 4: "龍族",
+                  5: "夢魘", 6: "主教", 7: "超越者"}
+USER_DECKS_SUBDIR = os.path.join("data", "decks")
+SOURCE_LABELS = {"user": "使用者牌組", "training": "訓練池",
+                 "meta": "主流", "variant": "變體"}
+
+
+def deck_fingerprint(deck_ids):
+    """牌組指紋（純函式）：card_id 多重集，與順序無關。
+
+    空牌組回 None（不把空檔/損壞檔當重複刪除）。
+    """
+    ids = [str(i) for i in (deck_ids or []) if str(i).strip()]
+    if not ids:
+        return None
+    return tuple(sorted(Counter(ids).items()))
+
+
+def infer_deck_class(deck_ids, cards=None, class_id_hint=None) -> dict:
+    """推斷牌組職業（純函式）。
+
+    class_id_hint（hash 解析的職業，1-7）優先；否則依卡池
+    非中立卡 class_id/clan/class 多數決。並列/全中立/無卡池
+    回 class_id=None 明示未知，不亂猜。
+    """
+    try:
+        hint = int(class_id_hint)
+    except (TypeError, ValueError):
+        hint = None
+    if hint in CLASS_NAMES_ZH:
+        return {"class_id": hint, "class_name_zh": CLASS_NAMES_ZH[hint],
+                "source": "hint", "counts": {}}
+    cards = cards if isinstance(cards, dict) else {}
+    counts = Counter()
+    for cid in deck_ids or []:
+        card = cards.get(str(cid))
+        if not isinstance(card, dict):
+            continue
+        for field in ("class_id", "clan", "class", "raw_class"):
+            try:
+                value = int(card.get(field))
+            except (TypeError, ValueError):
+                continue
+            if 1 <= value <= 7:
+                counts[value] += 1
+            break
+    class_id = None
+    if counts:
+        top = max(counts.values())
+        winners = [c for c, n in counts.items() if n == top]
+        if len(winners) == 1:
+            class_id = winners[0]
+    return {"class_id": class_id,
+            "class_name_zh": CLASS_NAMES_ZH.get(class_id),
+            "source": "cards" if class_id else None,
+            "counts": dict(counts)}
+
+
+def auto_deck_name(class_name_zh=None, existing_names=(), when=None):
+    """自動命名（純函式）：職業_日期，如 皇家_20261212。
+
+    職業未知用「牌組_日期」；同名衝突依序加 _2、_3 不覆寫。
+    when 可注入（epoch 秒或 YYYYMMDD 字串，測試用）。
+    """
+    if isinstance(when, str) and re.fullmatch(r"\d{8}", when.strip()):
+        date = when.strip()
+    else:
+        stamp = time.time() if when is None else when
+        date = time.strftime("%Y%m%d", time.localtime(stamp))
+    base = f"{str(class_name_zh or '').strip() or '牌組'}_{date}"
+    existing = {str(n) for n in (existing_names or ())}
+    if base not in existing:
+        return base
+    suffix = 2
+    while f"{base}_{suffix}" in existing:
+        suffix += 1
+    return f"{base}_{suffix}"
+
+
+def _parse_id_lines(text) -> list:
+    """文字檔是否為純 card_id 列表；是回 ids，否則回 []。"""
+    ids = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip().strip(",，")
+        if not line or line.startswith("#"):
+            continue
+        tokens = [t for t in re.split(r"[\s,，;；]+", line) if t]
+        if tokens and all(t.isdigit() and len(t) >= 4 for t in tokens):
+            ids.extend(tokens)
+        else:
+            return []
+    return ids
+
+
+def _selectable_entry(path, source, cards=None) -> dict:
+    entry = _deck_entry(path, source)
+    deck_ids, error = [], entry.get("error")
+    try:
+        if path.endswith(".json"):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(
+                    data.get("deck_ids"), list):
+                deck_ids = [str(i) for i in data["deck_ids"]]
+        else:
+            deck_ids = _parse_id_lines(_read_text(path))
+    except Exception as e:
+        error = str(e)
+    entry["deck_ids"] = deck_ids
+    if deck_ids:
+        entry["count"] = len(deck_ids)
+    info = infer_deck_class(deck_ids, cards)
+    entry.update({"key": f"{source}:{path}", "error": error,
+                  "class_id": info["class_id"],
+                  "class_name_zh": info["class_name_zh"],
+                  "fingerprint": deck_fingerprint(deck_ids),
+                  "duplicate_of": None,
+                  "mtime": _file_info(path).get("mtime")})
+    return entry
+
+
+def list_selectable_decks(base_dir=None, cards=None) -> list:
+    """可選取的已存牌組（純函式，只讀檔案系統）。
+
+    使用者牌組 data/decks/ + 訓練池 data/training_decks/，
+    免反覆匯入：選取即可顯示內容/設為使用中。每筆含
+    {name,path,source,count,deck_ids,class_id,class_name_zh,
+    fingerprint,duplicate_of,error}；同目錄內完全相同（指紋
+    相同）者標 duplicate_of=保留者名稱（跨目錄不標、不刪，
+    訓練池與使用中牌組相同可能是刻意保留）。
+    """
+    base = _base(base_dir)
+    entries = []
+    for subdir, source in ((USER_DECKS_SUBDIR, "user"),
+                           (TRAINING_DECKS_SUBDIR, "training")):
+        directory = os.path.join(base, subdir)
+        try:
+            fnames = sorted(os.listdir(directory))
+        except OSError:
+            continue
+        for fn in fnames:
+            path = os.path.join(directory, fn)
+            if fn.lower().endswith((".txt", ".json")) \
+                    and os.path.isfile(path):
+                entries.append(_selectable_entry(path, source, cards))
+    _mark_duplicates(entries)
+    return entries
+
+
+def _duplicate_groups(entries) -> list:
+    """同來源內指紋相同的重複群組（每群 >=2 筆）。"""
+    groups = {}
+    for entry in entries or []:
+        fp = entry.get("fingerprint")
+        if fp:
+            groups.setdefault((entry.get("source"), fp), []).append(entry)
+    return [g for g in groups.values() if len(g) >= 2]
+
+
+def _keeper(group, active_name=None):
+    """重複群組保留者：使用中牌組優先，其次最舊檔案，再名稱。"""
+    for entry in group:
+        if active_name and entry.get("source") == "user" \
+                and entry.get("name") == active_name:
+            return entry
+    return sorted(group, key=lambda e: (
+        e.get("mtime") is None, e.get("mtime") or 0,
+        str(e.get("name") or "")))[0]
+
+
+def _mark_duplicates(entries, active_name=None):
+    for group in _duplicate_groups(entries):
+        keeper = _keeper(group, active_name)
+        for entry in group:
+            if entry is not keeper:
+                entry["duplicate_of"] = keeper.get("name")
+    return entries
+
+
+def format_saved_deck_content(entry, cards=None) -> str:
+    """選取牌組後自動顯示的內容（純函式）。
+
+    有 deck_ids 顯示費用排序卡名清單；文字牌表（主流/變體）
+    顯示原文；損壞/空檔明示，不捏造。
+    """
+    entry = entry or {}
+    source = SOURCE_LABELS.get(entry.get("source"),
+                               entry.get("source") or "資料庫")
+    class_zh = entry.get("class_name_zh") or "職業未知"
+    lines = [f"已選取牌組：{entry.get('name') or '（未命名）'}"
+             f"（{source}，{class_zh}，"
+             f"{entry.get('count') if entry.get('count') is not None else '?'} 張）"]
+    if entry.get("duplicate_of"):
+        lines.append(f"注意：與「{entry['duplicate_of']}」內容完全相同"
+                     "（重複牌組，可用清除重複牌組刪除）")
+    if entry.get("error"):
+        lines.append(f"讀取失敗：{entry['error']}")
+        return "\n".join(lines)
+    deck_ids = entry.get("deck_ids") or []
+    if deck_ids:
+        lines.append(format_deck_content(deck_ids, cards))
+        return "\n".join(lines)
+    path = entry.get("path")
+    if path and os.path.isfile(path):
+        try:
+            text = _read_text(path).strip()
+        except OSError as e:
+            lines.append(f"讀取失敗：{e}")
+            return "\n".join(lines)
+        lines.append("牌表內容：")
+        lines.append(text or "（空檔）")
+        return "\n".join(lines)
+    lines.append("（無 deck_ids 且找不到牌表檔，無法顯示內容）")
+    return "\n".join(lines)
+
+
+def deduplicate_saved_decks(base_dir=None, manager=None,
+                            dry_run=False) -> dict:
+    """自動刪除重複牌組（同目錄內指紋完全相同才刪）。
+
+    只處理 data/decks/ 與 data/training_decks/ 內部重複，
+    每群保留一份（使用中優先、其次最舊），其餘刪檔；
+    主流/變體與跨目錄相同不刪。dry_run 只報告不刪。
+    同步 manager.saved_decks（刪掉的名稱移除）。
+    """
+    base = _base(base_dir)
+    active_name = getattr(manager, "active_deck_name", None) or None
+    entries = list_selectable_decks(base)
+    removed, errors, groups_info = [], [], []
+    allowed_dirs = tuple(os.path.abspath(os.path.join(base, sub))
+                         for sub in (USER_DECKS_SUBDIR,
+                                     TRAINING_DECKS_SUBDIR))
+    for group in _duplicate_groups(entries):
+        keeper = _keeper(group, active_name)
+        groups_info.append({"kept": keeper.get("name"),
+                            "source": keeper.get("source"),
+                            "duplicates": [e.get("name") for e in group
+                                           if e is not keeper]})
+        for entry in group:
+            if entry is keeper:
+                continue
+            path = os.path.abspath(entry.get("path") or "")
+            if not any(path.startswith(d + os.sep)
+                       for d in allowed_dirs):
+                errors.append(f"略過（不在牌組目錄內）：{path}")
+                continue
+            if not dry_run:
+                try:
+                    os.remove(path)
+                except OSError as e:
+                    errors.append(f"刪除失敗 {entry.get('name')}：{e}")
+                    continue
+                saved = getattr(manager, "saved_decks", None)
+                if isinstance(saved, dict) \
+                        and entry.get("source") == "user":
+                    saved.pop(entry.get("name"), None)
+            removed.append({"name": entry.get("name"), "path": path,
+                            "source": entry.get("source"),
+                            "kept": keeper.get("name")})
+    result = {"ok": not errors, "dry_run": bool(dry_run),
+              "removed": removed, "errors": errors,
+              "groups": groups_info}
+    result["message"] = format_dedupe_result(result)
+    return result
+
+
+def format_dedupe_result(result) -> str:
+    result = result or {}
+    removed = result.get("removed") or []
+    if not removed and not result.get("errors"):
+        return "重複牌組檢查：沒有完全相同的重複牌組，未刪除任何檔案。"
+    verb = "將刪除" if result.get("dry_run") else "已刪除"
+    lines = [f"重複牌組清理：{verb} {len(removed)} 份重複牌組："]
+    for item in removed:
+        lines.append(f"  {item.get('name')}（與保留的"
+                     f"「{item.get('kept')}」完全相同）")
+    for error in result.get("errors") or []:
+        lines.append(f"  錯誤：{error}")
+    return "\n".join(lines)
+
+
+def select_saved_deck(entry, manager=None, base_dir=None) -> dict:
+    """選取資料庫已有牌組並設為使用中（免反覆匯入）。
+
+    entry 可為 list_selectable_decks 的一筆或牌組名稱。
+    40 張 deck_ids 直接設為使用中（已在 manager.saved_decks
+    且內容相同者只切換、不重寫檔；訓練池牌組複製一份到
+    使用者牌組保存，訓練池原檔保留）；文字牌表經
+    manager.import_deck_text 解析。張數不完整/無 manager
+    明示失敗，不設錯牌。
+    """
+    result = {"ok": False, "name": None, "count": 0, "deck_ids": [],
+              "error": None}
+    if isinstance(entry, str):
+        matches = [e for e in list_selectable_decks(base_dir)
+                   if e.get("name") == entry]
+        if not matches:
+            result["error"] = f"資料庫找不到牌組：{entry}"
+            return result
+        entry = matches[0]
+    entry = entry or {}
+    if manager is None:
+        result["error"] = "牌組管理器未載入，無法設為使用中"
+        return result
+    deck_ids = [str(i) for i in (entry.get("deck_ids") or [])]
+    name = str(entry.get("name") or "").strip()
+    cards = getattr(getattr(manager, "db", None), "cards", None)
+    try:
+        if len(deck_ids) == 40:
+            saved = getattr(manager, "saved_decks", None)
+            if isinstance(saved, dict) and name in saved and \
+                    deck_fingerprint(saved[name]) == \
+                    deck_fingerprint(deck_ids) and \
+                    hasattr(manager, "set_active_deck"):
+                manager.set_active_deck(name)
+            elif hasattr(manager, "save_deck"):
+                # 同名但內容不同不覆寫，改唯一名稱
+                if isinstance(saved, dict) and name in saved:
+                    info = infer_deck_class(deck_ids, cards)
+                    name = auto_deck_name(
+                        entry.get("class_name_zh")
+                        or info.get("class_name_zh"), list(saved))
+                manager.save_deck(name or auto_deck_name(
+                    entry.get("class_name_zh")), deck_ids)
+                name = getattr(manager, "active_deck_name", None) or name
+            elif hasattr(manager, "import_deck_text"):
+                raw = manager.import_deck_text(
+                    "\n".join(deck_ids), name=name or None)
+                if not (isinstance(raw, dict) and raw.get("ok")):
+                    result["error"] = (
+                        "選取牌組驗證未通過："
+                        f"{(raw or {}).get('error') if isinstance(raw, dict) else raw}")
+                    return result
+                name = raw.get("name") or name
+            else:
+                manager.active_deck_name = name
+                manager.active_deck_ids = list(deck_ids)
+        elif entry.get("path") and os.path.isfile(entry["path"]) \
+                and hasattr(manager, "import_deck_text"):
+            raw = manager.import_deck_text(
+                _read_text(entry["path"]), name=name or None)
+            if not (isinstance(raw, dict) and raw.get("ok")):
+                result["error"] = (
+                    "選取牌組解析未通過："
+                    f"{(raw or {}).get('error') if isinstance(raw, dict) else raw}")
+                return result
+            name = raw.get("name") or name
+            deck_ids = list(raw.get("deck_ids") or
+                            getattr(manager, "active_deck_ids", None)
+                            or [])
+        else:
+            result["error"] = (
+                f"選取的牌組不是完整 40 張（目前 "
+                f"{len(deck_ids) or entry.get('count') or 0} 張），"
+                "不設為使用中")
+            return result
+    except Exception as e:
+        result["error"] = f"設為使用中失敗：{e}"
+        return result
+    active_ids = list(getattr(manager, "active_deck_ids", None)
+                      or deck_ids)
+    result.update({"ok": len(active_ids) == 40,
+                   "name": getattr(manager, "active_deck_name", None)
+                   or name,
+                   "count": len(active_ids), "deck_ids": active_ids})
+    if not result["ok"]:
+        result["error"] = "設為使用中後張數不完整，請檢查牌組檔"
+        return result
+    _attach_deck_content(result, manager=manager, base_dir=base_dir)
+    return result
+
+
 def add_training_deck(text, name=None, base_dir=None, cards=None,
                       alias_index=None) -> dict:
     """把牌表加入訓練池 data/training_decks/<名稱>.txt。
@@ -897,7 +1276,25 @@ def add_training_deck(text, name=None, base_dir=None, cards=None,
         if result["count"] != 40:
             result["warnings"].append(
                 f"粗估張數 {result['count']}，不是 40 張")
-    deck_name = deck_name or f"training_{int(time.time()) % 100000}"
+    if not deck_name:
+        # Step57：未命名自動以職業_日期命名（推斷不出用牌組_日期）
+        ids = []
+        if cards:
+            try:
+                from module_3_belief_tracker import parse_deck_text
+                ids = parse_deck_text(text, cards,
+                                      alias_index=alias_index
+                                      ).get("deck_ids") or []
+            except Exception:
+                ids = []
+        info = infer_deck_class(ids, cards)
+        directory = os.path.join(_base(base_dir), TRAINING_DECKS_SUBDIR)
+        try:
+            existing = {os.path.splitext(fn)[0]
+                        for fn in os.listdir(directory)}
+        except OSError:
+            existing = set()
+        deck_name = auto_deck_name(info.get("class_name_zh"), existing)
     directory = os.path.join(_base(base_dir), TRAINING_DECKS_SUBDIR)
     path = os.path.join(directory, f"{deck_name}.txt")
     try:
@@ -919,8 +1316,22 @@ def _save_training_official(result, name, base_dir):
     deck_ids 已由分享頁掃描確認恰好 40 張（有卡池時已過濾
     衍生物），存檔時不再重跑文字驗證。
     """
+    deck_name = name or result.get("name") or auto_deck_name(
+        result.get("class_name_zh"))
+    if not name:
+        # Step57 自動命名不覆寫既有訓練牌組：同名不同內容加序號
+        directory = os.path.join(_base(base_dir), TRAINING_DECKS_SUBDIR)
+        try:
+            existing = {os.path.splitext(fn)[0]
+                        for fn in os.listdir(directory)}
+        except OSError:
+            existing = set()
+        if deck_name in existing:
+            deck_name = auto_deck_name(
+                result.get("class_name_zh"), existing)
     saved = add_training_deck(
-        "\n".join(result["deck_ids"]), name=name, base_dir=base_dir)
+        "\n".join(result["deck_ids"]), name=deck_name,
+        base_dir=base_dir)
     saved["warnings"] = [w for w in saved.get("warnings") or []
                          if "未驗證卡名" not in w]
     saved["kind"] = result.get("kind")
@@ -1572,6 +1983,9 @@ class ControlPanel(QWidget):
         self._update_performer = update_performer or (
             _auto_update.perform_update if _auto_update else None)
         self._last_training_deck = None  # {name, path, text}
+        self._selectable_decks = []  # Step57 資料庫已有牌組
+        self._database_rows = []  # Step57 資料庫表格列 -> entry
+        self._populating_saved_decks = False
         self.setWindowTitle("sv_ai_v2 操作面板")
         self.resize(*WINDOW_SIZE)
         try:
@@ -1836,11 +2250,33 @@ class ControlPanel(QWidget):
         layout = QVBoxLayout()
         hint = QLabel("步驟 1：以官方牌組介面匯入使用中牌組"
                       "（分享連結 / QR code），"
-                      "之後依序做針對性訓練與變體演進。")
+                      "之後依序做針對性訓練與變體演進。"
+                      "已匯入過的牌組可直接從下方資料庫選取，"
+                      "不用反覆匯入；名稱留空會自動以職業_日期命名。")
         hint.setObjectName("hintLabel")
         layout.addWidget(hint)
+        # Step57 資料庫已有牌組選取：選取即顯示內容
+        saved_hint = QLabel("資料庫已有牌組（選取後自動顯示內容）：")
+        saved_hint.setObjectName("hintLabel")
+        layout.addWidget(saved_hint)
+        saved_row = QHBoxLayout()
+        self.saved_deck_selector = self._saved_deck_selector_widget()
+        saved_row.addWidget(self.saved_deck_selector)
+        self.saved_deck_activate_btn = QPushButton("設為使用中")
+        self.saved_deck_activate_btn.clicked.connect(
+            self._on_activate_saved_deck)
+        saved_row.addWidget(self._primary(self.saved_deck_activate_btn))
+        self.saved_deck_refresh_btn = QPushButton("重新整理清單")
+        self.saved_deck_refresh_btn.clicked.connect(
+            self.refresh_saved_decks)
+        saved_row.addWidget(self.saved_deck_refresh_btn)
+        self.dedupe_decks_btn = QPushButton("清除重複牌組")
+        self.dedupe_decks_btn.clicked.connect(self._on_dedupe_decks)
+        saved_row.addWidget(self.dedupe_decks_btn)
+        layout.addLayout(saved_row)
         self.import_name_edit = QLineEdit()
-        self.import_name_edit.setPlaceholderText("牌組名稱（可留空）")
+        self.import_name_edit.setPlaceholderText(
+            "牌組名稱（可留空，自動以職業_日期命名）")
         layout.addWidget(self.import_name_edit)
         share_row = QHBoxLayout()
         self.share_link_edit = QLineEdit()
@@ -1863,6 +2299,136 @@ class ControlPanel(QWidget):
         layout.addWidget(self.import_result_box)
         tab.setLayout(layout)
         return tab
+
+    # -- Step57 資料庫已有牌組選取 -----------------------------------
+    def _saved_deck_selector_widget(self):
+        """牌組選取元件：QComboBox 下拉；缺席退回 QLineEdit 輸入名稱。"""
+        if QComboBox is not None:
+            combo = QComboBox()
+            try:
+                combo.currentIndexChanged.connect(
+                    self._on_saved_deck_selected)
+            except Exception:
+                pass  # stub/舊環境無此訊號時靠按鈕操作
+            return combo
+        edit = QLineEdit()
+        edit.setPlaceholderText("輸入資料庫已有牌組名稱後按設為使用中")
+        return edit
+
+    def _cards_or_none(self, load=False):
+        mgr = self._manager_or_none() if load else self._deck_manager
+        return getattr(getattr(mgr, "db", None), "cards", None)
+
+    def refresh_saved_decks(self):
+        """重新整理資料庫已有牌組清單（不自動顯示/不刪檔）。"""
+        try:
+            entries = list_selectable_decks(
+                self.base_dir, cards=self._cards_or_none())
+        except Exception:
+            entries = []
+        self._selectable_decks = entries
+        selector = getattr(self, "saved_deck_selector", None)
+        if selector is not None and QComboBox is not None:
+            self._populating_saved_decks = True
+            try:
+                selector.clear()
+                if not entries:
+                    selector.addItem("（資料庫尚無牌組，請先匯入）", -1)
+                for index, entry in enumerate(entries):
+                    label = (
+                        f"{entry['name']}（"
+                        f"{SOURCE_LABELS.get(entry['source'], entry['source'])}"
+                        f"・{entry.get('class_name_zh') or '職業未知'}"
+                        f"・{entry['count'] if entry['count'] is not None else '?'} 張"
+                        + ("・重複" if entry.get("duplicate_of") else "")
+                        + "）")
+                    try:
+                        selector.addItem(label, index)
+                    except Exception:
+                        selector.addItem(label)
+            except Exception:
+                pass
+            finally:
+                self._populating_saved_decks = False
+        return entries
+
+    def _selected_saved_deck(self):
+        selector = getattr(self, "saved_deck_selector", None)
+        entries = getattr(self, "_selectable_decks", []) or []
+        if selector is not None and QComboBox is not None:
+            index = None
+            current_data = getattr(selector, "currentData", None)
+            if callable(current_data):
+                try:
+                    index = current_data()
+                except Exception:
+                    index = None
+            if not isinstance(index, int) or isinstance(index, bool):
+                current_index = getattr(selector, "currentIndex", None)
+                if callable(current_index):
+                    try:
+                        index = current_index()
+                    except Exception:
+                        index = None
+            if isinstance(index, int) and 0 <= index < len(entries):
+                return entries[index]
+            return None
+        name = selector.text().strip() if selector is not None else ""
+        for entry in entries:
+            if entry.get("name") == name:
+                return entry
+        return None
+
+    def _on_saved_deck_selected(self, *_args):
+        """選取後自動顯示牌組內容（填充清單時不觸發）。"""
+        if getattr(self, "_populating_saved_decks", False):
+            return
+        entry = self._selected_saved_deck()
+        if entry is None:
+            return
+        self.import_result_box.setPlainText(format_saved_deck_content(
+            entry, cards=self._cards_or_none(load=True)))
+
+    def _on_activate_saved_deck(self):
+        entry = self._selected_saved_deck()
+        if entry is None:
+            self.import_result_box.setPlainText(
+                "請先從資料庫清單選取一副牌組（尚無牌組時請先匯入）")
+            return
+        result = select_saved_deck(
+            entry, manager=self._manager_or_none(),
+            base_dir=self.base_dir)
+        if result.get("ok"):
+            text = (f"已設為使用中牌組：{result['name']}，"
+                    f"{result['count']} 張（資料庫選取，免重新匯入）")
+            if result.get("deck_content_text"):
+                text += "\n" + result["deck_content_text"]
+            self.import_result_box.setPlainText(text)
+            self.refresh_database()
+            self.refresh_summary()
+        else:
+            self.import_result_box.setPlainText(
+                f"設為使用中未成功：{result.get('error') or '原因未明'}")
+        return result
+
+    def _on_dedupe_decks(self):
+        result = deduplicate_saved_decks(
+            base_dir=self.base_dir, manager=self._deck_manager)
+        self.import_result_box.setPlainText(result["message"])
+        self.refresh_database()
+        self.refresh_summary()
+        return result
+
+    def _auto_dedupe_after_import(self):
+        """匯入成功後自動清除同目錄完全相同的重複牌組。"""
+        try:
+            result = deduplicate_saved_decks(
+                base_dir=self.base_dir, manager=self._deck_manager)
+        except Exception:
+            return None
+        if result.get("removed"):
+            self.import_result_box.append(result["message"])
+        return result
 
     # -- Step46/56 分享連結/QR（背景執行緒，抓頁不卡 UI）----------
     def _manager_or_none(self):
@@ -1930,7 +2496,7 @@ class ControlPanel(QWidget):
         hint.setObjectName("hintLabel")
         layout.addWidget(hint)
         self.training_name_edit = QLineEdit()
-        self.training_name_edit.setPlaceholderText("訓練牌組名稱（可留空）")
+        self.training_name_edit.setPlaceholderText("訓練牌組名稱（可留空，自動以職業_日期命名）")
         layout.addWidget(self.training_name_edit)
         share_row = QHBoxLayout()
         self.training_share_link_edit = QLineEdit()
@@ -2143,9 +2709,29 @@ class ControlPanel(QWidget):
             except Exception:
                 pass
         layout.addWidget(self.database_table)
+        # Step57 選取列自動顯示內容 + 設為使用中
+        try:
+            self.database_table.itemSelectionChanged.connect(
+                self._on_database_selected)
+        except Exception:
+            pass
+        try:
+            self.database_table.cellClicked.connect(
+                lambda row, _col: self._on_database_selected(row))
+        except Exception:
+            pass
+        self.database_content_box = self._result_box(
+            "選取上方任一牌組，這裡會自動顯示牌組內容")
+        layout.addWidget(self.database_content_box)
+        db_row = QHBoxLayout()
+        self.database_activate_btn = QPushButton("將選取牌組設為使用中")
+        self.database_activate_btn.clicked.connect(
+            self._on_activate_database_deck)
+        db_row.addWidget(self._primary(self.database_activate_btn))
         self.database_refresh_btn = QPushButton("重新整理")
         self.database_refresh_btn.clicked.connect(self.refresh_database)
-        layout.addWidget(self.database_refresh_btn)
+        db_row.addWidget(self.database_refresh_btn)
+        layout.addLayout(db_row)
         tab.setLayout(layout)
         return tab
 
@@ -2174,6 +2760,7 @@ class ControlPanel(QWidget):
         if not rows:
             rows = [("—", "尚無牌組資料（請先跑 build-meta / 匯入牌組）",
                      "", {"count": None, "error": "", "path": ""})]
+        self._database_rows = [entry for _k, _n, _a, entry in rows]
         self.database_table.setRowCount(len(rows))
         for i, (kind, name, arch, entry) in enumerate(rows):
             count = (str(entry["count"]) if entry["count"] is not None
@@ -2186,7 +2773,75 @@ class ControlPanel(QWidget):
             self.database_table.setSortingEnabled(True)
         except Exception:
             pass
+        self.refresh_saved_decks()
         return db
+
+    def _selected_database_entry(self, row=None):
+        rows = getattr(self, "_database_rows", []) or []
+        # 表格可排序：優先以路徑欄文字對應 entry，避免排序後選錯牌
+        if isinstance(row, int) and not isinstance(row, bool):
+            try:
+                item = self.database_table.item(row, 4)
+                path = item.text() if item is not None else None
+            except Exception:
+                path = None
+            if path:
+                for candidate in rows:
+                    if candidate.get("path") == path:
+                        row = rows.index(candidate)
+                        break
+        if row is None:
+            current_row = getattr(self.database_table, "currentRow", None)
+            if callable(current_row):
+                try:
+                    row = current_row()
+                except Exception:
+                    row = None
+        if isinstance(row, int) and 0 <= row < len(rows):
+            entry = dict(rows[row])
+            # 補 deck_ids/職業（表格 entry 只有基本欄位）
+            if entry.get("path") and os.path.isfile(entry["path"]):
+                full = _selectable_entry(
+                    entry["path"], entry.get("source") or "user",
+                    cards=self._cards_or_none())
+                entry.update({k: full[k] for k in (
+                    "deck_ids", "class_id", "class_name_zh",
+                    "fingerprint", "duplicate_of") if k in full})
+            return entry
+        return None
+
+    def _on_database_selected(self, row=None):
+        """資料庫表格選取後自動顯示牌組內容。"""
+        if not isinstance(row, int) or isinstance(row, bool):
+            row = None
+        entry = self._selected_database_entry(row)
+        if entry is None or not entry.get("path"):
+            return
+        self.database_content_box.setPlainText(
+            format_saved_deck_content(
+                entry, cards=self._cards_or_none(load=True)))
+
+    def _on_activate_database_deck(self):
+        entry = self._selected_database_entry()
+        if entry is None or not entry.get("path"):
+            self.database_content_box.setPlainText(
+                "請先選取上方一副牌組")
+            return None
+        result = select_saved_deck(
+            entry, manager=self._manager_or_none(),
+            base_dir=self.base_dir)
+        if result.get("ok"):
+            text = (f"已設為使用中牌組：{result['name']}，"
+                    f"{result['count']} 張（資料庫選取，免重新匯入）")
+            if result.get("deck_content_text"):
+                text += "\n" + result["deck_content_text"]
+            self.database_content_box.setPlainText(text)
+            self.refresh_database()
+            self.refresh_summary()
+        else:
+            self.database_content_box.setPlainText(
+                f"設為使用中未成功：{result.get('error') or '原因未明'}")
+        return result
 
     # -- 5 訓練進度與準確度 -----------------------------------------
     def _build_status_tab(self):
@@ -2383,6 +3038,7 @@ class ControlPanel(QWidget):
                     format_deck_import_result(payload))
                 self._set_deck_import_buttons_enabled(True)
                 if payload.get("ok"):
+                    self._auto_dedupe_after_import()
                     self.refresh_database()
                     self.refresh_summary()
             elif kind == "training_import_done":
@@ -2397,6 +3053,12 @@ class ControlPanel(QWidget):
                         "path": payload.get("path"),
                         "text": "\n".join(
                             payload.get("deck_ids") or [])}
+                    dedupe = deduplicate_saved_decks(
+                        base_dir=self.base_dir,
+                        manager=self._deck_manager)
+                    if dedupe.get("removed"):
+                        self.training_result_box.append(
+                            dedupe["message"])
                     self.refresh_database()
                     self.refresh_summary()
             elif kind == "targeted_log":

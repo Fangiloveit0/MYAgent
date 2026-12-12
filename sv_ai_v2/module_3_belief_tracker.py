@@ -411,6 +411,42 @@ class PlayerDeckManager:
         with _obj_lock(self):
             return self._get_remaining_self_deck_locked(hand_ids, seen_ids)
 
+    def _auto_deck_name(self, deck_ids) -> str:
+        """Step57 自動命名：職業_日期（依牌組非中立卡多數職業推斷）。
+
+        推斷不出（無卡池/全中立/並列）用「牌組_日期」不亂猜；
+        與既有牌組同名時加 _2、_3，不覆寫。
+        """
+        counts = Counter()
+        cards = getattr(getattr(self, "db", None), "cards", None) or {}
+        for cid in deck_ids or []:
+            card = cards.get(str(cid))
+            if not isinstance(card, dict):
+                continue
+            for field in ("class_id", "clan", "class", "raw_class"):
+                try:
+                    value = int(card.get(field))
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= value <= 7:
+                    counts[value] += 1
+                break
+        class_zh = None
+        if counts:
+            top = max(counts.values())
+            winners = [c for c, n in counts.items() if n == top]
+            if len(winners) == 1:
+                class_zh = CLASS_NAMES.get(str(winners[0]))
+        date = time.strftime("%Y%m%d", time.localtime())
+        base = f"{class_zh or '牌組'}_{date}"
+        existing = set(getattr(self, "saved_decks", None) or ())
+        if base not in existing:
+            return base
+        suffix = 2
+        while f"{base}_{suffix}" in existing:
+            suffix += 1
+        return f"{base}_{suffix}"
+
     def import_deck_text(self, text: str,
                          name: str | None = None) -> dict:
         """匯入文字牌表並設為使用中牌組（Step 11）。
@@ -430,7 +466,7 @@ class PlayerDeckManager:
                                  alias_index=alias_index)
         if result["ok"]:
             deck_name = name or result.get("name") or \
-                f"imported_{int(time.time()) % 10000}"
+                self._auto_deck_name(result.get("deck_ids"))
             self.save_deck(deck_name, result["deck_ids"])
             result["name"] = self.active_deck_name
         return result
