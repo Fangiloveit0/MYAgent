@@ -186,6 +186,11 @@ def run_live_suite(db: CardDatabase, sims: int = None):
 
 
 if __name__ == "__main__":
+    # Step49A：Windows spawn / PyInstaller 打包版平行訓練
+    # worker 子程序入口保護；須在任何 Pool 建立前呼叫，
+    # 子程序重跑 exe 時由此分流，不重跑主程式邏輯。
+    import multiprocessing
+    multiprocessing.freeze_support()
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
     parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "check-meta", "bench", "match-report", "calibrate", "ui"],
                         default="live",
@@ -289,9 +294,18 @@ if __name__ == "__main__":
                              "compile_effects_llm.py 預設 gemini）")
     parser.add_argument("--model", type=str, default="gemini-2.5-flash",
                         help="compile: LLM 模型名稱（local 時忽略）")
-    parser.add_argument("--workers", type=int, default=6,
-                        help="compile: 平行編譯執行緒數（預設 6；"
-                             "<=0 自動調整為 1）")
+    # Step49A：--workers 同時供 compile 與 train，預設
+    # 依模式決定（None = 未指定）：compile 維持預設 6
+    # 執行緒；train 維持預設 0 單程序（與舊版等價），
+    # 指定 -1 自動偵測 CPU 核心（保留 1 核、上限 8）、
+    # >1 指定平行蒐集 worker 數、0/1 單程序。
+    parser.add_argument("--workers", type=int, default=None,
+                        help="compile: 平行編譯執行緒數（未指定"
+                             "預設 6；<=0 自動調整為 1）；"
+                             "train: 平行自我對局蒐集 worker 數"
+                             "（未指定/0/1 單程序；-1 自動偵測"
+                             " CPU 核心保留 1 核、上限 8；>1 指定"
+                             " worker 數，失敗自動降級單程序並明示）")
     parser.add_argument("--force", action="store_true",
                         help="compile: 強制重新編譯全部卡片")
     parser.add_argument("--save-interval", type=int, default=25,
@@ -316,7 +330,10 @@ if __name__ == "__main__":
                                          resolve_provider)
         ok = batch_compile_database(
             resolve_provider(args.provider), args.model,
-            args.workers, args.force, args.save_interval,
+            # Step49A：compile 未指定/-1（train 自動語意）
+            # 維持舊預設 6，其餘原樣（含 <=0 由編譯端夾值）
+            6 if args.workers in (None, -1) else args.workers,
+            args.force, args.save_interval,
             latest_packs=0 if args.all_packs else args.latest_packs)
         sys.exit(0 if ok else 1)
 
@@ -381,11 +398,29 @@ if __name__ == "__main__":
             from targeted_training import (format_targeted_result,
                                            run_targeted_training)
             mgr = PlayerDeckManager(db)
+            # Step49A：targeted 訓練同樣支援 --workers；
+            # 經 run_targeted_training 的 train_fn 注入點
+            # 傳入 train_offline_v2（配對/統計在主程序，
+            # 平行下保持正確）。未指定/0 時走原路徑不變。
+            _train_workers = (args.workers
+                              if args.workers is not None else 0)
+            _targeted_train_fn = None
+            if _train_workers != 0:
+                def _targeted_train_fn(main_ids, main_name,
+                                       episodes_, progress_cb):
+                    _model = train_offline_v2(
+                        db, episodes=episodes_, resume=True,
+                        targeted=True,
+                        targeted_main_deck_ids=main_ids,
+                        targeted_main_name=main_name,
+                        progress_callback=progress_cb,
+                        workers=_train_workers)
+                    return getattr(_model, "_targeted_stats", None)
             result = run_targeted_training(
                 list(mgr.active_deck_ids or []),
                 main_name=mgr.active_deck_name or "使用中牌組",
                 db=db, episodes=args.episodes,
-                log_callback=print,
+                log_callback=print, train_fn=_targeted_train_fn,
                 progress_callback=lambda info: print(
                     f"[Targeted] {info.get('episode')}/"
                     f"{info.get('episodes')} episodes", flush=True))
@@ -398,7 +433,11 @@ if __name__ == "__main__":
                          lr=args.lr, eval_games=args.eval_games,
                          curriculum=args.curriculum,
                          curriculum_split=args.curriculum_split,
-                         user_deck_weight=args.user_deck_weight)
+                         user_deck_weight=args.user_deck_weight,
+                         # Step49A：未指定維持單程序（0）
+                         workers=(args.workers
+                                  if args.workers is not None
+                                  else 0))
     elif args.mode == "calibrate":
         # Step 32：自我對局蒐集 (value, 勝負) 擬合校準；
         # 無權重/樣本不足時 calibration 印中文原因並回失敗，

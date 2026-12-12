@@ -184,7 +184,7 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                           base_dir=None, log_callback=None,
                           progress_callback=None, seed=None,
                           train_fn=None, evaluate_fn=None,
-                          archetypes_path=None) -> dict:
+                          archetypes_path=None, workers=0) -> dict:
     """針對性訓練完整流程：前評估 -> targeted 訓練 -> 後評估。
 
     train_fn/evaluate_fn 可注入（測試用）。失敗明示不假裝成功；
@@ -194,7 +194,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
               "episodes": int(episodes or 0), "opponent_count": 0,
               "before": None, "after": None, "comparison": None,
               "training_stats": None, "warnings": [], "error": None,
-              "guidance": None}
+              "guidance": None, "workers": workers,
+              "episodes_per_sec": None}
     main_ids = [str(c) for c in (main_deck_ids or [])]
     if len(main_ids) != 40:
         result["error"] = (
@@ -235,16 +236,27 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
         result["before"] = evaluate()
 
         if train_fn is not None:
-            stats = train_fn(main_ids, result["main_name"],
-                             result["episodes"], progress_callback)
+            import inspect
+            if "workers" in inspect.signature(train_fn).parameters:
+                stats = train_fn(main_ids, result["main_name"],
+                                 result["episodes"], progress_callback,
+                                 workers=workers)
+            else:
+                stats = train_fn(main_ids, result["main_name"],
+                                 result["episodes"], progress_callback)
         else:
             from module_4_brain import train_offline_v2
             model = train_offline_v2(
                 db, episodes=result["episodes"], resume=True,
                 targeted=True, targeted_main_deck_ids=main_ids,
                 targeted_main_name=result["main_name"],
-                progress_callback=progress_callback)
+                progress_callback=progress_callback, workers=workers)
             stats = getattr(model, "_targeted_stats", None)
+            parallel = getattr(model, "_parallel_info", None)
+            if isinstance(parallel, dict):
+                result["parallel_info"] = parallel
+                result["episodes_per_sec"] = parallel.get(
+                    "episodes_per_sec")
         result["training_stats"] = stats
         if isinstance(stats, dict) and stats.get("ok") is False:
             result["error"] = stats.get("error") or "針對性訓練失敗"

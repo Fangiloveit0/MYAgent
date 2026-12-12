@@ -29,6 +29,15 @@ board (5,16)；本模組只組牌與對弈，不改張量形狀。
 - run_evolution(generations, population, games_per_eval,
                 log_callback, ...) -> dict 摘要
     log_callback(str) 逐行回報進度（UI 背景執行緒安全地轉送即可）。
+- run_evolution_from_deck(deck_ids, deck_name, generations,
+                population, games_per_eval, log_callback,
+                should_stop, seed, db, save, ...) -> dict
+    Step 49B：以匯入牌組為母體種子自然演進出其變體
+    （原牌組納入菁英、突變 1-3 張、同 slug 主流/變體作
+    交叉第二親本）；slug 推斷不出時存 user_evolved 目錄
+    明示，不亂歸入主流 archetype。
+- infer_deck_slug(deck_ids, db, meta_pool) -> dict
+    以職業 + 對主流 archetype 相似度推斷 slug。
 - repair_deck / mutate_deck / crossover_decks / is_legal_deck
 - load_meta_pool(db) / save_evolved_variant(...)
 
@@ -571,7 +580,9 @@ def _deck_fingerprint(deck_ids) -> str:
 def format_evolved_deck_text(deck_ids, db, *, archetype_name: str,
                              generation: int, winrate,
                              eval_games: int, date_str: str = None,
-                             parent_names=None) -> str:
+                             parent_names=None,
+                             mother_deck_name: str = None,
+                             base_winrate=None) -> str:
     """evolved 牌表文字（檔頭相容 parse_variant_deck_text）。
 
     卡名優先 name_ja（與既有 variant 牌表一致，build-meta 可
@@ -594,6 +605,14 @@ def format_evolved_deck_text(deck_ids, db, *, archetype_name: str,
         f"{int(eval_games)} 局，相對指標非實戰勝率）",
         f"# 日期: {date_str}",
     ]
+    if mother_deck_name:
+        # Step 49B：匯入牌組變體明示母體牌組名稱，不冒充主流表
+        lines.append(f"# 母體牌組: {mother_deck_name}"
+                     "（匯入牌組，本檔為其演化變體）")
+        if base_winrate is not None:
+            lines.append(
+                f"# 原牌組勝率: {float(base_winrate):.4f}"
+                "（同評估條件，貪婪自我對局相對指標）")
     if parent_names:
         lines.append("# 母體: " + "、".join(map(str, parent_names)))
     lines += ["", f"牌組名稱: {archetype_name} evolved "
@@ -625,7 +644,9 @@ def save_evolved_variant(deck_ids, db, *, slug: str,
                          winrate, eval_games: int,
                          variants_dir: str = None,
                          date_str: str = None,
-                         parent_names=None) -> str:
+                         parent_names=None,
+                         mother_deck_name: str = None,
+                         base_winrate=None) -> str:
     """寫入 variants/<slug>/evolved_*.txt，回傳路徑。
 
     不覆蓋既有檔案：檔名 evolved_g<世代>_<日期>_<內容雜湊>.txt，
@@ -645,7 +666,9 @@ def save_evolved_variant(deck_ids, db, *, slug: str,
         deck_ids, db, archetype_name=archetype_name,
         generation=generation, winrate=winrate,
         eval_games=eval_games, date_str=date_str,
-        parent_names=parent_names)
+        parent_names=parent_names,
+        mother_deck_name=mother_deck_name,
+        base_winrate=base_winrate)
     path = os.path.join(slug_dir, stem + ".txt")
     suffix = 2
     while True:
@@ -888,4 +911,533 @@ def run_evolution(generations: int = 5, population: int = 16,
         summary["best"][slug] = entry
     summary["ok"] = True
     log("[evolution] 完成")
+    return summary
+
+
+# ------------------------------------------------------------------
+# Step 49B：以匯入牌組為母體的變體自然演進
+# ------------------------------------------------------------------
+
+USER_EVOLVED_SLUG = "user_evolved"
+
+EVOLUTION_HONEST_NOTE = (
+    "勝率為貪婪策略自我對局 vs 主流池的相對指標"
+    "（雙方同策略、同一組評估種子配對比較），非實戰勝率；"
+    "局數少時噪音大，變體僅供參考、未經實戰驗證。")
+
+
+def deck_diff_count(deck_a, deck_b) -> int:
+    """兩副牌差異張數：換掉幾張卡（多重集差的正部總和）。
+
+    例：換 1 張卡（移除 A 加入 B）差異 = 1；同卡張數增減
+    亦逐張計。兩副皆 40 張時與負部總和相等。
+    """
+    counts_a = Counter(map(str, deck_a or []))
+    counts_b = Counter(map(str, deck_b or []))
+    return sum((counts_b - counts_a).values())
+
+
+def deck_similarity(deck_a, deck_b) -> float:
+    """兩副牌相似度：共同張數 / 40（0..1，完全相同 = 1）。"""
+    counts_a = Counter(map(str, deck_a or []))
+    counts_b = Counter(map(str, deck_b or []))
+    overlap = sum((counts_a & counts_b).values())
+    return overlap / DECK_SIZE
+
+
+def deck_diff_detail(base_ids, variant_ids, db=None) -> dict:
+    """變體相對原牌組的增減明細（供 UI 顯示換了哪些卡）。
+
+    回傳 {added: [{card_id, count, name}], removed: [...]}，
+    name 由 db 卡名（name_ja 優先）填，db 未給或查無時為
+    card_id 本身，不捏造卡名。
+    """
+    cards = _cards_of(db) if db is not None else {}
+    base = Counter(map(str, base_ids or []))
+    variant = Counter(map(str, variant_ids or []))
+
+    def entries(diff):
+        out = []
+        for cid in sorted(diff):
+            card = cards.get(cid) or {}
+            out.append({
+                "card_id": cid, "count": diff[cid],
+                "name": card.get("name_ja") or card.get("name")
+                or cid})
+        return out
+
+    return {"added": entries(variant - base),
+            "removed": entries(base - variant)}
+
+
+def infer_deck_slug(deck_ids, db, meta_pool: list,
+                    min_similarity: float = 0.5,
+                    class_id: int = None) -> dict:
+    """推斷匯入牌組屬於哪個主流 archetype（slug）。
+
+    規則（不亂歸類）：先以 infer_class_id 定職業，只比對
+    同職業 archetype 的代表表與各變體，取最高相似度
+    （共同張數/40）；最高相似度 < min_similarity、最高分
+    並列多個 slug、職業推斷為 0（全中立/未知卡）或主流池
+    無同職業構築時，slug=None 並在 reason 明示原因。
+    回傳 {slug, archetype_name, class_id, similarity,
+          matched_name, reason}。
+    """
+    if class_id is None:
+        class_id = infer_class_id(deck_ids, db)
+    class_id = int(class_id)
+    result = {"slug": None, "archetype_name": None,
+              "class_id": class_id, "similarity": None,
+              "matched_name": None, "reason": ""}
+    if not meta_pool:
+        result["reason"] = "主流池為空（尚未 build-meta），無法推斷 slug"
+        return result
+    if class_id == 0:
+        result["reason"] = ("牌組職業推斷為 0（全中立或未知卡），"
+                            "無法歸入任何主流 archetype")
+        return result
+    scored = []  # (similarity, arch, matched_name)
+    for arch in meta_pool:
+        try:
+            arch_class = int(arch.get("class_id"))
+        except (TypeError, ValueError):
+            arch_class = infer_class_id(arch.get("deck_ids"), db)
+        if arch_class != class_id:
+            continue
+        best_sim, best_name = -1.0, None
+        candidates = [("代表表", arch.get("deck_ids"))]
+        candidates += [(f"變體:{v.get('name')}", v.get("deck_ids"))
+                       for v in arch.get("variants") or []]
+        for label, ids in candidates:
+            if not ids:
+                continue
+            sim = deck_similarity(deck_ids, ids)
+            if sim > best_sim:
+                best_sim, best_name = sim, label
+        if best_name is not None:
+            scored.append((best_sim, arch, best_name))
+    if not scored:
+        result["reason"] = (f"主流池無職業 {class_id} 的構築，"
+                            "無法推斷 slug")
+        return result
+    scored.sort(key=lambda item: item[0], reverse=True)
+    best_sim, best_arch, best_name = scored[0]
+    result["similarity"] = round(best_sim, 4)
+    result["matched_name"] = best_name
+    if best_sim < float(min_similarity):
+        result["reason"] = (
+            f"與最接近的主流構築「{best_arch['name']}」相似度僅 "
+            f"{best_sim:.2f}（< {float(min_similarity):.2f}），"
+            "視為非主流構築，不歸類")
+        return result
+    tied = [arch for sim, arch, _ in scored
+            if abs(sim - best_sim) < 1e-9]
+    if len(tied) > 1:
+        result["reason"] = (
+            "與多個主流構築相似度並列（"
+            + "、".join(str(a["name"]) for a in tied)
+            + "），無法判定歸屬，不歸類")
+        return result
+    result["slug"] = best_arch["slug"]
+    result["archetype_name"] = best_arch["name"]
+    result["reason"] = (f"職業 {class_id} 且與「{best_arch['name']}」"
+                        f"{best_name} 相似度 {best_sim:.2f}")
+    return result
+
+
+def _seed_population_from_deck(base_ids, arch, population: int, db,
+                               rng: random.Random) -> list:
+    """匯入牌組種子母體：原牌組本身 + 其 1-3 張突變體。
+
+    第一個個體必為原牌組（origin=匯入原牌組，is_original），
+    其餘為突變體（盡量與原牌組及彼此不同，卡池太小時
+    允許重複，由評估快取吸收）。arch 為個體標籤用 dict
+    {slug, name, class_id}（slug 可為 user_evolved）。
+    """
+    original = _individual(base_ids, arch, 0, "匯入原牌組")
+    original["is_original"] = True
+    chosen = [original]
+    seen = {_deck_fingerprint(base_ids)}
+    while len(chosen) < population:
+        child_ids = None
+        for _ in range(12):
+            child_ids = mutate_deck(
+                base_ids, db, class_id=arch["class_id"], rng=rng,
+                swaps=rng.randint(1, 3))
+            if _deck_fingerprint(child_ids) not in seen:
+                break
+        seen.add(_deck_fingerprint(child_ids))
+        ind = _individual(child_ids, arch, 0, "原牌組突變",
+                          parents=["匯入原牌組"])
+        ind["is_original"] = False
+        chosen.append(ind)
+    return chosen
+
+
+def run_evolution_from_deck(deck_ids, deck_name: str = None,
+                            generations: int = 5,
+                            population: int = 16,
+                            games_per_eval: int = 26,
+                            log_callback=None, should_stop=None,
+                            seed: int = None, db=None,
+                            save: bool = True,
+                            meta_pool: list = None,
+                            archetypes_path: str = None,
+                            variants_dir: str = None,
+                            class_id: int = None,
+                            elite_ratio: float = 0.25,
+                            crossover_rate: float = 0.5,
+                            min_slug_similarity: float = 0.5,
+                            policy=None, evaluator=None,
+                            date_str: str = None) -> dict:
+    """以匯入牌組為母體，自然演進出其變體（供 UI 背景呼叫）。
+
+    流程：匯入牌組合法化（非法先 repair 並警告，不靜默改牌）
+    -> 推斷 slug（職業 + 對主流相似度）-> 種子母體（原牌組
+    納入菁英、每代保留 + 1-3 張突變體）-> 每代以
+    evaluate_deck_vs_meta 對主流池評估（所有個體共用同一組
+    評估種子配對比較，seed 固定時整體可重現）-> 菁英保留 +
+    錦標賽選親，交叉第二親本用同 slug 主流代表表/變體或
+    母體內個體（slug 推斷不出時只用母體內突變體，不借
+    其他 archetype 基因），其餘突變 1-3 張。
+
+    保留規則：最佳變體須與原牌組及既有主流代表表/變體皆
+    不同；勝率 >= 原牌組勝率或 >= 0.5 時視為保留變體，
+    save=True 時寫檔——slug 推斷得出存
+    variants/<slug>/evolved_*.txt，推斷不出明示警告並存
+    variants/user_evolved/（build-meta 會忽略未知 slug，
+    不會誤歸主流），永不覆蓋既有檔案（save_evolved_variant
+    檔名含日期+內容雜湊、碰撞加序號）。檔頭明示母體牌組
+    名稱、世代、勝率、局數與演化產物標示。
+
+    should_stop() 回 True 時在評估/世代邊界提前結束（原牌組
+    必先評估完），已評估結果照常回報、stopped=True。
+
+    回傳 {ok, error, deck_name, class_id, slug,
+          archetype_name, slug_similarity, slug_reason,
+          original: {deck_ids, winrate, games, repaired},
+          original_winrate, best_variant: {deck_ids, winrate,
+          games, generation, origin, diff_count,
+          diff: {added, removed}, kept, saved_path, note}
+          或 None, saved_path, history: [{generation,
+          best_winrate, mean_winrate, original_winrate,
+          best_variant_winrate, evaluated}],
+          generations_run, population, games_per_eval,
+          stopped, warnings, note}
+    主流池為空（未 build-meta）或牌組無法合法化時 ok=False
+    明示 error，不假裝演化成功。勝率為貪婪自我對局相對
+    指標，非實戰勝率（見 note）。
+    """
+    def log(message):
+        if log_callback is not None:
+            log_callback(str(message))
+
+    deck_name = str(deck_name or "匯入牌組")
+    generations = max(1, int(generations))
+    population = max(2, int(population))
+    games_per_eval = max(1, int(games_per_eval))
+    warnings = []
+    summary = {
+        "ok": False, "error": None, "deck_name": deck_name,
+        "class_id": class_id, "slug": None, "archetype_name": None,
+        "slug_similarity": None, "slug_reason": "",
+        "original": {"deck_ids": [], "winrate": None, "games": 0,
+                     "repaired": False},
+        "original_winrate": None, "best_variant": None,
+        "saved_path": None, "history": [], "generations_run": 0,
+        "population": population, "games_per_eval": games_per_eval,
+        "stopped": False, "warnings": warnings,
+        "note": EVOLUTION_HONEST_NOTE,
+    }
+    raw_ids = [str(c) for c in (deck_ids or [])]
+    if not raw_ids:
+        summary["error"] = "匯入牌組為空，無法演進"
+        log(f"[evolution-from-deck] {summary['error']}")
+        return summary
+    if db is None:
+        try:
+            from module_1_database import CardDatabase
+            db = CardDatabase()
+        except Exception as e:  # 卡池載入失敗明示，不假裝
+            summary["error"] = f"卡池載入失敗（{e}），無法演進"
+            log(f"[evolution-from-deck] {summary['error']}")
+            return summary
+    if class_id is None:
+        class_id = infer_class_id(raw_ids, db)
+    class_id = int(class_id)
+    summary["class_id"] = class_id
+    legal, reasons = is_legal_deck(raw_ids, db, class_id=class_id)
+    try:
+        base_ids = repair_deck(raw_ids, db, class_id=class_id)
+    except ValueError as e:
+        summary["error"] = f"匯入牌組無法合法化：{e}"
+        log(f"[evolution-from-deck] {summary['error']}")
+        return summary
+    summary["original"]["deck_ids"] = list(base_ids)
+    summary["original"]["repaired"] = not legal
+    if not legal:
+        warnings.append(
+            "匯入牌組非法（" + "；".join(reasons)
+            + "），已 repair 為合法 40 張後演進，"
+            "原牌組勝率指 repair 後構築")
+        log(f"[evolution-from-deck] 警告：{warnings[-1]}")
+
+    if meta_pool is None:
+        meta_pool, pool_warnings = load_meta_pool(db, archetypes_path)
+        warnings.extend(pool_warnings)
+    for warning in warnings:
+        if "repair" not in warning:
+            log(f"[evolution-from-deck] 警告：{warning}")
+    if not meta_pool:
+        summary["error"] = ("主流池為空（請先 crawl + build-meta "
+                            "填滿 deck_ids），無法評估與演進")
+        summary["slug_reason"] = "主流池為空，無法推斷 slug"
+        log(f"[evolution-from-deck] {summary['error']}")
+        return summary
+
+    slug_info = infer_deck_slug(
+        base_ids, db, meta_pool,
+        min_similarity=min_slug_similarity, class_id=class_id)
+    summary["slug"] = slug_info["slug"]
+    summary["archetype_name"] = slug_info["archetype_name"]
+    summary["slug_similarity"] = slug_info["similarity"]
+    summary["slug_reason"] = slug_info["reason"]
+    slug = slug_info["slug"]
+    if slug is None:
+        warnings.append(
+            f"無法推斷 slug：{slug_info['reason']}；"
+            + ("變體將存 variants/user_evolved/，"
+               "不歸入任何主流 archetype" if save
+               else "save=False，只回傳結果不寫檔"))
+        log(f"[evolution-from-deck] 警告：{warnings[-1]}")
+    else:
+        log(f"[evolution-from-deck] slug 推斷：{slug}"
+            f"（{slug_info['reason']}）")
+
+    # 交叉第二親本池：僅同 slug 主流代表表/變體
+    external_mates = []
+    if slug is not None:
+        for arch in meta_pool:
+            if arch["slug"] == slug:
+                external_mates.append(
+                    (f"同slug代表表:{arch['name']}",
+                     list(arch["deck_ids"])))
+                external_mates += [
+                    (f"同slug變體:{v['name']}", list(v["deck_ids"]))
+                    for v in arch.get("variants") or []]
+                break
+    # 與既有構築相同者不算新變體（原牌組 + 全部主流表/變體）
+    existing_fps = {_deck_fingerprint(base_ids)}
+    for arch in meta_pool:
+        existing_fps.add(_deck_fingerprint(arch["deck_ids"]))
+        existing_fps |= {_deck_fingerprint(v["deck_ids"])
+                         for v in arch.get("variants") or []}
+
+    arch_label = {"slug": slug or USER_EVOLVED_SLUG,
+                  "name": slug_info["archetype_name"] or deck_name,
+                  "class_id": class_id}
+    rng = random.Random(seed)
+    pol = _resolve_policy(db, policy=policy, evaluator=evaluator)
+    # 同一組評估種子配對比較：原牌組與變體面對相同對手序列，
+    # 差異只來自構築本身（代價：可能對該種子組過擬合，見 note）
+    eval_seed = rng.randrange(2 ** 31)
+    eval_cache = {}
+
+    def evaluate(ind):
+        key = tuple(sorted(ind["deck_ids"]))
+        if key not in eval_cache:
+            eval_cache[key] = evaluate_deck_vs_meta(
+                ind["deck_ids"], db, games=games_per_eval,
+                meta_pool=meta_pool, seed=eval_seed, policy=pol,
+                class_id=class_id)
+        ind["eval"] = eval_cache[key]
+        ind["winrate"] = ind["eval"]["winrate"]
+
+    current = _seed_population_from_deck(
+        base_ids, arch_label, population, db, rng)
+    original_ind = current[0]
+    log(f"[evolution-from-deck] 母體牌組「{deck_name}」"
+        f"（職業 {class_id}），種子母體 {len(current)} 副"
+        f"（原牌組 + 突變體），每個體評估 {games_per_eval} 局，"
+        f"共 {generations} 代")
+    best_candidate = None  # 與既有不同者中勝率最高（同分取差異小）
+
+    def consider(ind):
+        nonlocal best_candidate
+        if ind["winrate"] is None:
+            return
+        if _deck_fingerprint(ind["deck_ids"]) in existing_fps:
+            return
+        diff = deck_diff_count(base_ids, ind["deck_ids"])
+        if best_candidate is None or \
+                ind["winrate"] > best_candidate["winrate"] or \
+                (ind["winrate"] == best_candidate["winrate"]
+                 and diff < deck_diff_count(
+                     base_ids, best_candidate["deck_ids"])):
+            best_candidate = ind
+
+    for generation in range(generations):
+        stopped_mid = False
+        for ind in current:
+            if ind["winrate"] is not None:
+                continue
+            if should_stop is not None and \
+                    original_ind["winrate"] is not None and \
+                    should_stop():
+                stopped_mid = True
+                break
+            evaluate(ind)
+        evaluated = [i for i in current if i["winrate"] is not None]
+        for ind in evaluated:
+            consider(ind)
+        ranked = sorted(evaluated, key=lambda i: i["winrate"],
+                        reverse=True)
+        winrates = [i["winrate"] for i in ranked]
+        variant_winrates = [
+            i["winrate"] for i in evaluated
+            if _deck_fingerprint(i["deck_ids"]) not in existing_fps]
+        summary["history"].append({
+            "generation": generation,
+            "best_winrate": winrates[0] if winrates else None,
+            "mean_winrate": round(sum(winrates) / len(winrates), 4)
+            if winrates else None,
+            "original_winrate": original_ind["winrate"],
+            "best_variant_winrate": max(variant_winrates)
+            if variant_winrates else None,
+            "evaluated": len(evaluated)})
+        summary["generations_run"] = generation + 1
+        log(f"[evolution-from-deck] 第 {generation} 代："
+            f"原牌組勝率 {(original_ind['winrate'] or 0) * 100:.1f}%，"
+            f"最佳 {(winrates[0] if winrates else 0) * 100:.1f}%"
+            f"（{games_per_eval} 局/個體，"
+            f"已評估 {len(evaluated)}/{len(current)}）")
+        if stopped_mid:
+            summary["stopped"] = True
+            warnings.append("收到停止訊號，於評估邊界提前結束")
+            log("[evolution-from-deck] 收到停止訊號，提前結束")
+            break
+        if generation == generations - 1:
+            break
+        if should_stop is not None and should_stop():
+            summary["stopped"] = True
+            warnings.append("收到停止訊號，於世代邊界提前結束")
+            log("[evolution-from-deck] 收到停止訊號，於世代邊界結束")
+            break
+        # 菁英保留（原牌組必在內）+ 錦標賽選親繁殖
+        elite_n = min(population - 1,
+                      max(1, int(round(population * elite_ratio))))
+        next_gen = list(ranked[:elite_n])
+        if original_ind not in next_gen:
+            next_gen[-1] = original_ind
+        seen_fps = {_deck_fingerprint(i["deck_ids"])
+                    for i in next_gen}
+        while len(next_gen) < population:
+            child_ids = origin = parents = None
+            for _ in range(6):  # 盡量產生與本代既有不同子代
+                parent = _tournament(ranked, rng)
+                mates = [i for i in ranked if i is not parent]
+                if rng.random() < crossover_rate and \
+                        (external_mates or mates):
+                    if external_mates and \
+                            (not mates or rng.random() < 0.5):
+                        mate_label, mate_ids = rng.choice(
+                            external_mates)
+                        origin = "交叉（同slug主流）"
+                    else:
+                        mate = _tournament(mates, rng)
+                        mate_label, mate_ids = mate["origin"], \
+                            mate["deck_ids"]
+                        origin = "交叉（母體內）"
+                    child_ids = crossover_decks(
+                        parent["deck_ids"], mate_ids, db,
+                        class_id=class_id, rng=rng)
+                    if rng.random() < 0.5:
+                        child_ids = mutate_deck(
+                            child_ids, db, class_id=class_id,
+                            rng=rng, swaps=1)
+                    parents = [parent["origin"], mate_label]
+                else:
+                    child_ids = mutate_deck(
+                        parent["deck_ids"], db, class_id=class_id,
+                        rng=rng, swaps=rng.randint(1, 3))
+                    origin = "突變"
+                    parents = [parent["origin"]]
+                if _deck_fingerprint(child_ids) not in seen_fps:
+                    break
+            seen_fps.add(_deck_fingerprint(child_ids))
+            child = _individual(child_ids, arch_label,
+                                generation + 1, origin,
+                                parents=parents)
+            child["is_original"] = False
+            next_gen.append(child)
+        current = next_gen
+
+    summary["original"]["winrate"] = original_ind["winrate"]
+    summary["original"]["games"] = (
+        original_ind["eval"]["games"] if original_ind["eval"] else 0)
+    summary["original_winrate"] = original_ind["winrate"]
+    summary["ok"] = original_ind["winrate"] is not None
+    if not summary["ok"]:
+        summary["error"] = "原牌組評估失敗（主流池評估無結果）"
+        return summary
+
+    if best_candidate is None:
+        warnings.append(
+            "未產生與原牌組/既有主流構築不同的變體"
+            "（突變/交叉結果皆與既有相同或未及評估）")
+        log(f"[evolution-from-deck] 警告：{warnings[-1]}")
+        return summary
+
+    cand = best_candidate
+    kept = cand["winrate"] >= original_ind["winrate"] or \
+        cand["winrate"] >= 0.5
+    entry = {
+        "deck_ids": list(cand["deck_ids"]),
+        "winrate": cand["winrate"],
+        "games": cand["eval"]["games"] if cand["eval"] else 0,
+        "generation": cand["generation"],
+        "origin": cand["origin"],
+        "diff_count": deck_diff_count(base_ids, cand["deck_ids"]),
+        "diff": deck_diff_detail(base_ids, cand["deck_ids"], db),
+        "kept": kept, "saved_path": None, "note": "",
+    }
+    if not kept:
+        entry["note"] = (
+            f"最佳變體勝率 {cand['winrate']:.4f} 低於原牌組 "
+            f"{original_ind['winrate']:.4f} 且低於 0.5，未保留寫檔")
+    elif not save:
+        entry["note"] = "save=False，未寫檔"
+    else:
+        try:
+            entry["saved_path"] = save_evolved_variant(
+                cand["deck_ids"], db,
+                slug=slug or USER_EVOLVED_SLUG,
+                archetype_name=arch_label["name"],
+                generation=cand["generation"],
+                winrate=cand["winrate"],
+                eval_games=entry["games"],
+                variants_dir=variants_dir, date_str=date_str,
+                parent_names=cand["parents"] or [cand["origin"]],
+                mother_deck_name=deck_name,
+                base_winrate=original_ind["winrate"])
+            entry["note"] = (
+                f"已存 variants/{slug}/（同 slug 主流變體目錄）"
+                if slug else
+                "slug 推斷不出，已存 variants/user_evolved/，"
+                "未歸入任何主流 archetype")
+            log(f"[evolution-from-deck] 已保存變體 "
+                f"{entry['saved_path']}（勝率 "
+                f"{cand['winrate'] * 100:.1f}%，與原牌組差 "
+                f"{entry['diff_count']} 張）")
+        except (OSError, ValueError) as e:
+            entry["note"] = f"變體寫檔失敗（{e}），僅回傳結果"
+            warnings.append(entry["note"])
+            log(f"[evolution-from-deck] 警告：{entry['note']}")
+    summary["best_variant"] = entry
+    summary["saved_path"] = entry["saved_path"]
+    log("[evolution-from-deck] 完成：原牌組勝率 "
+        f"{original_ind['winrate'] * 100:.1f}%，最佳變體 "
+        f"{cand['winrate'] * 100:.1f}%"
+        f"（差 {entry['diff_count']} 張，{entry['note']}）")
+    log(f"[evolution-from-deck] {EVOLUTION_HONEST_NOTE}")
     return summary
