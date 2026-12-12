@@ -32,7 +32,8 @@ python main.py --mode train --episodes 500
 
 | 檔案 | 用途 |
 |---|---|
-| `start_live.bat` | 啟動即時輔助（live） |
+| `start_ui.bat` | 操作面板（啟動前自動檢查並 pull 更新） |
+| `start_live.bat` | 啟動即時輔助（live，啟動前自動 pull 更新） |
 | `start_train.bat` | 離線訓練（可輸入局數，預設 500，自動續訓） |
 | `update.bat` | git pull + build-meta + 效果編譯更新 |
 | `setup_all.bat` | 一鍵全流程：更新 → 重編譯效果 → build-meta → bench → train 1000 → calibrate（見下） |
@@ -137,8 +138,11 @@ dist\sv_ai_v2\sv_ai_v2.exe --mode bench    # 延遲量測
 - **對手職業顯示 unknown**：職業徽章需模板——跑 diag 後把
   `data/opp_class_icon_crop.png` 確認職業，改名放入
   `data/class_icons/<class_id>.png`（1精靈 2皇家 3巫師 4龍族 5夜魔 6主教 7超越者）。
-- **更新流程**：雙擊 `update.bat`，或手動 `git checkout main` → `git pull` →
-  `cd sv_ai_v2` → `python main.py --mode build-meta`。
+- **更新流程**：不用再手打 `cd` + `git pull`。雙擊 `start_ui.bat` /
+  `start_live.bat` 啟動前會自動 `git pull --ff-only`（失敗只警告、
+  不阻擋啟動）；操作面板頂部也會顯示更新狀態，有新版按「一鍵更新」
+  後關閉重開即可。需要連 build-meta 與效果編譯一起更新時雙擊
+  `update.bat`。不想自動更新可設環境變數 `SV_AI_NO_AUTO_UPDATE=1`。
 - **訓練中斷**：`python main.py --mode train --episodes 500 --resume` 自 checkpoint 續訓。
 - **訓練後勝率退步**：舊權重備份在 `data/sv_eval_model_v2.pt.prev.pt` 並自動還原為正式權重，
   新權重存 `.candidate.pt`；評估紀錄在 `data/train_eval.jsonl`。

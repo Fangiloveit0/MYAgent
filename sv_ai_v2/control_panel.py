@@ -1,4 +1,4 @@
-"""Step 43A/44/45/46/48/49C：sv_ai_v2 操作 UI（PyQt6，繁中，淺色 iOS 主題）。
+"""Step 43A/44/45/46/48/49C/50：sv_ai_v2 操作 UI（PyQt6，繁中，淺色 iOS 主題）。
 
 Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
 針對匯入牌組開發變體自然演進；頂部流程指示依使用中牌組
@@ -39,6 +39,11 @@ import re
 import sys
 import threading
 import time
+
+try:  # Step50 自動更新後端（缺席時 UI 明示不可用，不影響其他功能）
+    import auto_update as _auto_update
+except Exception:
+    _auto_update = None
 
 try:
     from config import BASE_DIR as _CONFIG_BASE_DIR
@@ -91,6 +96,7 @@ QWidget { background:#f2f2f7; color:#1c1c1e; font-size:15px;
 QLabel#titleLabel { font-size:24px; font-weight:700; color:#1c1c1e; }
 QLabel#summaryLabel { color:#636366; font-size:14px; }
 QLabel#hintLabel { color:#636366; font-size:14px; }
+QLabel#updateLabel { color:#636366; font-size:14px; }
 QLabel#workflowLabel { color:#007aff; font-size:15px; font-weight:600; }
 QTabWidget::pane { background:#ffffff; border:1px solid #e5e5ea;
   border-radius:16px; top:-1px; padding:6px; }
@@ -1278,7 +1284,9 @@ def format_training_status(status: dict) -> str:
 class ControlPanel(QWidget):
     """操作 UI 主視窗。deck_manager 可注入（測試 / main 共用）。"""
 
-    def __init__(self, base_dir=None, deck_manager=None, parent=None):
+    def __init__(self, base_dir=None, deck_manager=None, parent=None,
+                 update_checker=None, update_performer=None,
+                 auto_check_update=True):
         if not _QT_AVAILABLE:
             raise RuntimeError(f"PyQt6 未安裝，無法開啟操作 UI：{_QT_ERROR}")
         super().__init__(parent)
@@ -1291,6 +1299,12 @@ class ControlPanel(QWidget):
         self._deck_import_thread = None
         self._training_import_thread = None
         self._targeted_thread = None
+        self._update_thread = None
+        self._update_available = False
+        self._update_checker = update_checker or (
+            _auto_update.check_for_updates if _auto_update else None)
+        self._update_performer = update_performer or (
+            _auto_update.perform_update if _auto_update else None)
         self._last_training_deck = None  # {name, path, text}
         self.setWindowTitle("sv_ai_v2 操作面板")
         self.resize(*WINDOW_SIZE)
@@ -1323,6 +1337,15 @@ class ControlPanel(QWidget):
         self.workflow_label = QLabel("")
         self.workflow_label.setObjectName("workflowLabel")
         header_layout.addWidget(self.workflow_label)
+        # Step50 自動更新列：狀態文字 + 一鍵更新按鈕（啟動時背景檢查）
+        update_row = QHBoxLayout()
+        self.update_label = QLabel("更新狀態：檢查中…")
+        self.update_label.setObjectName("updateLabel")
+        update_row.addWidget(self.update_label)
+        self.update_btn = QPushButton("檢查更新")
+        self.update_btn.clicked.connect(self._on_update_clicked)
+        update_row.addWidget(self.update_btn)
+        header_layout.addLayout(update_row)
         header.setLayout(header_layout)
         layout.addWidget(header)
         layout.addWidget(self.tabs)
@@ -1334,6 +1357,8 @@ class ControlPanel(QWidget):
         self.refresh_database()
         self.refresh_status()
         self.refresh_summary()
+        if auto_check_update:
+            self.check_updates_async()
 
     # -- 共用小工具 ---------------------------------------------------
     def _manager(self):
@@ -1425,6 +1450,83 @@ class ControlPanel(QWidget):
         ids = getattr(mgr, "active_deck_ids", None)
         count = len(ids) if ids is not None else None
         return self._active_deck_name(), count
+
+    # -- Step50 自動更新 ---------------------------------------------
+    def check_updates_async(self):
+        """背景檢查更新（git fetch 比對），結果經 queue 回 UI 執行緒。"""
+        if self._update_checker is None:
+            self.update_label.setText("更新狀態：自動更新模組不可用")
+            self.update_btn.setEnabled(False)
+            return None
+        if self._update_thread is not None and self._update_thread.is_alive():
+            return self._update_thread
+        self.update_label.setText("更新狀態：檢查中…")
+        self.update_btn.setEnabled(False)
+        def _work():
+            try:
+                result = self._update_checker(base_dir=self.base_dir)
+            except Exception as exc:
+                result = {"ok": False, "status": "error",
+                          "message": f"檢查更新失敗：{exc}"}
+            self._msg_queue.put(("update_check_done", result))
+        self._update_thread = threading.Thread(target=_work, daemon=True)
+        self._update_thread.start()
+        return self._update_thread
+
+    def _on_update_clicked(self):
+        """有新版 -> 一鍵更新；否則重新檢查。"""
+        if not self._update_available:
+            self.check_updates_async()
+            return
+        if self._update_performer is None:
+            self.update_label.setText("更新狀態：自動更新模組不可用")
+            return
+        if self._update_thread is not None and self._update_thread.is_alive():
+            return
+        self.update_label.setText("更新狀態：更新中（git pull）…")
+        self.update_btn.setEnabled(False)
+        def _work():
+            try:
+                result = self._update_performer(base_dir=self.base_dir)
+            except Exception as exc:
+                result = {"ok": False, "updated": False,
+                          "restart_required": False, "status": "error",
+                          "message": f"更新失敗：{exc}"}
+            self._msg_queue.put(("update_done", result))
+        self._update_thread = threading.Thread(target=_work, daemon=True)
+        self._update_thread.start()
+
+    def _apply_update_check(self, result):
+        result = result or {}
+        self._update_available = result.get("status") == "update_available"
+        if _auto_update is not None:
+            text = _auto_update.format_update_status(result)
+        else:
+            text = f"更新狀態：{result.get('message') or '未知'}"
+        self.update_label.setText(text)
+        self.update_btn.setText("一鍵更新" if self._update_available
+                                else "檢查更新")
+        if self._update_available:
+            self._primary(self.update_btn)
+        else:
+            self.update_btn.setObjectName("")
+        self.update_btn.setEnabled(True)
+        return result
+
+    def _apply_update_done(self, result):
+        result = result or {}
+        self.update_label.setText(
+            f"更新狀態：{result.get('message') or '更新結束'}")
+        if result.get("restart_required"):
+            self._update_available = False
+            self.update_btn.setText("請關閉後重新開啟")
+            self.update_btn.setEnabled(False)
+        else:
+            self._update_available = result.get("status") == "update_available"
+            self.update_btn.setText("一鍵更新" if self._update_available
+                                    else "檢查更新")
+            self.update_btn.setEnabled(True)
+        return result
 
     def refresh_workflow(self):
         """更新頂部流程指示 + 針對性訓練/變體演進分頁的母體提示。"""
@@ -2024,7 +2126,11 @@ class ControlPanel(QWidget):
                 kind, payload = self._msg_queue.get_nowait()
             except queue.Empty:
                 return
-            if kind in ("evo_log", "variant_evo_log"):
+            if kind == "update_check_done":
+                self._apply_update_check(payload)
+            elif kind == "update_done":
+                self._apply_update_done(payload)
+            elif kind in ("evo_log", "variant_evo_log"):
                 self._append_evolution_log(payload)
             elif kind == "variant_evo_done":
                 self._append_evolution_log(
