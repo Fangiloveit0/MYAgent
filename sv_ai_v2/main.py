@@ -187,7 +187,7 @@ def run_live_suite(db: CardDatabase, sims: int = None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "check-meta", "bench", "match-report", "calibrate"],
+    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "check-meta", "bench", "match-report", "calibrate", "ui"],
                         default="live",
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
                              "並印出 pHash 候選距離；"
@@ -198,7 +198,10 @@ if __name__ == "__main__":
                              "完整性）；"
                              "calibrate: 自我對局蒐集 value/勝負"
                              "擬合勝率校準，存 data/calibration.json"
-                             "（需先 train 有權重）")
+                             "（需先 train 有權重）；"
+                             "ui: 操作 UI（匯入使用牌組/新增訓練"
+                             "牌組對弈評估/訓練資料庫與進度/"
+                             "自我演進變體，雙擊 start_ui.bat）")
     # Step 35B：check-meta 指定「今天」以便重現檢查結果
     parser.add_argument("--check-date", type=str, default=None,
                         help="check-meta: 指定今天 YYYY-MM-DD"
@@ -346,6 +349,12 @@ if __name__ == "__main__":
                   "stub 量測結果仍可參考。")
             sys.exit(1)
         sys.exit(0)
+    if args.mode == "ui":
+        # Step 43：操作 UI。control_panel 自行載入所需資料
+        # （缺 cards/meta 時各分頁明示未就緒，不在此先建
+        # CardDatabase 避免啟動等待/種子寫入）。
+        from control_panel import run_control_panel
+        sys.exit(run_control_panel())
     db = CardDatabase()
     if args.mode == "build-meta":
         from build_meta import build_meta
