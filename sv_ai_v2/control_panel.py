@@ -1,8 +1,11 @@
-"""Step 43A/44/45：sv_ai_v2 操作 UI（PyQt6，繁體中文，淺色 iOS 風主題）。
+"""Step 43A/44/45/46：sv_ai_v2 操作 UI（PyQt6，繁體中文，淺色 iOS 風主題）。
 
 分頁：
   (a) 匯入現使用牌組：貼上文字牌表或選檔、填名稱、匯入並設為
       使用中（PlayerDeckManager.import_deck_text），顯示結果/警告。
+      Step46 新增牌組代碼 / 分享連結 / QR 圖片匯入（deck_import）：
+      4 碼代碼與 hash token 解碼未驗證，無法轉牌表時明示並引導
+      至 Deck Portal 取得分享連結/文字牌表，不假裝匯入成功。
   (b) 新增訓練牌組：貼上/選檔加入訓練池 data/training_decks/，
       「與主流對弈評估」呼叫 evolution.evaluate_deck_vs_meta
       （子任務 B 提供；不存在時顯示未就緒，不 crash）。
@@ -411,6 +414,95 @@ def import_active_deck(text, name=None, manager=None) -> dict:
     return result
 
 
+# ---------------------------------------------------------------------------
+# Step46：牌組代碼 / 分享連結 / QR 匯入（deck_import 誠實版）
+# ---------------------------------------------------------------------------
+
+def _deck_import_module():
+    import deck_import
+    return deck_import
+
+
+def import_deck_code(code, manager=None, fetcher=None, name=None) -> dict:
+    """以 4 碼牌組代碼匯入（也容忍誤貼 hash/分享連結）。
+
+    4 碼代碼 API 未查證：回傳明示錯誤與 Deck Portal 引導，
+    不假裝成功。manager/fetcher 可注入（測試用）。
+    """
+    try:
+        return _deck_import_module().resolve_import_input(
+            code, manager=manager, fetcher=fetcher, name=name)
+    except Exception as e:
+        return {"ok": False, "kind": "deck_code", "content": code,
+                "error": f"代碼匯入失敗：{e}", "guidance": None}
+
+
+def import_share_link(link, manager=None, fetcher=None, name=None) -> dict:
+    """以分享連結（或裸 hash）匯入：解析 + 分享頁掃描備援。"""
+    try:
+        return _deck_import_module().resolve_import_input(
+            link, manager=manager, fetcher=fetcher, name=name)
+    except Exception as e:
+        return {"ok": False, "kind": "share_url", "content": link,
+                "error": f"分享連結匯入失敗：{e}", "guidance": None}
+
+
+def import_qr_image_file(path, manager=None, fetcher=None,
+                         name=None) -> dict:
+    """選 QR 圖片匯入：解碼後依內容分類處理。
+
+    多個 QR 內容時逐一嘗試，任一匯入成功即回傳；全失敗回
+    第一個結果並在 qr_contents 列出全部內容。解碼失敗
+    （含 opencv/pyzbar 缺席）明示原因。
+    """
+    try:
+        deck_import = _deck_import_module()
+    except Exception as e:
+        return {"ok": False, "kind": "qr", "content": None,
+                "error": f"QR 匯入模組載入失敗：{e}", "guidance": None,
+                "qr_contents": [], "decoder": None}
+    decoded = deck_import.decode_qr_image(path)
+    if not decoded["ok"]:
+        return {"ok": False, "kind": "qr", "content": None,
+                "error": decoded["error"], "guidance": None,
+                "qr_contents": [], "decoder": decoded["decoder"]}
+    first = None
+    for content in decoded["contents"]:
+        result = deck_import.resolve_import_input(
+            content, manager=manager, fetcher=fetcher, name=name)
+        result["qr_contents"] = decoded["contents"]
+        result["decoder"] = decoded["decoder"]
+        if result["ok"]:
+            return result
+        if first is None:
+            first = result
+    return first
+
+
+def format_deck_import_result(result: dict) -> str:
+    """代碼/分享連結/QR 匯入結果顯示（純函式）。"""
+    result = result or {}
+    lines = []
+    if result.get("qr_contents"):
+        lines.append(
+            f"QR 解碼（{result.get('decoder') or '未知'}）："
+            + "；".join(str(c) for c in result["qr_contents"]))
+    if result.get("token_count"):
+        lines.append(
+            f"解析結果：format={result.get('format')}、"
+            f"class={result.get('class_id')}"
+            f"（{result.get('class_name_zh') or '未知職業'}）、"
+            f"{result['token_count']} 張")
+    if result.get("ok"):
+        lines.append(f"匯入成功：{result.get('name')}，"
+                     f"{result.get('count')} 張，已設為使用中牌組")
+    else:
+        lines.append(f"匯入未成功：{result.get('error') or '原因未明'}")
+    if result.get("guidance"):
+        lines.append(f"引導：{result['guidance']}")
+    return "\n".join(lines)
+
+
 def add_training_deck(text, name=None, base_dir=None, cards=None,
                       alias_index=None) -> dict:
     """把牌表加入訓練池 data/training_decks/<名稱>.txt。
@@ -743,6 +835,7 @@ class ControlPanel(QWidget):
         self._msg_queue = queue.Queue()
         self._evolution_thread = None
         self._evaluate_thread = None
+        self._deck_import_thread = None
         self._last_training_deck = None  # {name, path, text}
         self.setWindowTitle("sv_ai_v2 操作面板")
         self.resize(*WINDOW_SIZE)
@@ -876,6 +969,37 @@ class ControlPanel(QWidget):
         self.import_btn.clicked.connect(self._on_import_active)
         row.addWidget(self._primary(self.import_btn))
         layout.addLayout(row)
+        # Step46：牌組代碼 / 分享連結 / QR 圖片匯入
+        code_hint = QLabel(
+            "或以牌組代碼 / 分享連結 / QR 圖片匯入"
+            "（4 碼代碼與 hash 解碼未驗證，無法轉牌表時會明示引導）")
+        code_hint.setObjectName("hintLabel")
+        layout.addWidget(code_hint)
+        code_row = QHBoxLayout()
+        self.deck_code_edit = QLineEdit()
+        self.deck_code_edit.setPlaceholderText("4 碼牌組代碼（或貼 deck hash）")
+        code_row.addWidget(self.deck_code_edit)
+        self.deck_code_btn = QPushButton("以代碼匯入")
+        self.deck_code_btn.clicked.connect(self._on_import_deck_code)
+        code_row.addWidget(self.deck_code_btn)
+        layout.addLayout(code_row)
+        share_row = QHBoxLayout()
+        self.share_link_edit = QLineEdit()
+        self.share_link_edit.setPlaceholderText(
+            "分享連結 https://shadowverse-wb.com/web/Deck/share?hash=...")
+        share_row.addWidget(self.share_link_edit)
+        self.share_link_btn = QPushButton("以分享連結匯入")
+        self.share_link_btn.clicked.connect(self._on_import_share_link)
+        share_row.addWidget(self.share_link_btn)
+        layout.addLayout(share_row)
+        qr_row = QHBoxLayout()
+        self.qr_image_btn = QPushButton("選 QR 圖片匯入")
+        self.qr_image_btn.clicked.connect(self._on_import_qr_image)
+        qr_row.addWidget(self.qr_image_btn)
+        self.qr_path_label = QLabel("尚未選擇 QR 圖片")
+        self.qr_path_label.setObjectName("hintLabel")
+        qr_row.addWidget(self.qr_path_label)
+        layout.addLayout(qr_row)
         self.import_result_box = self._result_box("匯入結果將顯示在這裡（成功張數 / 未知卡名 / 警告）")
         layout.addWidget(self.import_result_box)
         tab.setLayout(layout)
@@ -897,6 +1021,69 @@ class ControlPanel(QWidget):
         if result["ok"]:
             self.refresh_database()
             self.refresh_summary()
+
+    # -- Step46 代碼/分享連結/QR（背景執行緒，抓頁不卡 UI）----------
+    def _manager_or_none(self):
+        try:
+            return self._manager()
+        except Exception:
+            return None  # 代碼引導/解析不需 manager；掃描失敗會明示
+
+    def _set_deck_import_buttons_enabled(self, enabled):
+        for btn in (getattr(self, "deck_code_btn", None),
+                    getattr(self, "share_link_btn", None),
+                    getattr(self, "qr_image_btn", None)):
+            if btn is not None:
+                btn.setEnabled(enabled)
+
+    def _start_deck_import(self, work, label):
+        if (self._deck_import_thread is not None
+                and self._deck_import_thread.is_alive()):
+            self.import_result_box.setPlainText(
+                "匯入處理中，請等目前這次完成")
+            return
+        self.import_result_box.setPlainText(f"{label}處理中（背景執行）…")
+        self._set_deck_import_buttons_enabled(False)
+
+        def run():
+            try:
+                result = work()
+            except Exception as e:  # 後端應自行回 dict，此為最後防線
+                result = {"ok": False, "error": f"匯入失敗：{e}"}
+            self._msg_queue.put(("deck_import_done", result))
+
+        self._deck_import_thread = threading.Thread(
+            target=run, daemon=True, name="deck-import")
+        self._deck_import_thread.start()
+
+    def _on_import_deck_code(self):
+        code = self.deck_code_edit.text().strip()
+        name = self.import_name_edit.text().strip() or None
+        manager = self._manager_or_none()
+        self._start_deck_import(
+            lambda: import_deck_code(code, manager=manager, name=name),
+            "牌組代碼匯入")
+
+    def _on_import_share_link(self):
+        link = self.share_link_edit.text().strip()
+        name = self.import_name_edit.text().strip() or None
+        manager = self._manager_or_none()
+        self._start_deck_import(
+            lambda: import_share_link(link, manager=manager, name=name),
+            "分享連結匯入")
+
+    def _on_import_qr_image(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "選擇 QR 圖片", self.base_dir,
+            "圖片檔 (*.png *.jpg *.jpeg *.bmp *.webp);;所有檔案 (*)")
+        if not path:
+            return
+        self.qr_path_label.setText(path)
+        name = self.import_name_edit.text().strip() or None
+        manager = self._manager_or_none()
+        self._start_deck_import(
+            lambda: import_qr_image_file(path, manager=manager, name=name),
+            "QR 圖片匯入")
 
     # -- (b) 新增訓練牌組 ---------------------------------------------
     def _build_training_tab(self):
@@ -1161,6 +1348,13 @@ class ControlPanel(QWidget):
                     getattr(self, "evolution_progress", None), False)
                 self.refresh_database()
                 self.refresh_status()
+            elif kind == "deck_import_done":
+                self.import_result_box.setPlainText(
+                    format_deck_import_result(payload))
+                self._set_deck_import_buttons_enabled(True)
+                if payload.get("ok"):
+                    self.refresh_database()
+                    self.refresh_summary()
             elif kind == "eval_log":
                 self.training_result_box.append(payload)
             elif kind == "eval_done":

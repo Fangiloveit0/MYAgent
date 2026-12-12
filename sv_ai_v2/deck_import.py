@@ -1,0 +1,572 @@
+"""Step 46：牌組代碼 / 分享連結 / QR 匯入（誠實版）。
+
+研究結論（已查證，見 STEP46_REPORT.md）：
+- deck hash 格式：{format}.{class}.{40 個 4 字元 token}
+  （token 以 '.' 分隔；本模組另容忍 40 token 連寫成 160 字元）。
+- token -> card_id 的公開解碼方式未驗證，本模組不臆造解碼表，
+  只驗證格式 / class / token 數並回報解析結果。
+- 4 碼 deck code 是伺服器臨時對照，WB API 端點未查證，
+  無法在本機直接轉成牌表；只能引導使用者至 Deck Portal
+  貼上代碼，取得分享連結或文字牌表後再匯入。
+- /web/Deck/share?hash= 分享連結端點已驗證存在。
+- QR code 內容未驗證（可能是分享連結 / hash / 4 碼代碼 /
+  其他），故先解碼再以 classify_qr_content 分類處理。
+
+分享連結 / hash 的匯入嘗試：沿用既有 import-deck 連結掃描
+備援的技術（掃描頁面 HTML 中的 "card_id"），推廣至已驗證
+的 share 端點。頁面結構未驗證、隨時可能失效；掃描結果
+不等於恰好 40 個可組牌 card_id 時不匯入（避免匯入錯牌），
+並明示失敗與 Deck Portal 引導。文字牌表仍是最可靠路徑。
+
+本模組不依賴 PyQt / torch；opencv 為既有依賴
+（requirements.txt 的 opencv-python），pyzbar 為選用備援，
+兩者皆缺席時 decode_qr_image 回友善提示而非 crash。
+"""
+import importlib
+import os
+import re
+from urllib.parse import parse_qs, quote, urlparse
+
+DECK_TOKEN_COUNT = 40
+DECK_TOKEN_LEN = 4
+SHARE_HOST = "shadowverse-wb.com"
+SHARE_PATH = "/web/Deck/share"
+SHARE_URL_BASE = f"https://{SHARE_HOST}{SHARE_PATH}"
+
+# class 編號與 module_1_database.WB_CLASS_MAP 同序（1-7 可組牌
+# 職業；0 為中立，不能是牌組職業）。此處獨立定義避免重依賴。
+CLASS_NAMES = {
+    1: ("forestcraft", "精靈"),
+    2: ("swordcraft", "皇家"),
+    3: ("runecraft", "巫師"),
+    4: ("dragoncraft", "龍族"),
+    5: ("abysscraft", "夢魘"),
+    6: ("havencraft", "主教"),
+    7: ("portalcraft", "超越者"),
+}
+_CLASS_NAME_TO_ID = {}
+for _cid, (_en, _zh) in CLASS_NAMES.items():
+    _CLASS_NAME_TO_ID[_en] = _cid
+    _CLASS_NAME_TO_ID[_zh] = _cid
+
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{4}$")
+_FORMAT_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
+_DECK_CODE_RE = re.compile(r"^[A-Za-z0-9]{4}$")
+_HASH_LIKE_RE = re.compile(r"^[\w-]+\.[\w-]+(?:\.[\w-]+)+$")
+_URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.I)
+_CARD_ID_RE = re.compile(r'"card_id"\s*:\s*"?(\d{6,10})"?')
+
+DECK_CODE_GUIDANCE = (
+    "4 碼牌組代碼是伺服器臨時對照，WB API 端點未查證，"
+    "本程式無法直接把代碼轉成牌表。請至 Deck Portal 貼上代碼，"
+    "取得分享連結（/web/Deck/share?hash=...）或文字牌表後，"
+    "再貼回本頁匯入（文字牌表最可靠）。"
+)
+HASH_GUIDANCE = (
+    "hash 中 token -> card_id 的公開解碼未驗證，本程式不臆造解碼。"
+    "請至 Deck Portal 開啟分享連結取得文字牌表後貼回本頁匯入"
+    "（文字牌表最可靠）。"
+)
+
+
+# ---------------------------------------------------------------------------
+# deck hash 解析
+# ---------------------------------------------------------------------------
+
+def _empty_hash_result():
+    return {"ok": False, "format": None, "class_id": None,
+            "class_name": None, "class_name_zh": None,
+            "tokens": [], "token_count": 0, "card_count": 0,
+            "hash": None, "error": None}
+
+
+def parse_deck_hash(text) -> dict:
+    """驗證 deck hash：{format}.{class}.{40 個 4 字元 token}。
+
+    token 以 '.' 分隔（共 42 段），或連寫成一段 160 字元
+    （共 3 段，依 4 字元切分）。class 須為 1-7（或已知職業
+    名稱）；format 僅驗證為短英數字串並原樣回報，其語意
+    （如賽制編號）未驗證、不臆測標示。
+    回傳 {ok, format, class_id, class_name, class_name_zh,
+    tokens, token_count, card_count, hash, error}。
+    注意：ok 只代表格式正確，不代表已解出 card_id
+    （token 解碼未驗證）。
+    """
+    result = _empty_hash_result()
+    raw = str(text or "").strip()
+    if not raw:
+        result["error"] = "deck hash 為空"
+        return result
+    if any(ch.isspace() for ch in raw):
+        result["error"] = "deck hash 不應包含空白"
+        return result
+    parts = raw.split(".")
+    if len(parts) < 3:
+        result["error"] = (
+            f"deck hash 段數不足（{len(parts)} 段），"
+            "應為 {format}.{class}.{40 個 token}")
+        return result
+    fmt, class_raw, rest = parts[0], parts[1], parts[2:]
+    if not _FORMAT_RE.match(fmt):
+        result["error"] = f"deck hash format 段無效：{fmt!r}"
+        return result
+    if class_raw.isdigit():
+        class_id = int(class_raw)
+        if class_id not in CLASS_NAMES:
+            result["error"] = (
+                f"deck hash class 無效：{class_raw}（須為 1-7，"
+                "0 為中立不能是牌組職業）")
+            return result
+    else:
+        class_id = _CLASS_NAME_TO_ID.get(class_raw.lower()) \
+            or _CLASS_NAME_TO_ID.get(class_raw)
+        if class_id is None:
+            result["error"] = (
+                f"deck hash class 無效：{class_raw!r}（須為 1-7）")
+            return result
+    if len(rest) == 1 and len(rest[0]) == DECK_TOKEN_COUNT * DECK_TOKEN_LEN:
+        tokens = [rest[0][i:i + DECK_TOKEN_LEN]
+                  for i in range(0, len(rest[0]), DECK_TOKEN_LEN)]
+    else:
+        tokens = rest
+    result["token_count"] = len(tokens)
+    if len(tokens) != DECK_TOKEN_COUNT:
+        result["error"] = (
+            f"deck hash token 數為 {len(tokens)}，"
+            f"應為 {DECK_TOKEN_COUNT}（40 張）")
+        return result
+    for i, token in enumerate(tokens, 1):
+        if not _TOKEN_RE.match(token):
+            result["error"] = (
+                f"deck hash 第 {i} 個 token 無效：{token!r}"
+                "（須為 4 字元英數字）")
+            return result
+    class_en, class_zh = CLASS_NAMES[class_id]
+    result.update({
+        "ok": True, "format": fmt, "class_id": class_id,
+        "class_name": class_en, "class_name_zh": class_zh,
+        "tokens": tokens, "token_count": len(tokens),
+        "card_count": len(tokens),
+        "hash": ".".join([fmt, str(class_id)] + tokens),
+        "error": None,
+    })
+    return result
+
+
+def build_share_url(hash_text) -> str:
+    """由 deck hash 組已驗證的分享連結（不驗證 hash 內容）。"""
+    return f"{SHARE_URL_BASE}?hash={quote(str(hash_text or '').strip(), safe='.')}"
+
+
+def parse_share_url(text) -> dict:
+    """解析分享連結 /web/Deck/share?hash=...（純函式）。
+
+    接受完整 URL、無 scheme 的 shadowverse-wb.com/...、
+    或含 URL 的一段文字（取第一個 URL）。host 須為
+    shadowverse-wb.com（或其子網域），path 須為
+    /web/Deck/share（大小寫不敏感、容忍尾斜線）。
+    回傳 {ok, url, hash, parsed, format, class_id,
+    class_name_zh, token_count, error}；parsed 為
+    parse_deck_hash 結果（hash 無效時 ok=False 並明示）。
+    """
+    result = {"ok": False, "url": None, "hash": None, "parsed": None,
+              "format": None, "class_id": None, "class_name_zh": None,
+              "token_count": 0, "error": None}
+    raw = str(text or "").strip()
+    if not raw:
+        result["error"] = "分享連結為空"
+        return result
+    m = _URL_RE.search(raw)
+    url = m.group(0) if m else raw
+    if url.lower().startswith(SHARE_HOST):
+        url = "https://" + url
+    result["url"] = url
+    parsed_url = urlparse(url)
+    host = (parsed_url.hostname or "").lower()
+    if parsed_url.scheme not in ("http", "https") or not (
+            host == SHARE_HOST or host.endswith("." + SHARE_HOST)):
+        result["error"] = (
+            f"不是 {SHARE_HOST} 的分享連結：{url!r}")
+        return result
+    if parsed_url.path.rstrip("/").lower() != SHARE_PATH.lower():
+        result["error"] = (
+            f"不是分享連結路徑 {SHARE_PATH}：{parsed_url.path!r}")
+        return result
+    values = parse_qs(parsed_url.query).get("hash") or []
+    if not values or not values[0].strip():
+        result["error"] = "分享連結缺少 hash 參數"
+        return result
+    result["hash"] = values[0].strip()
+    parsed = parse_deck_hash(result["hash"])
+    result["parsed"] = parsed
+    result["format"] = parsed["format"]
+    result["class_id"] = parsed["class_id"]
+    result["class_name_zh"] = parsed["class_name_zh"]
+    result["token_count"] = parsed["token_count"]
+    if not parsed["ok"]:
+        result["error"] = f"分享連結 hash 無效：{parsed['error']}"
+        return result
+    result["ok"] = True
+    return result
+
+
+def parse_deck_code(text) -> dict:
+    """驗證 4 碼 deck code 格式（僅格式；無法本機轉牌表）。
+
+    回傳 {ok, code, error, guidance}。code 原樣保留
+    （大小寫是否敏感未驗證，不擅自轉換）。
+    """
+    code = str(text or "").strip()
+    if _DECK_CODE_RE.match(code):
+        return {"ok": True, "code": code, "error": None,
+                "guidance": DECK_CODE_GUIDANCE}
+    return {"ok": False, "code": code or None,
+            "error": "牌組代碼須為 4 碼英數字",
+            "guidance": DECK_CODE_GUIDANCE}
+
+
+def classify_qr_content(content) -> dict:
+    """分類 QR / 貼上內容（純函式）。
+
+    回傳 {kind, content, parsed, error, guidance}，kind 為
+    share_url / url / deck_hash / deck_code / unknown / empty。
+    hash-like 但格式錯誤者仍歸 deck_hash 並附解析錯誤，
+    讓 UI 能明示原因而非只說未知。
+    """
+    raw = str(content or "").strip()
+    result = {"kind": "unknown", "content": raw, "parsed": None,
+              "error": None, "guidance": None}
+    if not raw:
+        result.update({"kind": "empty", "error": "內容為空"})
+        return result
+    if _URL_RE.search(raw) or raw.lower().startswith(SHARE_HOST):
+        share = parse_share_url(raw)
+        if share["url"] and urlparse(share["url"]).path.rstrip(
+                "/").lower() == SHARE_PATH.lower() and (
+                (urlparse(share["url"]).hostname or "").lower()
+                .endswith(SHARE_HOST)):
+            result.update({"kind": "share_url", "parsed": share,
+                           "error": share["error"]})
+        else:
+            result.update({
+                "kind": "url", "parsed": share,
+                "error": share["error"],
+                "guidance": "這不是 /web/Deck/share 分享連結；"
+                            "若為官網牌組頁，將嘗試既有連結掃描備援。"})
+        return result
+    if "." in raw and _HASH_LIKE_RE.match(raw):
+        parsed = parse_deck_hash(raw)
+        result.update({"kind": "deck_hash", "parsed": parsed,
+                       "error": parsed["error"],
+                       "guidance": HASH_GUIDANCE})
+        return result
+    if _DECK_CODE_RE.match(raw):
+        result.update({"kind": "deck_code",
+                       "parsed": parse_deck_code(raw),
+                       "guidance": DECK_CODE_GUIDANCE})
+        return result
+    result["error"] = "無法辨識內容（不是分享連結 / deck hash / 4 碼代碼）"
+    result["guidance"] = (
+        "請確認 QR 內容，或改貼分享連結 / 文字牌表。")
+    return result
+
+
+# ---------------------------------------------------------------------------
+# QR 圖片解碼（opencv 既有依賴優先，pyzbar 選用備援）
+# ---------------------------------------------------------------------------
+
+def _decode_with_opencv(cv2, source):
+    """回傳 (contents, error)；error 為 None 代表已成功讀圖。"""
+    if isinstance(source, (bytes, bytearray)):
+        try:
+            import numpy as np
+            img = cv2.imdecode(
+                np.frombuffer(bytes(source), dtype=np.uint8),
+                cv2.IMREAD_COLOR)
+        except Exception as e:
+            return [], f"QR 圖片讀取失敗：{e}"
+    else:
+        img = cv2.imread(str(source))
+    if img is None:
+        return [], "QR 圖片讀取失敗（檔案損壞或格式不支援）"
+    detector = cv2.QRCodeDetector()
+    variants = [img]
+    try:  # 灰階 variant 提高辨識率；失敗不影響原圖嘗試
+        variants.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    except Exception:
+        pass
+    contents = []
+    for variant in variants:
+        try:
+            if hasattr(detector, "detectAndDecodeMulti"):
+                out = detector.detectAndDecodeMulti(variant)
+                # 新版 (retval, texts, points, straight)；
+                # 舊版 (texts, points, straight)
+                texts = out[1] if out and isinstance(out[0], bool) \
+                    else (out[0] if out else [])
+                for text in texts or []:
+                    if text and str(text) not in contents:
+                        contents.append(str(text))
+            if not contents and hasattr(detector, "detectAndDecode"):
+                text = detector.detectAndDecode(variant)[0]
+                if text and str(text) not in contents:
+                    contents.append(str(text))
+        except Exception:
+            continue
+        if contents:
+            break
+    return contents, None
+
+
+def _decode_with_pyzbar(source):
+    """pyzbar 備援；未安裝/失敗回 ([], 原因)。"""
+    try:
+        from pyzbar.pyzbar import decode as zbar_decode
+    except Exception as e:
+        return [], f"pyzbar 未安裝（{e}）"
+    try:
+        from PIL import Image
+        import io
+        if isinstance(source, (bytes, bytearray)):
+            image = Image.open(io.BytesIO(bytes(source)))
+        else:
+            image = Image.open(str(source))
+        contents = []
+        try:
+            decoded_items = zbar_decode(image)
+        finally:
+            image.close()
+        for item in decoded_items:
+            text = item.data.decode("utf-8", errors="replace").strip()
+            if text and text not in contents:
+                contents.append(text)
+        return contents, None
+    except Exception as e:
+        return [], f"pyzbar 解碼失敗：{e}"
+
+
+def decode_qr_image(source) -> dict:
+    """解碼 QR 圖片（路徑或 bytes）。
+
+    優先 opencv QRCodeDetector（既有依賴 opencv-python），
+    解不到或缺席時嘗試 pyzbar（選用）。回傳
+    {ok, contents, content, decoder, error}；兩者皆缺席時
+    error 為友善安裝提示，不 crash。
+    """
+    result = {"ok": False, "contents": [], "content": None,
+              "decoder": None, "error": None}
+    if isinstance(source, (bytes, bytearray)):
+        if not source:
+            result["error"] = "QR 圖片內容為空"
+            return result
+    elif not source or not os.path.isfile(str(source)):
+        result["error"] = f"QR 圖片檔不存在：{source}"
+        return result
+
+    cv2_error = None
+    try:
+        cv2 = importlib.import_module("cv2")
+    except Exception as e:
+        cv2 = None
+        cv2_error = e
+    if cv2 is not None and hasattr(cv2, "QRCodeDetector"):
+        contents, error = _decode_with_opencv(cv2, source)
+        if contents:
+            result.update({"ok": True, "contents": contents,
+                           "content": contents[0],
+                           "decoder": "opencv"})
+            return result
+        if error:  # 讀圖失敗，pyzbar 也救不了同一檔案問題時仍試一次
+            cv2_error = error
+        else:
+            result["decoder"] = "opencv"
+    elif cv2 is not None:
+        cv2_error = "opencv 版本無 QRCodeDetector"
+
+    contents, pyzbar_error = _decode_with_pyzbar(source)
+    if contents:
+        result.update({"ok": True, "contents": contents,
+                       "content": contents[0], "decoder": "pyzbar",
+                       "error": None})
+        return result
+    if result["decoder"] == "opencv":
+        result["error"] = ("未在圖片中辨識到 QR code"
+                           "（請確認圖片清晰、QR 完整入鏡）")
+    elif cv2_error and pyzbar_error:
+        result["error"] = (
+            "QR 解碼元件未安裝：opencv-python 為既有依賴，"
+            "請執行 pip install -r requirements.txt"
+            f"（opencv: {cv2_error}；pyzbar 選用備援: {pyzbar_error}）")
+    else:
+        result["error"] = f"QR 解碼失敗：{cv2_error or pyzbar_error}"
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 分享連結掃描備援 + 統一匯入入口
+# ---------------------------------------------------------------------------
+
+def scan_page_card_ids(html, cards=None) -> list:
+    """掃描頁面 HTML 的 "card_id"（既有連結備援技術）。
+
+    cards 提供時只保留卡池中、非衍生物的 id（出現順序保留，
+    重複張數保留）；未提供時回全部掃描結果。
+    """
+    found = _CARD_ID_RE.findall(str(html or ""))
+    if not cards:
+        return found
+    kept = []
+    for cid in found:
+        card = cards.get(cid)
+        if card is not None and not card.get("is_token"):
+            kept.append(cid)
+    return kept
+
+
+def _fetch_url(url, timeout=10.0) -> str:
+    """抓取分享頁 HTML（httpx 優先，urllib 備援）。"""
+    try:
+        import httpx
+        resp = httpx.get(url, timeout=timeout, follow_redirects=True)
+        resp.raise_for_status()
+        return resp.text
+    except ImportError:
+        pass
+    import urllib.request
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "sv_ai_v2 deck import"})
+    with urllib.request.urlopen(request, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def _base_result(kind, content):
+    return {"ok": False, "kind": kind, "content": content,
+            "format": None, "class_id": None, "class_name_zh": None,
+            "token_count": 0, "count": 0, "name": None,
+            "scanned_count": None, "message": None, "error": None,
+            "guidance": None, "parsed": None}
+
+
+def _fill_hash_summary(result, parsed):
+    if parsed:
+        result["format"] = parsed.get("format")
+        result["class_id"] = parsed.get("class_id")
+        result["class_name_zh"] = parsed.get("class_name_zh")
+        result["token_count"] = parsed.get("token_count") or 0
+
+
+def _attempt_share_scan(result, url, manager, fetcher, name):
+    """掃描分享頁 card_id 備援；恰好 40 張才匯入。"""
+    fetch = fetcher or _fetch_url
+    try:
+        html = fetch(url)
+    except Exception as e:
+        result["error"] = f"分享連結掃描備援失敗（抓取頁面失敗：{e}）"
+        result["guidance"] = HASH_GUIDANCE
+        return result
+    cards = getattr(getattr(manager, "db", None), "cards", None)
+    ids = scan_page_card_ids(html, cards=cards)
+    result["scanned_count"] = len(ids)
+    if len(ids) != DECK_TOKEN_COUNT:
+        result["error"] = (
+            f"分享連結掃描備援找到 {len(ids)} 個可組牌 card_id，"
+            "不等於 40，不匯入以避免錯牌"
+            "（頁面結構未驗證，token 解碼亦未驗證）")
+        result["guidance"] = HASH_GUIDANCE
+        return result
+    if manager is None:
+        result["error"] = ("掃描到 40 個 card_id，但卡片資料庫/"
+                           "牌組管理器未載入，無法匯入")
+        result["guidance"] = HASH_GUIDANCE
+        return result
+    try:
+        if hasattr(manager, "import_deck_text"):
+            raw = manager.import_deck_text(
+                "\n".join(ids), name=name or None)
+            if isinstance(raw, dict) and raw.get("ok"):
+                result.update({"ok": True, "count": raw.get("count") or 40,
+                               "name": raw.get("name")})
+                return result
+            detail = raw.get("error") if isinstance(raw, dict) else raw
+            result["error"] = f"掃描到 40 張但匯入驗證未通過：{detail}"
+        elif hasattr(manager, "save_deck"):
+            deck_name = name or "shared_deck"
+            manager.save_deck(deck_name, ids)
+            result.update({"ok": True, "count": 40, "name": deck_name})
+            return result
+        else:
+            result["error"] = "牌組管理器無匯入方法，無法匯入"
+    except Exception as e:
+        result["error"] = f"匯入失敗：{e}"
+    result["guidance"] = HASH_GUIDANCE
+    return result
+
+
+def resolve_import_input(content, manager=None, fetcher=None,
+                         name=None) -> dict:
+    """統一處理代碼 / hash / 分享連結 / QR 內容並嘗試匯入。
+
+    誠實行為：
+    - 4 碼代碼：不打未查證 API，直接明示並引導 Deck Portal。
+    - hash / 分享連結：回報解析結果（format/class/40 張），
+      嘗試分享頁 card_id 掃描備援；失敗明示原因 + 引導。
+    - 其他官網牌組 URL：嘗試既有 manager.import_from_text
+      連結掃描備援；非官網 URL 不抓取。
+    - 未知/空：明示無法辨識。
+    fetcher 可注入（測試用），簽名 fetcher(url) -> html。
+    """
+    classified = classify_qr_content(content)
+    kind = classified["kind"]
+    result = _base_result(kind, classified["content"])
+    result["parsed"] = classified["parsed"]
+    result["guidance"] = classified["guidance"]
+
+    if kind == "empty":
+        result["error"] = "內容為空，請輸入牌組代碼或貼上分享連結"
+        return result
+    if kind == "deck_code":
+        result["error"] = (
+            f"牌組代碼 {classified['content']} 無法直接匯入："
+            "WB API 端點未查證")
+        return result
+    if kind == "deck_hash":
+        parsed = classified["parsed"]
+        _fill_hash_summary(result, parsed)
+        if not parsed["ok"]:
+            result["error"] = f"deck hash 格式錯誤：{parsed['error']}"
+            return result
+        return _attempt_share_scan(
+            result, build_share_url(parsed["hash"]),
+            manager, fetcher, name)
+    if kind == "share_url":
+        share = classified["parsed"]
+        _fill_hash_summary(result, share["parsed"])
+        if not share["ok"]:
+            result["error"] = share["error"]
+            return result
+        return _attempt_share_scan(
+            result, share["url"], manager, fetcher, name)
+    if kind == "url":
+        url = classified["parsed"]["url"]
+        host = (urlparse(url).hostname or "").lower()
+        if not (host == SHARE_HOST or host.endswith("." + SHARE_HOST)):
+            result["error"] = f"不是 {SHARE_HOST} 連結，不抓取：{url}"
+            result["guidance"] = HASH_GUIDANCE
+            return result
+        if manager is not None and hasattr(manager, "import_from_text"):
+            try:
+                if manager.import_from_text(url):
+                    result.update({
+                        "ok": True, "count": 40,
+                        "name": getattr(manager, "active_deck_name", None)})
+                    return result
+            except Exception as e:
+                result["error"] = f"既有連結掃描備援失敗：{e}"
+                result["guidance"] = HASH_GUIDANCE
+                return result
+        result["error"] = ("既有連結掃描備援未能匯入"
+                           "（官網牌組 API 未驗證、頁面結構可能已變）")
+        result["guidance"] = HASH_GUIDANCE
+        return result
+    result["error"] = classified["error"]
+    return result
