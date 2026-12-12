@@ -322,8 +322,12 @@ class TestGeminiFixes16(unittest.TestCase):
         belief._lock = _t.RLock()
         belief.record_opponent_card("0")   # 中立不觸發
         self.assertEqual(belief.active_class_id, "2")
-        belief.record_opponent_card("9")   # 主教卡 vs 皇家辨識 → unknown
-        self.assertEqual(belief.active_class_id, "unknown")
+        belief.record_opponent_card("9")
+        # Step 24 取代 Step 16 的 unknown 重置：曝光證據多數
+        # （主教）直接設定職業並標記不確定，不再停留 prior。
+        self.assertEqual(belief.active_class_id, "6")
+        self.assertTrue(belief.class_uncertain)
+        self.assertEqual(belief.class_source, "exposed_cards")
 
     def test_degraded_banner_and_weights_only(self):
         with tempfile.TemporaryDirectory() as d:

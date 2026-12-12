@@ -69,6 +69,8 @@ def run_live_suite(db: CardDatabase, sims: int = None):
             deck_mgr, belief,
             hand_ids=hand_ids,
             seen_ids=perception.seen_self_cards_snapshot(),
+            # Step 24: 單人/特殊模式標示（牌庫 45 / 血量 25）
+            special_mode=perception.special_mode_snapshot(),
         )
         bridge.sig_tracker.emit(panel)
 
@@ -132,7 +134,9 @@ def run_live_suite(db: CardDatabase, sims: int = None):
                 ms = round((time.perf_counter() - t0) * 1000, 1)
                 # Step 17: 分析事件計入對局紀錄統計
                 match_log.record_analysis(win_prob, ms, len(actions))
-                summary = f"預估勝率: {win_prob}% | 建議步驟: {len(actions)} | 耗時: {ms}ms | sims: {brain.sims} | 對手: {belief.get_top_prediction_label()}"
+                # Step 24: 勝率顯示下限/未校準標記，不顯示 0.0%
+                from explain import format_win_prob
+                summary = f"預估勝率: {format_win_prob(win_prob, getattr(brain, 'last_win_prob_uncalibrated', False))} | 建議步驟: {len(actions)} | 耗時: {ms}ms | sims: {brain.sims} | 對手: {belief.get_top_prediction_label()}"
                 bridge.sig_full_hud.emit(actions, summary)
             time.sleep(0.05)
 

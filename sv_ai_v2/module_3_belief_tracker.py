@@ -372,12 +372,56 @@ class PlayerDeckManager:
         return remaining
 
 
+CLASS_NAMES = {"1": "精靈", "2": "皇家", "3": "巫師", "4": "龍族",
+               "5": "夜魔", "6": "主教", "7": "超越者"}
+
+
+def infer_class_from_evidence(evidence, order=None):
+    """由曝光卡職業證據推斷對手職業（Step 24 純函式）。
+
+    evidence: {class_id: 張數}（中立 0 與無效 id 忽略）；
+    order: 曝光順序的 class_id 清單（舊到新），同票時以
+    最新曝光者勝。回傳 (class_id 或 "unknown", uncertain)：
+    無證據回 unknown；有其他職業證據（衝突）或同票時
+    uncertain=True，呼叫端須標記不確定，不可假裝確定。
+    """
+    counts = {}
+    for cid, qty in (evidence or {}).items():
+        cid = str(cid)
+        try:
+            qty = int(qty)
+        except (TypeError, ValueError):
+            continue
+        if cid in CLASS_NAMES and qty > 0:
+            counts[cid] = counts.get(cid, 0) + qty
+    if not counts:
+        return "unknown", False
+    top = max(counts.values())
+    tied = [cid for cid, qty in counts.items() if qty == top]
+    if len(tied) == 1:
+        winner = tied[0]
+    else:
+        winner = tied[0]
+        for cid in reversed([str(c) for c in (order or [])]):
+            if cid in tied:
+                winner = cid
+                break
+    uncertain = len(counts) > 1
+    return winner, uncertain
+
+
 class OpponentBeliefTracker:
     """對手有界隱藏資源帳本與貝葉斯主流構築推斷器"""
     def __init__(self, card_db: CardDatabase):
         self.db = card_db
         self.all_archetypes: dict[str, list[dict]] = {}
         self.active_class_id: str = "unknown"  # Step 20: 未辨識不預設皇家
+        # Step 24: 職業來源/不確定/曝光證據（徽章無模板時依
+        # 曝光卡職業推斷並收斂 belief，不再停留在跨職業 prior）
+        self.class_source: str | None = None
+        self.class_uncertain: bool = False
+        self.class_evidence: Counter = Counter()
+        self._class_evidence_order: list[str] = []
         self.exposed_cards = Counter()
         self.known_hand_tokens: list[str] = []
         # Step 2: 上一 tick 對手場上卡計數，供曝光去重差分（見
@@ -402,6 +446,19 @@ class OpponentBeliefTracker:
             self.active_class_id = opp_class_id
         else:
             self.active_class_id = "unknown"
+        self.class_source = ("icon" if self.active_class_id != "unknown"
+                             else None)
+        self.class_uncertain = False
+        evidence = getattr(self, "class_evidence", None)
+        if evidence is None:
+            self.class_evidence = Counter()
+        else:
+            evidence.clear()
+        order = getattr(self, "_class_evidence_order", None)
+        if order is None:
+            self._class_evidence_order = []
+        else:
+            order.clear()
         self.exposed_cards.clear()
         self.known_hand_tokens.clear()
         # getattr 防禦:以 __new__ 建構的舊測試物件可能缺此欄位
@@ -411,31 +468,100 @@ class OpponentBeliefTracker:
         else:
             prev.clear()
 
+    def _ensure_class_state(self):
+        """__new__ 舊測試物件缺 Step24 欄位時補齊。"""
+        if getattr(self, "class_evidence", None) is None:
+            self.class_evidence = Counter()
+        if getattr(self, "_class_evidence_order", None) is None:
+            self._class_evidence_order = []
+        if not hasattr(self, "class_source"):
+            self.class_source = None
+        if not hasattr(self, "class_uncertain"):
+            self.class_uncertain = False
+
+    def _apply_class_evidence_locked(self):
+        """依曝光證據重算職業（多數/最新同票）並標記不確定。"""
+        self._ensure_class_state()
+        winner, uncertain = infer_class_from_evidence(
+            self.class_evidence, self._class_evidence_order)
+        if winner == "unknown":
+            return
+        # 與先前辨識職業衝突（徽章可能誤判或曝光誤辨識）：
+        # 依證據多數/最新切換，但標記不確定；後續同職業
+        # 證據累計且無衝突證據時自動解除。
+        if (self.active_class_id not in ("unknown", winner)
+                and self.class_source != "exposed_cards"):
+            uncertain = True
+        if winner != self.active_class_id:
+            print(f"[Belief] 曝光卡推斷對手職業: "
+                  f"{CLASS_NAMES.get(winner, winner)}"
+                  f"（證據 {dict(self.class_evidence)}"
+                  f"{'，有衝突證據' if uncertain else ''}）")
+        self.active_class_id = winner
+        self.class_source = "exposed_cards"
+        self.class_uncertain = uncertain
+
+    def _set_opp_class_locked(self, opp_class_id, source="icon") -> bool:
+        """設定對手職業（徽章辨識用，Step 24）。
+
+        已有 >=2 張曝光證據且多數職業與徽章不符時，不讓可能
+        誤判的徽章覆蓋證據：保留證據職業並標記不確定。
+        其餘情況接受徽章結果；若已有衝突證據標記不確定。
+        """
+        self._ensure_class_state()
+        cid = str(opp_class_id)
+        if cid not in CLASS_NAMES:
+            return False
+        winner, _ = infer_class_from_evidence(
+            self.class_evidence, self._class_evidence_order)
+        evidence_total = sum(self.class_evidence.values())
+        if (winner != "unknown" and winner != cid
+                and evidence_total >= 2):
+            self.active_class_id = winner
+            self.class_source = "exposed_cards"
+            self.class_uncertain = True
+            print(f"[Belief] 徽章職業 {cid} 與曝光證據多數 "
+                  f"{winner} 不符，保留證據推斷並標記不確定")
+            return False
+        self.active_class_id = cid
+        self.class_source = source
+        self.class_uncertain = bool(
+            winner != "unknown" and winner != cid)
+        return True
+
+    def set_opp_class(self, opp_class_id, source="icon") -> bool:
+        with _obj_lock(self):
+            return self._set_opp_class_locked(opp_class_id, source)
+
     def _record_opponent_card_locked(self, cid: str):
         """直接記錄一張新曝光的對手卡（法術/護符等非場上持續存在者用）。
 
         場上從者請改用 observe_opponent_board 做差分去重，勿每 tick
         重複呼叫本方法，否則同一張從者會被灌水至上限 3。
+        Step 24：曝光卡職業非中立時累計職業證據並推斷
+        opp_class（多數/最新同票，衝突標記不確定），使無徽章
+        模板時 belief 也能由跨職業 prior 收斂到正確職業構築
+        （實機主教對手曾停留在 Combo Forestcraft prior）。
+        證據僅在曝光實際記錄成功（未達同名上限 3）時累計。
         """
+        self._ensure_class_state()
         # 衍生物曝光不提供構築資訊（不在任何牌組內），不記錄，
         # 否則所有構築同等受罰、後驗被無資訊事件稀釋。
-        # Step 16（Gemini 審查）：曝光卡職業與辨識職業不符（且非
-        # 中立）代表徽章誤判，職業重設 unknown，避免錯誤 prior
-        # 污染 belief；曝光紀錄保留供後續正確職業使用。
-        card = self.db.cards.get(cid) if cid else None
-        if (card is not None
-                and getattr(self, "active_class_id", "unknown") != "unknown"
-                and int(card.get("class_id", 0) or 0) not in
-                (0, int(self.active_class_id))):
-            print(f"[Belief] 曝光卡職業 {card.get('class_id')} 與辨識職業 "
-                  f"{self.active_class_id} 不符，職業重設 unknown")
-            self.active_class_id = "unknown"
         if (cid and cid in self.db.cards
                 and is_deck_card(self.db.cards[cid])
                 and self.exposed_cards[cid] < 3):
             self.exposed_cards[cid] += 1
             if cid in self.known_hand_tokens:
                 self.known_hand_tokens.remove(cid)
+            try:
+                card_class = int(
+                    self.db.cards[cid].get("class_id", 0) or 0)
+            except (TypeError, ValueError):
+                card_class = 0
+            if str(card_class) in CLASS_NAMES:
+                self.class_evidence[str(card_class)] += 1
+                self._class_evidence_order.append(str(card_class))
+                self._apply_class_evidence_locked()
 
     def _observe_opponent_board_locked(self, board_ids) -> list[str]:
         """以場上計數差分記錄新出現的對手從者，回傳本次新記錄的 id 清單。
@@ -572,7 +698,11 @@ class OpponentBeliefTracker:
     def snapshot_state(self) -> dict:
         """執行緒安全快照（diag/記牌器用，不暴露可變參照）。"""
         with _obj_lock(self):
+            self._ensure_class_state()
             return {"active_class_id": self.active_class_id,
+                    "class_source": self.class_source,
+                    "class_uncertain": self.class_uncertain,
+                    "class_evidence": dict(self.class_evidence),
                     "exposed_cards": dict(self.exposed_cards),
                     "known_hand_tokens": list(self.known_hand_tokens),
                     "posteriors": [(a.get("name", "?"), round(p, 4))
@@ -584,12 +714,22 @@ class OpponentBeliefTracker:
         with _obj_lock(self):
             posts = self._get_posteriors_locked()
             if not posts:
+                # Step 24: 職業已知但無該職業構築資料時明示，
+                # 不顯示其他職業 prior 冒充推斷。
+                if self.active_class_id in CLASS_NAMES:
+                    return (f"{CLASS_NAMES[self.active_class_id]}"
+                            "（無構築資料）")
                 return "未知構築"
             top_arch, prob = max(posts, key=lambda x: x[1])
+            suffix = ("，職業不確定"
+                      if getattr(self, "class_uncertain", False)
+                      else "")
             if not sum(self.exposed_cards.values()):
                 return (f"{top_arch['name']} "
-                        f"(prior {round(prob * 100, 1)}%，未曝光)")
-            return f"{top_arch['name']} ({round(prob * 100, 1)}%)"
+                        f"(prior {round(prob * 100, 1)}%，未曝光"
+                        f"{suffix})")
+            return (f"{top_arch['name']} "
+                    f"({round(prob * 100, 1)}%{suffix})")
 
     def _sample_hidden_pool_locked(self, posts=None) -> list[dict]:
         if posts is None:

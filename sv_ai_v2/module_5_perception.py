@@ -9,8 +9,10 @@ from rapidocr_onnxruntime import RapidOCR
 from config import (
     ROI_MAP, HSV_GREEN_GLOW, HSV_RED_COST, HSV_PURPLE_SEVO,
     HSV_EP_ORB, HSV_SEP_ORB, HSV_END_TURN_BLUE, HSV_ATK_BADGE_BLUE,
+    LEADER_HP_MAX, DECK_COUNT_MAX,
     board_slot_boxes, hand_slot_boxes, hand_banner_x2,
 )
+from tracker_panel import detect_special_mode
 from module_1_database import (
     CardDatabase, card_name_similarity, clean_ocr_card_name,
 )
@@ -23,6 +25,23 @@ MAX_SEP = 2
 MAX_COMBO = 9
 MAX_EARTH_SIGILS = 5
 MAX_GRAVEYARD = 40
+# Step 24: 單人/特殊模式血量上限（實機 25；一般對戰 20）
+MAX_LEADER_HP = LEADER_HP_MAX
+
+
+def parse_deck_count_text(text) -> tuple[int | None, bool]:
+    """解析牌庫張數 OCR（Step 24 純函式）：1-2 位數字、0..60。
+
+    超出範圍（如誤讀三位數）回 (None, False) 不 clamp 假裝
+    合理值；牌庫數僅供特殊模式標示/對局訊號，不參與記牌。
+    """
+    digits = "".join(c for c in str(text or "") if c.isdigit())
+    if not digits or len(digits) > 2:
+        return None, False
+    value = int(digits)
+    if not 0 <= value <= DECK_COUNT_MAX:
+        return None, False
+    return value, True
 
 
 def clamp_int(value, lo: int, hi: int, fallback: int = 0) -> int:
@@ -383,7 +402,8 @@ MULLIGAN_BTN_KEYWORDS = ("決定", "確定", "換牌", "交換", "確認")
 def detect_mulligan_phase(obs: dict) -> bool:
     """保守判定換牌階段（純函式）：多訊號全成立才回 True。
 
-    必要條件：雙方血量 OCR 明確讀到 20/20、我方 max_pp<=1、
+    必要條件：雙方血量 OCR 明確讀到且相等、介於 20..30
+    （一般 20/20；Step 24 單人模式 25/25）、我方 max_pp<=1、
     雙方場上皆空、非我方回合（結束回合鈕未亮藍）、換牌按鈕
     ROI OCR 含關鍵字、手牌 4 或 5 張。Turn 1 正常對局會因
     按鈕文字/回合鈕訊號不符而排除。
@@ -392,7 +412,9 @@ def detect_mulligan_phase(obs: dict) -> bool:
         return False
     if not (obs.get("my_hp_ok") and obs.get("opp_hp_ok")):
         return False
-    if obs.get("my_hp") != 20 or obs.get("opp_hp") != 20:
+    if obs.get("my_hp") != obs.get("opp_hp") \
+            or not isinstance(obs.get("my_hp"), (int, float)) \
+            or not 20 <= obs["my_hp"] <= MAX_LEADER_HP:
         return False
     if (obs.get("my_max_pp") or 0) > 1:
         return False
@@ -423,15 +445,22 @@ def detect_gameover(obs: dict) -> bool:
 
 
 def detect_in_match(obs: dict) -> dict:
-    """對局畫面偵測（Step 20 純函式）：多訊號計分。
+    """對局畫面偵測（Step 20 多訊號計分，Step 24 單人模式）。
 
-    訊號：雙方血量 OCR 皆成功且合理（0~20、至少一方 >0）2 分、
-    PP OCR 成功且 1<=max_pp<=10 且 cur<=max 2 分、結束回合鈕
-    藍色比例 >0.04（我方回合）1 分、手牌張數/錨點觀測到
-    1~9 張 1 分。總分 >=4 且血量/PP 兩項核心訊號皆成立才
-    認定對局中；換牌階段（detect_mulligan_phase）直接認定。
-    選單/結算畫面血量與 PP ROI 通常 OCR 失敗或數值不合理，
-    不會誤判。回傳 {"in_match", "score", "signals"}。
+    訊號：雙方血量 OCR 皆成功且合理（0~30、至少一方 >0，
+    Step 24 放寬：單人 BOSS 戰血量 25）2 分、PP OCR 成功
+    且 1<=max_pp<=10 且 cur<=max 2 分、牌庫張數 OCR 成功
+    且 1~60（任一方）1 分、結束回合鈕藍色比例 >0.04 1 分、
+    手牌 1~9 張 1 分。
+    認定：換牌階段直接認定；或總分 >=4、血量核心訊號成立，
+    且（PP 成立 或 手牌+牌庫兩訊號同時成立）——後者使單人
+    開局 PP 尚為 0/0 時也能即時進入，不必等 PP 出現。
+    選單防誤判保留：血量 OCR 失敗時即使按鈕/手牌/牌庫
+    訊號齊全（3 分）也不認定；血量單獨成立僅 2 分。
+    strong=True（總分 >=5 且血量+PP 成立，或換牌認定）供
+    InMatchDebouncer 即時進入、免等去抖 tick。
+    回傳 {"in_match", "score", "signals", "strong",
+    "special_mode"}。
     """
     obs = obs or {}
     signals = {}
@@ -440,13 +469,21 @@ def detect_in_match(obs: dict) -> dict:
         obs.get("my_hp_ok") and obs.get("opp_hp_ok")
         and isinstance(my_hp, (int, float))
         and isinstance(opp_hp, (int, float))
-        and 0 <= my_hp <= 20 and 0 <= opp_hp <= 20
+        and 0 <= my_hp <= MAX_LEADER_HP
+        and 0 <= opp_hp <= MAX_LEADER_HP
         and (my_hp > 0 or opp_hp > 0))
     cur_pp, max_pp = obs.get("my_cur_pp"), obs.get("my_max_pp")
     signals["pp"] = bool(
         obs.get("pp_ok")
         and isinstance(max_pp, (int, float)) and 1 <= max_pp <= 10
         and isinstance(cur_pp, (int, float)) and 0 <= cur_pp <= max_pp)
+    def _deck_ok(key):
+        value = obs.get(key)
+        return bool(obs.get(f"{key}_ok")
+                    and isinstance(value, (int, float))
+                    and 1 <= value <= DECK_COUNT_MAX)
+    signals["deck_count"] = bool(
+        _deck_ok("my_deck_count") or _deck_ok("opp_deck_count"))
     ratio = obs.get("end_turn_blue_ratio")
     signals["end_turn_btn"] = bool(
         isinstance(ratio, (int, float)) and ratio > 0.04)
@@ -456,10 +493,18 @@ def detect_in_match(obs: dict) -> dict:
         and isinstance(hand_count, (int, float))
         and 1 <= hand_count <= 9)
     score = (2 * signals["hp_pair"] + 2 * signals["pp"]
-             + signals["end_turn_btn"] + signals["hand"])
+             + signals["deck_count"] + signals["end_turn_btn"]
+             + signals["hand"])
     in_match = bool(obs.get("is_mulligan")) or (
-        score >= 4 and signals["hp_pair"] and signals["pp"])
-    return {"in_match": in_match, "score": score, "signals": signals}
+        score >= 4 and signals["hp_pair"]
+        and (signals["pp"]
+             or (signals["hand"] and signals["deck_count"])))
+    strong = bool(obs.get("is_mulligan")) or (
+        in_match and score >= 5 and signals["hp_pair"]
+        and signals["pp"])
+    return {"in_match": in_match, "score": score,
+            "signals": signals, "strong": strong,
+            "special_mode": detect_special_mode(obs)}
 
 
 class InMatchDebouncer:
@@ -474,7 +519,15 @@ class InMatchDebouncer:
         self._pos = 0
         self._neg = 0
 
-    def update(self, raw_in_match: bool) -> bool:
+    def update(self, raw_in_match: bool, strong: bool = False) -> bool:
+        # Step 24: 強訊號（多訊號齊全，見 detect_in_match）
+        # 即時進入，免等 enter_ticks 造成開局「等待對局」延遲；
+        # 弱訊號維持去抖，選單閃爍不誤入。
+        if raw_in_match and strong:
+            self._pos = self.enter_ticks
+            self._neg = 0
+            self.confirmed = True
+            return self.confirmed
         if raw_in_match:
             self._pos += 1
             self._neg = 0
@@ -819,7 +872,9 @@ class MatchLifecycleTracker:
             return
 
         cur_max_pp = obs.get("my_max_pp", 0)
-        if obs.get("is_mulligan") and obs.get("my_hp") == 20 and obs.get("opp_hp") == 20:
+        if obs.get("is_mulligan") and obs.get("my_hp") == obs.get("opp_hp") \
+                and isinstance(obs.get("my_hp"), (int, float)) \
+                and 20 <= obs["my_hp"] <= MAX_LEADER_HP:
             if self.phase != MatchPhase.MULLIGAN:
                 self.reset_match("開局換牌介面")
                 self.phase = MatchPhase.MULLIGAN
@@ -854,6 +909,13 @@ class MatchLifecycleTracker:
             self.observe_hand_count(obs["hand_count"],
                                     is_my_turn=(new_phase == MatchPhase.MY_TURN))
 
+        # Step 24: 徽章辨識職業同步 belief（舊版僅存 FSM，
+        # belief 永遠 unknown 停留在跨職業 prior）。
+        opp_class = obs.get("opp_class_id")
+        if opp_class and opp_class != "unknown":
+            setter = getattr(self.belief, "set_opp_class", None)
+            if callable(setter):
+                setter(str(opp_class), source="icon")
         # Step 2: 對手場上卡以差分去重記錄，避免每 tick 灌水。
         # obs 未含 opp_board_ids 代表未觀測，不呼叫（勿與空場混淆）。
         if "opp_board_ids" in obs and obs["opp_board_ids"] is not None:
@@ -863,6 +925,10 @@ class MatchLifecycleTracker:
             else:
                 for cid in obs["opp_board_ids"]:
                     self.belief.record_opponent_card(cid)
+        # Step 24: 曝光推斷職業回同步 FSM 供狀態/diag 顯示
+        inferred = getattr(self.belief, "active_class_id", None)
+        if inferred and inferred != "unknown":
+            self.opp_class_id = str(inferred)
 
 
 class ScreenPerception:
@@ -901,6 +967,14 @@ class ScreenPerception:
         self.last_in_match_detail = {"in_match": False, "score": 0,
                                      "signals": {}}
         self.hand_observed = False
+        # Step 24: 牌庫張數 OCR（確認後供特殊模式標示）與
+        # 特殊模式狀態；last_known 另存 PP 供快照 OCR 失敗回退
+        self.last_deck_counts = {"my": None, "opp": None,
+                                 "my_ok": False, "opp_ok": False}
+        self._deck_count_candidate = None
+        self.last_special_mode = detect_special_mode({})
+        self.last_opp_class_crop = None
+        self.last_my_class_crop = None
         self._lock = threading.RLock()
         self.ocr = RapidOCR()
         self.camera = None
@@ -973,27 +1047,45 @@ class ScreenPerception:
         self.last_known[key] = count
         return count, True
 
-    def _extract_opp_class_icon(self, frame: np.ndarray) -> dict:
-        """Step 15：對手職業徽章模板比對（class_icon.py）。
+    def _extract_class_icon(self, frame: np.ndarray,
+                            roi_key: str = "opp_class_icon") -> dict:
+        """職業圓形圖示模板比對（Step 15 框架，Step 24 校準 ROI）。
 
-        模板來自 data/class_icons/<class_id>.png；無模板、信心或
-        margin 不足時維持 "unknown"，不臆測。裁切保留於
-        last_opp_class_crop 供 diag 存檔校準。
+        ROI 中心依單人 BOSS 戰截圖：對手 (1295,95)、我方
+        (330,910)。模板來自 data/class_icons/<class_id>.png；
+        無模板、信心或 margin 不足維持 "unknown"，不臆測
+        （此時 belief 改依曝光卡職業推斷）。回傳含 roi、
+        center_px、crop_path（diag 存檔路徑）供實機校準。
         """
-        box = ROI_MAP.get("opp_class_icon")
+        from config import DATA_DIR
+        box = ROI_MAP.get(roi_key)
+        crop_name = f"{roi_key}_crop.png"
+        result = {"opp_class_id": "unknown", "icon_shape": None,
+                  "roi": box, "crop_path": f"data/{crop_name}",
+                  "templates": 0}
         if not box:
-            return {"opp_class_id": "unknown", "icon_shape": None}
+            return result
         img = self._crop(frame, box)
         shape = tuple(img.shape) if img is not None and img.size else None
-        self.last_opp_class_crop = img if shape else None
+        if roi_key == "opp_class_icon":
+            self.last_opp_class_crop = img if shape else None
+        elif roi_key == "my_class_icon":
+            self.last_my_class_crop = img if shape else None
+        h, w = frame.shape[:2]
+        result.update({
+            "icon_shape": shape,
+            "center_px": (round((box[0] + box[2]) / 2 * w),
+                          round((box[1] + box[3]) / 2 * h)),
+            "box_px": (round(box[0] * w), round(box[1] * h),
+                       round(box[2] * w), round(box[3] * h)),
+        })
         if getattr(self, "_class_icon_templates", None) is None:
             try:
                 from class_icon import load_class_icon_templates
                 self._class_icon_templates = load_class_icon_templates()
             except Exception:
                 self._class_icon_templates = {}
-        result = {"opp_class_id": "unknown", "icon_shape": shape,
-                  "templates": len(self._class_icon_templates)}
+        result["templates"] = len(self._class_icon_templates)
         if shape and self._class_icon_templates:
             try:
                 from class_icon import match_class_icon
@@ -1002,6 +1094,38 @@ class ScreenPerception:
             except Exception:
                 pass
         return result
+
+    def _extract_opp_class_icon(self, frame: np.ndarray) -> dict:
+        return self._extract_class_icon(frame, "opp_class_icon")
+
+    def _read_deck_count(self, frame: np.ndarray,
+                         roi_key: str) -> tuple[int | None, bool]:
+        """讀牌庫張數數字（Step 24，ROI 待 diag 校準）。"""
+        box = ROI_MAP.get(roi_key)
+        if not box:
+            return None, False
+        return parse_deck_count_text(
+            self._ocr_text(self._crop(frame, box)))
+
+    def _confirm_deck_count(self, value, ok: bool):
+        """牌庫數確認（Step 24）：連續兩 tick 讀值相差 <=1
+        才確認供特殊模式標示，避免單 tick OCR 誤讀（如把
+        其他數字讀成 45）誤標；對局訊號加權可用未確認值，
+        因仍須血量核心訊號把關。回傳確認值或 None。
+        """
+        if not ok or value is None:
+            return getattr(self, "last_deck_counts", {}).get("my")
+        candidate = getattr(self, "_deck_count_candidate", None)
+        self._deck_count_candidate = value
+        if candidate is not None and abs(value - candidate) <= 1:
+            return value
+        return getattr(self, "last_deck_counts", {}).get("my")
+
+    def special_mode_snapshot(self) -> dict:
+        """特殊模式狀態複本（記牌器標示用，Step 24）。"""
+        with self._perception_lock():
+            return dict(getattr(self, "last_special_mode", None)
+                        or detect_special_mode({}))
 
     def _color_ratio(self, img: np.ndarray, hsv_range: tuple) -> float:
         if img.size == 0:
@@ -1465,12 +1589,37 @@ class ScreenPerception:
             self._crop(frame, ROI_MAP["end_turn_btn"]),
             HSV_END_TURN_BLUE)
         is_my_turn = end_turn_blue_ratio > 0.04
+        # Step 24: 血量 clamp 放寬至 30（單人模式 25 曾被夾
+        # 成 20，換牌/特殊模式判定與快照血量皆失真）
         my_hp, my_hp_ok = self._read_int_safe(
-            self._crop(frame, ROI_MAP["my_hp"]), "my_hp", 20, 0, 20)
+            self._crop(frame, ROI_MAP["my_hp"]), "my_hp", 20,
+            0, MAX_LEADER_HP)
         opp_hp, opp_hp_ok = self._read_int_safe(
-            self._crop(frame, ROI_MAP["opp_hp"]), "opp_hp", 20, 0, 20)
+            self._crop(frame, ROI_MAP["opp_hp"]), "opp_hp", 20,
+            0, MAX_LEADER_HP)
         self.last_hp = {"my_hp": my_hp, "opp_hp": opp_hp,
                         "my_hp_ok": my_hp_ok, "opp_hp_ok": opp_hp_ok}
+        if pp_ok:
+            self.last_known["my_cur_pp"] = my_cur_pp
+            self.last_known["my_max_pp"] = my_max_pp
+        # Step 24: 牌庫張數 OCR（訊號加權用原始值、特殊模式
+        # 標示用兩 tick 確認值，見 _confirm_deck_count）
+        try:
+            deck_raw, deck_raw_ok = self._read_deck_count(
+                frame, "my_deck_count")
+        except Exception:
+            deck_raw, deck_raw_ok = None, False
+        deck_confirmed = self._confirm_deck_count(
+            deck_raw, deck_raw_ok)
+        self.last_deck_counts = {
+            "my": deck_confirmed, "opp": None,
+            "my_ok": deck_confirmed is not None, "opp_ok": False,
+            "my_raw": deck_raw, "my_raw_ok": deck_raw_ok}
+        self.last_special_mode = detect_special_mode({
+            "my_hp": my_hp, "opp_hp": opp_hp,
+            "my_hp_ok": my_hp_ok, "opp_hp_ok": opp_hp_ok,
+            "my_deck_count": deck_confirmed,
+            "my_deck_count_ok": deck_confirmed is not None})
         try:
             hc = self.hand_count_strategies(frame)
             hand_count = hc.get("count")
@@ -1489,7 +1638,8 @@ class ScreenPerception:
         }
         opp_board_boxes = None
         # 僅在可能為換牌階段時才做場地偵測與按鈕 OCR
-        if (my_hp_ok and opp_hp_ok and my_hp == 20 and opp_hp == 20
+        if (my_hp_ok and opp_hp_ok and my_hp == opp_hp
+                and 20 <= my_hp <= MAX_LEADER_HP
                 and my_max_pp <= 1 and not is_my_turn
                 and hand_count in (4, 5)):
             opp_board_boxes = self.detect_board_boxes(frame, "opp")
@@ -1510,6 +1660,8 @@ class ScreenPerception:
             "end_turn_blue_ratio": end_turn_blue_ratio,
             "hand_count": hand_count,
             "hand_count_ok": hand_count_ok,
+            "my_deck_count": deck_raw,
+            "my_deck_count_ok": deck_raw_ok,
             "is_mulligan": is_mulligan,
         })
         self.last_in_match_detail = detail
@@ -1517,10 +1669,13 @@ class ScreenPerception:
         if debouncer is None:
             debouncer = self._in_match_debouncer = InMatchDebouncer()
         was_in_match = getattr(self, "in_match", False)
-        self.in_match = debouncer.update(detail["in_match"])
+        self.in_match = debouncer.update(
+            detail["in_match"], strong=detail.get("strong", False))
         if not self.in_match:
             # 非對局：FSM 回 IDLE、不更新 belief/seen/記牌，
             # 清除手牌觀測，overlay 顯示等待對局。
+            self.last_special_mode = detect_special_mode({})
+            self._deck_count_candidate = None
             self.hand_observed = False
             self.last_hand_ids = []
             self.last_hand_cards = []
@@ -1565,8 +1720,20 @@ class ScreenPerception:
             self._crop(frame, ROI_MAP["opp_graveyard"]),
             "opp_graveyard", 0, 0, MAX_GRAVEYARD)
 
+        # Step 24: 職業徽章辨識（有模板時）；結果經 FSM 同步
+        # belief。無模板維持 unknown，belief 依曝光卡推斷。
+        opp_class_id = None
+        if getattr(self.belief, "active_class_id", "unknown") \
+                == "unknown":
+            try:
+                icon = self._extract_opp_class_icon(frame)
+                if icon.get("opp_class_id") not in (None, "unknown"):
+                    opp_class_id = icon["opp_class_id"]
+            except Exception:
+                opp_class_id = None
         self.fsm.update({
             "in_match": True,
+            "opp_class_id": opp_class_id,
             "my_hp": my_hp,
             "opp_hp": opp_hp,
             "is_mulligan": is_mulligan,
@@ -1584,7 +1751,10 @@ class ScreenPerception:
             "graveyard": my_gy, "graveyard_ok": my_gy_ok,
             "opp_graveyard": opp_gy, "opp_graveyard_ok": opp_gy_ok,
         })
-        return f"對局 #{self.fsm.match_id} | Turn {self.fsm.turn} | 牌組: {self.deck_mgr.active_deck_name or '自動'} | 對手: {self.belief.get_top_prediction_label()}"
+        mode_suffix = (" | 單人/特殊模式"
+                       if self.last_special_mode.get("special")
+                       else "")
+        return f"對局 #{self.fsm.match_id} | Turn {self.fsm.turn} | 牌組: {self.deck_mgr.active_deck_name or '自動'} | 對手: {self.belief.get_top_prediction_label()}{mode_suffix}"
 
     def _capture_full_snapshot_locked(self) -> tuple[SVHeadlessEnv | None, list[tuple]]:
         """按下 Alt+S 時執行完整盤面解析並組裝可推演的 SVHeadlessEnv。
@@ -1611,21 +1781,42 @@ class ScreenPerception:
         env = SVHeadlessEnv()
         env.turn = max(1, self.fsm.turn)
         env.active = 0
+        # Step 24: 血量上限 30（單人 25 不再夾成 20），
+        # max_hp_leader 同步供回復上限/條件判定。
         env.hp[1], ok = self._read_int_safe(
-            self._crop(frame, ROI_MAP["opp_hp"]), "opp_hp", 20, 0, 20)
+            self._crop(frame, ROI_MAP["opp_hp"]), "opp_hp", 20,
+            0, MAX_LEADER_HP)
         note("opp_hp", ok, env.hp[1])
         env.hp[0], ok = self._read_int_safe(
-            self._crop(frame, ROI_MAP["my_hp"]), "my_hp", 20, 0, 20)
+            self._crop(frame, ROI_MAP["my_hp"]), "my_hp", 20,
+            0, MAX_LEADER_HP)
         note("my_hp", ok, env.hp[0])
+        env.max_hp_leader = [max(20, env.hp[0]), max(20, env.hp[1])]
 
         cur_pp, max_pp, pp_ok = parse_pp_text(
             self._ocr_text(self._crop(frame, ROI_MAP["my_pp"])))
         if pp_ok:
             env.cur_pp[0], env.max_pp[0] = cur_pp, max_pp
+            self.last_known["my_cur_pp"] = cur_pp
+            self.last_known["my_max_pp"] = max_pp
             # Step 7: snapshot 時同步以 max_pp 校正回合數
             self.fsm.turn = estimate_turn(self.fsm.turn, max_pp)
             env.turn = max(1, self.fsm.turn)
+        else:
+            # Step 24: PP OCR 失敗回退背景 tick last-known，
+            # 不再用 env 預設 1/1（PP 2/2 實機若 OCR 閃爍，
+            # 搜尋會以錯誤 PP 組裝、合法出牌被誤擋）。
+            env.cur_pp[0] = clamp_int(
+                self.last_known.get("my_cur_pp", env.cur_pp[0]),
+                0, 10, env.cur_pp[0])
+            env.max_pp[0] = clamp_int(
+                self.last_known.get("my_max_pp", env.max_pp[0]),
+                0, 10, env.max_pp[0])
+            if env.cur_pp[0] > env.max_pp[0]:
+                env.cur_pp[0] = env.max_pp[0]
         note("my_pp", pp_ok, (env.cur_pp[0], env.max_pp[0]))
+        meta["pp"] = {"cur": env.cur_pp[0], "max": env.max_pp[0],
+                      "ok": pp_ok}
 
         hand_cards, hand_boxes = self.extract_all_hand_cards(frame, env.cur_pp[0])
         env.hands[0] = hand_cards
@@ -1708,12 +1899,44 @@ class ScreenPerception:
         })
         apply_snapshot_state(env, self.fsm.resource_state())
 
-        # Step 15: 對手職業徽章模板比對；達門檻才餵入 FSM，
-        # 無模板/信心不足維持 unknown，不臆測
+        # Step 15/24: 對手職業徽章模板比對；達門檻餵入 FSM
+        # 並同步 belief（舊版僅 FSM，belief 停留 prior）。
+        # 無模板/信心不足維持 unknown，belief 依曝光卡推斷。
         meta["opp_class"] = self._extract_opp_class_icon(frame)
+        meta["my_class_icon"] = self._extract_class_icon(
+            frame, "my_class_icon")
         if meta["opp_class"].get("opp_class_id") not in (None, "unknown"):
             self.fsm.update_resources(
                 {"opp_class_id": meta["opp_class"]["opp_class_id"]})
+            setter = getattr(self.belief, "set_opp_class", None)
+            if callable(setter):
+                setter(meta["opp_class"]["opp_class_id"],
+                       source="icon")
+        # Step 24: 牌庫張數/特殊模式/手牌與合法出牌診斷 meta，
+        # 供 Alt+S 異常（只建議結束回合）事後追查組裝路徑。
+        my_deck, my_deck_ok = self._read_deck_count(
+            frame, "my_deck_count")
+        opp_deck, opp_deck_ok = self._read_deck_count(
+            frame, "opp_deck_count")
+        meta["deck_counts"] = {
+            "my": my_deck, "my_ok": my_deck_ok,
+            "opp": opp_deck, "opp_ok": opp_deck_ok}
+        meta["special_mode"] = detect_special_mode({
+            "my_hp": env.hp[0], "opp_hp": env.hp[1],
+            "my_deck_count": my_deck,
+            "my_deck_count_ok": my_deck_ok,
+            "opp_deck_count": opp_deck,
+            "opp_deck_count_ok": opp_deck_ok})
+        if meta["special_mode"]["special"]:
+            self.last_special_mode = meta["special_mode"]
+        meta["hand"] = [
+            {"id": c.get("id"), "name": c.get("name"),
+             "cost": c.get("cost"),
+             "id_confidence": c.get("id_confidence")}
+            for c in hand_cards]
+        meta["legal_play_actions"] = [
+            int(a) for a in range(117)
+            if env.get_legal_mask()[a] > 0]
         meta["state"] = self.fsm.resource_state()
         self.last_snapshot_meta = meta
         if meta["low_confidence"]:

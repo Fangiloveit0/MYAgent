@@ -3,6 +3,9 @@
 模板放 data/class_icons/<class_id>.png（class_id 1-7：精靈/皇家/
 巫師/龍族/夜魔/主教/超越者），由 diag 輸出的
 data/opp_class_icon_crop.png 人工確認職業後改名放入。
+Step 24: ROI 改框職業圓形圖示本身（對手中心約 x1295,y95；
+我方 x330,y910），舊框為頭像整體。無模板時 belief 改依
+曝光卡職業推斷（module_3），不依賴本模組。
 無模板、信心不足或 margin 太小時一律回 "unknown"，不臆測。
 
 比對方式：裁切與模板統一縮至 32x32 灰階後做正規化相關係數

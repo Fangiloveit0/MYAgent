@@ -28,6 +28,73 @@ UNKNOWN_ARCHETYPE = "未知構築"
 DEFAULT_MAX_SELF_ROWS = 18
 DEFAULT_MAX_OPP_ROWS = 12
 
+# Step 24: 職業 id -> 名稱（與 class_icon 模板編號一致）
+CLASS_NAMES = {"1": "精靈", "2": "皇家", "3": "巫師", "4": "龍族",
+               "5": "夜魔", "6": "主教", "7": "超越者"}
+_CLASS_SOURCE_LABELS = {"icon": "徽章辨識",
+                        "exposed_cards": "曝光卡推斷"}
+
+
+def _observed_number(obs, key):
+    """取觀測數值；<key>_ok 明確為 False 時視為未觀測回 None。"""
+    if not isinstance(obs, dict) or obs.get(f"{key}_ok") is False:
+        return None
+    value = obs.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def detect_special_mode(obs: dict | None) -> dict:
+    """單人/特殊模式判定（Step 24 純函式，tracker 與感知共用）。
+
+    實機 BOSS 戰雙方血量 25、牌庫 45 張，與記牌器 40 張基準
+    不一致。判定：任一血量觀測 >20（且 <=30）或任一牌庫張數
+    OCR >40（且 <=60）。超出合理上限的值視為 OCR 誤讀不採信；
+    <欄位>_ok=False 的欄位不採信。回傳 {special, reasons,
+    label, note, my_hp, opp_hp, my_deck_count, opp_deck_count}；
+    note 明示記牌仍以 40 張牌組計、不依顯示張數誤扣。
+    """
+    obs = obs or {}
+    # 允許呼叫端以 observed_* / deck_count 別名傳入
+    merged = dict(obs)
+    for alias, key in (("observed_deck_count", "my_deck_count"),
+                       ("deck_count", "my_deck_count"),
+                       ("observed_opp_deck_count", "opp_deck_count")):
+        if key not in merged and alias in merged:
+            merged[key] = merged[alias]
+            if f"{alias}_ok" in merged:
+                merged[f"{key}_ok"] = merged[f"{alias}_ok"]
+    my_hp = _observed_number(merged, "my_hp")
+    opp_hp = _observed_number(merged, "opp_hp")
+    my_deck = _observed_number(merged, "my_deck_count")
+    opp_deck = _observed_number(merged, "opp_deck_count")
+    reasons = []
+    for name, hp in (("我方", my_hp), ("對手", opp_hp)):
+        if hp is not None and 20 < hp <= 30:
+            reasons.append(f"{name}血量{int(hp)}>20")
+    for name, deck in (("我方", my_deck), ("對手", opp_deck)):
+        if deck is not None and 40 < deck <= 60:
+            reasons.append(f"{name}牌庫{int(deck)}>40")
+    special = bool(reasons)
+    note = None
+    if special:
+        shown = my_deck if (my_deck is not None
+                            and 40 < my_deck <= 60) else None
+        if shown is not None:
+            note = (f"牌庫顯示{int(shown)}，記牌以40張牌組計"
+                    "（單人/特殊模式，不誤扣）")
+        else:
+            note = "單人/特殊模式：記牌以40張牌組計，不誤扣"
+    return {
+        "special": special,
+        "reasons": reasons,
+        "label": "單人/特殊模式" if special else None,
+        "note": note,
+        "my_hp": my_hp, "opp_hp": opp_hp,
+        "my_deck_count": my_deck, "opp_deck_count": opp_deck,
+    }
+
 
 def _has_kana(text):
     return any("\u3040" <= c <= "\u30ff" for c in str(text or ""))
@@ -74,7 +141,8 @@ def _card_name_cost(cid, card, card_lookup):
 
 
 def _build_self_section(remaining_cards, card_lookup, max_rows,
-                        deck_imported=True, hand_observed=True):
+                        deck_imported=True, hand_observed=True,
+                        special_mode=None):
     """remaining_cards: 剩餘牌庫的卡片 dict 清單（每張一筆）或 id 清單。"""
     cards = list(remaining_cards or [])
     total = len(cards)
@@ -114,6 +182,14 @@ def _build_self_section(remaining_cards, card_lookup, max_rows,
         "estimated": not deck_imported,
         # Step 20: 手牌尚未辨識時剩餘未扣手牌，面板須標示
         "hand_observed": bool(hand_observed),
+        # Step 24: 單人/特殊模式（牌庫顯示 45 等）僅標示差異，
+        # total_remaining 仍為 40 張牌組扣除手牌/seen 的結果，
+        # 不依顯示張數放大或誤扣。
+        "special_mode": bool((special_mode or {}).get("special")),
+        "mode_label": (special_mode or {}).get("label"),
+        "mode_note": (special_mode or {}).get("note"),
+        "observed_deck_count": (special_mode or {}).get(
+            "my_deck_count"),
     }
 
 
@@ -139,8 +215,30 @@ def _normalize_posteriors(posteriors):
     return normalized
 
 
+def _class_fields(opp_class_id=None, class_source=None,
+                  class_uncertain=False):
+    """Step 24 對手職業欄位：名稱/來源/不確定標記（純函式）。"""
+    cid = str(opp_class_id) if opp_class_id is not None else "unknown"
+    if cid not in CLASS_NAMES:
+        return {"opp_class_id": "unknown", "opp_class_name": None,
+                "class_source": None, "class_uncertain": False,
+                "class_label": None}
+    source_label = _CLASS_SOURCE_LABELS.get(class_source)
+    label = f"對手職業：{CLASS_NAMES[cid]}"
+    if source_label:
+        label += f"（{source_label}）"
+    if class_uncertain:
+        label += "（不確定）"
+    return {"opp_class_id": cid, "opp_class_name": CLASS_NAMES[cid],
+            "class_source": class_source,
+            "class_uncertain": bool(class_uncertain),
+            "class_label": label}
+
+
 def _build_opponent_section(posteriors, exposed_cards, card_lookup,
-                            key_card_ids, max_rows):
+                            key_card_ids, max_rows,
+                            opp_class_id=None, class_source=None,
+                            class_uncertain=False):
     exposed = Counter()
     if exposed_cards:
         items = (exposed_cards.items()
@@ -165,6 +263,8 @@ def _build_opponent_section(posteriors, exposed_cards, card_lookup,
             "exposed_total": exposed_total,
             "truncated_kinds": 0,
             "has_evidence": exposed_total > 0,
+            **_class_fields(opp_class_id, class_source,
+                            class_uncertain),
         }
 
     top_arch, confidence = max(posts, key=lambda x: x[1])
@@ -210,6 +310,7 @@ def _build_opponent_section(posteriors, exposed_cards, card_lookup,
         "truncated_kinds": len(truncated),
         # Step 20: 無曝光時 confidence 僅為 prior，面板須標示
         "has_evidence": exposed_total > 0,
+        **_class_fields(opp_class_id, class_source, class_uncertain),
     }
 
 
@@ -219,7 +320,13 @@ def build_tracker_panel_data(remaining_cards=None, posteriors=None,
                              max_self_rows=DEFAULT_MAX_SELF_ROWS,
                              max_opp_rows=DEFAULT_MAX_OPP_ROWS,
                              deck_imported=True,
-                             hand_observed=True) -> dict:
+                             hand_observed=True,
+                             special_mode=None,
+                             observed_deck_count=None,
+                             observed_opp_deck_count=None,
+                             my_hp=None, opp_hp=None,
+                             opp_class_id=None, class_source=None,
+                             class_uncertain=False) -> dict:
     """組裝記牌器面板資料（純函式）。
 
     remaining_cards: 我方剩餘牌庫（卡片 dict 或 id 清單，每張一筆）。
@@ -229,20 +336,33 @@ def build_tracker_panel_data(remaining_cards=None, posteriors=None,
     card_lookup: {card_id: card_dict}，供名稱/費用查詢（可為 db.cards）。
     key_card_ids: 指定要列出的對手關鍵牌 id；None 表示列全部剩餘卡種。
     空資料/未知構築一律回傳可直接顯示的結構，不 raise。
+    Step 24: special_mode 為 detect_special_mode 結果（或以
+    observed_deck_count/my_hp/opp_hp 直接判定）；特殊模式僅
+    標示，不改變 40 張基準的剩餘計算。
     """
+    if special_mode is None:
+        special_mode = detect_special_mode({
+            "my_deck_count": observed_deck_count,
+            "opp_deck_count": observed_opp_deck_count,
+            "my_hp": my_hp, "opp_hp": opp_hp})
     return {
         "self": _build_self_section(remaining_cards, card_lookup,
                                     max_self_rows,
                                     deck_imported=deck_imported,
-                                    hand_observed=hand_observed),
-        "opponent": _build_opponent_section(posteriors, exposed_cards,
-                                            card_lookup, key_card_ids,
-                                            max_opp_rows),
+                                    hand_observed=hand_observed,
+                                    special_mode=special_mode),
+        "opponent": _build_opponent_section(
+            posteriors, exposed_cards, card_lookup, key_card_ids,
+            max_opp_rows, opp_class_id=opp_class_id,
+            class_source=class_source,
+            class_uncertain=class_uncertain),
+        "special_mode": special_mode,
     }
 
 
 def build_from_managers(deck_mgr, belief, hand_ids=None, seen_ids=None,
-                        card_lookup=None, key_card_ids=None) -> dict:
+                        card_lookup=None, key_card_ids=None,
+                        special_mode=None) -> dict:
     """以 duck-typing 從 deck_mgr / belief 取資料組裝面板（main.py 使用）。
 
     任一來源缺漏或例外時以空資料降級顯示，不讓背景執行緒崩潰。
@@ -275,6 +395,8 @@ def build_from_managers(deck_mgr, belief, hand_ids=None, seen_ids=None,
     if deck_imported is None:
         deck_imported = bool(getattr(deck_mgr, "active_deck_ids", None))
 
+    # Step 24: 對手職業（徽章/曝光卡推斷）隨面板顯示來源與
+    # 不確定標記；belief 缺欄位（舊物件）時降級 unknown。
     return build_tracker_panel_data(
         remaining_cards=remaining,
         posteriors=posteriors,
@@ -283,4 +405,8 @@ def build_from_managers(deck_mgr, belief, hand_ids=None, seen_ids=None,
         key_card_ids=key_card_ids,
         deck_imported=bool(deck_imported),
         hand_observed=hand_observed,
+        special_mode=special_mode,
+        opp_class_id=getattr(belief, "active_class_id", None),
+        class_source=getattr(belief, "class_source", None),
+        class_uncertain=bool(getattr(belief, "class_uncertain", False)),
     )

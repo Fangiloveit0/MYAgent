@@ -178,10 +178,6 @@ class _DeterminizedTree:
         """回傳待評估的葉狀態 tuple；全部 sim 完成回 None。"""
         while self._pending is None and self.sims_done < self.sims:
             sim = self.base_sim.clone()
-            # Step23 (Gemini): 逐 sim 重播種 rng，避免所有 sim 共用
-            # 同一隨機序列造成搜尋透視隨機結果（chance 應逐 sim 重抽樣）。
-            if getattr(sim, "rng", None) is not None:
-                sim.rng.seed(random.getrandbits(64))
             node = self.root
             path = [(node, sim.active)]
             while node.children and not sim.done:
@@ -235,11 +231,27 @@ class _DeterminizedTree:
             n.visits += 1
             n.value_sum += leaf_val if player == leaf_player else -leaf_val
 
+    def root_action_stats(self) -> dict:
+        """root 各動作 {action: (visits, q)}（Step 24 防呆依據）。"""
+        return {int(a): (int(c.visits), float(c.q))
+                for a, c in self.root.children.items()}
+
     def result(self) -> tuple:
         pi = np.zeros(ACTION_SIZE, dtype=np.float32)
         for a, c in self.root.children.items():
             pi[a] = c.visits
-        return pi / (pi.sum() + 1e-8), self.root_val
+        # Step 24: root value 改為 root 子節點 visit 加權 Q，
+        # 取代「第一次葉評估」單點值——單點 value 飽和至 -1
+        # 時勝率直接顯示 0.0%，與搜尋整體評估脫節。
+        total_visits = sum(c.visits for c in self.root.children.values())
+        if total_visits > 0:
+            root_val = sum(c.value_sum
+                           for c in self.root.children.values()
+                           ) / total_visits
+            root_val = max(-1.0, min(1.0, float(root_val)))
+        else:
+            root_val = self.root_val
+        return pi / (pi.sum() + 1e-8), root_val
 
 
 def run_single_determinized_tree(
@@ -263,7 +275,7 @@ def run_single_determinized_tree(
 def run_parallel_determinized_trees(
     root_env: SVHeadlessEnv, model: SVAlphaNetV2, db: CardDatabase,
     device: torch.device, hidden_pools: list, sims: int = 20,
-    evaluator=None,
+    evaluator=None, return_stats: bool = False,
 ) -> list:
     """多棵決定化樹平行搜尋，葉節點合併批次評估（batch<=len(pools)）。
 
@@ -289,7 +301,76 @@ def run_parallel_determinized_trees(
         logits, values = evaluator(states)
         for i, tree in enumerate(pending):
             tree.apply_leaf(logits[i], float(values[i]))
+    if return_stats:
+        # Step 24: 附 root 動作 visits/Q，供結束回合防呆判定
+        # 「搜尋是否明確評估結束回合最佳」。
+        return [(*t.result(), t.root_action_stats()) for t in trees]
     return [t.result() for t in trees]
+
+
+# Step 24 結束回合防呆門檻：結束回合 Q 須比最佳出牌 Q 高
+# 至少此差（value 尺度 [-1,1]）且票數佔比過半，才允許在
+# 有合法出牌時只建議結束回合，並附可驗證數字理由。
+END_TURN_Q_MARGIN = 0.15
+END_TURN_VOTE_SHARE = 0.5
+
+
+def choose_planned_action(votes, legal_mask, action_q=None,
+                          action_visits=None) -> tuple:
+    """規劃動作選擇 + 結束回合防呆（Step 24 純函式）。
+
+    回傳 (action, guard_info)。規則：
+    - 只在合法動作中選票數最高者（票數全零時取第一個合法）。
+    - 有合法出牌動作（<117）而最佳為結束回合（158）時，
+      除非搜尋明確證明結束回合最佳（Q 差 >= END_TURN_Q_MARGIN
+      且票數佔比 >= END_TURN_VOTE_SHARE），否則改選最佳
+      出牌動作。guard_info 含 overridden / allowed_end_turn /
+      reason（附票數與 Q 數字，可驗證）。
+    """
+    votes = np.asarray(votes, dtype=np.float64).reshape(-1)
+    mask = np.asarray(legal_mask).reshape(-1)
+    legal = [int(a) for a in np.flatnonzero(mask)
+             if a < len(votes)]
+    if not legal:
+        return 158, {"overridden": False, "allowed_end_turn": True,
+                     "reason": "無合法動作，結束回合"}
+    playable = [a for a in legal if a < 117]
+    best = max(legal, key=lambda a: (votes[a], -a))
+    info = {"overridden": False, "allowed_end_turn": False,
+            "playable_actions": playable, "reason": None}
+    if best != 158 or not playable:
+        info["allowed_end_turn"] = best == 158
+        return best, info
+    best_play = max(playable, key=lambda a: (votes[a], -a))
+    total_votes = float(sum(votes[a] for a in legal)) or 1.0
+    end_share = float(votes[158] / total_votes)
+    q = action_q or {}
+    end_q = q.get(158)
+    play_q = q.get(best_play)
+    q_margin = (float(end_q) - float(play_q)
+                if end_q is not None and play_q is not None
+                else None)
+    info.update({"best_playable": best_play,
+                 "end_turn_vote_share": round(end_share, 3),
+                 "end_turn_q": end_q, "best_playable_q": play_q,
+                 "q_margin": (round(q_margin, 3)
+                              if q_margin is not None else None)})
+    if (q_margin is not None and q_margin >= END_TURN_Q_MARGIN
+            and end_share >= END_TURN_VOTE_SHARE):
+        info["allowed_end_turn"] = True
+        info["reason"] = (
+            f"有合法出牌但搜尋明確評估結束回合最佳"
+            f"（Q {float(end_q):.2f} vs 出牌 {float(play_q):.2f}，"
+            f"票數佔比 {end_share:.0%}）")
+        return 158, info
+    info["overridden"] = True
+    info["reason"] = (
+        f"有合法出牌（{len(playable)} 個）且搜尋未明確證明"
+        f"結束回合最佳（票數佔比 {end_share:.0%}"
+        + (f"，Q 差 {q_margin:.2f} < {END_TURN_Q_MARGIN}"
+           if q_margin is not None else "，出牌動作無 Q 證據")
+        + "），改建議出牌")
+    return best_play, info
 
 
 # --- 訓練牌組與 reward shaping（Step 3）---
@@ -924,6 +1005,8 @@ class TacticalBrainV2:
         last_board_boxes 使 overlay 框對準實際從者（Step 3）。
         Step 18: sims 自適應（設定檔/手動覆寫/實測微調）；
         每步附解釋標籤與勝率變化（explain.annotate_action）。
+        Step 24: 結束回合防呆（choose_planned_action）與
+        勝率未校準標記（value 飽和時不顯示 0.0%/100%）。
         """
         from ismcts_config import DEFAULT_SIMS, adapt_sims, clamp_sims
         plan_start = time.perf_counter()
@@ -949,20 +1032,45 @@ class TacticalBrainV2:
             else:
                 hidden_pools = [belief.sample_hidden_pool()
                                 for _ in range(num_trees)]
-            results = run_parallel_determinized_trees(
-                sim_env, self.model, self.db, self.device,
-                hidden_pools, sims=use_sims, evaluator=evaluator)
+            try:
+                results = run_parallel_determinized_trees(
+                    sim_env, self.model, self.db, self.device,
+                    hidden_pools, sims=use_sims, evaluator=evaluator,
+                    return_stats=True)
+            except TypeError:
+                # 測試替身/舊簽名不支援 return_stats 時降級
+                results = run_parallel_determinized_trees(
+                    sim_env, self.model, self.db, self.device,
+                    hidden_pools, sims=use_sims, evaluator=evaluator)
             votes = np.zeros(ACTION_SIZE, dtype=np.float32)
             vals = []
-            for pi_t, v_t in results:
+            q_sum: dict = {}
+            visit_sum: dict = {}
+            for result in results:
+                pi_t, v_t = result[0], result[1]
                 votes += pi_t
                 vals.append(v_t)
+                stats = result[2] if len(result) > 2 else None
+                for act_id, (visits, q) in (stats or {}).items():
+                    q_sum[act_id] = q_sum.get(act_id, 0.0) + q * visits
+                    visit_sum[act_id] = (visit_sum.get(act_id, 0)
+                                         + visits)
+            action_q = {a: q_sum[a] / visit_sum[a]
+                        for a in q_sum if visit_sum[a] > 0}
 
-            step_win_prob = round((float(np.mean(vals)) + 1.0) * 50.0, 1)
+            from explain import is_value_saturated, value_to_win_prob
+            mean_val = float(np.mean(vals)) if vals else 0.0
+            step_win_prob = value_to_win_prob(mean_val)
+            uncalibrated = is_value_saturated(mean_val)
             if step_idx == 1:
                 win_prob = step_win_prob
+                self.last_win_prob_uncalibrated = uncalibrated
 
-            best_act = int(np.argmax(votes))
+            # Step 24: 合法動作內選票 + 結束回合防呆（有合法
+            # 出牌時不得只建議結束回合，除非 Q/票數明確證明）
+            best_act, guard = choose_planned_action(
+                votes, sim_env.get_legal_mask(), action_q=action_q,
+                action_visits=visit_sum)
             info = sim_env.describe_action(
                 best_act, hand_boxes or None,
                 dynamic_board_boxes=board_boxes)
@@ -981,7 +1089,14 @@ class TacticalBrainV2:
             actions_ui.append(info)
             stepped = sim_env.step(best_act)
             annotate_action(info, env_before, best_act, sim_env,
-                            step_win_prob, prev_win_prob)
+                            step_win_prob, prev_win_prob,
+                            uncalibrated=uncalibrated)
+            info["action"] = best_act
+            info["guard"] = guard
+            if guard.get("reason"):
+                info["reason"] += f"；{guard['reason']}"
+                if guard.get("overridden"):
+                    info["label"] += "（防呆：有牌可打）"
             if not stepped:
                 info["label"] += "（非法動作，已停止規劃）"
                 break

@@ -44,6 +44,11 @@ def format_diag_summary(db=None, belief=None) -> list:
             snap = belief.snapshot_state()
             lines.append(f"[Diag] 對手職業: {snap['active_class_id']} | "
                          f"已曝光: {sum(snap['exposed_cards'].values())} 張")
+            # Step 24: 職業來源/證據/不確定，供確認推斷收斂路徑
+            lines.append(
+                f"[Diag] 職業來源: {snap.get('class_source')} | "
+                f"證據: {snap.get('class_evidence')} | "
+                f"不確定: {snap.get('class_uncertain')}")
             posts = snap["posteriors"][:3]
             if posts:
                 top = "、".join(f"{name} {prob:.1%}" for name, prob in posts)
@@ -106,19 +111,22 @@ def run_roi_diagnostic(perception: ScreenPerception):
         draw_and_log(f"my_board_{idx}", box, (0, 255, 0), read_ocr=False)
     for idx, box in enumerate(opp_boxes):
         draw_and_log(f"opp_board_{idx}", box, (255, 0, 255), read_ocr=False)
-    for name in ("my_hand_count", "opp_hand_count"):
+    for name in ("my_hand_count", "opp_hand_count",
+                 "my_deck_count", "opp_deck_count"):
         if name in ROI_MAP:
             draw_and_log(name, ROI_MAP[name], (0, 255, 128))
 
     # 資源 ROI（2026-12-12 實機校準；UNCALIBRATED 者語意/閾值待確認）
     print("  [資源 ROI]")
     for name in ("my_graveyard", "opp_graveyard", "ep_orbs", "sep_orbs",
-                 "opp_ep_orbs", "opp_sep_orbs", "opp_class_icon"):
+                 "opp_ep_orbs", "opp_sep_orbs", "opp_class_icon",
+                 "my_class_icon"):
         box = ROI_MAP.get(name)
         if box:
             suffix = "（語意待確認）" if name in UNCALIBRATED_ROIS else ""
             draw_and_log(name, box, (0, 255, 128),
-                         read_ocr=name.endswith("graveyard"))
+                         read_ocr=name.endswith(
+                             ("graveyard", "deck_count")))
             if suffix:
                 print(f"    ^ {name}{suffix}")
     if hasattr(perception, "_read_orb_count"):
@@ -130,10 +138,21 @@ def run_roi_diagnostic(perception: ScreenPerception):
             count, ok = perception._read_orb_count(frame, roi_key, hsv, key)
             print(f"  - {roi_key:16s} | 剩餘點數: {count} | "
                   f"信心: {'ok' if ok else '低（讀取失敗，回退 last-known）'}")
-    if hasattr(perception, "_extract_opp_class_icon"):
-        info = perception._extract_opp_class_icon(frame)
-        print(f"  - opp_class_icon   | 擷取形狀: {info['icon_shape']} | "
-              f"職業: {info['opp_class_id']}（分類器未完成，不臆測）")
+    if hasattr(perception, "_extract_class_icon"):
+        # Step 24: 雙方職業圖示裁切路徑與中心像素，供校準
+        for roi_key in ("opp_class_icon", "my_class_icon"):
+            info = perception._extract_class_icon(frame, roi_key)
+            print(f"  - {roi_key:16s} | 擷取形狀: {info['icon_shape']} | "
+                  f"中心像素: {info.get('center_px')} | "
+                  f"裁切路徑: {info.get('crop_path')} | "
+                  f"模板: {info.get('templates')} | "
+                  f"職業: {info['opp_class_id']}")
+    if hasattr(perception, "_read_deck_count"):
+        for roi_key in ("my_deck_count", "opp_deck_count"):
+            value, ok = perception._read_deck_count(frame, roi_key)
+            print(f"  - {roi_key:16s} | 牌庫張數 OCR: {value} | "
+                  f"信心: {'ok' if ok else '低（ROI 待校準）'} | "
+                  f"裁切路徑: data/{roi_key}_crop.png")
 
     cv2.imwrite(DEBUG_IMG_PATH, vis)
     print(f"\n[Calibrator] 視覺化對位圖已儲存至：{DEBUG_IMG_PATH}")
@@ -259,6 +278,23 @@ def run_identify_diagnostic(perception: ScreenPerception,
                   "data/class_icons/<class_id>.png"
                   "（1精靈 2皇家 3巫師 4龍族 5夜魔 6主教 7超越者）"
                   "即可啟用自動辨識。")
+        # Step 24: 我方職業圖示與雙方牌庫數字裁切一併存檔校準
+        my_info = perception._extract_class_icon(frame, "my_class_icon")
+        my_crop = getattr(perception, "last_my_class_crop", None)
+        if my_crop is not None and getattr(my_crop, "size", 0):
+            my_path = os.path.join(out_dir, "my_class_icon_crop.png")
+            cv2.imwrite(my_path, my_crop)
+            print(f"[Diag] 我方職業圖示裁切已存: {my_path} "
+                  f"（中心像素 {my_info.get('center_px')}）")
+        for roi_key in ("my_deck_count", "opp_deck_count"):
+            box = ROI_MAP.get(roi_key)
+            if box:
+                crop_path = os.path.join(out_dir, f"{roi_key}_crop.png")
+                cv2.imwrite(crop_path, perception._crop(frame, box))
+                value, ok = perception._read_deck_count(frame, roi_key)
+                print(f"[Diag] {roi_key} 裁切已存: {crop_path} "
+                      f"（OCR: {value}，ok={ok}；牌庫>40 或血量>20 "
+                      "標示單人/特殊模式）")
     except Exception as exc:
         print(f"[Diag] 職業徽章裁切失敗: {exc}")
     for line in format_diag_summary(
