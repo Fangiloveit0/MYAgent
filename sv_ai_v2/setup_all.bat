@@ -21,10 +21,12 @@ rem  both rules, see tests/test_step37c.py.
 rem
 rem  Order: 1/7 git update, 2/7 crawl latest cards,
 rem  3/7 recompile latest 6 sets, 4/7 build-meta,
-rem  5/7 bench, 6/7 train 1000, 7/7 calibrate.
+rem  5/7 bench, 6/7 reset old model and sandbox CR then
+rem  train 1000 from scratch, 7/7 calibrate.
 rem
 rem  Failure policy:
-rem  - Steps 1, 2, 3, 4 and 6 are fatal stops. Later steps depend
+rem  - Steps 1, 2, 3, 4 and 6 are fatal stops. The reset in
+rem    step 6 is fatal too. Later steps depend
 rem    on their output, new code, new effects, meta deck
 rem    mapping and new weights. Continuing after a failure
 rem    would waste a long training run or calibrate stale
@@ -44,18 +46,20 @@ cd /d "%~dp0.."
 echo ============================================
 echo  sv_ai_v2 setup_all one-click full pipeline
 echo  update, crawl latest cards, recompile latest 6 sets,
-echo  build-meta, bench, train 1000 games, calibrate
+echo  build-meta, bench, reset old model, train 1000 from scratch, calibrate
 echo ============================================
 echo Estimated time: about 15 to 40 minutes, depends on CPU.
 echo   Train 1000 games takes 10 minutes or more, calibrate
 echo   takes several to over ten minutes, other steps usually
 echo   finish within a few minutes each. CPU load is high, the
 echo   game and live may slow down, do not play matches now.
+echo WARNING: step 6 backs up old weights and sandbox state
+echo   with a date suffix, resets sandbox CR to 1500, then
+echo   trains from scratch without resume. Old backups are kept.
 echo To stop: press Ctrl+C at any time. If asked Terminate
-echo   batch job, type Y to confirm. Run this script again to
-echo   resume, train uses --resume from its checkpoint, no
-echo   need to start over. If only calibrate is missing, run
-echo   that step alone instead of the whole pipeline.
+echo   batch job, type Y to confirm. Running setup_all again
+echo   resets the model again, so do not rerun the whole
+echo   pipeline just to redo calibrate. Run that step alone.
 echo.
 set "FAIL_STEP=preflight checks"
 set "FAIL_HINT=Make sure this script runs inside the sv_ai_v2 folder of the MYAgent repo. Do not copy the bat alone to the desktop, use a shortcut there instead."
@@ -108,10 +112,12 @@ python main.py --mode bench
 if errorlevel 1 set "WARN_BENCH=1"
 if "%WARN_BENCH%"=="1" echo [WARNING] bench did not succeed. Only latency measurement and recommended sims are affected, continuing. Please screenshot the bench output above and report it.
 echo.
-echo [6/7] Offline training: train 1000 games with --resume. Longest step, please wait ...
-set "FAIL_STEP=[6/7] train"
-set "FAIL_HINT=Calibrating stale weights would mislead, so calibrate is skipped. Run this script again and train resumes from its checkpoint, no need to start over."
-python main.py --mode train --episodes 1000 --resume
+echo [6/7] Reset old model and sandbox CR, then train 1000 games from scratch. Longest step, please wait ...
+set "FAIL_STEP=[6/7] reset and train"
+set "FAIL_HINT=Reset or training failed, so calibrate is skipped. Dated backups are kept. Screenshot the error above and report it. Do not train by hand before the reset succeeds, or polluted old weights may load again."
+python reset_model_state.py
+if errorlevel 1 goto :fail
+python main.py --mode train --episodes 1000
 if errorlevel 1 goto :fail
 echo.
 echo [7/7] Win rate calibration: calibrate 90 games. Self-play collection, several to over ten minutes ...
@@ -136,7 +142,7 @@ exit /b 2
 
 :all_ok
 echo  Full pipeline succeeded: update, crawl, compile, build-meta, bench,
-echo  train 1000 and calibrate all passed.
+echo  reset, train 1000 from scratch and calibrate all passed.
 echo  Next step: double-click start_live.bat to start live assist.
 echo ============================================
 pause
@@ -149,8 +155,8 @@ echo  [ERROR] %FAIL_STEP% failed, stopped. Later steps will not run.
 echo  %FAIL_HINT%
 echo  Please screenshot the full error above, including the step
 echo  number and the original error text, not only the last line.
-echo  After fixing it, double-click setup_all.bat again. Finished
-echo  train progress resumes with --resume, no need to start over.
+echo  After fixing it, double-click setup_all.bat again. Note
+echo  that setup_all resets the model again with dated backups.
 echo ============================================
 pause
 exit /b 1

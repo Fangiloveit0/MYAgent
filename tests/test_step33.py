@@ -5,7 +5,7 @@ python/git 前置檢查、七步指令順序（Step70 加 crawl）與逐步進�
 每步 errorlevel 檢查、致命停點（git/編譯/build-meta/train
 goto :fail 不續行）與警告續行（bench/calibrate 設旗標、
 整體標示未完全成功、結束碼 2）、中文錯誤與截圖回報提示、
-git 未提交改動提示、耗時預估與 Ctrl+C/--resume 續訓說明、
+git 未提交改動提示、耗時預估與 Ctrl+C/Step73 重設不 resume 說明、
 不含破壞性 git 指令、README setup_all 說明段落。
 執行：python3 tests/test_step33.py（在 step33/ 目錄下）
 純靜態讀檔檢查，不 import sv_ai_v2 程式，故無需 stub；
@@ -25,11 +25,12 @@ COMMANDS = [
     "python compile_effects_llm.py --provider local --force",
     "python main.py --mode build-meta",
     "python main.py --mode bench",
-    "python main.py --mode train --episodes 1000 --resume",
+    "python reset_model_state.py",  # Step73 訓練前重設
+    "python main.py --mode train --episodes 1000",
     "python main.py --mode calibrate --games 90",  # Step37B
 ]
 # 致命停點指令：失敗必須 goto :fail，不得續行後續步驟
-FATAL = COMMANDS[:5] + [COMMANDS[6]]
+FATAL = COMMANDS[:5] + [COMMANDS[6], COMMANDS[7]]
 # 警告續行指令：失敗只設旗標，不 goto :fail
 WARN_ONLY = {
     "python main.py --mode bench": "WARN_BENCH",
@@ -111,7 +112,7 @@ class TestSetupAllBat(unittest.TestCase):
         # 每步進度標籤出現在該步指令之前
         step_cmds = [COMMANDS[0], COMMANDS[2], COMMANDS[3],
                      COMMANDS[4], COMMANDS[5], COMMANDS[6],
-                     COMMANDS[7]]
+                     COMMANDS[8]]
         for lb, cmd in zip(labels, step_cmds):
             echo_at = [i for i, ln in enumerate(self.lines)
                        if ln.startswith("echo") and lb in ln]
@@ -168,11 +169,13 @@ class TestSetupAllBat(unittest.TestCase):
         for destructive in ("git reset", "git stash",
                             "git checkout --", "git clean"):
             self.assertNotIn(destructive, self.bat)
-        # 耗時預估、Ctrl+C 中斷、--resume 續訓說明（開頭提示）
+        # 耗時預估、Ctrl+C 中斷、Step73 重設說明（開頭提示）
         self.assertIn("Estimated time", self.bat)
         self.assertIn("minutes", self.bat)
         self.assertIn("Ctrl+C", self.bat)
-        self.assertIn("resume", self.bat)
+        self.assertIn("without resume", self.bat)
+        self.assertIn("date suffix", self.bat)
+        self.assertNotIn("--resume", self.bat)
         step1_echo = [i for i, ln in enumerate(self.lines)
                       if ln.startswith("echo") and "[1/7]" in ln][0]
         head = "\n".join(self.lines[:step1_echo])
@@ -193,7 +196,8 @@ class TestReadmeSetupAll(unittest.TestCase):
         for cmd in ("git pull", "--mode crawl --max-pages 60",
                     "compile_effects_llm.py --provider local --force",
                     "--mode build-meta", "--mode bench",
-                    "--mode train --episodes 1000 --resume",
+                    "reset_model_state.py",
+                    "--mode train --episodes 1000",
                     "--mode calibrate"):
             self.assertIn(cmd, section)
         self.assertIn("未完全成功", section)

@@ -36,7 +36,7 @@ python main.py --mode train --episodes 500
 | `start_live.bat` | 啟動即時輔助（live，啟動前自動 pull 更新） |
 | `start_train.bat` | 離線訓練（可輸入局數，預設 500，自動續訓） |
 | `update.bat` | git pull + 重新爬蟲 + build-meta + 最新 6 彈效果編譯 |
-| `setup_all.bat` | 一鍵全流程：更新 → 重新爬蟲 → 重編譯最新 6 彈 → build-meta → bench → train 1000 → calibrate（見下） |
+| `setup_all.bat` | 一鍵全流程：更新 → 重新爬蟲 → 重編譯最新 6 彈 → build-meta → bench → 備份舊模型並重置沙盒 CR → train 1000 從零訓練 → calibrate（見下） |
 | `build_exe.bat` | 一鍵打包 exe（PyInstaller onedir，見下方打包章節） |
 
 ### setup_all.bat 一鍵全流程（Step 33）
@@ -45,13 +45,19 @@ python main.py --mode train --episodes 500
 `git checkout main` + `git pull` → `python main.py --mode crawl --max-pages 60`
 → `python compile_effects_llm.py --provider local --force`（預設只編最新 6 彈，產出 `data/needs_llm_report.txt` 與 `data/effects_audit_report.txt`）
 → `python main.py --mode build-meta` → `python main.py --mode bench`
-→ `python main.py --mode train --episodes 1000 --resume`
+→ `python reset_model_state.py`（Step73 模型參數重設：舊權重、checkpoint、
+`.prev`/`.candidate` 與舊 `calibration.json` 改名加日期時間後綴備份保留、
+現役位置清空；沙盒狀態先備份再保留名單/牌組、只把全體 CR 重置為 1500
+並歸零戰績，模型天梯 CR 同步備份重置）
+→ `python main.py --mode train --episodes 1000`（從零訓練，不加 `--resume`；
+只拿掉 `--resume` 仍會載入舊權重檔，故必須先重設移走現役權重）
 → `python main.py --mode calibrate`。預估約 15–40 分鐘（依 CPU，
 train 約 10 分鐘起、calibrate 數分鐘至十餘分鐘），期間 CPU 占用高、
-遊戲與 live 可能變慢。按 Ctrl+C 可中斷；重新雙擊即可，train 會以
-`--resume` 自 checkpoint 續訓，不必從零開始。
+遊戲與 live 可能變慢。按 Ctrl+C 可中斷；注意每次重跑整個 `setup_all.bat`
+都會再次備份並重設模型、沙盒 CR 歸零重來（備份保留可手動還原），
+只想補跑 calibrate 時請單獨跑該步，不要重跑全流程。
 
-失敗策略：git 更新、重新爬蟲、效果編譯、build-meta、train 失敗為致命停點，
+失敗策略：git 更新、重新爬蟲、效果編譯、build-meta、模型重設、train 失敗為致命停點，
 停在該步不跑後續（避免用舊程式碼/舊效果浪費長訓練、或校準到舊權重），
 視窗會印中文錯誤並提示截圖回報；bench 失敗只警告續行（僅延遲量測，
 且排在 train 前尚無權重時本來就可能失敗）；calibrate 失敗警告但整體

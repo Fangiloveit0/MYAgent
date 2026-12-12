@@ -54,7 +54,7 @@ hiddenimports = [
     "auto_update", "class_icon", "control_panel", "deck_import", "evolution", "targeted_training", "league_training", "reward_system", "anti_overfit", "ladder_cr", "overnight_training", "ladder_sandbox", "sandbox_replay",
     "compile_effects_llm",
     "config", "curriculum", "explain", "io_utils", "ismcts_config",
-    "launcher", "match_log", "match_report",
+    "launcher", "match_log", "match_report", "reset_model_state",
     # Step49A：平行訓練（spawn worker 以模組名 import）
     "parallel_training", "multiprocessing",
     "module_1_database", "module_2_simulator",

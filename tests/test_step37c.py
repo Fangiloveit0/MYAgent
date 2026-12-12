@@ -39,7 +39,8 @@ KEY_COMMANDS = {
         "python compile_effects_llm.py --provider local --force",
         "python main.py --mode build-meta",
         "python main.py --mode bench",
-        "python main.py --mode train --episodes 1000 --resume",
+        "python reset_model_state.py",
+        "python main.py --mode train --episodes 1000",
         "python main.py --mode calibrate --games 90",
         # 結束碼在檔案中的出現順序：警告續行 2、全成功 0、致命 1
         "exit /b 2",
