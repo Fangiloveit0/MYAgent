@@ -642,11 +642,22 @@ def _extract_actions(segment: str, token_stat_map=None):
             re.search(r"(?:自己的)?PP回復" + _NUM + r"點", seg) or \
             re.search(r"回復(?:自己的)?PP" + _NUM + r"點", seg):
         acts.append(_act("restore_pp", _n(m.group(1))))
-    # Step34A：EP/SEP 回復（sim 上限 2）
-    if m := re.search(r"(?:回復|獲得)" + _NUM + r"點SEP|SEP\+" + _NUM, seg):
-        acts.append(_act("gain_sep", _n(m.group(1) or m.group(2))))
-    if m := re.search(r"(?:回復|獲得)" + _NUM + r"點EP|(?<!S)EP\+" + _NUM, seg):
-        acts.append(_act("gain_ep", _n(m.group(1) or m.group(2))))
+    # Step34A/35A：EP/SEP 回復（sim 上限 2）；含中文
+    # 進化點/超進化點與 EP回復N點/回復EPN點 語序
+    # （原僅「回復N點EP」可解析，其餘標 needs_llm）
+    if m := re.search(r"(?:回復|獲得)" + _NUM
+                      + r"點(?:SEP|超進化點)|SEP\+" + _NUM
+                      + r"|SEP回復" + _NUM + r"點|回復SEP"
+                      + _NUM + r"點", seg):
+        acts.append(_act("gain_sep", _n(
+            m.group(1) or m.group(2) or m.group(3) or m.group(4))))
+    if m := re.search(r"(?:回復|獲得)" + _NUM
+                      + r"點(?:(?<!S)EP|(?<!超)進化點)"
+                      r"|(?<!S)EP\+" + _NUM
+                      + r"|(?<!S)EP回復" + _NUM + r"點|回復(?<!S)EP"
+                      + _NUM + r"點", seg):
+        acts.append(_act("gain_ep", _n(
+            m.group(1) or m.group(2) or m.group(3) or m.group(4))))
 
     # --- 增益/減益 ---
     buff_found = any(a["action_type"].startswith("buff") for a in acts)
@@ -1276,7 +1287,7 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
     （build_token_stat_map），具名召喚/加入手牌/變身查表
     （靜態 TOKEN_STAT_MAP 墊底）；查不到維持 needs_llm。
     """
-    raw_text = (raw_text or "").strip()
+    raw_text = raw_text.strip() if isinstance(raw_text, str) else ""
     # Step34A：對手同義詞正規化（對手主戰者/對手的從者/對手回合）
     raw_text = raw_text.replace("對手的", "敵方").replace("對手", "敵方")
     # 常駐關鍵字：排除「獲得X」的暫時賦予後仍出現者
@@ -1428,8 +1439,10 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
 
 def compile_card_rule_based(card: dict, token_stat_map=None) -> dict:
     """以卡片 dict 編譯：skill_text 主文 + evo_skill_text 進化分支。"""
-    skill = (card.get("skill_text") or "").strip()
-    evo = (card.get("evo_skill_text") or "").strip()
+    skill = card.get("skill_text")
+    skill = skill.strip() if isinstance(skill, str) else ""
+    evo = card.get("evo_skill_text")
+    evo = evo.strip() if isinstance(evo, str) else ""
     if skill or evo:
         compiled = compile_with_local_heuristic(
             skill, card_name=card.get("name", ""),
@@ -1448,8 +1461,10 @@ def compile_card_rule_based(card: dict, token_stat_map=None) -> dict:
             compiled["unparsed_segments"] += \
                 evo_compiled["unparsed_segments"]
         return compiled
+    raw = card.get("raw_text", "")
     return compile_with_local_heuristic(
-        card.get("raw_text", ""), card_name=card.get("name", ""),
+        raw if isinstance(raw, str) else "",
+        card_name=card.get("name", ""),
         card_type=card.get("type", ""),
         token_stat_map=token_stat_map)
 
@@ -1561,9 +1576,15 @@ def needs_llm_entries(cards, set_limit: int = LATEST_SET_COUNT) -> list:
     unparsed_segments, raw_text}]，依 id 排序（數字 id 數值序、
     其餘字串序在後）。
 
-    只列最新 set_limit 彈（latest_card_set_ids，與 compile
-    卡包篩選一致）：舊彈與卡包不明者不列；卡池全無
-    card_set_id 時無從篩選，列全部（報告表頭明示）。
+    只列 compile 範圍內且確屬最新彈的卡片（Step35A：以
+    select_compile_scope 為準）。原 Step34B 只比對
+    latest_card_set_ids 最大 6 彈，rotation 矛盾改以
+    is_include_rotation 篩選時會漏列實際編譯的 rotation
+    卡、甚至列出已被跳過的最大 6 彈；無 card_set_id 但
+    rotation/前綴推定屬最新彈者亦漏列。維持 Step34B 原意：
+    卡包不明（unknown，雖照常編譯）與被連結的舊彈 token
+    不列，舊彈（skipped）不列。
+    set_limit<=0/None = 全部卡包（同 select_compile_scope）。
     判定優先序：卡片頂層 needs_llm（compile 寫入）-> effects_v2
     內 needs_llm -> 皆缺時以規則式重算（舊 cards.json）。無技能
     文字者不列（頂層旗標可能是舊殘留）。未解析段落取
@@ -1574,13 +1595,22 @@ def needs_llm_entries(cards, set_limit: int = LATEST_SET_COUNT) -> list:
     else:
         items = [(c.get("id") or c.get("card_id") or "", c)
                  for c in (cards or []) if isinstance(c, dict)]
-    allowed_sets = set(latest_card_set_ids(cards, set_limit))
+    scope = select_compile_scope(cards, set_limit)
+    compile_ids = scope["compile_ids"]
+    selected_sets = set(scope["selected_set_ids"])
     entries, token_stat_map = [], None
     for cid, card in items:
         if not isinstance(card, dict):
             continue
-        if allowed_sets and _card_set_key(card) not in allowed_sets:
-            continue  # 舊彈/卡包不明不列（Nai：只列最新 6 彈）
+        if str(cid) not in compile_ids:
+            continue  # 範圍外舊彈不列（Nai：只列最新 6 彈）
+        if scope["method"] == "card_set_id" \
+                and str(cid) in scope["unknown_ids"]:
+            continue  # 卡包不明不列（Step34B 原意，雖照常編譯；
+            # unknown_all 時全卡皆 unknown，須全列）
+        set_id = _card_set_key(card)
+        if set_id and selected_sets and set_id not in selected_sets:
+            continue  # 連結入編譯的舊彈 token 不列
         raw_text = _collapse_ws(
             card.get("skill_text") or card.get("raw_text")
             or card.get("evo_skill_text"))
@@ -1626,14 +1656,26 @@ def format_needs_llm_report(cards) -> str:
     無未解析段落記錄（例如具名 token 身材未知、LLM 編譯結果
     未附段落）時附原文，仍可定位待補強處，不臆測段落。
     """
+    scope = select_compile_scope(cards, LATEST_SET_COUNT)
     return _format_needs_llm_entries(
-        needs_llm_entries(cards), latest_card_set_ids(cards))
+        needs_llm_entries(cards), scope["selected_set_ids"],
+        scope=scope)
 
 
-def _format_needs_llm_entries(entries, allowed_sets=None) -> str:
+def _format_needs_llm_entries(entries, allowed_sets=None,
+                              scope=None) -> str:
     lines = [f"needs_llm 逐卡清單（共 {len(entries)} 張）",
              "來源：compile 後卡片資料庫；每張列卡名/id/未解析段落。"]
-    if allowed_sets:
+    method = (scope or {}).get("method", "")
+    if method == "unknown_all":
+        lines.append("範圍：卡表無 card_set_id 資訊，未篩選卡包。")
+    elif method and method != "card_set_id":
+        # Step35A：非 card_set_id 篩選（rotation 矛盾/無彈號/
+        # 未篩選）表頭明示 method 與推定說明，不假稱最新 N 彈
+        lines.append(
+            f"範圍：依 compile 篩選（method={method}）："
+            f"{scope.get('note', '')}；範圍外舊彈不列。")
+    elif allowed_sets:
         lines.append(
             f"範圍：最新 {len(allowed_sets)} 彈卡包"
             f"（card_set_id：{', '.join(allowed_sets)}），舊彈不列。")
@@ -1665,9 +1707,10 @@ def write_needs_llm_report(cards, path=None) -> tuple:
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
     entries = needs_llm_entries(cards)
+    scope = select_compile_scope(cards, LATEST_SET_COUNT)
     with open(path, "w", encoding="utf-8") as f:
         f.write(_format_needs_llm_entries(
-            entries, latest_card_set_ids(cards)))
+            entries, scope["selected_set_ids"], scope=scope))
     return path, len(entries)
 
 
@@ -1953,10 +1996,19 @@ def fill_token_stats(compiled: dict, token_stat_map=None) -> dict:
 def process_single_card(cid: str, card: dict, provider: str, model_name: str,
                         token_stat_map=None) -> tuple[str, dict, str | None]:
     card.pop("skipped_old_pack", None)  # Step34A 重新入選即清除
-    raw_text = card.get("raw_text", "").strip()
+    # Step35A：raw_text 可能為 None/非字串（損壞資料）不 crash；
+    # raw_text 空但 skill_text/evo_skill_text 有文時以該文編譯
+    # （原直接寫空 schema 靜默丟棄效果且 needs_llm 殘留 True）
+    raw_text = ""
+    for key in ("raw_text", "skill_text", "evo_skill_text"):
+        value = card.get(key)
+        if isinstance(value, str) and value.strip():
+            raw_text = value.strip()
+            break
     if not raw_text:
-        empty_schema = {"target_mode": "none", "keywords": card.get("keywords", []), "is_earth_sigil": False, "branches": []}
+        empty_schema = {"target_mode": "none", "keywords": card.get("keywords", []), "is_earth_sigil": False, "branches": [], "needs_llm": False, "unparsed_segments": []}
         sync_legacy_effects(card, empty_schema)
+        card["needs_llm"] = False
         return cid, card, None
 
     user_prompt = f"卡名：{card.get('name')} | 類型：{card.get('type')} | 費用：{card.get('cost')}\n能力原文：{raw_text}"

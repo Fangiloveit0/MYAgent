@@ -1280,8 +1280,15 @@ class CardDatabase:
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
-            print("[Database] 未安裝 playwright，改用種子卡池。")
-            self.create_starter_seed()
+            # Step35A：與 Chromium 啟動失敗/完全抓不到兩路徑
+            # 一致，既有卡池不被種子覆寫落檔（原無條件
+            # create_starter_seed 會把 993 張 cards.json 洗掉）
+            print("[Database] 未安裝 playwright。")
+            if self.cards:
+                print("[Database] 保留既有卡片庫，不覆寫。")
+            else:
+                print("[Database] 改用種子卡池。")
+                self.create_starter_seed()
             return False
 
         network_entries = []   # 診斷 log：所有 response
@@ -1628,7 +1635,10 @@ class CardDatabase:
         self.save()
         self.load()
         print(f"[Database] 全卡池建庫完成，共 {len(self.cards)} 張卡片。")
-        return True
+        # Step35A：中斷（KeyboardInterrupt）進度已存檔但卡池
+        # 不完整，回 False 使結束碼非 0（S4 不假成功），
+        # 腳本鏈/使用者可知需重跑 crawl 續抓
+        return not interrupted
 
     def rank_crop_candidates(self, bgr_crop: np.ndarray,
                              top_n: int = 5,

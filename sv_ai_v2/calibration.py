@@ -65,6 +65,19 @@ _PLATT_PRIOR = 1.0
 _PLATT_A_MAX = 10.0
 
 
+def _effective_min_samples(min_samples) -> int:
+    """門檻下限固定 MIN_SAMPLES（Step33 S5 / Step35A）。
+
+    None/無法解析退回 MIN_SAMPLES（不 crash）；較低值夾至
+    MIN_SAMPLES，fit/reject/run/save/load/is_usable 一致，
+    不允許以 min_samples=0 繞過樣本門檻套用弱校準。
+    """
+    try:
+        return max(MIN_SAMPLES, int(min_samples))
+    except (TypeError, ValueError):
+        return MIN_SAMPLES
+
+
 def default_calibration_path() -> str:
     """data/calibration.json（config.DATA_DIR 為準）。"""
     try:
@@ -134,10 +147,17 @@ def _normalize_samples(samples) -> list:
             game_id = item[2] if len(item) > 2 else None
             v = float(value)
             y = float(label)
-        except (TypeError, ValueError, IndexError):
+        except (TypeError, ValueError, IndexError, KeyError):
             continue
         if math.isnan(v) or y not in (0.0, 1.0):
             continue
+        if game_id is not None:
+            try:
+                hash(game_id)
+            except TypeError:
+                # Step35A：unhashable game_id（list/dict）轉穩定
+                # 字串鍵，_sample_gate/_fold_assignment 不 crash
+                game_id = ("__unhashable__", repr(game_id))
         out.append((max(-1.0, min(1.0, v)), int(y), game_id))
     return out
 
@@ -324,8 +344,9 @@ def _valid_calibration(calib, min_samples: int = None) -> bool:
         n = int(calib.get("n_samples", 0))
     except (TypeError, ValueError):
         return False
-    threshold = MIN_SAMPLES if min_samples is None \
-        else int(min_samples)
+    # Step35A：load/is_usable 同受 MIN_SAMPLES 下限，
+    # min_samples=0 不能繞過門檻（S5 一致性補齊）
+    threshold = _effective_min_samples(min_samples)
     if n < threshold:
         return False
     method = calib.get("method")
@@ -458,7 +479,7 @@ def fit_calibration(samples, min_samples: int = MIN_SAMPLES,
     """
     # Step33 S5：門檻下限固定 MIN_SAMPLES，fit/save/load 一致，
     # 不允許以較低 min_samples 擬合出存不下/顯示門檻不一致的校準。
-    min_samples = max(MIN_SAMPLES, int(min_samples))
+    min_samples = _effective_min_samples(min_samples)
     norm = _normalize_samples(samples)
     if _sample_gate(norm, min_samples) is not None:
         return None
@@ -521,7 +542,7 @@ def calibration_reject_reason(samples,
                               min_samples: int = MIN_SAMPLES):
     """擬合被拒原因（通過回 None），供 CLI 印中文提示。"""
     return _sample_gate(_normalize_samples(samples),
-                        max(MIN_SAMPLES, int(min_samples)))
+                        _effective_min_samples(min_samples))
 
 
 # ------------------------------------------------------------------
@@ -692,7 +713,7 @@ def collect_self_play_samples(decks, evaluator, db=None,
     return samples
 
 
-def _build_real_setup(db):
+def _build_real_setup(db, weights_path: str = None):
     """真實環境：db / 構築 / evaluator / 權重路徑（延遲 import）。
 
     構築來源與 train 一致（meta_archetypes + 使用者牌組，
@@ -701,11 +722,15 @@ def _build_real_setup(db):
     回傳 (db, decks, evaluator, weights_path, error, digest)。
     digest 在載入模型當下計算（Step33 S3），蒐集期間權重檔
     被平行重訓覆寫也不會綁錯；digest 為 None 視失敗。
+    Step35A：weights_path 可指定（原 run_calibration 傳入
+    會被忽略、默默改用預設權重）；權重載入失敗（損壞/
+    維度不符）直接中止，不校準隨機模型再綁 digest。
     """
     from config import MODEL_WEIGHTS_PATH
-    if not os.path.exists(MODEL_WEIGHTS_PATH):
-        return (db, None, None, MODEL_WEIGHTS_PATH,
-                f"找不到模型權重 {MODEL_WEIGHTS_PATH}，"
+    weights_path = weights_path or MODEL_WEIGHTS_PATH
+    if not os.path.exists(weights_path):
+        return (db, None, None, weights_path,
+                f"找不到模型權重 {weights_path}，"
                 "請先訓練：python main.py --mode train "
                 "--episodes 500，再執行校準。", None)
     if db is None:
@@ -731,23 +756,29 @@ def _build_real_setup(db):
         if user_deck:
             decks = [user_deck] + decks
     if not decks:
-        return (db, None, None, MODEL_WEIGHTS_PATH,
+        return (db, None, None, weights_path,
                 "卡池為空，無法蒐集校準樣本（請先 --mode crawl）。",
                 None)
     device = torch.device(
         "cuda" if torch.cuda.is_available() else "cpu")
     # Step33 S3：載入前先算 sha（載入的即此檔內容）；
     # 算不出（檔案競態消失）直接失敗，不產生無綁定校準。
-    digest = weights_sha256(MODEL_WEIGHTS_PATH)
+    digest = weights_sha256(weights_path)
     if not digest:
-        return (db, None, None, MODEL_WEIGHTS_PATH,
+        return (db, None, None, weights_path,
                 "模型權重讀取失敗，無法綁定校準；請確認權重檔"
                 "存在且未被其他程序占用後重跑。", None)
     model = SVAlphaNetV2().to(device)
-    _load_weights(model, MODEL_WEIGHTS_PATH, device)
+    if not _load_weights(model, weights_path, device):
+        # Step35A：損壞/舊維度權重載入失敗時模型是隨機初始化，
+        # 校準它再綁 digest 會產生誤導校準（日後權重修復/
+        # 環境改變載入成功時被套用），必須中止不蒐集。
+        return (db, None, None, weights_path,
+                "模型權重載入失敗（檔案損壞或維度不符），"
+                "不校準隨機模型；請重新訓練後再執行校準。", None)
     model.eval()
     return (db, decks, make_torch_evaluator(model, device),
-            MODEL_WEIGHTS_PATH, None, digest)
+            weights_path, None, digest)
 
 
 def run_calibration(games: int = 60, sample_every: int = 10,
@@ -793,7 +824,7 @@ def run_calibration(games: int = 60, sample_every: int = 10,
         progress_fn=_progress)
     norm = _normalize_samples(samples)
     n_games = len({g for _v, _y, g in norm if g is not None})
-    reason = _sample_gate(norm, max(MIN_SAMPLES, int(min_samples)))
+    reason = _sample_gate(norm, _effective_min_samples(min_samples))
     if reason is not None:
         print_fn(f"[Calibrate] 拒絕擬合：{reason}。"
                  "請增加 --games 後重跑；顯示維持未校準。")
@@ -834,7 +865,8 @@ def run_calibration(games: int = 60, sample_every: int = 10,
         f"logloss {calib['logloss_before']:.4f} -> "
         f"{calib['logloss_after']:.4f}（CV）")
     print_fn(f"[Calibrate] 已存 {saved}；live 顯示將標示"
-             f"「校準 n={calib['n_samples']}」"
+             f"「校準 n={calib['n_samples']}，"
+             f"自我對局{calib['n_games']}局」"
              "（重訓更換權重後校準自動失效，需重跑本模式）。")
     return {"ok": True, "reason": None,
             "n_samples": calib["n_samples"],

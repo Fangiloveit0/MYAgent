@@ -1568,9 +1568,11 @@ class SVHeadlessEnv:
                     self.evidence_count[p] += val
                 elif atype == "gain_ep":
                     # Step34A：EP 回復，上限 2（初始值/encode /2）
-                    self.ep[p] = min(2, self.ep[p] + val)
+                    # Step35A：下限 0，負 value（LLM 異常輸出）
+                    # 不使 EP/SEP 變負數污染 encode
+                    self.ep[p] = max(0, min(2, self.ep[p] + val))
                 elif atype == "gain_sep":
-                    self.sep[p] = min(2, self.sep[p] + val)
+                    self.sep[p] = max(0, min(2, self.sep[p] + val))
                 elif atype == "fuse":
                     fodder = [i for i, c in enumerate(self.hands[p])
                               if c.get("type") == "follower"]
