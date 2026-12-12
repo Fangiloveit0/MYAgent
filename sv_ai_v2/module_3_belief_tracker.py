@@ -78,24 +78,37 @@ _DECK_LINE_PATTERNS = [
 ]
 
 
-def _deck_name_index(cards: dict) -> dict:
-    """正規化卡名 -> 最佳 card_id（中文名、非 token、可組牌優先）。"""
+def _deck_name_index(cards: dict, alias_index: dict | None = None) -> dict:
+    """正規化卡名 -> 最佳 card_id（中文名、非 token、可組牌優先）。
+
+    Step 12：同時索引 cards.json 的 name_ja 欄位與 build-meta
+    產生的日文名對照快取（alias_index: {name_ja: card_id}），
+    使日文牌表可直接 import-deck。alias 指向不存在/不可組牌
+    的卡時忽略，不臆測。
+    """
     index = {}
     for cid, info in (cards or {}).items():
         info = info or {}
         if not is_deck_card(info):
             continue
-        key = normalize_card_name(info.get("name"))
-        if not key:
-            continue
         kana = any("぀" <= c <= "ヿ" for c in str(info.get("name") or ""))
         rank = (0 if kana else 1, 0 if info.get("is_token") else 1)
-        if key not in index or rank > index[key][0]:
-            index[key] = (rank, str(cid))
-    return {k: v[1] for k, v in index.items()}
+        for name in (info.get("name"), info.get("name_ja")):
+            key = normalize_card_name(name)
+            if key and (key not in index or rank > index[key][0]):
+                index[key] = (rank, str(cid))
+    result = {k: v[1] for k, v in index.items()}
+    for name_ja, cid in (alias_index or {}).items():
+        cid = str(cid)
+        card = (cards or {}).get(cid)
+        key = normalize_card_name(name_ja)
+        if key and card is not None and is_deck_card(card):
+            result.setdefault(key, cid)
+    return result
 
 
-def parse_deck_text(text: str, cards: dict) -> dict:
+def parse_deck_text(text: str, cards: dict,
+                    alias_index: dict | None = None) -> dict:
     """解析文字牌表（純函式），回傳匯入結果 dict。
 
     支援每行：`卡名 x3`、`卡名 ×3`、`3x 卡名`、`卡名 3張`、
@@ -117,7 +130,7 @@ def parse_deck_text(text: str, cards: dict) -> dict:
         result["error"] = ("偵測到連結：官網牌組連結 API 未驗證，"
                            "請改貼文字牌表（卡名 x數量）")
         return result
-    name_index = _deck_name_index(cards)
+    name_index = _deck_name_index(cards, alias_index=alias_index)
     deck_ids, counts = [], Counter()
 
     def _add(cid, qty, line):
@@ -177,6 +190,12 @@ def parse_deck_text(text: str, cards: dict) -> dict:
     result["count"] = len(deck_ids)
     if result["unknown"]:
         result["error"] = f"有 {len(result['unknown'])} 行無法辨識"
+        if any(any("぀" <= c <= "ヿ" for c in line)
+               for line in result["unknown"]):
+            result["error"] += ("（含日文卡名：請先執行 "
+                                "python main.py --mode build-meta "
+                                "建立日文名對照，或改用繁中卡名/"
+                                "card_id）")
     elif result["count"] != 40:
         result["error"] = f"牌組共 {result['count']} 張，需為 40 張"
     else:
@@ -233,7 +252,16 @@ class PlayerDeckManager:
         回傳 parse_deck_text 結果；ok 時寫入 data/decks/<名稱>.json
         並 set_active_deck，記牌器即顯示真實剩餘牌庫。
         """
-        result = parse_deck_text(text, self.db.cards)
+        # Step 12：載入 build-meta 的日文名對照快取（若有），
+        # 使日文牌表可直接匯入；無快取時 parse 會提示先跑
+        # build-meta。
+        try:
+            from build_meta import load_name_ja_cache
+            alias_index = load_name_ja_cache()
+        except Exception:
+            alias_index = {}
+        result = parse_deck_text(text, self.db.cards,
+                                 alias_index=alias_index)
         if result["ok"]:
             deck_name = name or result.get("name") or \
                 f"imported_{int(time.time()) % 10000}"
