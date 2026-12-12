@@ -7,10 +7,11 @@ belief 推斷若把代表構築當確定牌表，曝光一張表外卡就會過�
 
 ## 目前狀態（誠實標示）
 
-**Step 39 已蒐集 27 份真實 variant 牌表**（12/13 套，臉龍缺漏、
-證據皇家與融合超越者各僅 1 份；來源 GameWith/Game8/
+**Step 39-40 已蒐集 28 份真實 variant 牌表**（12/13 套，臉龍缺漏、
+證據皇家 2 份含調整後型、融合超越者 1 份；來源 GameWith/Game8/
 shadowversewbwiki/nyantan/elpisoul，2026-12-12 蒐集，明細見
-STEP39_REPORT.md）。重跑 build-meta 後，有 variant 的套改用
+STEP39_REPORT.md、STEP40_REPORT.md）。臉龍與融合的代表構築本身
+即 GameWith 調整後完整版，與代表相同者不重複存 variant。重跑 build-meta 後，有 variant 的套改用
 empirical inclusion；無 variant 的套（臉龍）仍用啟發式推估
 （代表表 3 張卡 inclusion 0.94、2 張 0.80、1 張 0.58）。
 多份構築為 2026-11-26 能力調整前版本，檔頭已註明頁面更新日；
