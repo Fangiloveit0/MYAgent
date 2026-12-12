@@ -619,8 +619,11 @@ def format_deck_import_result(result: dict) -> str:
             f"（{result.get('class_name_zh') or '未知職業'}）、"
             f"{result['token_count']} 張")
     if result.get("ok"):
+        source = {"static": "頁面掃描", "network": "瀏覽器渲染·網路攔截",
+                  "dom": "瀏覽器渲染·DOM"}.get(result.get("source"))
         lines.append(f"匯入成功：{result.get('name')}，"
-                     f"{result.get('count')} 張，已設為使用中牌組")
+                     f"{result.get('count')} 張，已設為使用中牌組"
+                     + (f"（來源：{source}）" if source else ""))
     else:
         lines.append(f"匯入未成功：{result.get('error') or '原因未明'}")
     if result.get("guidance"):
