@@ -24,44 +24,94 @@ MAX_HAND = 9
 MAX_BOARD = 5
 
 # 1920x1080 無邊框視窗標準化座標 (x1, y1, x2, y2)
-# TODO (Step 1 待校準): 以下新增 ROI（ep_orbs / sep_orbs / opp_ep_orbs /
-# opp_sep_orbs / my_graveyard / opp_graveyard / opp_class_icon）為無實機截圖
-# 時的合理佔位值，必須以 module_7_calibrator.py --mode check 產生的
-# data/roi_debug_preview.png 實機校準後才能信任讀數。EP/SEP 可能位於同一
-# 區域並隨回合進程狀態轉換（進化點解鎖後才顯示），讀取邏輯須容忍讀不到。
+# 2026-12-12 實機校準：依使用者 roi_debug_preview.png（1920x1080）量測。
+# HP 為主戰者右側紅色盾牌數字、PP 為右側 PP 牌數字（不含 "PP" 字樣）、
+# 墓地為左下「墓場 xN」與右上骷髏後數字、EP/SEP 為主戰者下方金/紫
+# 徽章底部的兩顆菱形點（左下與右上的五個暗圓圈並非 EP/SEP，未納入）。
+# 第二輪校準（2026-12-12 兩張重跑圖）：資源 ROI 與 EP/SEP 菱形語意
+# 已驗證——菱形亮色=可用、淡金/灰=未解鎖但點數仍在、深藍黑=已消耗，
+# 感知層以菱形中心取樣分類，計數為「剩餘點數」。
+# 場上從者依數量置中排版（非固定 5 格）：1 隻在中央、3 隻間距約
+# 205px、對手 4 隻間距約 210px，見 board_slot_boxes()；2/5 隻為
+# 同公式外推，尚未實機驗證。手牌同樣依張數置中且間距隨張數壓縮，
+# 見 hand_slot_boxes()（6 張間距約 185px 已驗證）。
+# opp_class_icon 分類器尚未實作，保留未校準標記。
 UNCALIBRATED_ROIS = (
-    "ep_orbs", "sep_orbs", "opp_ep_orbs", "opp_sep_orbs",
-    "my_graveyard", "opp_graveyard", "opp_class_icon",
+    "opp_class_icon",
 )
+
+
+def board_slot_boxes(count: int, side: str) -> list:
+    """依場上數量回傳置中排版的從者格子 ROI 清單（正規化座標）。
+
+    side 為 "my" 或 "opp"。量測依據（1920x1080）：格子中心 x=960，
+    我方間距 205px、對手 210px，框寬 190px（含攻防徽章）；
+    我方 y 475-705、對手 y 255-460（完整涵蓋肖像與攻防徽章，
+    徽章位於框內下半部左右兩側）。count 夾在 0..MAX_BOARD。
+    """
+    count = max(0, min(MAX_BOARD, int(count)))
+    if count == 0:
+        return []
+    spacing = 210 if side == "opp" else 205
+    width = 190
+    y1, y2 = (255, 460) if side == "opp" else (475, 705)
+    boxes = []
+    for i in range(count):
+        cx = 960 + (i - (count - 1) / 2) * spacing
+        boxes.append(((cx - width / 2) / 1920, y1 / 1080,
+                      (cx + width / 2) / 1920, y2 / 1080))
+    return boxes
+
+
+def hand_slot_boxes(count: int) -> list:
+    """依手牌張數回傳置中排版的手牌 ROI 清單（正規化座標）。
+
+    量測依據（1920x1080，6 張手牌）：卡片中心約 x=565..1500，
+    間距約 185px、整體中心約 x=1015，卡頂約 y=855。
+    張數少時間距上限 200px，張數多時依 925/(count-1) 壓縮重疊；
+    僅 5-6 張有實機圖驗證，其餘為外推。count 夾在 0..MAX_HAND。
+    """
+    count = max(0, min(MAX_HAND, int(count)))
+    if count == 0:
+        return []
+    spacing = 200.0 if count <= 5 else max(120.0, 925.0 / (count - 1))
+    width = 190.0
+    boxes = []
+    for i in range(count):
+        cx = 1015 + (i - (count - 1) / 2) * spacing
+        boxes.append(((cx - width / 2) / 1920, 855 / 1080,
+                      (cx + width / 2) / 1920, 1.0))
+    return boxes
 ROI_MAP = {
-    "opp_hp": (0.480, 0.075, 0.525, 0.125),
-    "my_hp": (0.480, 0.720, 0.525, 0.770),
-    "my_pp": (0.835, 0.625, 0.935, 0.675),
-    "extra_pp_btn": (0.835, 0.700, 0.955, 0.745),
-    "end_turn_btn": (0.845, 0.455, 0.955, 0.545),
+    "opp_hp": (0.563, 0.085, 0.604, 0.145),
+    "my_hp": (0.582, 0.690, 0.623, 0.750),
+    "my_pp": (0.895, 0.565, 0.962, 0.630),
+    "opp_pp": (0.895, 0.263, 0.962, 0.328),
+    "extra_pp_btn": (0.840, 0.665, 0.985, 0.750),
+    "end_turn_btn": (0.857, 0.344, 0.976, 0.549),
     "mulligan_btn": (0.430, 0.760, 0.570, 0.830),
     "turn_banner": (0.380, 0.440, 0.620, 0.540),
-    "my_hand_slots": [
-        (0.180 + i * 0.072, 0.810, 0.250 + i * 0.072, 0.970) for i in range(9)
-    ],
-    "my_board_slots": [
-        (0.240 + i * 0.104, 0.510, 0.335 + i * 0.104, 0.645) for i in range(5)
-    ],
-    "opp_board_slots": [
-        (0.240 + i * 0.104, 0.310, 0.335 + i * 0.104, 0.445) for i in range(5)
-    ],
-    # --- Step 1 新增（佔位座標，TODO 待 roi_debug_preview.png 校準）---
-    # 我方進化點 / 超進化點圓球：暫置於 PP 顯示左側上下兩列
-    "ep_orbs": (0.760, 0.620, 0.830, 0.665),
-    "sep_orbs": (0.760, 0.675, 0.830, 0.720),
-    # 對手進化點 / 超進化點圓球：暫置於畫面上方右側
-    "opp_ep_orbs": (0.760, 0.035, 0.830, 0.080),
-    "opp_sep_orbs": (0.760, 0.090, 0.830, 0.135),
-    # 雙方墓地數字：暫置於右側牌庫區域上下
-    "my_graveyard": (0.905, 0.760, 0.965, 0.830),
-    "opp_graveyard": (0.905, 0.170, 0.965, 0.240),
-    # 對手職業徽章：暫置於對手主戰者頭像左側（僅擷取保留，尚未分類）
-    "opp_class_icon": (0.425, 0.055, 0.475, 0.145),
+    # 槽位清單為滿額模板（9 張手牌 / 5 隻從者）；實際排版依數量置中，
+    # 感知層應以 hand_slot_boxes(count) / board_slot_boxes(count, side)
+    # 取得當下格子，不要直接假設固定位置。
+    "my_hand_slots": hand_slot_boxes(MAX_HAND),
+    "my_board_slots": board_slot_boxes(MAX_BOARD, "my"),
+    "opp_board_slots": board_slot_boxes(MAX_BOARD, "opp"),
+    # 雙方手牌張數數字（左下/右上資訊列第一個數字），供手牌偵測校驗
+    "my_hand_count": (0.029, 0.894, 0.060, 0.944),
+    "opp_hand_count": (0.849, 0.065, 0.880, 0.116),
+    # --- 2026-12-12 實機校準（見上方說明）---
+    # 我方 EP/SEP：主戰者下方金色徽章(3) / 紫色徽章(5) 底部菱形點
+    "ep_orbs": (0.422, 0.710, 0.462, 0.750),
+    "sep_orbs": (0.535, 0.710, 0.577, 0.750),
+    # 對手 EP/SEP：對手主戰者下方金色徽章(4) / 紫色徽章(6) 底部菱形點
+    "opp_ep_orbs": (0.420, 0.175, 0.455, 0.210),
+    "opp_sep_orbs": (0.546, 0.175, 0.581, 0.210),
+    # 雙方墓地數字：左下「墓場 xN」的 N / 右上骷髏圖示後的 N
+    "my_graveyard": (0.108, 0.835, 0.145, 0.882),
+    "opp_graveyard": (0.945, 0.072, 0.980, 0.115),
+    # 對手主戰者頭像（僅擷取保留，職業分類尚未實作）
+    "opp_class_icon": (0.430, 0.035, 0.565, 0.175),
 }
 
 
@@ -91,7 +141,16 @@ validate_roi_map()
 HSV_GREEN_GLOW = ((38, 110, 110), (85, 255, 255))    # 可打出 / 可攻擊 / 減費圓圈
 HSV_RED_COST = ((0, 120, 120), (12, 255, 255))       # 增費圓圈
 HSV_PURPLE_SEVO = ((135, 90, 90), (168, 255, 255))   # 超進化無敵外框
-# TODO (Step 1 待校準): EP 圓球亮起時的金黃色與 SEP 圓球紫色閾值為佔位估計，
-# 須以 roi_debug_preview.png 與實機截圖校準；讀不到時感知層回退 last-known。
-HSV_EP_ORB = ((18, 90, 90), (38, 255, 255))          # 進化點圓球（金黃，佔位）
-HSV_SEP_ORB = HSV_PURPLE_SEVO                        # 超進化點圓球（紫，佔位）
+# EP/SEP 菱形以「中心取樣」分類（第二輪實機量測）：亮起時中心區
+# 色彩比例 EP 約 0.61-0.87、SEP 約 0.27-0.43；未解鎖淡金 EP 中心
+# 比例仍約 0.61-0.73（點數仍在），未解鎖灰 SEP 比例 <=0.14，
+# 已消耗菱形中心呈深藍黑（mean V 約 77）。整格比例會被徽章光暈
+# 灌水（對手 EP 一亮一暗整格比例皆 >0.30），故不可用整格計數。
+HSV_EP_ORB = ((10, 70, 90), (40, 255, 255))          # 進化點菱形（金黃）
+HSV_SEP_ORB = ((125, 110, 90), (165, 255, 255))      # 超進化點菱形（亮紫）
+# 場上從者攻擊徽章為藍色菱形，作為格子佔據偵測訊號（空位約 0，
+# 有從者約 0.24-0.34；護符無攻擊徽章，靠肖像邊緣密度補足）。
+HSV_ATK_BADGE_BLUE = ((95, 80, 80), (115, 255, 255))
+# 回合結束圓鈕在我方回合為藍色（實機圖藍色比例約 0.35，綠色比例為 0），
+# 以此判斷 is_my_turn；對手回合的按鈕顏色待實機確認。
+HSV_END_TURN_BLUE = ((85, 80, 80), (105, 255, 255))

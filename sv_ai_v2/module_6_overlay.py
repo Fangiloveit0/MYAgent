@@ -2,14 +2,96 @@ from PyQt6.QtCore import Qt, QRect
 from PyQt6.QtGui import QPainter, QPen, QColor, QFont
 from PyQt6.QtWidgets import QWidget
 
+# Step 2 記牌器側邊欄版面（像素，以 1920x1080 為基準、依視窗比例縮放）。
+# 面板置於左側、狀態列下方：避開右側結束回合按鈕（x 0.845~0.955）
+# 與底部手牌區（y 0.810 起）；高度上限 0.72H，列數由 tracker_panel 截斷。
+# TODO: 座標/字體待實機截圖驗證後微調。
+PANEL_X_RATIO = 0.008
+PANEL_Y_RATIO = 0.075
+PANEL_W_RATIO = 0.165
+PANEL_MAX_H_RATIO = 0.72
+PANEL_LINE_H = 20
+PANEL_PADDING = 10
+
+
+def _truncate_name(name: str, max_chars: int = 10) -> str:
+    name = str(name)
+    return name if len(name) <= max_chars else name[:max_chars - 1] + "…"
+
+
+def tracker_panel_lines(panel: dict | None) -> list[tuple[str, str]]:
+    """把 tracker_panel 資料轉為 (文字, 樣式) 列清單（純函式，可測試）。
+
+    樣式: title / header / row / muted。panel 為 None/空時回傳提示列。
+    """
+    lines: list[tuple[str, str]] = [("記牌器 (Alt+H 收合)", "title")]
+    if not panel:
+        lines.append(("尚無資料", "muted"))
+        return lines
+
+    self_sec = panel.get("self") or {}
+    total = self_sec.get("total_remaining", 0)
+    lines.append((f"我方牌庫剩餘 {total} 張", "header"))
+    rows = self_sec.get("rows") or []
+    if not rows:
+        lines.append(("（無剩餘卡片資料）", "muted"))
+    for row in rows:
+        prob = row.get("next_draw_prob", 0.0) * 100
+        lines.append((
+            f"{row.get('cost', 0)}費 {_truncate_name(row.get('name', '?'))}"
+            f" ×{row.get('count', 0)}  {prob:.1f}%",
+            "row",
+        ))
+    if self_sec.get("truncated_kinds"):
+        lines.append((
+            f"…另有 {self_sec['truncated_kinds']} 種"
+            f"（{self_sec.get('truncated_cards', 0)} 張）未列出",
+            "muted",
+        ))
+
+    opp = panel.get("opponent") or {}
+    lines.append(("對手構築推斷", "header"))
+    confidence = opp.get("confidence")
+    if confidence is None:
+        lines.append((str(opp.get("archetype_name") or "未知構築"), "row"))
+    else:
+        lines.append((
+            f"{_truncate_name(opp.get('archetype_name', '未知構築'), 12)}"
+            f"  {confidence * 100:.1f}%",
+            "row",
+        ))
+    opp_rows = opp.get("rows") or []
+    if opp_rows:
+        lines.append((
+            f"關鍵牌剩餘（未交出共 {opp.get('total_remaining', 0)} 張）",
+            "muted",
+        ))
+        for row in opp_rows:
+            lines.append((
+                f"{row.get('cost', 0)}費 "
+                f"{_truncate_name(row.get('name', '?'))}"
+                f" ×{row.get('remaining', 0)}"
+                f"（已交{row.get('exposed', 0)}）",
+                "row",
+            ))
+        if opp.get("truncated_kinds"):
+            lines.append((
+                f"…另有 {opp['truncated_kinds']} 種未列出", "muted"))
+    elif confidence is not None:
+        lines.append(("（關鍵牌已全數交出或無資料）", "muted"))
+    return lines
+
 
 class TacticalOverlay(QWidget):
-    """全透明且滑鼠點擊完全穿透的戰術引導覆蓋層"""
+    """全透明且滑鼠點擊完全穿透的戰術引導覆蓋層（含 Step 2 記牌器側邊欄）"""
     def __init__(self, width: int = 1920, height: int = 1080):
         super().__init__()
         self.W, self.H = width, height
         self.actions: list[dict] = []
         self.status_text = "SV AI v2.0 待命中 | 按 Alt + S 分析當前回合"
+        # Step 2: 記牌器面板資料（tracker_panel 組裝的 plain dict）與收合狀態
+        self.tracker_panel: dict | None = None
+        self.tracker_visible = True
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -28,6 +110,49 @@ class TacticalOverlay(QWidget):
         self.status_text = status_text
         self.update()
 
+    # --- Step 2 記牌器（僅由 Qt 主執行緒經 UIBridge signal 呼叫）---
+    def update_tracker(self, panel: dict):
+        self.tracker_panel = panel
+        self.update()
+
+    def toggle_tracker(self):
+        self.tracker_visible = not self.tracker_visible
+        self.update()
+
+    def set_tracker_visible(self, visible: bool):
+        self.tracker_visible = bool(visible)
+        self.update()
+
+    def _paint_tracker_panel(self, p: QPainter):
+        if not self.tracker_visible:
+            return
+        lines = tracker_panel_lines(self.tracker_panel)
+        x = int(self.W * PANEL_X_RATIO)
+        y = int(self.H * PANEL_Y_RATIO)
+        w = int(self.W * PANEL_W_RATIO)
+        max_h = int(self.H * PANEL_MAX_H_RATIO)
+        h = min(max_h, PANEL_PADDING * 2 + PANEL_LINE_H * len(lines))
+
+        p.setBrush(QColor(15, 23, 42, 200))
+        p.setPen(QPen(QColor("#38bdf8"), 1))
+        p.drawRoundedRect(x, y, w, h, 8, 8)
+
+        styles = {
+            "title": (QColor("#38bdf8"), 11, QFont.Weight.Bold),
+            "header": (QColor("#f8fafc"), 10, QFont.Weight.Bold),
+            "row": (QColor("#e2e8f0"), 10, QFont.Weight.Normal),
+            "muted": (QColor("#94a3b8"), 9, QFont.Weight.Normal),
+        }
+        text_y = y + PANEL_PADDING + 14
+        for text, style in lines:
+            if text_y > y + h - 4:
+                break
+            color, size, weight = styles.get(style, styles["row"])
+            p.setPen(color)
+            p.setFont(QFont("Microsoft JhengHei", size, weight))
+            p.drawText(x + PANEL_PADDING, text_y, text)
+            text_y += PANEL_LINE_H
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -38,6 +163,8 @@ class TacticalOverlay(QWidget):
         p.setPen(QColor("#f8fafc"))
         p.setFont(QFont("Microsoft JhengHei", 11, QFont.Weight.Bold))
         p.drawText(36, 47, self.status_text)
+
+        self._paint_tracker_panel(p)
 
         for act in self.actions:
             x1, y1, x2, y2 = act["box"]

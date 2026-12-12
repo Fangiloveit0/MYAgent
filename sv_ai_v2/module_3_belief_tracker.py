@@ -110,6 +110,9 @@ class OpponentBeliefTracker:
         self.active_class_id: str = "2"
         self.exposed_cards = Counter()
         self.known_hand_tokens: list[str] = []
+        # Step 2: 上一 tick 對手場上卡計數，供曝光去重差分（見
+        # observe_opponent_board 語意說明）。
+        self._prev_board_counter: Counter = Counter()
         if os.path.exists(META_ARCHETYPES_PATH):
             with open(META_ARCHETYPES_PATH, "r", encoding="utf-8") as f:
                 self.all_archetypes = json.load(f)
@@ -123,12 +126,51 @@ class OpponentBeliefTracker:
             self.active_class_id = "2"
         self.exposed_cards.clear()
         self.known_hand_tokens.clear()
+        # getattr 防禦:以 __new__ 建構的舊測試物件可能缺此欄位
+        prev = getattr(self, "_prev_board_counter", None)
+        if prev is None:
+            self._prev_board_counter = Counter()
+        else:
+            prev.clear()
 
     def record_opponent_card(self, cid: str):
+        """直接記錄一張新曝光的對手卡（法術/護符等非場上持續存在者用）。
+
+        場上從者請改用 observe_opponent_board 做差分去重，勿每 tick
+        重複呼叫本方法，否則同一張從者會被灌水至上限 3。
+        """
         if cid and cid in self.db.cards and self.exposed_cards[cid] < 3:
             self.exposed_cards[cid] += 1
             if cid in self.known_hand_tokens:
                 self.known_hand_tokens.remove(cid)
+
+    def observe_opponent_board(self, board_ids) -> list[str]:
+        """以場上計數差分記錄新出現的對手從者，回傳本次新記錄的 id 清單。
+
+        語意（Step 2 去重）：
+        - 同一張從者持續在場：後續 tick 差分為 0，不重複記錄。
+        - 同名第二張進場：計數 +1，記錄一次。
+        - 離場後再進場（中間至少一 tick 觀測到不在場）：視為新的
+          曝光再記錄一次。回手再打出、或辨識閃爍（單 tick 漏辨識）
+          都會被視為再進場而可能多記；exposed 上限 3 為最終防線。
+        - board_ids 為空清單代表觀測到空場，會重置差分基準；
+          呼叫端若「未觀測」應不要呼叫本方法（與空場語意不同）。
+        """
+        current = Counter(
+            str(cid) for cid in (board_ids or [])
+            if cid and str(cid) in self.db.cards
+        )
+        prev = getattr(self, "_prev_board_counter", None) or Counter()
+        newly = []
+        for cid, qty in current.items():
+            delta = qty - prev.get(cid, 0)
+            for _ in range(max(0, delta)):
+                before = self.exposed_cards[cid]
+                self.record_opponent_card(cid)
+                if self.exposed_cards[cid] > before:
+                    newly.append(cid)
+        self._prev_board_counter = current
+        return newly
 
     def get_posteriors(self) -> list[tuple[dict, float]]:
         candidates = self.all_archetypes.get(self.active_class_id, [])
