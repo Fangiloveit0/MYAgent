@@ -104,6 +104,27 @@ def run_roi_diagnostic(perception: ScreenPerception):
     print(f"\n[Calibrator] 視覺化對位圖已儲存至：{DEBUG_IMG_PATH}")
 
 
+def format_hand_count_strategies(strategies: dict) -> list:
+    """格式化手牌張數三策略原始結果（Step 9，純函式）。
+
+    diag 開頭印出，供定版張數偵測：OCR 各前處理原始文字與
+    票、費用錨點數、橫幅群集數、投票採用值與來源。
+    """
+    s = strategies or {}
+    ocr_texts = s.get("ocr_texts") or {}
+    ocr_part = "、".join(
+        f"{name}={text!r}" for name, text in ocr_texts.items())
+    return [
+        f"  [手牌張數策略] OCR: {ocr_part or '（無）'}"
+        f" 票={s.get('ocr_votes')}",
+        f"  [手牌張數策略] 費用錨點={s.get('anchors')}、"
+        f"卡名橫幅群集={s.get('banner')}",
+        f"  [手牌張數策略] 投票採用: {s.get('count')} 張"
+        f"（來源: {s.get('source')}，"
+        f"信心: {'ok' if s.get('ok') else '低'}）",
+    ]
+
+
 def format_identify_entry(entry: dict) -> list:
     """把 diagnose_hand_cards 單筆結果格式化為印出列（純函式）。"""
     idx = entry.get("index", 0)
@@ -161,14 +182,20 @@ def run_identify_diagnostic(perception: ScreenPerception,
     h, w, _ = frame.shape
     entries = perception.diagnose_hand_cards(frame)
     print(f"\n[Calibrator] 手牌辨識診斷 ({w}x{h})，共 {len(entries)} 格：")
+    # Step 9：開頭印三策略原始結果，即使 0 格也印，方便定版
+    strategies = (entries[0].get("hand_count_strategies")
+                  if entries else
+                  getattr(perception, "last_hand_count_strategies", {}))
+    for line in format_hand_count_strategies(strategies):
+        print(line)
     if entries:
         print(f"  手牌張數: {entries[0].get('hand_count')} "
               f"（來源: {entries[0].get('hand_count_source')}）")
         if not entries[0].get("hand_count_ok"):
-            print("  [警告] 手牌張數 OCR 失敗，改以費用圓圈錨點"
-                  "估計，格位可能不準。")
+            print("  [警告] 手牌張數策略未一致，格位可能不準，"
+                  "請回傳上方策略原始結果。")
     else:
-        print("  [警告] 未偵測到手牌張數（OCR 與錨點皆失敗），"
+        print("  [警告] 未偵測到手牌張數（三策略皆失敗或空手），"
               "請確認遊戲在最前景且手牌有卡。")
     os.makedirs(out_dir, exist_ok=True)
     for entry in entries:

@@ -8,7 +8,9 @@ from config import (
     HSV_EP_ORB, HSV_SEP_ORB, HSV_END_TURN_BLUE, HSV_ATK_BADGE_BLUE,
     board_slot_boxes, hand_slot_boxes,
 )
-from module_1_database import CardDatabase
+from module_1_database import (
+    CardDatabase, card_name_similarity, clean_ocr_card_name,
+)
 from module_2_simulator import SVHeadlessEnv, Follower
 from module_3_belief_tracker import PlayerDeckManager, OpponentBeliefTracker
 
@@ -82,6 +84,141 @@ def join_ocr_segments(res) -> str | None:
         return None
     segments.sort(key=lambda t: t[0])
     return "".join(text for _, text in segments)
+
+
+def _upscale_pad(img: np.ndarray, scale: int = 4,
+                 pad: int = 16, pad_value: int = 0) -> np.ndarray:
+    """numpy 放大 + 邊框填充（不依賴 cv2，stub 環境亦可跑）。
+
+    RapidOCR 的文字偵測對貼邊文字不友善：手牌張數 ROI 緊貼
+    數字（Step 8 ROI 僅約 37x75px），偵測框容易被裁掉而讀不到
+    或誤讀。放大後四周留邊是小數字 OCR 的關鍵修正。
+    """
+    arr = np.asarray(img)
+    if arr.size == 0:
+        return arr
+    big = np.repeat(np.repeat(arr, scale, axis=0), scale, axis=1)
+    pad_width = [(pad, pad), (pad, pad)]
+    if big.ndim == 3:
+        pad_width.append((0, 0))
+    return np.pad(big, pad_width, mode="constant",
+                  constant_values=pad_value)
+
+
+def hand_count_ocr_variants(img: np.ndarray) -> list:
+    """手牌張數數字（白字深底小數字）的多種 OCR 前處理（Step 9）。
+
+    回傳 [(策略名, 影像)]：
+    - padded：4x 放大 + 深色邊框（保留原白字深底）
+    - inverted：灰階反色二值化（黑字白底）+ 白邊框，RapidOCR
+      對一般文件式黑字白底通常更穩
+    - original：既有 prepare_ocr_image（3x cubic 放大）對照組
+    三者投票取眾數，避免單一前處理誤讀（6 誤讀 9）或漏讀
+    就整體退回易高估的費用錨點計數。
+    """
+    if img is None or getattr(img, "size", 0) == 0:
+        return []
+    variants = [("padded", _upscale_pad(img, 4, 16, 0))]
+    try:
+        gray = (img.mean(axis=2) if img.ndim == 3
+                else np.asarray(img, dtype=float))
+        # 白字（亮）→ 黑字：以中間亮度二值化後反色
+        binary = np.where(gray > 140, 0, 255).astype(np.uint8)
+        variants.append(("inverted", _upscale_pad(binary, 4, 16, 255)))
+    except Exception:
+        pass
+    variants.append(("original", prepare_ocr_image(img)))
+    return variants
+
+
+def count_banner_clusters(column_scores, min_width: int = 35,
+                          max_gap: int = 8,
+                          min_center_gap: int = 90) -> int:
+    """由卡名橫幅帶的逐欄文字分數數出手牌張數（純函式）。
+
+    column_scores 為每欄「白色文字像素比例」；>0.04 視為文字欄。
+    文字欄群集（允許 max_gap 欄的筆畫間隙）寬度達 min_width
+    才算一張卡的橫幅（費用圓圈數字群集較窄、與橫幅相鄰通常
+    合併為同一群）；中心距 < min_center_gap 的群集合併，避免
+    一張卡的卡名被斷成兩群高估。
+    """
+    scores = column_scores if column_scores is not None else []
+    cols = [i for i, s in enumerate(scores) if s > 0.04]
+    if not cols:
+        return 0
+    clusters = []
+    start = prev = cols[0]
+    for c in cols[1:]:
+        if c - prev > max_gap + 1:
+            clusters.append((start, prev))
+            start = c
+        prev = c
+    clusters.append((start, prev))
+    centers = [(a + b) / 2 for a, b in clusters
+               if b - a + 1 >= min_width]
+    merged = []
+    for cx in centers:
+        if not merged or cx - merged[-1] >= min_center_gap:
+            merged.append(cx)
+    return min(9, len(merged))
+
+
+def choose_hand_count(ocr_votes, anchors: int = 0,
+                      banner: int | None = None) -> tuple[int, bool, str]:
+    """手牌張數多策略投票（Step 9，純函式）。
+
+    策略與權重：張數 OCR 多前處理眾數（>=2 票一致權重 2，
+    單票權重 1）、費用圓圈錨點（權重 1，易因卡圖綠光高估）、
+    卡名橫幅群集（權重 1）。同分時優先序 OCR > 橫幅 > 錨點。
+    回傳 (count, ok, source)；ok 表示 OCR 多數一致或三策略
+    全一致（高信心），source 為 "ocr"/"vote"/"banner"/
+    "anchors"/"none"。全策略皆無結果回 (0, False, "none")，
+    不假設滿額 9 張。
+    """
+    votes = [int(v) for v in (ocr_votes or [])
+             if v is not None and 0 <= int(v) <= 9]
+    ocr_mode, ocr_agree = None, 0
+    if votes:
+        ocr_mode = max(set(votes), key=votes.count)
+        ocr_agree = votes.count(ocr_mode)
+    weights: dict[int, float] = {}
+    priority: dict[int, int] = {}
+
+    def add(value, weight, prio):
+        if value is None:
+            return
+        value = int(value)
+        if not 0 <= value <= 9:
+            return
+        weights[value] = weights.get(value, 0) + weight
+        priority[value] = max(priority.get(value, 0), prio)
+
+    if ocr_mode is not None:
+        add(ocr_mode, 2 if ocr_agree >= 2 else 1, 3)
+    if banner:
+        add(banner, 1, 2)
+    if anchors:
+        add(anchors, 1, 1)
+    if not weights:
+        # OCR 一致讀到 0（空手）也走上面 weights；到這裡代表
+        # 三策略皆無任何訊號。
+        return 0, False, "none"
+    count = max(weights, key=lambda v: (weights[v], priority[v]))
+    unanimous = (ocr_mode == count and banner == count
+                 and anchors == count)
+    ok = bool(unanimous or (count == ocr_mode and ocr_agree >= 2))
+    supporters = sum([count == ocr_mode and ocr_mode is not None,
+                      bool(banner) and count == banner,
+                      bool(anchors) and count == anchors])
+    if supporters >= 2:
+        source = "vote"
+    elif count == ocr_mode:
+        source = "ocr"
+    elif count == banner and banner:
+        source = "banner"
+    else:
+        source = "anchors"
+    return count, ok, source
 
 
 def parse_pp_text(text) -> tuple[int, int, bool]:
@@ -491,6 +628,8 @@ class ScreenPerception:
         self.last_hand_ids: list[str] = []
         # 最近一次偵測到的雙方場上格子（置中排版，供 overlay 對位）
         self.last_board_boxes: dict = {"my": [], "opp": []}
+        # Step 9: 最近一次手牌張數三策略原始結果（diag 定版用）
+        self.last_hand_count_strategies: dict = {}
         self.ocr = RapidOCR()
         self.camera = None
         try:
@@ -646,41 +785,74 @@ class ScreenPerception:
         return join_ocr_segments(res)
 
     def identify_hand_slot(self, slot_img: np.ndarray) -> dict:
-        """單張手牌辨識（Step 8）：卡名 OCR 優先、pHash 輔助驗證。
+        """單張手牌辨識（Step 8 卡名優先 + Step 9 雙證據）。
 
         回傳 {"card"(dict|None), "method", "confidence",
-        "ocr_name", "name_match", "phash"}。兩者指向不同卡時
-        採卡名結果但信心標 low；卡名失敗才用 pHash；皆失敗
-        card=None（呼叫端以 unknown_hand 佔位，不亂猜）。
+        "ocr_name", "name_match", "phash", "phash_best"}。
+        裁決順序：
+        1. 雙證據：卡名候選（candidates，含同分歧義）與 pHash
+           候選 1 指向同一張卡（id 相同或卡名相同）時接受，
+           即使 pHash 距離 14、margin 2（單 pHash 門檻外）；
+           信心 medium（兩證據皆強時 high）。實機 diag 正是
+           此情境：OCR「神域1」、pHash 候選 1 為神域的物證
+           距離 14，舊版兩邊皆未達門檻而未辨識。
+        2. 卡名比對明確（margin 足夠）採卡名；與嚴格 pHash
+           衝突時信心 low。
+        3. 卡名未達門檻但清理後文字與 pHash 候選 1 卡名
+           相似度 >=0.5 且距離 <=20，視為弱雙證據接受 medium。
+        4. 單 pHash 維持嚴格門檻（距離<=10、margin>=3）。
+        皆失敗 card=None（unknown 佔位，不亂猜）。
         """
         ocr_name = self._ocr_hand_name(slot_img)
         name_match = (self.db.match_card_name(ocr_name)
                       if ocr_name else None)
         phash = self.db.identify_crop_detailed(slot_img)
+        ranked = self.db.rank_crop_candidates(slot_img, top_n=3)
+        phash_best = ranked[0] if ranked else None
+        phash_margin = (ranked[1]["dist"] - ranked[0]["dist"]
+                        if len(ranked) >= 2 else 64)
+
+        def _result(card_info, method, confidence, conflict=False):
+            card = dict(card_info)
+            card["id_confidence"] = confidence
+            card["id_method"] = method
+            return {"card": card, "method": method,
+                    "confidence": confidence, "ocr_name": ocr_name,
+                    "name_match": name_match, "phash": phash,
+                    "phash_best": phash_best, "conflict": conflict}
+
+        if name_match and phash_best:
+            agree = next(
+                (c for c in name_match.get("candidates", [name_match])
+                 if str(c["id"]) == str(phash_best["id"])
+                 or clean_ocr_card_name(c["name"])
+                 == clean_ocr_card_name(phash_best["name"])), None)
+            if agree is not None:
+                strong = (agree["score"] >= 0.8
+                          and name_match["margin"] >= 0.1
+                          and phash_best["dist"] <= 10
+                          and phash_margin >= 3)
+                return _result(agree["card"], "name_ocr+phash",
+                               "high" if strong else "medium")
         if name_match:
-            card = dict(name_match["card"])
             conflict = bool(phash and str(phash["card"].get("id"))
                             != name_match["id"])
             confidence = ("low" if conflict else
                           "high" if name_match["score"] >= 0.8
                           and name_match["margin"] >= 0.1 else "medium")
-            card["id_confidence"] = confidence
-            card["id_method"] = "name_ocr"
-            return {"card": card, "method": "name_ocr",
-                    "confidence": confidence, "ocr_name": ocr_name,
-                    "name_match": name_match, "phash": phash,
-                    "conflict": conflict}
+            return _result(name_match["card"], "name_ocr",
+                           confidence, conflict)
+        if phash_best and ocr_name:
+            sim = card_name_similarity(ocr_name, phash_best["name"])
+            if sim >= 0.5 and phash_best["dist"] <= 20:
+                return _result(phash_best["card"], "name_ocr+phash",
+                               "medium")
         if phash:
-            card = dict(phash["card"])
-            card["id_confidence"] = "medium"
-            card["id_method"] = "phash"
-            return {"card": card, "method": "phash",
-                    "confidence": "medium", "ocr_name": ocr_name,
-                    "name_match": None, "phash": phash,
-                    "conflict": False}
+            return _result(phash["card"], "phash", "medium")
         return {"card": None, "method": "unknown",
                 "confidence": "low", "ocr_name": ocr_name,
-                "name_match": None, "phash": phash, "conflict": False}
+                "name_match": None, "phash": phash,
+                "phash_best": phash_best, "conflict": False}
 
     def _count_cost_anchors(self, frame: np.ndarray) -> int:
         """以費用圓圈錨點估計手牌張數（手牌數 OCR 失敗時備援）。
@@ -720,23 +892,72 @@ class ScreenPerception:
                 deduped.append(cx)
         return min(9, len(deduped))
 
-    def _hand_count(self, frame: np.ndarray) -> tuple[int, bool, str]:
-        """手牌張數：資訊列 OCR 優先，失敗以費用錨點備援。
+    def _count_name_banners(self, frame: np.ndarray) -> int:
+        """以卡名橫幅帶的白色文字群集估計手牌張數（Step 9）。
 
-        回傳 (count, ok, source)；source 為 "ocr"/"anchors"/"none"。
-        Step 8 前 OCR ROI 框錯位置恆失敗、退回 9 張模板導致
-        格子全偏移並對空格子辨識；現在張數不明時回 (0, False)
-        由呼叫端決定，不再假設滿額。
+        取橫幅帶 y 838-892、x 14%-86%，逐欄計算白色像素
+        （亮且低飽和，卡名文字/費用數字）比例，交
+        count_banner_clusters 數群集。與費用錨點（綠光干擾
+        易高估）互相獨立，作為投票第三策略。
         """
-        count, ok = parse_ocr_int(
-            self._ocr_text(self._crop(frame, ROI_MAP["my_hand_count"])),
-            0, 0, 9)
-        if ok:
-            return count, True, "ocr"
+        try:
+            h, w = frame.shape[:2]
+            band = frame[int(h * 838 / 1080):int(h * 892 / 1080),
+                         int(w * 0.14):int(w * 0.86)]
+            if band.size == 0 or band.ndim != 3:
+                return 0
+            arr = band.astype(int)
+            bright = arr.min(axis=2) > 170
+            low_sat = (arr.max(axis=2) - arr.min(axis=2)) < 60
+            column_scores = (bright & low_sat).mean(axis=0)
+            return count_banner_clusters(column_scores)
+        except Exception:
+            return 0
+
+    def hand_count_strategies(self, frame: np.ndarray) -> dict:
+        """手牌張數三策略原始結果 + 投票結論（Step 9，diag 用）。
+
+        回傳 {"ocr_texts": {策略名: 原始文字}, "ocr_votes": [int],
+        "anchors": int, "banner": int, "count": int, "ok": bool,
+        "source": str}。diag 開頭印出此 dict 供定版：實機 6 張
+        卻判 9 格時，可分辨是 OCR 誤讀 9、OCR 漏讀退錨點
+        高估，還是橫幅群集誤判。
+        """
+        crop = self._crop(frame, ROI_MAP["my_hand_count"])
+        ocr_texts, ocr_votes = {}, []
+        for name, variant in hand_count_ocr_variants(crop):
+            try:
+                res, _ = self.ocr(variant)
+                text = join_ocr_segments(res)
+            except Exception:
+                text = None
+            ocr_texts[name] = text
+            value, ok = parse_ocr_int(text, 0, 0, 9)
+            # 兩位數（如誤讀「30」牌庫數）不可能是手牌張數，
+            # 視為該策略失敗而非 clamp 成 9。
+            digits = "".join(c for c in str(text or "") if c.isdigit())
+            if ok and len(digits) == 1:
+                ocr_votes.append(value)
         anchors = self._count_cost_anchors(frame)
-        if anchors > 0:
-            return anchors, False, "anchors"
-        return 0, False, "none"
+        banner = self._count_name_banners(frame)
+        count, ok, source = choose_hand_count(ocr_votes, anchors,
+                                              banner)
+        strategies = {"ocr_texts": ocr_texts, "ocr_votes": ocr_votes,
+                      "anchors": anchors, "banner": banner,
+                      "count": count, "ok": ok, "source": source}
+        self.last_hand_count_strategies = strategies
+        return strategies
+
+    def _hand_count(self, frame: np.ndarray) -> tuple[int, bool, str]:
+        """手牌張數：OCR 多前處理 + 錨點 + 橫幅群集投票（Step 9）。
+
+        回傳 (count, ok, source)。Step 8 實機仍判 9 格（實際
+        6 張）：單一 OCR 前處理漏讀/誤讀即退回易高估的費用
+        錨點。多策略投票後，單一策略出錯不再決定格位；
+        張數完全不明回 (0, False, "none")，不假設滿額。
+        """
+        s = self.hand_count_strategies(frame)
+        return s["count"], s["ok"], s["source"]
 
     def extract_all_hand_cards(self, frame: np.ndarray, cur_pp: int) -> tuple[list[dict], list[tuple]]:
         h, w, _ = frame.shape
@@ -844,6 +1065,8 @@ class ScreenPerception:
                 "hand_count": hand_count,
                 "hand_count_source": source,
                 "hand_count_ok": bool(hc_ok and hand_count > 0),
+                "hand_count_strategies":
+                    getattr(self, "last_hand_count_strategies", {}),
             })
         return entries
 
