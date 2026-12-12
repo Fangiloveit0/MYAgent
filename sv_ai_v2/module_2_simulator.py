@@ -1566,6 +1566,11 @@ class SVHeadlessEnv:
                     self.hp[p] += val
                 elif atype == "gain_evidence":
                     self.evidence_count[p] += val
+                elif atype == "gain_ep":
+                    # Step34A：EP 回復，上限 2（初始值/encode /2）
+                    self.ep[p] = min(2, self.ep[p] + val)
+                elif atype == "gain_sep":
+                    self.sep[p] = min(2, self.sep[p] + val)
                 elif atype == "fuse":
                     fodder = [i for i, c in enumerate(self.hands[p])
                               if c.get("type") == "follower"]

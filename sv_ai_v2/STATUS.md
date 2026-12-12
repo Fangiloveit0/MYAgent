@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 33）
+# sv_ai_v2 狀態總覽（Step 34）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -31,7 +31,12 @@ Gemini審查Step31採納修正（GEMINI_STEP31_REVIEW.md）：build_exe.bat重�
 ## Step33
 一鍵全流程 setup_all.bat：更新(git checkout main+pull)→重編譯(--force)→build-meta→bench→train 1000 --resume→calibrate，逐步[1/6]-[6/6]進度與errorlevel停點（git/編譯/build-meta/train致命停、bench警告續行、calibrate警告標未完全成功；結束碼0/1/2；開頭查git/python、提示耗時約15-40分鐘與Ctrl+C/續訓；git pull更新setup_all.bat本身時建議跑完再雙擊一次）。
 Gemini審查Step32未取得：503重試後429免費額度用盡（約20小時後重置），0條意見、未冒充；待額度重置補審（GEMINI_STEP32_REVIEW.md）。本地自查S1-S8已實作：校準標示改「校準·自我對局X局」、isotonic Laplace平滑、weights sha蒐集前計算且無digest不存檔、crawl回bool+main非零exit、min_samples下限200一致、None game_id CV分fold、無權重(隨機模型)不套校準、Platt參數驗證夾值。853項unittest+step19腳本全過（45檔）。詳見STEP33_REPORT.md。
+## Step34
+效果編譯預設只做最新6彈：batch預設latest_packs=6（compile_effects_llm.py與main --mode compile皆然，--latest-packs N/--all-packs覆寫）。篩選推定：card_set_id數值越大越新取最大6彈（與is_include_rotation完全矛盾時以rotation為準並明示method）；缺card_set_id者以card_id前綴對照學習（一致率>=95%）→rotation→unknown照常編譯不假裝舊彈；全無card_set_id以rotation篩、連rotation都沒有全部編譯明示未篩選。衍生物被最新彈卡連結者一併編譯、token身材表仍全卡池；舊彈標skipped_old_pack（保留身材/費用/關鍵字、effects清空、needs_llm=False，重新入選自動重編清標記），coverage只計最新6彈。
+needs_llm逐卡清單只列最新6彈：compile後寫data/needs_llm_report.txt（卡名/id/卡包/未解析段落，無段落附原文，寫入失敗僅警告），與compile共用latest_card_set_ids、舊彈與卡包不明不列、表頭明示範圍；卡表全無card_set_id時列全部並明示。判定頂層needs_llm→effects_v2→規則式重算，無文字殘留旗標不列。
+語料/規則擴充：合成語料119→201例，同語料step33 needs_llm 45/靜默6/過度35→Step34 needs_llm 16(全gap)/靜默0/過度0，覆蓋率185/201=92.0%（含刻意gap不與舊97.5%直比）；新action gain_ep/gain_sep（sim上限2）、複合未知子句守衛標needs_llm。887項unittest+step19腳本全過（47檔逐檔）。詳見STEP34_REPORT.md、STEP34A_REPORT.md。未推送、未呼叫Gemini。
 ## 待實機驗證
+Step34：本機compile核對編譯範圍（selected card_set_id是否確為最新6彈、method、unknown/推定張數）與data/needs_llm_report.txt；card_set_id編碼若與假設不同回報調整。
 Step33：雙擊setup_all.bat全流程（各停點/警告/結束碼）、live校準標示局數；Gemini補審Step32。
 Step32：calibrate 60局耗時/Brier、live校準顯示與刪檔/換權重退回、exe calibrate、重打包保留dist data。
 Step31 打包：Windows 雙擊 build_exe.bat 實際打包、dist 整包搬移後 exe --mode live/bench/compile、無 data 首次四步、SmartScreen/防毒、Playwright Chromium 既有安裝下 crawl/build-meta；Step31 修正：衍生多對局記牌器剩餘總數、未辨識手牌時 Alt+S 仍建議攻擊/已知手牌、新局換牌階段對手未辨識數不殘留。
