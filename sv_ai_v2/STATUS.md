@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 41）
+# sv_ai_v2 狀態總覽（Step 42）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -65,3 +65,6 @@ Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防�
 
 ## Step41
 演算法優化（AlphaZero對照）：Dirichlet根噪聲僅訓練(alpha0.3/eps0.25)、溫度退火前30步tau1衰減至0.1(pi目標不變)、FPU reduction0.2(未訪問Q=父Q-0.2，Step37 mover視角換算，訓練+live啟用)、梯度裁剪1.0、每episode多次更新auto(traj每16步1次上限8)、PUCT_C常數化、batch tensor明示float32。Gemini審查5條採納1不採納4附理由。清理多餘資料58檔：根目錄歷史報告29份(程式/測試零引用，摘要保留於本檔各段)、__pycache__、needs_llm生成物、過時META_REPORT；28模組全有引用無可刪、md5零重複。55檔1012項unittest+step19全過。詳見STEP41_REPORT.md。未推送。待實機：從零重訓參數列/episodes-sec/vs隨機、live FPU搜尋行為。
+
+## Step42
+清理多餘資料：本機舊 step1-step40、baseline、根目錄歷史報告/paths/校準預覽圖/舊 meta_decks/user_decks 全刪（約80.6MB，根目錄只留 PROJECT_BRIEF+step41+step42）；step42 刪 __pycache__、needs_llm 生成物、STEP41_REPORT、effects_inventory 生成結果/歷史報告（保留 corpus.json+inventory.py，測試引用 corpus）。28模組全有引用、md5零重複、無未引用模組可刪。.gitignore 補 data/*.txt、class_icons、*.log/*.tmp、dist/build、STEP*_REPORT/GEMINI review/archive。55檔1012項unittest+step19全過，核心契約未變。詳見STEP42_REPORT.md。未推送。
