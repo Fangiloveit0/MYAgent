@@ -167,6 +167,25 @@ def _mulligan_verdicts(hand: list, deck: list,
     return verdict, curve
 
 
+def mulligan_replace_indices(hand_cards: list, deck_cards: list,
+                             is_second: bool = False) -> list:
+    """模擬開局留換策略：回傳應換掉的手牌 index。
+
+    與 live 換牌建議共用 _mulligan_verdicts 同一套費用曲線/
+    引擎/稀有卡/先後手規則；差別只在模擬器不要求牌組 >=20
+    張或卡 id 完整（合成小牌組亦可留換），且只回 index。
+    起手不是 4 張時不留換，避免小牌組/中局快照誤用。
+    """
+    hand = list(hand_cards or [])
+    if len(hand) != 4:
+        return []
+    deck = list(deck_cards or [])
+    verdict, _curve = _mulligan_verdicts(
+        hand, deck, bool(is_second))
+    return [idx for idx in range(len(hand))
+            if not verdict[idx][0]]
+
+
 def advise_mulligan(hand_cards: list, deck_cards: list,
                     is_second: bool = None) -> dict | None:
     """回傳換牌建議 dict；條件不足回 None（不顯示、不臆測）。

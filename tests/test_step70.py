@@ -105,7 +105,7 @@ class TestCuriousMouseCondition(unittest.TestCase):
         self.assertIn("rush", compiled["keywords"])
         self.assertEqual(len(compiled["branches"]), 1)
         branch = compiled["branches"][0]
-        self.assertEqual(branch["trigger"], "fanfare")
+        self.assertEqual(branch["trigger"], "self_entered")
         self.assertEqual(branch["condition_type"], "threshold")
         self.assertEqual(branch["condition_threshold"], 2)
         self.assertEqual(

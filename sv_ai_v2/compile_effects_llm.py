@@ -27,6 +27,7 @@ TriggerType = Literal[
     "strike_destroy",    # 攻擊並破壞敵方從者時
     "ally_follower_destroyed",  # 自己的從者被破壞時
     # --- Step70 新增 ---
+    "self_entered",             # 這張卡片進入戰場時（打出/召喚皆觸發）
     "ally_follower_entered",    # 自己的其他從者進入戰場時
     "opp_follower_entered",     # 敵方從者進入戰場時
     "spell_played",             # 自己使用法術時
@@ -179,6 +180,7 @@ class ConditionalBranch(BaseModel):
     # --- Step 22 附加欄位 ---
     condition_metric: str = Field(default="", description="threshold 條件的量測名（my_hp/my_board/my_hand/my_graveyard/earth_sigils/opp_ward 等）")
     condition_op: Literal[">=", "<=", ">", "<", "=="] = Field(default=">=", description="threshold 比較運算子")
+    condition_card_name: str = Field(default="", description="同名歷史條件的卡名；metric=my_other_same_name_entered_count 時填引號內卡名，空=此卡自身名稱")
     choose_group: int = Field(default=0, description="choose-one 群組 id；0=非選擇，>0 同群組由 sim 依局面價值選最佳 branch（Step25B）")
     # --- Step25B 策動附加欄位（預設 0/False=舊行為：免費、一次性）---
     act_cost: int = Field(default=0, description="策動費用（PP）；trigger=act 時 sim 觸發前檢查並扣除，PP 不足不觸發")
@@ -230,7 +232,11 @@ SYSTEM_PROMPT = """你是一個《闇影詩章：凌越世界（Shadowverse: Wor
    生命/場面/手牌/墓地門檻填 condition_type="threshold" +
    condition_metric + condition_op；「自己戰場上其他原始消費為N
    的卡片張數為M以上」填 condition_metric=
-   "my_other_board_original_cost_N_count"、threshold=M。
+   "my_other_board_original_cost_N_count"、threshold=M；
+   「本次對戰中自己已進入戰場的其他『X』張數為M以上」填
+   condition_metric="my_other_same_name_entered_count"、
+   condition_card_name="X"、threshold=M；「當這張卡片進入
+   戰場時」trigger="self_entered"（非入場曲，召喚亦觸發）。
 10. 召喚 HP 填 hp_value、衍生物名填 token_name、敵方場上召喚 side="opp"；
     加入手牌/檢索/複製/返回/放逐/變身用對應 action_type，檢索與指定/
     隨機/全體目標的費用範圍皆填 filter_cost（等於）/filter_cost_max
@@ -353,10 +359,10 @@ _TRIGGER_MARKERS = [
     ("回復生命時", "unsupported"), ("進化點回復時", "unsupported"),
     ("敵方的回合結束時", "opp_end_of_turn"),
     ("敵方的回合開始時", "opp_start_of_turn"),
-    ("當這張卡片進入戰場時", "fanfare"),
-    ("這張卡片進入戰場時", "fanfare"),
-    ("當此從者進入戰場時", "fanfare"),
-    ("此從者進入戰場時", "fanfare"),
+    ("當這張卡片進入戰場時", "self_entered"),
+    ("這張卡片進入戰場時", "self_entered"),
+    ("當此從者進入戰場時", "self_entered"),
+    ("此從者進入戰場時", "self_entered"),
     ("敵方回合結束時", "opp_end_of_turn"),
     ("敵方回合開始時", "opp_start_of_turn"),
     ("自己回合結束時", "end_of_turn"),
@@ -1489,6 +1495,14 @@ def _extract_actions(segment: str, token_stat_map=None):
             acts = _disc + [a for a in acts if a not in _disc]
     return acts, needs_llm
 
+def _condition_card_name(segment: str) -> str:
+    """Step71 同名歷史條件的引號卡名；無引號/同名寫法回空字串。"""
+    m = re.search(
+        r"自己已進入戰場的其他[『「《]([^』」》]+)[』」》]",
+        segment)
+    return m.group(1).strip() if m else ""
+
+
 def _segment_condition(segment: str):
     """段落條件 → (condition_type, threshold, metric, op)。
 
@@ -1539,6 +1553,17 @@ def _segment_condition(segment: str):
     if m := re.search(r"魔力增幅(\d+)次以上", segment):
         return "spellboost", int(m.group(1)), "", ">="
     # --- 通用門檻（Step34A 敵方生命/空場/空手/墓地有從者）---
+    # Step71：賽菲巫「入神的實驗體」等本場同名進場歷史。
+    # 這是累計歷史（已離場亦計），不是目前場上張數；卡名由
+    # _condition_card_name 另行擷取填 branch.condition_card_name。
+    if m := re.search(
+            r"(?:本次對戰中|本場(?:對戰)?中|這場對戰中)?"
+            r"自己已進入戰場的其他"
+            r"(?:[『「《][^』」》]+[』」》]|同名(?:卡片|從者)?)"
+            r"(?:張數|數量)?(?:為|有)?(\d+)(?:張|個)?以上",
+            segment):
+        return ("threshold", int(m.group(1)),
+                "my_other_same_name_entered_count", ">=")
     # Step70：好奇的探鼠等「其他原始消費為 N 的卡片張數
     # 為 M 以上」不可丟棄條件，否則入場 +2/+1 會在空場
     # 誤觸。metric 帶原始消費 N，sim 計數時排除自身。
@@ -1806,14 +1831,21 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         if act_repeatable:
             act_fields["act_repeatable"] = True
         cond_type, cond_val, cond_metric, cond_op = _segment_condition(segment)
+        cond_card_name = (_condition_card_name(segment)
+                          if cond_metric ==
+                          "my_other_same_name_entered_count" else "")
         if cond_type != "none" and re.fullmatch(
                 r"[\s。；;，,、]*(?:連擊|土之秘術|死靈術|證據|連携|融合)[_\s]*\d+"
                 r"[\s。；;，,、]*|葬送|覺醒", segment.strip()):
-            pending_cond = (cond_type, cond_val, cond_metric, cond_op)
+            pending_cond = (cond_type, cond_val, cond_metric, cond_op,
+                            cond_card_name)
             continue
         if pending_cond and cond_type == "none":
-            cond_type, cond_val, cond_metric, cond_op = pending_cond
+            (cond_type, cond_val, cond_metric, cond_op,
+             cond_card_name) = pending_cond
         pending_cond = None
+        cond_fields = ({"condition_card_name": cond_card_name}
+                       if cond_card_name else {})
 
         # Step22 choose-one：拆選項為同 choose_group 的多個 branch，
         # sim 依局面價值選最佳選項（Step25B）；選項解析不全仍標記。
@@ -1843,7 +1875,7 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                     "condition_threshold": cond_val,
                     "condition_metric": cond_metric, "condition_op": cond_op,
                     "choose_group": choose_counter, "actions": acts,
-                    **act_fields})
+                    **cond_fields, **act_fields})
                 seg_llm = seg_llm or opt_llm
             if seg_llm:
                 needs_llm = True
@@ -1879,7 +1911,8 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                              "condition_metric": cond_metric,
                              "condition_op": cond_op,
                              "choose_group": 0,
-                             "actions": acts, **act_fields})
+                             "actions": acts, **cond_fields,
+                             **act_fields})
             if seg_llm:
                 needs_llm = True
                 unparsed.append(segment.strip())
