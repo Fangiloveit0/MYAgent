@@ -485,28 +485,56 @@ class OpponentBeliefTracker:
         return counter
 
     def _get_posteriors_locked(self) -> list[tuple[dict, float]]:
-        # Step 20: 職業 unknown 時跨職業聚合全部構築（prior 正規化），
-        # 無曝光證據時 top 僅為 prior 占比（約 prior/職業數），
-        # 不再因單一候選顯示 100%；曝光卡似然會自然收斂到正確職業。
+        # Step 20: 職業 unknown 時跨職業聚合全部構築，無曝光
+        # 證據時 top 僅為 prior 占比，不再因單一候選顯示 100%；
+        # 曝光卡似然會自然收斂到正確職業。
+        # Step 21 C1: unknown 時逐職業 prior 正規化——各職業
+        # prior 總和不一（構築數/標定不同）時，直接全域正規化
+        # 會讓 prior 總和大的職業在無證據時佔便宜。改為每職業
+        # 等權（1/職業數）、職業內依 prior 占比分配。arch dict
+        # 本身無 class_id 欄位，須迭代 all_archetypes.items()
+        # 取得職業歸屬，不可讀 arch.get("class_id")。
+        entries = []  # (arch, prior_weight)
         if self.active_class_id == "unknown":
-            candidates = [arch for archs in
-                          self.all_archetypes.values()
-                          for arch in (archs or [])]
+            classes = [(cls_id, archs) for cls_id, archs
+                       in self.all_archetypes.items() if archs]
+            if not classes:
+                return []
+            class_weight = 1.0 / len(classes)
+            for _cls_id, archs in classes:
+                priors = []
+                for arch in archs:
+                    try:
+                        priors.append(max(
+                            0.0, float(arch.get("prior", 1.0))))
+                    except (TypeError, ValueError):
+                        priors.append(0.0)
+                prior_total = sum(priors)
+                for arch, prior in zip(archs, priors):
+                    share = (prior / prior_total if prior_total > 0
+                             else 1.0 / len(archs))
+                    entries.append((arch, class_weight * share))
         else:
-            candidates = self.all_archetypes.get(
-                self.active_class_id, [])
-        if not candidates:
+            for arch in self.all_archetypes.get(
+                    self.active_class_id, []):
+                try:
+                    prior = max(0.0, float(arch.get("prior", 1.0)))
+                except (TypeError, ValueError):
+                    prior = 0.0
+                entries.append((arch, prior))
+        if not entries:
             return []
         weights = []
-        for arch in candidates:
+        for arch, prior_weight in entries:
             deck_cnt = self._deck_counter(arch)
             lik = 1.0
             for cid, obs_qty in self.exposed_cards.items():
                 in_deck = deck_cnt.get(cid, 0)
                 lik *= ((in_deck / 40.0) ** obs_qty) if in_deck >= obs_qty else (0.015 ** (obs_qty - in_deck))
-            weights.append(arch.get("prior", 1.0) * lik)
+            weights.append(prior_weight * lik)
         total = sum(weights) or 1.0
-        return [(arch, w / total) for arch, w in zip(candidates, weights)]
+        return [(arch, w / total)
+                for (arch, _), w in zip(entries, weights)]
 
     # Step 14: 公開方法加鎖，背景 tick 與 Alt+S 推演不競態
     def reset_for_new_match(self, opp_class_id: str = "unknown"):
@@ -551,14 +579,17 @@ class OpponentBeliefTracker:
                                    for a, p in self._get_posteriors_locked()]}
 
     def get_top_prediction_label(self) -> str:
-        posts = self._get_posteriors_locked()
-        if not posts:
-            return "未知構築"
-        top_arch, prob = max(posts, key=lambda x: x[1])
-        if not sum(self.exposed_cards.values()):
-            return (f"{top_arch['name']} "
-                    f"(prior {round(prob * 100, 1)}%，未曝光)")
-        return f"{top_arch['name']} ({round(prob * 100, 1)}%)"
+        # Step 21 S5: 持鎖讀取（背景 tick 曝光更新與 UI/overlay
+        # 讀 label 不競態；_get_posteriors_locked 假設已持鎖）。
+        with _obj_lock(self):
+            posts = self._get_posteriors_locked()
+            if not posts:
+                return "未知構築"
+            top_arch, prob = max(posts, key=lambda x: x[1])
+            if not sum(self.exposed_cards.values()):
+                return (f"{top_arch['name']} "
+                        f"(prior {round(prob * 100, 1)}%，未曝光)")
+            return f"{top_arch['name']} ({round(prob * 100, 1)}%)"
 
     def _sample_hidden_pool_locked(self, posts=None) -> list[dict]:
         if posts is None:

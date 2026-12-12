@@ -1,5 +1,6 @@
 from enum import Enum, auto
 import threading
+import time
 from contextlib import nullcontext
 import re
 import cv2
@@ -492,6 +493,48 @@ class InMatchDebouncer:
         self._neg = 0
 
 
+# Step 21 S4: 對局誤退出寬限秒數。in_match 偵測偶發誤判
+# （動畫/特效遮擋 OCR）會讓 FSM 退出又重入，若每次都重置
+# belief/seen，中盤記牌與構築推斷全毀；寬限內且血量/PP
+# 連續時視為同一局續接，不重置。
+MATCH_RESUME_GRACE_SECONDS = 10.0
+
+
+def match_resume_continuous(prev: dict, cur: dict, elapsed,
+                            grace_seconds: float =
+                            MATCH_RESUME_GRACE_SECONDS) -> bool:
+    """誤退出重入是否為同一局續接（Step 21 S4，純函式）。
+
+    條件：距退出 <grace_seconds（預設 10 秒），且血量/PP
+    連續——雙方血量皆有觀測、皆 >0、未大幅回復（增加 <=2，
+    容忍小回復/OCR 誤差；新局血量跳回 20 會被排除）、下降
+    <=10（容忍寬限期間受擊）；max_pp 相同或 +1（容忍回合
+    推進；新局 max_pp 回退至 0/1 會被排除）。任一欄位缺失
+    或不連續回 False（保守重置，不臆測續接）。
+    prev/cur 為 {my_hp, opp_hp, my_max_pp} 快照 dict。
+    """
+    if not prev or not cur:
+        return False
+    try:
+        elapsed = float(elapsed)
+    except (TypeError, ValueError):
+        return False
+    if elapsed < 0 or elapsed >= grace_seconds:
+        return False
+    for key in ("my_hp", "opp_hp"):
+        before, after = prev.get(key), cur.get(key)
+        if not isinstance(before, (int, float)) \
+                or not isinstance(after, (int, float)):
+            return False
+        if after <= 0 or after - before > 2 or before - after > 10:
+            return False
+    prev_pp, cur_pp = prev.get("my_max_pp"), cur.get("my_max_pp")
+    if not isinstance(prev_pp, (int, float)) \
+            or not isinstance(cur_pp, (int, float)):
+        return False
+    return cur_pp in (prev_pp, prev_pp + 1)
+
+
 class ZeroDiskRingBuffer:
     """純記憶體 2 槽位環形緩衝區：零硬碟寫入，降採樣計算畫面變動率"""
     def __init__(self, height: int = 1080, width: int = 1920):
@@ -534,6 +577,11 @@ class MatchLifecycleTracker:
         self.last_max_pp = 0
         self.match_id = 0
         self._match_active = False  # Step 20: 是否已進入對局畫面
+        # Step 21 S4: 誤退出寬限——退出時刻/退出前血量 PP 快照/
+        # 最近對局快照，供重入時判定是否同一局續接。
+        self._exited_at = None
+        self._exit_snapshot = None
+        self._last_match_snapshot = None
         self.seen_self_cards: list[str] = []
         self._reset_resource_state()
 
@@ -557,6 +605,8 @@ class MatchLifecycleTracker:
 
     def reset_match(self, reason: str):
         self._match_active = True
+        self._exited_at = None
+        self._exit_snapshot = None
         self.match_id += 1
         self.turn = 1
         self.last_max_pp = 0
@@ -697,23 +747,72 @@ class MatchLifecycleTracker:
             "opp_has_super_evolved": self.opp_has_super_evolved,
         }
 
+    @staticmethod
+    def _obs_snapshot(obs: dict) -> dict:
+        """取血量/PP 快照（誤退出續接判定用）；缺欄位不填。"""
+        snap = {}
+        for key in ("my_hp", "opp_hp", "my_max_pp"):
+            value = obs.get(key)
+            if isinstance(value, (int, float)) \
+                    and obs.get(f"{key}_ok", True) is not False:
+                snap[key] = value
+        return snap
+
+    @staticmethod
+    def _obs_now(obs: dict) -> float:
+        """obs 可注入 now/timestamp（測試）；否則 monotonic。"""
+        for key in ("now", "timestamp"):
+            value = obs.get(key)
+            if isinstance(value, (int, float)):
+                return float(value)
+        return time.monotonic()
+
     def update(self, obs: dict):
         # Step 20: 明確非對局畫面時回 IDLE 且不更新 belief/seen/
         # combo（選單 OCR 垃圾值不可污染狀態）；obs 未含 in_match
         # 為舊呼叫端/測試，維持既有行為視為對局中。
         if obs.get("in_match") is False:
+            # Step 21 S4: 僅首次退出記錄時刻/快照，後續非對局
+            # tick 不延長寬限（否則選單停留多久都算寬限內）。
+            was_active = getattr(self, "_match_active", False) \
+                or self.phase not in (MatchPhase.IDLE,)
+            if was_active and getattr(self, "_exited_at", None) is None:
+                self._exited_at = self._obs_now(obs)
+                self._exit_snapshot = getattr(
+                    self, "_last_match_snapshot", None)
             self.phase = MatchPhase.IDLE
             self._match_active = False
             self.last_hand_count = None
             self._prev_hand_counter = None
             return
+        # 對局中 tick 更新最近快照（欄位齊全才覆寫，避免
+        # 部分 OCR 失敗把完整快照洗成殘缺）。
+        snap = self._obs_snapshot(obs)
+        if len(snap) == 3:
+            self._last_match_snapshot = snap
         entered_match = False
         if obs.get("in_match") is True and not getattr(
                 self, "_match_active", False) \
                 and not obs.get("is_mulligan"):
-            # 自選單/結算進入新對局：正確重置（match_id+1、
-            # seen/belief 清空），不殘留上一局狀態。
-            self.reset_match("進入對局畫面")
+            # Step 21 S4: 誤退出寬限——距退出 <10 秒且血量/PP
+            # 連續視為同一局續接，不重置 belief/seen/match_id；
+            # 手牌基準已於退出時清除，重入首 tick 僅重建基準，
+            # 不會把手牌差分誤記 seen。否則自選單/結算進入
+            # 新對局：正確重置，不殘留上一局狀態。
+            exited_at = getattr(self, "_exited_at", None)
+            elapsed = (self._obs_now(obs) - exited_at
+                       if exited_at is not None else None)
+            if match_resume_continuous(
+                    getattr(self, "_exit_snapshot", None), snap,
+                    elapsed):
+                self._match_active = True
+                self._exited_at = None
+                self._exit_snapshot = None
+                print(f"[FSM] 誤退出寬限續接對局 #{self.match_id}"
+                      f"（退出 {elapsed:.1f}s，血量/PP 連續），"
+                      "不重置 belief/seen")
+            else:
+                self.reset_match("進入對局畫面")
             entered_match = True
         if obs.get("is_gameover"):
             self.phase = MatchPhase.GAME_OVER

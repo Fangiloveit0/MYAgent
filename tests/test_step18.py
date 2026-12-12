@@ -246,8 +246,12 @@ class TestTrainEval(unittest.TestCase):
         self.assertEqual(res["games"], 2)
 
     def test_regression_threshold_and_min_games(self):
-        self.assertTrue(is_regression(
+        # Step 21 B2 兩階段：20 局 <45% 待加跑不判退步，
+        # 累計 100 局總勝率 <42% 才判退步。
+        self.assertFalse(is_regression(
             {"games": 20, "winrate": 0.40}))
+        self.assertTrue(is_regression(
+            {"games": 100, "winrate": 0.40}))
         self.assertFalse(is_regression(
             {"games": 20, "winrate": 0.50}))
         self.assertFalse(is_regression(
@@ -295,7 +299,11 @@ class TestAdaptiveSims(unittest.TestCase):
 
     def test_adapt_down_up_and_hold(self):
         self.assertLess(adapt_sims(20, 2000, 1000), 20)
-        self.assertGreater(adapt_sims(20, 300, 1000), 20)
+        # Step 21 S1: 上調僅規劃步數 >=4
+        self.assertGreater(
+            adapt_sims(20, 300, 1000, planned_steps=5), 20)
+        self.assertEqual(
+            adapt_sims(20, 300, 1000, planned_steps=2), 20)
         self.assertEqual(adapt_sims(20, 800, 1000), 20)
         self.assertEqual(adapt_sims(4, 5000, 1000), 4)
 
@@ -312,14 +320,28 @@ class TestAdaptiveSims(unittest.TestCase):
             self.assertEqual(load_ismcts_config(path)["sims"], 20)
 
     def test_bench_writes_recommended_config(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "ismcts_config.json")
-            result = run_bench(iters=2, sims=20, write_config=True,
-                               config_path=path)
-            self.assertIn("recommended_sims", result)
-            cfg = load_ismcts_config(path)
-            self.assertEqual(cfg["sims"], result["recommended_sims"])
-            self.assertIn(cfg["source"], ("bench-stub", "bench-real"))
+        # Step 21 S2: stub 不寫設定；以假真實模型量測驗證寫入路徑，
+        # 推薦以 p95（2000ms）計算。
+        import bench as bench_mod
+        orig = bench_mod.bench_real_model
+        bench_mod.bench_real_model = lambda iters=5, sims=20: {
+            "n": iters, "median_ms": 500.0, "p95_ms": 2000.0,
+            "min_ms": 400.0, "max_ms": 2100.0, "avg_steps": 5.0,
+            "sims": sims, "device": "cpu", "weights_loaded": False}
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "ismcts_config.json")
+                result = run_bench(iters=2, sims=20, write_config=True,
+                                   config_path=path)
+                self.assertIn("recommended_sims", result)
+                self.assertTrue(result["config_written"])
+                cfg = load_ismcts_config(path)
+                self.assertEqual(cfg["sims"],
+                                 result["recommended_sims"])
+                self.assertEqual(cfg["source"], "bench-real")
+                self.assertEqual(cfg["measured_ms"], 2000.0)
+        finally:
+            bench_mod.bench_real_model = orig
 
     def test_plan_adapts_sims_after_slow_plan(self):
         db = synthetic_db()

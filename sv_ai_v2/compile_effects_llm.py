@@ -138,7 +138,6 @@ _TRIGGER_MARKERS = [
     ("入場曲", "fanfare"), ("謝幕曲", "last_words"),
     ("攻擊時", "strike"), ("自己回合結束時", "end_of_turn"),
     ("自己的回合結束時", "end_of_turn"), ("回合結束時", "end_of_turn"),
-    ("回合開始時", "end_of_turn"), ("自己回合開始時", "end_of_turn"),
     ("進場時", "fanfare"), ("登場時", "fanfare"),
 ]
 
@@ -150,6 +149,9 @@ _COMPLEX_MARKERS = [
     "攻擊力變為", "生命值變為", "隨機棄", "奪取", "操控",
     "手牌上限", "生命上限", "費用減少", "費用增加", "不能被指定",
     "不會受到傷害", "攻擊次數", "再次攻擊", "額外回合",
+    # Step21 P0: WB機制/隨機/雙方/敵方回合等 schema 無法表達，標記不靜默執行
+    "策動", "證據", "融合", "連携", "隨機", "雙方", "敵方回合",
+    "被攻擊", "敵方場上召喚", "回合開始時", "被破壞時", "並破壞",
 ]
 
 
@@ -195,7 +197,7 @@ def _extract_actions(segment: str):
                 acts.append(_act("dmg_follower", _n(m.group(1))))
     for m in re.finditer(r"敵方主戰者[^。；;]*?" + _NUM + r"點傷害", seg):
         acts.append(_act("dmg_face", _n(m.group(1))))
-    if re.search(r"(?:自己的|我方)主戰者[^。；;]*?\d+點傷害", seg):
+    if re.search(r"(?:自己的|我方)主戰者[^。；;，,]*?\d+點傷害", seg):
         needs_llm = True
     if re.search(r"破壞(?:敵方全體|所有敵方|全體敵方|所有從者|全體從者)", seg):
         needs_llm = True
@@ -239,7 +241,9 @@ def _extract_actions(segment: str):
     summoned = False
     for m in re.finditer(r"(?:召喚|叫出|特殊召喚)" + _NUM + r"個[^。；;]*?(\d+)/(\d+)", seg):
         count, atk, hp = _n(m.group(1)), int(m.group(2)), int(m.group(3))
-        acts.append(_act("summon_follower", atk, count))
+        kw = next((en for zh, en in _KEYWORD_ZH.items()
+                   if f"具有【{zh}】" in seg or f"具有{zh}" in seg), "")
+        acts.append(_act("summon_follower", atk, count, keyword=kw))
         summoned = True
         if atk != hp:
             needs_llm = True
@@ -256,6 +260,25 @@ def _extract_actions(segment: str):
             re.search(r"手牌[^。；;]*魔力增幅" + _NUM + r"次", seg) or \
             re.search(r"(?:進行|獲得)魔力增幅" + _NUM + r"次", seg):
         acts.append(_act("spellboost_hand", _n(m.group(1))))
+    # Step21 P1: 消滅同義詞、單軸增益
+    for _ in re.finditer(r"消滅(?:1個|指定1個)?敵方從者", seg):
+        acts.append(_act("destroy_opp_follower"))
+    if not buff_found:
+        if m := re.search(r"(?:自己全體從者|自己的全體從者|我方全體從者)[^。；;]*?攻擊力\+(\d+)", seg):
+            acts.append(_act("buff_all_ally", m.group(1), 0)); buff_found=True
+        elif m := re.search(r"(?:自己全體從者|自己的全體從者|我方全體從者)[^。；;]*?生命值\+(\d+)", seg):
+            acts.append(_act("buff_all_ally", 0, m.group(1))); buff_found=True
+        elif m := re.search(r"(?:自身|此從者|自己)[^。；;]*?攻擊力\+(\d+)", seg):
+            acts.append(_act("buff_self", m.group(1), 0)); buff_found=True
+        elif m := re.search(r"(?:自身|此從者|自己)[^。；;]*?生命值\+(\d+)", seg):
+            acts.append(_act("buff_self", 0, m.group(1))); buff_found=True
+    if re.search(r"(?:全體從者|所有自己的從者)[^。；;]*?(?:獲得|給予|賦予)[^。；;]*?(?:【?(?:疾馳|突進|守護|必殺|吸血|潛伏|威壓)】?)", seg):
+        needs_llm = True  # gain_keyword 無全體目標欄位
+    # Step21 P0: 未知條件子句守衛（已知 condition 除外）
+    if re.search(r"(?:若|如果)[^。；;]{0,24}?(?:，|,)", seg) and not re.search(
+            r"連擊|土之秘術|死靈術|葬送|覺醒|已超進化|處於超進化|魔力增幅\d+次以上|本回合[^。]*已使用", seg):
+        needs_llm = True
+    # Step21 P0: 自傷偵測限同一子句（修過度標記 multi01）
     if any(marker in seg for marker in _COMPLEX_MARKERS):
         needs_llm = True
     return acts, needs_llm
@@ -288,6 +311,8 @@ def _split_segments(raw_text: str):
     無標記的開頭段（法術/護符效果、常駐關鍵字）歸 fanfare；
     純關鍵字段不產生 branch（由呼叫端過濾無動作段）。
     """
+    # Step21 P1: 「若自己已超進化，則額外…」切成獨立段（條件只套額外效果）
+    raw_text = re.sub(r"。(?=若自己已超進化)", "。入場曲 ", raw_text)
     pattern = "(" + "|".join(re.escape(m) for m, _ in _TRIGGER_MARKERS) + ")"
     parts = re.split(pattern, raw_text)
     marker_trigger = dict(_TRIGGER_MARKERS)
@@ -308,6 +333,11 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
     # 常駐關鍵字：排除「獲得X」的暫時賦予後仍出現者
     static_text = re.sub(r"獲得【?(?:" + "|".join(_KEYWORD_ZH) + r")】?",
                          "", raw_text)
+    # Step21 P0: 條件/召喚語境的關鍵字不是常駐（場上有守護從者、具有【守護】的騎士）
+    static_text = re.sub(r"具有【?(?:" + "|".join(_KEYWORD_ZH) + r")】?的",
+                         "", static_text)
+    static_text = re.sub(r"(?:場上有|若|如果)[^。；;]{0,16}?(?:"
+                         + "|".join(_KEYWORD_ZH) + r")從者", "", static_text)
     keywords = [en for zh, en in _KEYWORD_ZH.items() if zh in static_text]
     keywords = list(dict.fromkeys(keywords))
     is_sigil = ("【土之印】" in raw_text or "土之印" in (card_name or "")
@@ -339,6 +369,10 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         residue = re.sub(r"【?(?:" + "|".join(_KEYWORD_ZH) + r"|土之印)】?",
                          "", segment).strip(" 。；;，,、")
         if acts:
+            if trigger != "fanfare" and any(
+                    a["action_type"] in ("dmg_follower", "destroy_opp_follower", "buff_ally")
+                    for a in acts):
+                seg_llm = True  # 指定目標僅出牌時可選，進化/攻擊等觸發 sim 不執行
             branches.append({"trigger": trigger,
                              "condition_type": cond_type,
                              "condition_threshold": cond_val,

@@ -260,7 +260,8 @@ class TestEffects14(unittest.TestCase):
         types = [a["action_type"] for a in acts(c)]
         for t in ("heal", "ramp", "buff_all_ally", "gain_keyword", "summon_follower"):  # Step16 全體增益獨立
             self.assertIn(t, types)
-        self.assertFalse(c["needs_llm"])
+        # Step21 effects: gain_keyword 無全體目標欄位，標 needs_llm
+        self.assertTrue(c["needs_llm"])
 
     def test_unexpressible_still_needs_llm(self):
         for text in ("入場曲 給予自己的主戰者2點傷害。",

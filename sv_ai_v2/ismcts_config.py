@@ -100,11 +100,18 @@ def recommend_sims(measured_ms: float, current_sims: int = DEFAULT_SIMS,
 
 
 def adapt_sims(current_sims: int, measured_ms: float,
-               target_ms: float = DEFAULT_TARGET_MS) -> int:
+               target_ms: float = DEFAULT_TARGET_MS,
+               planned_steps: int = None) -> int:
     """live 單次分析後的保守微調（純函式）。
 
-    - 超時（>target）：依比例下調（留 10% 邊際），至少 -1。
-    - 明顯有餘裕（<target*0.55）：上調至多 +25%（至少 +1）。
+    - 超時（>target）：依比例下調（留 10% 邊際），至少 -1；
+      下調即時生效，不受規劃步數限制（Step 21 S1）。
+    - 明顯有餘裕（<target*0.55）：上調至多 +25%（至少 +1），
+      但僅在規劃步數 >=4 時允許（Step 21 S1）：measured_ms
+      是整段規劃總耗時，1-3 步的短規劃（抽牌截斷/直接結束
+      回合）耗時低不代表 7 步長規劃有餘裕，據此上調會使
+      下一次長規劃暴衝超時。planned_steps 未提供（None）
+      視為未知，同樣不上調。
     - 其餘維持，避免 sims 在門檻附近震盪。
     """
     current = clamp_sims(current_sims)
@@ -119,5 +126,11 @@ def adapt_sims(current_sims: int, measured_ms: float,
         scaled = int(current * (target * 0.9) / measured)
         return clamp_sims(min(current - 1, scaled))
     if measured < target * 0.55:
+        try:
+            steps = int(planned_steps)
+        except (TypeError, ValueError):
+            steps = 0
+        if steps < 4:
+            return current
         return clamp_sims(max(current + 1, round(current * 1.25)))
     return current

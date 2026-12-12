@@ -191,6 +191,10 @@ def stat_match_bonus(card: dict, ocr_atk=None, ocr_hp=None,
     - 攻防與本體或進化值完全相符：-6；僅攻相符 -3、僅血相符 -2。
     - 增益/受傷容忍：攻>=基準且血<=基準血（受傷）視為可能，
       給 -1.5 不重罰；攻血皆低於所有基準（無法解釋）+4。
+    - Step 21 B3 雙增益：攻>=基準且血>=基準（+X/+Y 增益後
+      數值，完全/單項相符已在上方分支處理）給 -1.0，不再
+      落入 +4 重罰；攻低血高（攻<基準、血>基準）無常見
+      增益解釋但亦非不可能（減攻+增血），給中性 0。
     - 費用相符 -2、不符 +3（場上通常不顯示費用，ocr_cost
       多為 None，僅在呼叫端有費用證據時使用）。
     - 無 OCR 證據（None）不修正。
@@ -209,9 +213,15 @@ def stat_match_bonus(card: dict, ocr_atk=None, ocr_hp=None,
                 score = -3.0
             elif hp_ok and ocr_hp is not None:
                 score = -2.0
+            elif ocr_atk is not None and ocr_hp is not None \
+                    and int(ocr_atk) >= atk and int(ocr_hp) >= hp:
+                score = -1.0  # Step 21 B3: 雙增益可解釋
             elif (ocr_atk is not None and ocr_hp is not None
                   and int(ocr_atk) >= atk and 0 < int(ocr_hp) <= hp):
                 score = -1.5  # 增益+受傷可解釋
+            elif (ocr_atk is not None and ocr_hp is not None
+                  and int(ocr_atk) < atk and int(ocr_hp) > hp):
+                score = 0.0  # Step 21 B3: 攻低血高，中性不獎不罰
             else:
                 score = 4.0
             best = score if best is None else min(best, score)
