@@ -1,0 +1,14 @@
+playwright
+httpx
+Pillow
+imagehash
+numpy
+torch
+dxcam
+opencv-python
+rapidocr-onnxruntime
+PyQt6
+keyboard
+pydantic
+google-genai
+openai

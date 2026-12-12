@@ -1,0 +1,166 @@
+import os
+import re
+import json
+import time
+import threading
+from collections import Counter
+import httpx
+import numpy as np
+from PyQt6.QtWidgets import QApplication
+from config import DECKS_DIR, META_ARCHETYPES_PATH
+from module_1_database import CardDatabase
+
+
+class PlayerDeckManager:
+    """管理我方 40 張確定性牌庫：支援剪貼簿自動匯入、開局自動切換與已抽扣除"""
+    def __init__(self, card_db: CardDatabase):
+        self.db = card_db
+        self.saved_decks: dict[str, list[str]] = {}
+        self.active_deck_name: str = ""
+        self.active_deck_ids: list[str] = []
+        self._last_clip: str = ""
+        self.load_all_saved_decks()
+
+    def load_all_saved_decks(self):
+        self.saved_decks.clear()
+        for fname in os.listdir(DECKS_DIR):
+            if fname.endswith(".json"):
+                with open(os.path.join(DECKS_DIR, fname), "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                self.saved_decks[data.get("name", fname[:-5])] = data.get("deck_ids", [])
+        if self.saved_decks and not self.active_deck_name:
+            self.set_active_deck(next(iter(self.saved_decks)))
+
+    def save_deck(self, name: str, card_ids: list[str]):
+        safe_name = re.sub(r'[\\/*?:"<>|]', "_", name).strip() or "custom_deck"
+        with open(os.path.join(DECKS_DIR, f"{safe_name}.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": safe_name, "deck_ids": card_ids[:40]}, f, ensure_ascii=False, indent=2)
+        self.saved_decks[safe_name] = card_ids[:40]
+        self.set_active_deck(safe_name)
+
+    def set_active_deck(self, name: str):
+        if name in self.saved_decks:
+            self.active_deck_name = name
+            self.active_deck_ids = list(self.saved_decks[name])
+
+    def import_from_text(self, text: str) -> bool:
+        url_match = re.search(r"https?://shadowverse-wb\.com/[^\s]+/deck/[^\s]+", text.strip())
+        if url_match:
+            try:
+                resp = httpx.get(url_match.group(0), timeout=10.0, follow_redirects=True)
+                found_ids = re.findall(r'"card_id"\s*:\s*"?(\d{6,10})"?', resp.text)
+                if len(found_ids) >= 30:
+                    self.save_deck(f"web_deck_{int(time.time()) % 10000}", found_ids[:40])
+                    return True
+            except Exception:
+                pass
+        raw_ids = [cid for cid in re.findall(r"\b\d{4,10}\b", text) if cid in self.db.cards]
+        if len(raw_ids) == 40:
+            self.save_deck(f"imported_{int(time.time()) % 10000}", raw_ids)
+            return True
+        return False
+
+    def start_clipboard_watcher(self):
+        def _watch():
+            while True:
+                cb = QApplication.clipboard()
+                if cb:
+                    cur = cb.text()
+                    if cur and cur != self._last_clip:
+                        self._last_clip = cur
+                        if "shadowverse-wb.com" in cur and "deck" in cur:
+                            self.import_from_text(cur)
+                time.sleep(1.0)
+        threading.Thread(target=_watch, daemon=True).start()
+
+    def auto_match_by_hand(self, visible_card_ids: list[str]) -> list[dict]:
+        obs = Counter(cid for cid in visible_card_ids if cid in self.db.cards)
+        if obs and self.saved_decks:
+            best_name, best_score = "", -1
+            for name, deck_ids in self.saved_decks.items():
+                deck_cnt = Counter(deck_ids)
+                score = sum(min(qty, deck_cnt[cid]) for cid, qty in obs.items())
+                if score > best_score:
+                    best_score, best_name = score, name
+            if best_score > 0 and best_name != self.active_deck_name:
+                self.set_active_deck(best_name)
+        return [self.db.cards[cid] for cid in self.active_deck_ids if cid in self.db.cards]
+
+    def get_remaining_self_deck(self, hand_ids: list[str], seen_ids: list[str]) -> list[dict]:
+        full_deck = self.auto_match_by_hand(hand_ids)
+        if not full_deck:
+            pool = list(self.db.cards.values())
+            return (pool * 5)[:30]
+        used = Counter(hand_ids + seen_ids)
+        remaining = []
+        for card in full_deck:
+            cid = card["id"]
+            if used[cid] > 0:
+                used[cid] -= 1
+            else:
+                remaining.append(card)
+        return remaining
+
+
+class OpponentBeliefTracker:
+    """對手有界隱藏資源帳本與貝葉斯主流構築推斷器"""
+    def __init__(self, card_db: CardDatabase):
+        self.db = card_db
+        self.all_archetypes: dict[str, list[dict]] = {}
+        self.active_class_id: str = "2"
+        self.exposed_cards = Counter()
+        self.known_hand_tokens: list[str] = []
+        if os.path.exists(META_ARCHETYPES_PATH):
+            with open(META_ARCHETYPES_PATH, "r", encoding="utf-8") as f:
+                self.all_archetypes = json.load(f)
+
+    def reset_for_new_match(self, opp_class_id: str = "2"):
+        self.active_class_id = opp_class_id if opp_class_id in self.all_archetypes else "2"
+        self.exposed_cards.clear()
+        self.known_hand_tokens.clear()
+
+    def record_opponent_card(self, cid: str):
+        if cid and cid in self.db.cards and self.exposed_cards[cid] < 3:
+            self.exposed_cards[cid] += 1
+            if cid in self.known_hand_tokens:
+                self.known_hand_tokens.remove(cid)
+
+    def get_posteriors(self) -> list[tuple[dict, float]]:
+        candidates = self.all_archetypes.get(self.active_class_id, [])
+        if not candidates:
+            return []
+        weights = []
+        for arch in candidates:
+            deck_cnt = Counter(arch["deck_ids"])
+            lik = 1.0
+            for cid, obs_qty in self.exposed_cards.items():
+                in_deck = deck_cnt.get(cid, 0)
+                lik *= ((in_deck / 40.0) ** obs_qty) if in_deck >= obs_qty else (0.015 ** (obs_qty - in_deck))
+            weights.append(arch.get("prior", 1.0) * lik)
+        total = sum(weights) or 1.0
+        return [(arch, w / total) for arch, w in zip(candidates, weights)]
+
+    def get_top_prediction_label(self) -> str:
+        posts = self.get_posteriors()
+        if not posts:
+            return "未知構築"
+        top_arch, prob = max(posts, key=lambda x: x[1])
+        return f"{top_arch['name']} ({round(prob * 100, 1)}%)"
+
+    def sample_hidden_pool(self) -> list[dict]:
+        posts = self.get_posteriors()
+        fallback = list(self.db.cards.values()) * 4
+        if not posts:
+            return fallback
+        archs, probs = zip(*posts)
+        chosen = np.random.choice(archs, p=probs)
+        rem_cnt = Counter(chosen["deck_ids"])
+        for cid, qty in self.exposed_cards.items():
+            if rem_cnt[cid] > 0:
+                rem_cnt[cid] = max(0, rem_cnt[cid] - qty)
+
+        pool = [self.db.cards[tid] for tid in self.known_hand_tokens if tid in self.db.cards]
+        for cid, qty in rem_cnt.items():
+            if cid in self.db.cards:
+                pool.extend([self.db.cards[cid]] * qty)
+        return pool if pool else fallback

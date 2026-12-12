@@ -1,0 +1,24 @@
+# Generated data (cards.json / meta_archetypes.json / model weights / decks)
+sv_ai_v2/data/*.json
+sv_ai_v2/data/*.bak
+sv_ai_v2/data/*.pt
+sv_ai_v2/data/*.png
+sv_ai_v2/data/decks/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
