@@ -424,13 +424,14 @@ class UiConstructionTest(unittest.TestCase):
         self.assertIn("尚不存在", self.panel.status_box.toPlainText())
 
     def test_import_handler_official_only(self):
-        # Step48：UI 只保留官方代碼/分享連結/QR 入口
+        # Step48/56：UI 只保留分享連結/QR 入口（無文字/4 碼代碼）
         for attr in ("import_text_edit", "import_file_btn", "import_btn",
-                     "training_text_edit", "training_file_btn"):
+                     "training_text_edit", "training_file_btn",
+                     "deck_code_edit", "deck_code_btn",
+                     "training_code_edit", "training_code_btn"):
             self.assertNotIn(attr, vars(self.panel), attr)
-        for attr in ("deck_code_btn", "share_link_btn", "qr_image_btn",
-                     "training_code_btn", "training_share_link_btn",
-                     "training_qr_btn"):
+        for attr in ("share_link_btn", "qr_image_btn",
+                     "training_share_link_btn", "training_qr_btn"):
             self.assertTrue(hasattr(self.panel, attr), attr)
 
     def test_training_add_and_evaluate_not_ready(self):

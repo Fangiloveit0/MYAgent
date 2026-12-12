@@ -1,4 +1,7 @@
-"""Step 46：牌組代碼 / 分享連結 / QR 匯入（誠實版）。
+"""Step 46/56：分享連結 / QR 匯入（誠實版）。
+
+Step56 起 UI 移除 4 碼牌組代碼入口；本模組保留 4 碼分類
+僅供 QR/誤貼內容誠實引導至分享連結/QR，不提供代碼匯入。
 
 研究結論（已查證，見 STEP46_REPORT.md）：
 - deck hash 格式：{format}.{class}.{40 個 4 字元 token}
@@ -20,7 +23,7 @@ Playwright 渲染 detail/share 頁抓取：攔截網路回應
 卡圖 hash / 卡名×張數對照卡池）。頁面結構未驗證、隨時
 可能失效；任一來源恰好 40 個可組牌 card_id 才匯入
 （避免匯入錯牌），否則明示失敗與 Deck Portal 引導
-（只用官方代碼/連結/QR）。SV_AI_NO_BROWSER_RENDER=1
+（只用官方分享連結/QR）。SV_AI_NO_BROWSER_RENDER=1
 可停用渲染抓取（測試/離線）。
 
 本模組不依賴 PyQt / torch；opencv 為既有依賴

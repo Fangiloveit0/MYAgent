@@ -430,8 +430,10 @@ cp = _install_qt_stubs()
 
 
 class ControlPanelBackendTest(unittest.TestCase):
-    def test_import_deck_code_guides(self):
-        r = cp.import_deck_code("AB12", manager=FakeManager())
+    def test_import_deck_code_entry_removed(self):
+        # Step56：4 碼入口已移除；誤貼代碼仍誠實引導分享連結/QR
+        self.assertFalse(hasattr(cp, "import_deck_code"))
+        r = cp.import_share_link("AB12", manager=FakeManager())
         self.assertFalse(r["ok"])
         text = cp.format_deck_import_result(r)
         self.assertIn("未查證", text)
@@ -493,22 +495,17 @@ class ControlPanelUiTest(unittest.TestCase):
         self.panel._poll_queue()
         return self.panel.import_result_box.toPlainText()
 
-    def test_import_tab_has_code_share_qr_widgets(self):
-        for attr in ("deck_code_edit", "deck_code_btn",
-                     "share_link_edit", "share_link_btn",
+    def test_import_tab_has_share_qr_widgets_only(self):
+        # Step56：匯入分頁無 4 碼代碼輸入/按鈕/handler
+        for attr in ("deck_code_edit", "deck_code_btn"):
+            self.assertNotIn(attr, vars(self.panel), attr)
+        self.assertFalse(hasattr(type(self.panel),
+                                 "_on_import_deck_code"))
+        for attr in ("share_link_edit", "share_link_btn",
                      "qr_image_btn", "qr_path_label"):
             self.assertTrue(hasattr(self.panel, attr), attr)
-        self.assertEqual(self.panel.deck_code_btn.text(), "以代碼匯入")
         self.assertEqual(self.panel.share_link_btn.text(), "以分享連結匯入")
         self.assertEqual(self.panel.qr_image_btn.text(), "選 QR 圖片匯入")
-
-    def test_code_handler_shows_guidance(self):
-        self.panel.deck_code_edit.setText("AB12")
-        self.panel._on_import_deck_code()
-        text = self._finish_import()
-        self.assertIn("未查證", text)
-        self.assertIn("Deck Portal", text)
-        self.assertTrue(self.panel.deck_code_btn.enabled)
 
     def test_share_handler_shows_parse_and_failure(self):
         # 無 fetcher 注入點的 UI 路徑會真抓頁；以 monkeypatch

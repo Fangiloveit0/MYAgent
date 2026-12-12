@@ -1498,7 +1498,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             main_name = targeted_main_name or USER_DECK_NAME
         if not main_deck or not decks:
             print("[Brain V2] 針對性訓練需要使用中牌組與主流對手池，"
-                  "請先以官方代碼/連結/QR 匯入並跑 build-meta。")
+                  "請先以分享連結/QR 匯入並跑 build-meta。")
             model._targeted_stats = {
                 "ok": False, "main_name": main_name,
                 "error": "缺少使用中牌組或主流對手池",
