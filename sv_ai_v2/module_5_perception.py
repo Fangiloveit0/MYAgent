@@ -6,7 +6,7 @@ from rapidocr_onnxruntime import RapidOCR
 from config import (
     ROI_MAP, HSV_GREEN_GLOW, HSV_RED_COST, HSV_PURPLE_SEVO,
     HSV_EP_ORB, HSV_SEP_ORB, HSV_END_TURN_BLUE, HSV_ATK_BADGE_BLUE,
-    board_slot_boxes, hand_slot_boxes,
+    board_slot_boxes, hand_slot_boxes, hand_banner_x2,
 )
 from module_1_database import (
     CardDatabase, card_name_similarity, clean_ocr_card_name,
@@ -760,14 +760,18 @@ class ScreenPerception:
 
     # 卡名橫幅在手牌框內的相對位置（Step 8 量測）：框 y 825-1080，
     # 橫幅文字約 y 845-885、x 自費用圓圈右側起。裁切避開費用圓圈
-    # （框左約 0-18%）與鄰卡，放大後 OCR。
+    # （框左約 0-18%）；右界依張數調整（Step 10）：9 張壓縮時
+    # 鄰卡圓圈進入框內約 67% 處，固定 0.99 會混入鄰卡卡名。
     HAND_NAME_BANNER = (0.16, 0.03, 0.99, 0.26)
 
-    def _ocr_hand_name(self, slot_img: np.ndarray) -> str | None:
+    def _ocr_hand_name(self, slot_img: np.ndarray,
+                       hand_count: int | None = None) -> str | None:
         if slot_img is None or getattr(slot_img, "size", 0) == 0:
             return None
         h, w = slot_img.shape[:2]
         fx1, fy1, fx2, fy2 = self.HAND_NAME_BANNER
+        if hand_count:
+            fx2 = hand_banner_x2(hand_count)
         banner = slot_img[int(h * fy1):int(h * fy2),
                           int(w * fx1):int(w * fx2)]
         if banner.size == 0:
@@ -784,7 +788,8 @@ class ScreenPerception:
             return None
         return join_ocr_segments(res)
 
-    def identify_hand_slot(self, slot_img: np.ndarray) -> dict:
+    def identify_hand_slot(self, slot_img: np.ndarray,
+                           hand_count: int | None = None) -> dict:
         """單張手牌辨識（Step 8 卡名優先 + Step 9 雙證據）。
 
         回傳 {"card"(dict|None), "method", "confidence",
@@ -803,7 +808,7 @@ class ScreenPerception:
         4. 單 pHash 維持嚴格門檻（距離<=10、margin>=3）。
         皆失敗 card=None（unknown 佔位，不亂猜）。
         """
-        ocr_name = self._ocr_hand_name(slot_img)
+        ocr_name = self._ocr_hand_name(slot_img, hand_count)
         name_match = (self.db.match_card_name(ocr_name)
                       if ocr_name else None)
         phash = self.db.identify_crop_detailed(slot_img)
@@ -969,7 +974,7 @@ class ScreenPerception:
             cards, boxes = [], []
             for box in hand_slot_boxes(hand_count):
                 slot_img = self._crop(frame, box)
-                result = self.identify_hand_slot(slot_img)
+                result = self.identify_hand_slot(slot_img, hand_count)
                 info = result["card"] or {
                     "id": "unknown_hand", "name": "未辨識手牌",
                     "cost": min(cur_pp, 2), "atk": 2, "hp": 2,
@@ -1047,7 +1052,7 @@ class ScreenPerception:
         for idx, box in enumerate(boxes):
             crop = self._crop(frame, box)
             candidates = self.db.rank_crop_candidates(crop, top_n=top_n)
-            result = self.identify_hand_slot(crop)
+            result = self.identify_hand_slot(crop, hand_count)
             entries.append({
                 "index": idx,
                 "box": box,
