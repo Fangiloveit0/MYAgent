@@ -1,4 +1,5 @@
 import os
+import json
 import math
 import random
 import numpy as np
@@ -71,100 +72,400 @@ class MCTSNode:
         return self.value_sum / self.visits if self.visits > 0 else 0.0
 
 
-def run_single_determinized_tree(
-    root_env: SVHeadlessEnv, model: SVAlphaNetV2, db: CardDatabase,
-    device: torch.device, hidden_pool: list[dict], sims: int = 30
-) -> tuple[np.ndarray, float]:
-    """在固定一組貝葉斯抽樣對手手牌的平行宇宙中執行 MCTS"""
-    base_sim = root_env.clone()
-    opp = 1 - base_sim.active
-    pool = list(hidden_pool)
-    random.shuffle(pool)
-    h_len = len(base_sim.hands[opp])
-    base_sim.hands[opp] = pool[:h_len]
-    base_sim.decks[opp] = pool[h_len:]
+# --- 批次葉節點評估（Step 3）---
+# evaluator 介面：callable(states) -> (logits, values)
+#   states: list[(g_vec, hand_mat, my_b_mat, opp_b_mat)]（numpy）
+#   logits: (batch, ACTION_SIZE) numpy；values: (batch,) numpy
+# 單樹路徑以 batch=1 呼叫、平行 8 樹以 batch<=8 呼叫，語意相同。
 
-    root = MCTSNode(1.0)
-    root_val = 0.0
+def _to_numpy(x) -> np.ndarray:
+    if isinstance(x, np.ndarray):
+        return x
+    if hasattr(x, "detach"):
+        return x.detach().cpu().numpy()
+    return np.asarray(x)
 
-    for s_idx in range(sims):
-        sim = base_sim.clone()
-        node = root
-        path = [(node, sim.active)]
 
-        while node.children and not sim.done:
-            sqrt_n = math.sqrt(node.visits + 1)
-            act, child = max(
-                node.children.items(),
-                key=lambda kv: kv[1].q + 1.4 * kv[1].prior * sqrt_n / (1 + kv[1].visits)
+def evaluate_states_batch(forward, states: list) -> tuple:
+    """把多個葉節點狀態堆疊成單次 forward 呼叫（純函式骨架）。
+
+    forward 接受堆疊後的 (g, hand, my_b, opp_b) numpy tuple，
+    回傳 (logits, values)。空清單回空陣列且不呼叫 forward。
+    """
+    if not states:
+        return (np.zeros((0, ACTION_SIZE), dtype=np.float32),
+                np.zeros((0,), dtype=np.float32))
+    stacked = tuple(np.stack([s[i] for s in states]) for i in range(4))
+    logits, values = forward(stacked)
+    return (_to_numpy(logits).astype(np.float32),
+            _to_numpy(values).reshape(-1).astype(np.float32))
+
+
+def make_torch_forward(model, device):
+    """把 SVAlphaNetV2 包成 evaluate_states_batch 的 forward。"""
+    def forward(stacked):
+        g, hm, mb, ob = stacked
+        with torch.no_grad():
+            logits, values = model(
+                torch.from_numpy(np.ascontiguousarray(g)).to(device),
+                torch.from_numpy(np.ascontiguousarray(hm)).to(device),
+                torch.from_numpy(np.ascontiguousarray(mb)).to(device),
+                torch.from_numpy(np.ascontiguousarray(ob)).to(device),
             )
-            sim.step(act)
-            node = child
-            path.append((node, sim.active))
+        return logits, values
+    return forward
 
-        if not sim.done:
+
+def make_torch_evaluator(model, device):
+    forward = make_torch_forward(model, device)
+    return lambda states: evaluate_states_batch(forward, states)
+
+
+class _DeterminizedTree:
+    """單一決定化平行宇宙的 MCTS，拆成 request/apply 兩段。
+
+    request_leaf() 推進選擇階段並回傳待評估葉狀態（終局則就地
+    回傳並繼續下一 sim）；apply_leaf(logits, value) 展開並回傳。
+    如此多棵樹可先各自 request、合併成一批評估、再逐棵 apply，
+    達成 batch_size=num_trees 的批次推論，搜尋語意與循序版相同。
+    """
+
+    def __init__(self, root_env, db, hidden_pool, sims: int = 30):
+        self.db = db
+        self.sims = sims
+        self.base_sim = root_env.clone()
+        opp = 1 - self.base_sim.active
+        pool = list(hidden_pool)
+        random.shuffle(pool)
+        h_len = len(self.base_sim.hands[opp])
+        self.base_sim.hands[opp] = pool[:h_len]
+        self.base_sim.decks[opp] = pool[h_len:]
+        self.root = MCTSNode(1.0)
+        self.root_val = 0.0
+        self.sims_done = 0
+        self._pending = None  # (sim, node, path, mask)
+
+    @property
+    def done(self) -> bool:
+        return self.sims_done >= self.sims and self._pending is None
+
+    def request_leaf(self):
+        """回傳待評估的葉狀態 tuple；全部 sim 完成回 None。"""
+        while self._pending is None and self.sims_done < self.sims:
+            sim = self.base_sim.clone()
+            node = self.root
+            path = [(node, sim.active)]
+            while node.children and not sim.done:
+                sqrt_n = math.sqrt(node.visits + 1)
+                act, child = max(
+                    node.children.items(),
+                    key=lambda kv: kv[1].q
+                    + 1.4 * kv[1].prior * sqrt_n / (1 + kv[1].visits))
+                sim.step(act)
+                node = child
+                path.append((node, sim.active))
+            if sim.done:
+                leaf_val = 1.0 if sim.winner == sim.active else -1.0
+                self._backprop(path, leaf_val, sim.active)
+                self.sims_done += 1
+                continue
             mask = sim.get_legal_mask()
-            g, hm, mb, ob = sim.encode_structured_state(db)
-            with torch.no_grad():
-                logits, val = model(
-                    torch.from_numpy(g).unsqueeze(0).to(device),
-                    torch.from_numpy(hm).unsqueeze(0).to(device),
-                    torch.from_numpy(mb).unsqueeze(0).to(device),
-                    torch.from_numpy(ob).unsqueeze(0).to(device),
-                )
-            probs = torch.softmax(logits.squeeze(0), dim=-1).cpu().numpy() * mask
-            probs /= (probs.sum() + 1e-8)
-            for a in np.where(mask > 0)[0]:
-                node.children[int(a)] = MCTSNode(float(probs[a]))
-            leaf_val = float(val.item())
-            leaf_player = sim.active
-            if s_idx == 0:
-                root_val = leaf_val
-        else:
-            leaf_player = sim.active
-            leaf_val = 1.0 if sim.winner == leaf_player else -1.0
+            self._pending = (sim, node, path, mask)
+            return sim.encode_structured_state(self.db)
+        return None
 
+    def apply_leaf(self, logits, value: float):
+        sim, node, path, mask = self._pending
+        self._pending = None
+        logits = np.asarray(logits, dtype=np.float64)
+        shifted = logits - logits.max()
+        probs = np.exp(shifted)
+        probs = probs / (probs.sum() + 1e-8) * mask
+        probs /= (probs.sum() + 1e-8)
+        for a in np.where(mask > 0)[0]:
+            node.children[int(a)] = MCTSNode(float(probs[a]))
+        if self.sims_done == 0:
+            self.root_val = float(value)
+        self._backprop(path, float(value), sim.active)
+        self.sims_done += 1
+
+    @staticmethod
+    def _backprop(path, leaf_val: float, leaf_player: int):
         for n, player in reversed(path):
             n.visits += 1
             n.value_sum += leaf_val if player == leaf_player else -leaf_val
 
-    pi = np.zeros(ACTION_SIZE, dtype=np.float32)
-    for a, c in root.children.items():
-        pi[a] = c.visits
-    return pi / (pi.sum() + 1e-8), root_val
+    def result(self) -> tuple:
+        pi = np.zeros(ACTION_SIZE, dtype=np.float32)
+        for a, c in self.root.children.items():
+            pi[a] = c.visits
+        return pi / (pi.sum() + 1e-8), self.root_val
 
 
-def train_offline_v2(db: CardDatabase, episodes: int = 400):
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = SVAlphaNetV2().to(device)
-    if os.path.exists(MODEL_WEIGHTS_PATH):
-        model.load_state_dict(torch.load(MODEL_WEIGHTS_PATH, map_location=device))
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+def run_single_determinized_tree(
+    root_env: SVHeadlessEnv, model: SVAlphaNetV2, db: CardDatabase,
+    device: torch.device, hidden_pool: list[dict], sims: int = 30,
+    evaluator=None,
+) -> tuple:
+    """在固定一組貝葉斯抽樣對手手牌的平行宇宙中執行 MCTS（循序版）。"""
+    if evaluator is None:
+        evaluator = make_torch_evaluator(model, device)
+    tree = _DeterminizedTree(root_env, db, hidden_pool, sims)
+    while not tree.done:
+        state = tree.request_leaf()
+        if state is None:
+            break
+        logits, values = evaluator([state])
+        tree.apply_leaf(logits[0], float(values[0]))
+    return tree.result()
 
+
+def run_parallel_determinized_trees(
+    root_env: SVHeadlessEnv, model: SVAlphaNetV2, db: CardDatabase,
+    device: torch.device, hidden_pools: list, sims: int = 20,
+    evaluator=None,
+) -> list:
+    """多棵決定化樹平行搜尋，葉節點合併批次評估（batch<=len(pools)）。
+
+    每輪每棵樹各 request 一個葉節點，合併為單次 evaluator 呼叫
+    （實戰 num_trees=8 即 batch_size=8 的單次 PyTorch forward），
+    再逐棵 apply。投票/截斷語意由呼叫端維持，與循序版等價：
+    相同隨機種子與相同 evaluator 下結果一致（測試覆蓋）。
+    """
+    if evaluator is None:
+        evaluator = make_torch_evaluator(model, device)
+    trees = [_DeterminizedTree(root_env, db, pool, sims)
+             for pool in hidden_pools]
+    while not all(t.done for t in trees):
+        pending = []
+        states = []
+        for tree in trees:
+            state = tree.request_leaf()
+            if state is not None:
+                pending.append(tree)
+                states.append(state)
+        if not states:
+            break
+        logits, values = evaluator(states)
+        for i, tree in enumerate(pending):
+            tree.apply_leaf(logits[i], float(values[i]))
+    return [t.result() for t in trees]
+
+
+# --- 訓練牌組與 reward shaping（Step 3）---
+
+def sanitize_deck_ids(deck_ids, db: CardDatabase, class_id=None,
+                      deck_size: int = 40, max_copies: int = 3):
+    """檢查並修正一副構築的合法性，回傳 (卡片清單, 警告清單)。
+
+    規則：未知 id 跳過；同名上限 max_copies（種子 archetypes 含
+    28 張同名卡，必須截斷）；不足 deck_size 時以同職業（class_id）
+    與中立卡補齊（每種上限 max_copies，依 id 排序確保確定性）；
+    超過則截斷。補不滿回傳實際張數並警告，不捏造卡片。
+    """
+    warnings = []
+    counts: dict = {}
+    cards = []
+    for cid in deck_ids or []:
+        cid = str(cid)
+        if cid not in db.cards:
+            warnings.append(f"未知 card_id {cid} 已跳過")
+            continue
+        if counts.get(cid, 0) >= max_copies:
+            continue
+        counts[cid] = counts.get(cid, 0) + 1
+        cards.append(db.cards[cid])
+    over = [cid for cid in set(map(str, deck_ids or []))
+            if list(map(str, deck_ids or [])).count(cid) > max_copies]
+    if over:
+        warnings.append(f"同名超過 {max_copies} 張已截斷: {sorted(over)}")
+    if len(cards) > deck_size:
+        warnings.append(f"牌組 {len(cards)} 張超過 {deck_size}，已截斷")
+        cards = cards[:deck_size]
+    if len(cards) < deck_size:
+        fillers = sorted(
+            (c for c in db.cards.values()
+             if class_id is None or c.get("class_id") in (class_id, 0)),
+            key=lambda c: str(c["id"]))
+        for card in fillers:
+            while (len(cards) < deck_size
+                   and counts.get(card["id"], 0) < max_copies):
+                counts[card["id"]] = counts.get(card["id"], 0) + 1
+                cards.append(card)
+            if len(cards) >= deck_size:
+                break
+        if len(cards) < deck_size:
+            # 種子卡池等小卡池：同職業/中立不足時以任意卡補滿供訓練，
+            # 明確警告（正式 meta 構築不應走到這裡）。
+            warnings.append("同職業/中立卡不足，改以任意卡補齊（僅供訓練）")
+            for card in sorted(db.cards.values(),
+                               key=lambda c: str(c["id"])):
+                while (len(cards) < deck_size
+                       and counts.get(card["id"], 0) < max_copies):
+                    counts[card["id"]] = counts.get(card["id"], 0) + 1
+                    cards.append(card)
+                if len(cards) >= deck_size:
+                    break
+        if len(cards) < deck_size:
+            warnings.append(
+                f"牌組僅 {len(cards)} 張，卡池不足以補滿 {deck_size}")
+        else:
+            warnings.append("牌組不足 40 張，已以同職業/中立卡補齊")
+    return cards, warnings
+
+
+def load_archetype_decks(db: CardDatabase, path: str = None):
+    """載入 meta_archetypes.json 真實構築，回傳 (牌組清單, 警告清單)。
+
+    檔案不存在/格式錯誤回 ([], [警告])，由呼叫端 fallback。
+    每副構築經 sanitize_deck_ids 合法化（上限 3 張等）。
+    """
+    from config import META_ARCHETYPES_PATH
+    path = path or META_ARCHETYPES_PATH
+    if not os.path.exists(path):
+        return [], [f"找不到 {path}，訓練改用隨機牌組"]
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            archetypes = json.load(f)
+    except Exception as e:
+        return [], [f"meta_archetypes 讀取失敗（{e}），訓練改用隨機牌組"]
+    decks, warnings = [], []
+    if isinstance(archetypes, dict):
+        entries = [(cls, arch) for cls, lst in archetypes.items()
+                   for arch in (lst or [])]
+    elif isinstance(archetypes, list):
+        entries = [(arch.get("class_id"), arch) for arch in archetypes]
+    else:
+        return [], ["meta_archetypes 格式不符，訓練改用隨機牌組"]
+    for cls, arch in entries:
+        if not isinstance(arch, dict):
+            continue
+        try:
+            class_id = int(cls) if cls is not None else None
+        except (TypeError, ValueError):
+            class_id = None
+        cards, warns = sanitize_deck_ids(
+            arch.get("deck_ids", []), db, class_id=class_id)
+        name = arch.get("name", "?")
+        warnings.extend(f"[{name}] {w}" for w in warns)
+        if len(cards) >= 20:  # 太短的構築不具訓練價值
+            decks.append(cards)
+        else:
+            warnings.append(f"[{name}] 合法化後僅 {len(cards)} 張，略過")
+    return decks, warnings
+
+
+def build_random_decks(db: CardDatabase, num_decks: int = 10,
+                       rng: random.Random = None) -> list:
+    """隨機組牌（fallback），遵守同名上限 3 張。"""
+    rng = rng or random
     pool = list(db.cards.values())
     decks = []
-    for _ in range(10):
-        d = []
-        while len(d) < 40:
-            c = random.choice(pool)
-            d.extend([c] * min(3, 40 - len(d)))
-        decks.append(d)
+    if not pool:
+        return decks
+    for _ in range(num_decks):
+        counts: dict = {}
+        deck = []
+        attempts = 0
+        while len(deck) < 40 and attempts < 4000:
+            attempts += 1
+            card = rng.choice(pool)
+            if counts.get(card["id"], 0) >= 3:
+                continue
+            counts[card["id"]] = counts.get(card["id"], 0) + 1
+            deck.append(card)
+        if deck:
+            decks.append(deck)
+    return decks
+
+
+def board_value(env: SVHeadlessEnv, side: int) -> float:
+    """場面價值：從者攻防總和（護符以血量計）。"""
+    return float(sum(f.atk + f.hp for f in env.boards[side]))
+
+
+def reward_shaping(env: SVHeadlessEnv, player: int) -> float:
+    """輕量 shaping：血量差與場面攻防差，夾在 ±0.15。
+
+    僅作 value target 的小幅修正加速收斂，不改變勝負語意：
+    shaped_return 仍保證勝局 target > 敗局 target。
+    """
+    opp = 1 - player
+    hp_term = 0.10 * (env.hp[player] - env.hp[opp]) / 20.0
+    board_term = 0.05 * (board_value(env, player)
+                         - board_value(env, opp)) / 20.0
+    return float(max(-0.15, min(0.15, hp_term + board_term)))
+
+
+def shaped_return(z: float, env: SVHeadlessEnv, player: int) -> float:
+    """value 訓練目標 = 勝負 z 加 shaping，夾在 [-1, 1]。"""
+    return float(max(-1.0, min(1.0, z + reward_shaping(env, player))))
+
+
+def _load_weights(model, path, device) -> bool:
+    """載入權重，維度不符/損壞時警告並從零開始（盤點 #18）。"""
+    if not os.path.exists(path):
+        return False
+    try:
+        try:
+            state = torch.load(path, map_location=device, weights_only=True)
+        except TypeError:
+            state = torch.load(path, map_location=device)
+        model.load_state_dict(state)
+        return True
+    except Exception as e:
+        print(f"[Brain V2] 警告：權重載入失敗（{e}），改從零訓練。"
+              "若為舊 12 維權重請刪除 data/sv_eval_model_v2.pt。")
+        return False
+
+
+def train_offline_v2(db: CardDatabase, episodes: int = 400,
+                     archetypes_path: str = None, sims: int = 32,
+                     seed: int = None):
+    """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
+
+    value target 加入 reward shaping（血量差/場面價值，±0.15）。
+    契約不變：GLOBAL_DIM=18、ACTION_SIZE=160、張量 shape 不變。
+    """
+    if seed is not None:
+        random.seed(seed)
+        np.random.seed(seed % (2 ** 32))
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = SVAlphaNetV2().to(device)
+    _load_weights(model, MODEL_WEIGHTS_PATH, device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+
+    decks, warnings = load_archetype_decks(db, archetypes_path)
+    for w in warnings:
+        print(f"[Brain V2] 構築警告：{w}")
+    source = "meta_archetypes 真實構築"
+    if len(decks) < 2:
+        decks = build_random_decks(db, num_decks=10)
+        source = "隨機牌組（fallback）"
+    if not decks:
+        print("[Brain V2] 卡池為空，無法訓練。")
+        return model
 
     buffer = []
-    print(f"[Brain V2] 開始 DeepSets 置換不變網路自我對弈訓練 (裝置: {device}, GLOBAL_DIM: {GLOBAL_DIM})")
+    print(f"[Brain V2] 開始 DeepSets 置換不變網路自我對弈訓練 "
+          f"(裝置: {device}, GLOBAL_DIM: {GLOBAL_DIM}, "
+          f"牌組來源: {source} x{len(decks)})")
     for ep in range(1, episodes + 1):
-        d0, d1 = random.sample(decks, 2)
+        d0, d1 = random.choices(decks, k=2)
         env = SVHeadlessEnv(d0, d1)
         traj = []
         while not env.done:
             hidden_pool = env.hands[1 - env.active] + env.decks[1 - env.active]
-            pi, _ = run_single_determinized_tree(env, model, db, device, hidden_pool, sims=32)
-            traj.append((env.encode_structured_state(db), pi, env.active))
+            pi, _ = run_single_determinized_tree(
+                env, model, db, device, hidden_pool, sims=sims)
+            traj.append((env.encode_structured_state(db), pi, env.active,
+                         reward_shaping(env, env.active)))
             env.step(int(np.random.choice(ACTION_SIZE, p=pi)))
 
-        for state_tuple, pi, player in traj:
+        for state_tuple, pi, player, shaping in traj:
             z = 1.0 if env.winner == player else -1.0
-            buffer.append((state_tuple, pi, z))
+            target = float(max(-1.0, min(1.0, z + shaping)))
+            buffer.append((state_tuple, pi, target))
         buffer = buffer[-25000:]
 
         if len(buffer) >= 128:
@@ -185,22 +486,29 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400):
         if ep % 50 == 0:
             torch.save(model.state_dict(), MODEL_WEIGHTS_PATH)
             print(f"[Brain V2] 訓練進度 {ep}/{episodes} | 樣本池: {len(buffer)}")
+    return model
 
 
 class TacticalBrainV2:
-    """實戰推論核心：8 樹獨立決定化投票 + 抽牌安全截斷"""
+    """實戰推論核心：8 樹獨立決定化投票 + 抽牌安全截斷（批次評估）"""
     def __init__(self, db: CardDatabase):
         self.db = db
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model = SVAlphaNetV2().to(self.device)
-        if os.path.exists(MODEL_WEIGHTS_PATH):
-            self.model.load_state_dict(torch.load(MODEL_WEIGHTS_PATH, map_location=self.device))
+        _load_weights(self.model, MODEL_WEIGHTS_PATH, self.device)
         self.model.eval()
 
     def plan_turn_safe(
         self, live_env: SVHeadlessEnv, belief: OpponentBeliefTracker,
-        dynamic_hand_boxes: list[tuple] = None, num_trees: int = 8
-    ) -> tuple[list[dict], float]:
+        dynamic_hand_boxes: list[tuple] = None, num_trees: int = 8,
+        dynamic_board_boxes=None, evaluator=None,
+    ) -> tuple:
+        """規劃本回合動作序列；抽牌動作截斷、8 樹投票語意不變。
+
+        葉節點評估改走 run_parallel_determinized_trees 批次推論
+        （batch_size=num_trees）；dynamic_board_boxes 串接感知層
+        last_board_boxes 使 overlay 框對準實際從者（Step 3）。
+        """
         sim_env = live_env.clone()
         actions_ui = []
         win_prob = 50.0
@@ -209,11 +517,14 @@ class TacticalBrainV2:
             if sim_env.done or sim_env.active != 0:
                 break
 
+            hidden_pools = [belief.sample_hidden_pool()
+                            for _ in range(num_trees)]
+            results = run_parallel_determinized_trees(
+                sim_env, self.model, self.db, self.device,
+                hidden_pools, sims=20, evaluator=evaluator)
             votes = np.zeros(ACTION_SIZE, dtype=np.float32)
             vals = []
-            for _ in range(num_trees):
-                hidden_pool = belief.sample_hidden_pool()
-                pi_t, v_t = run_single_determinized_tree(sim_env, self.model, self.db, self.device, hidden_pool, sims=20)
+            for pi_t, v_t in results:
                 votes += pi_t
                 vals.append(v_t)
 
@@ -221,7 +532,9 @@ class TacticalBrainV2:
                 win_prob = round((float(np.mean(vals)) + 1.0) * 50.0, 1)
 
             best_act = int(np.argmax(votes))
-            info = sim_env.describe_action(best_act, dynamic_hand_boxes)
+            info = sim_env.describe_action(
+                best_act, dynamic_hand_boxes,
+                dynamic_board_boxes=dynamic_board_boxes)
             info["step"] = step_idx
             info["label"] = f"[{step_idx}] {info['label']}"
 

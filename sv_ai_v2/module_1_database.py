@@ -20,11 +20,151 @@ KEYWORD_MAP = {
 }
 
 
-def compute_art_phash(rgb_image: Image.Image) -> str:
-    """裁切中央純插畫區域計算 64-bit pHash，避開費用與攻防數值框"""
+# 中央插畫裁切比例（x1, y1, x2, y2）：建庫（官網卡圖）、calibrator
+# 實戰錄製與實戰辨識 identify_crop 必須共用同一裁切，否則 pHash
+# 系統性不一致（Step 1 盤點 #3）。避開費用圓圈（左上）與攻防徽章
+# （左下/右下），只取插畫主體。
+ART_CROP_FRACTIONS = (0.18, 0.22, 0.82, 0.76)
+
+
+def crop_art_region(rgb_image: Image.Image) -> Image.Image:
+    """依 ART_CROP_FRACTIONS 裁切中央插畫區域（pHash 唯一入口）。"""
     w, h = rgb_image.size
-    crop_box = (int(w * 0.18), int(h * 0.22), int(w * 0.82), int(h * 0.76))
-    return str(imagehash.phash(rgb_image.crop(crop_box), hash_size=8))
+    fx1, fy1, fx2, fy2 = ART_CROP_FRACTIONS
+    return rgb_image.crop((int(w * fx1), int(h * fy1),
+                           int(w * fx2), int(h * fy2)))
+
+
+def compute_art_phash(rgb_image: Image.Image) -> str:
+    """裁切中央純插畫區域計算 64-bit pHash，避開費用與攻防數值框。
+
+    建庫、錄製、辨識三處皆經此函式，確保同一張卡在不同來源
+    （官網卡圖 / 遊戲畫面裁切）得到可比對的雜湊。
+    """
+    return str(imagehash.phash(crop_art_region(rgb_image), hash_size=8))
+
+
+# --- 官網卡片資料解析（純函式，離線可測）---
+# 查證結論（2026-12-12，詳見 STEP3_REPORT.md）：
+# - Deck Portal 卡片圖鑑頁存在：shadowverse-wb.com/<lang>/deck/cardslist/
+#   （英文版經搜尋索引與實際抓取確認；頁面為 JS 渲染，靜態 HTML
+#   不含卡片資料，XHR JSON 端點未見公開文件，未驗證）。
+# - 本檔欄位名（card_id / card_name / char_type / clan / skill_disc /
+#   evo_skill_disc / cost / atk / life）與舊版 Shadowverse Portal
+#   （shadowverse-portal.com/api/v1/cards）公開文件逐一吻合，char_type
+#   1=從者 2=護符 3=倒數護符 4=法術亦同；WB 是否沿用相同欄位
+#   未驗證，故解析層同時容忍多種別名與型別，攔截到封包時盡量解析，
+#   解析不到的欄位以預設值填入並保留 raw 供事後核對。
+# - 圖片 URL：舊版格式為 shadowverse-portal.com/image/card/<lang>/
+#   C_<card_id>.png；WB 的 card_image_url 欄位與 assets 路徑未驗證，
+#   僅在 payload 自帶 URL 時使用，不再臆測組裝 WB 圖片網址。
+CARD_LIST_URL_TEMPLATE = (
+    "https://shadowverse-wb.com/cht/deck/cardslist/"
+    "?page={page}&class=0,1,2,3,4,5,6,7&cost=0,1,2,3,4,5,6,7,8,9,10"
+)  # 路徑已查證存在；查詢參數（page/class/cost）未驗證，見報告。
+
+CHAR_TYPE_MAP = {1: "follower", 2: "amulet", 3: "amulet", 4: "spell"}
+_TYPE_ALIASES = {
+    "follower": "follower", "amulet": "amulet", "spell": "spell",
+    "從者": "follower", "護符": "amulet", "法術": "spell",
+}
+
+
+def _safe_int(value, default: int = 0) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def is_card_payload_url(url: str, content_type: str = "") -> bool:
+    """判斷攔截到的回應是否可能是卡片清單 JSON（純函式）。
+
+    條件：JSON content-type，且 URL 路徑含 card 相關字樣；排除
+    圖片/靜態資源副檔名，避免把非資料封包送進解析層。
+    """
+    if "json" not in (content_type or "").lower():
+        return False
+    lowered = (url or "").lower()
+    if any(lowered.split("?")[0].endswith(ext)
+           for ext in (".png", ".jpg", ".jpeg", ".webp", ".css", ".js")):
+        return False
+    return "card" in lowered
+
+
+def extract_card_items(payload) -> list:
+    """從各種可能的封包形狀抽出卡片 dict 清單（純函式）。
+
+    支援：list 本身、{"cards": [...]}、{"data": {"cards": [...]}}、
+    {"data": [...]}、{"data": {"deck": {"cards": [...]}}}（舊版
+    portal deck 端點形狀）。抽不到回空清單，不 raise。
+    """
+    if isinstance(payload, list):
+        return [x for x in payload if isinstance(x, dict)]
+    if not isinstance(payload, dict):
+        return []
+    candidates = [
+        payload.get("cards"),
+        (payload.get("data") or {}).get("cards")
+        if isinstance(payload.get("data"), dict) else None,
+        payload.get("data") if isinstance(payload.get("data"), list) else None,
+        ((payload.get("data") or {}).get("deck") or {}).get("cards")
+        if isinstance(payload.get("data"), dict) else None,
+    ]
+    for cand in candidates:
+        if isinstance(cand, list) and cand:
+            return [x for x in cand if isinstance(x, dict)]
+    return []
+
+
+def parse_raw_card(raw: dict, phash_str: str = "") -> dict | None:
+    """把一筆官網原始卡片資料轉為內部 cards.json 格式（純函式）。
+
+    欄位別名容忍：id/card_id、name/card_name、hp/life、
+    class_id/clan、type 字串或 char_type 數字。無 id 回 None。
+    """
+    if not isinstance(raw, dict):
+        return None
+    cid = str(raw.get("card_id") or raw.get("id") or "").strip()
+    if not cid:
+        return None
+    skill_text = " ".join(
+        str(raw.get(k) or "") for k in ("skill_disc", "evo_skill_disc")
+    ).strip() or str(raw.get("raw_text") or raw.get("skill") or "")
+    raw_type = raw.get("type")
+    if isinstance(raw_type, str) and raw_type.lower() in _TYPE_ALIASES:
+        c_type = _TYPE_ALIASES[raw_type.lower()]
+    elif raw_type in _TYPE_ALIASES:
+        c_type = _TYPE_ALIASES[raw_type]
+    else:
+        c_type = CHAR_TYPE_MAP.get(_safe_int(raw.get("char_type"), 1),
+                                   "follower")
+    target, effects = compile_card_effects(skill_text, c_type)
+    return {
+        "id": cid,
+        "name": raw.get("card_name") or raw.get("name") or f"Card_{cid}",
+        "class_id": _safe_int(raw.get("clan", raw.get("class_id")), 0),
+        "cost": _safe_int(raw.get("cost"), 1),
+        "atk": _safe_int(raw.get("atk"), 0),
+        "hp": _safe_int(raw.get("life", raw.get("hp")), 0),
+        "type": c_type,
+        "target": target,
+        "phash": phash_str,
+        "keywords": [v for k, v in KEYWORD_MAP.items() if k in skill_text],
+        "effects": effects,
+        "raw_text": skill_text,
+    }
+
+
+def card_image_url(raw: dict) -> str:
+    """取 payload 自帶的卡圖 URL；無則回空字串（不臆測組裝）。"""
+    if not isinstance(raw, dict):
+        return ""
+    for key in ("card_image_url", "image_url", "image", "img_url"):
+        value = raw.get(key)
+        if isinstance(value, str) and value.startswith("http"):
+            return value
+    return ""
 
 
 def compile_card_effects(text: str, card_type: str) -> tuple[str, dict]:
@@ -141,7 +281,13 @@ class CardDatabase:
         print(f"[Database] 已初始化 {len(self.cards)} 張卡片與七職業原型庫")
 
     def crawl_via_playwright(self, max_pages: int = 35):
-        """攔截官網前端請求的卡片清單 JSON 封包，寫入全卡池數值與中央插畫 pHash"""
+        """攔截官網前端請求的卡片清單 JSON 封包，寫入全卡池數值與中央插畫 pHash。
+
+        注意（Step 3 查證）：cardslist 頁面存在但為 JS 渲染，XHR 端點
+        與查詢參數未見公開文件、未實機驗證；欄位映射以舊版 portal
+        API 文件為據並容忍別名（見 parse_raw_card）。攔不到資料時
+        明確警告並退回種子卡池，不靜默假裝建庫成功。
+        """
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
@@ -150,16 +296,22 @@ class CardDatabase:
             return
 
         captured_cards = []
+        seen_ids = set()
 
         def handle_response(response):
-            if "card" in response.url and "json" in response.headers.get("content-type", ""):
-                try:
-                    payload = response.json()
-                    items = payload.get("data", {}).get("cards") or payload.get("cards") or []
-                    if isinstance(items, list) and items:
-                        captured_cards.extend(items)
-                except Exception:
-                    pass
+            headers = getattr(response, "headers", {}) or {}
+            if not is_card_payload_url(response.url,
+                                       headers.get("content-type", "")):
+                return
+            try:
+                items = extract_card_items(response.json())
+            except Exception:
+                return
+            for item in items:
+                cid = str(item.get("card_id") or item.get("id") or "")
+                if cid and cid not in seen_ids:
+                    seen_ids.add(cid)
+                    captured_cards.append(item)
 
         with sync_playwright() as p, httpx.Client(timeout=10.0) as http_client:
             browser = p.chromium.launch(headless=True)
@@ -168,7 +320,7 @@ class CardDatabase:
 
             for page_idx in range(1, max_pages + 1):
                 prev_count = len(captured_cards)
-                url = f"https://shadowverse-wb.com/cht/deck/cardslist/?page={page_idx}&class=0,1,2,3,4,5,6,7&cost=0,1,2,3,4,5,6,7,8,9,10"
+                url = CARD_LIST_URL_TEMPLATE.format(page=page_idx)
                 page.goto(url, wait_until="networkidle", timeout=20000)
                 page.wait_for_timeout(400)
                 if len(captured_cards) == prev_count:
@@ -177,51 +329,45 @@ class CardDatabase:
 
             browser.close()
 
-            type_map = {1: "follower", 2: "amulet", 3: "amulet", 4: "spell"}
+            added = 0
             for raw in captured_cards:
                 cid = str(raw.get("card_id") or raw.get("id") or "")
                 if not cid or cid in self.cards:
                     continue
-                skill_text = f"{raw.get('skill_disc', '')} {raw.get('evo_skill_disc', '')}"
-                c_type = type_map.get(int(raw.get("char_type", 1)), "follower")
-                target, effects = compile_card_effects(skill_text, c_type)
-
                 phash_str = ""
-                img_url = raw.get("card_image_url") or f"https://shadowverse-wb.com/cht/assets/images/cards/{cid}.png"
-                try:
-                    r = http_client.get(img_url)
-                    if r.status_code == 200:
-                        phash_str = compute_art_phash(Image.open(BytesIO(r.content)).convert("RGB"))
-                except Exception:
-                    pass
+                img_url = card_image_url(raw)
+                if img_url:
+                    try:
+                        r = http_client.get(img_url)
+                        if r.status_code == 200:
+                            phash_str = compute_art_phash(
+                                Image.open(BytesIO(r.content)).convert("RGB"))
+                    except Exception:
+                        pass
+                parsed = parse_raw_card(raw, phash_str)
+                if parsed is not None:
+                    self.cards[cid] = parsed
+                    added += 1
 
-                self.cards[cid] = {
-                    "id": cid,
-                    "name": raw.get("card_name", f"Card_{cid}"),
-                    "class_id": int(raw.get("clan", 0)),
-                    "cost": int(raw.get("cost", 1)),
-                    "atk": int(raw.get("atk", 0)),
-                    "hp": int(raw.get("life", 0)),
-                    "type": c_type,
-                    "target": target,
-                    "phash": phash_str,
-                    "keywords": [v for k, v in KEYWORD_MAP.items() if k in skill_text],
-                    "effects": effects,
-                    "raw_text": skill_text.strip(),
-                }
-
-        if not self.cards:
-            self.create_starter_seed()
-        else:
+        if not captured_cards:
+            print("[Database] 警告：未攔截到任何卡片 JSON 封包"
+                  "（端點/參數可能與假設不符，見 STEP3_REPORT），改用種子卡池。")
+            if not self.cards:
+                self.create_starter_seed()
+            return
+        if added or self.cards:
             self.save()
             self.load()
-            print(f"[Database] 全卡池建庫完成，共 {len(self.cards)} 張卡片")
+            print(f"[Database] 全卡池建庫完成，共 {len(self.cards)} 張卡片"
+                  f"（本次新增 {added} 張）")
 
     def identify_crop(self, bgr_crop: np.ndarray, max_dist: int = 10) -> dict | None:
         if not self.hash_index or bgr_crop is None or bgr_crop.size == 0:
             return None
         pil_img = Image.fromarray(cv2.cvtColor(bgr_crop, cv2.COLOR_BGR2RGB))
-        target_hash = imagehash.phash(pil_img, hash_size=8)
+        # 與建庫/錄製共用中央插畫裁切（Step 3 pHash 一致性修正）：
+        # 舊版對整圖算 phash，與 compute_art_phash 系統性不一致。
+        target_hash = imagehash.hex_to_hash(compute_art_phash(pil_img))
         best_card, best_dist = None, max_dist + 1
         for _, db_hash, info in self.hash_index:
             dist = target_hash - db_hash
