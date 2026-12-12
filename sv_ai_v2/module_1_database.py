@@ -1140,13 +1140,29 @@ class CardDatabase:
         不可回傳快取本體）。keywords/effects 視為卡片靜態資料；
         crawl/compile 更新卡片時 cost/atk/hp/type 變化會使鍵
         不同而自動失效。無 id 的合成卡不快取。
+
+        Step26A 佈局見 config：hand 16 維已滿，潛行/威壓與
+        ramp 打包通道 13、Step22 旗標以 <1/8 偏移打包通道
+        14（可唯一解碼）；vec[3] 改類型碼（從者1/護符0.5/
+        法術0.25）使 0 費無效果法術不被 SetEncoder mask
+        誤判空位。快取鍵加入關鍵字/旗標碼，compile 更新
+        關鍵字或旗標時自動失效。
         """
+        v2 = card.get("effects_v2") or {}
+        kw = list(card.get("keywords", []) or [])
+        for k in v2.get("keywords", []) or []:
+            if k not in kw:
+                kw.append(k)
+        flags = tuple(bool(v2.get(f, card.get(f, False))) for f in
+                      ("untargetable", "immune_damage",
+                       "cannot_attack", "double_attack"))
         cid = card.get("id")
         cache_key = None
         if cid:
             cache_key = (str(cid), card.get("cost", 0),
                          card.get("atk", 0), card.get("hp", 0),
-                         card.get("type"))
+                         card.get("type"), tuple(sorted(kw)), flags,
+                         tuple(sorted((card.get("effects") or {}).items())))
             cache = getattr(self, "_feature_cache", None)
             if cache is None:
                 cache = self._feature_cache = {}
@@ -1154,12 +1170,12 @@ class CardDatabase:
             if hit is not None:
                 return hit.copy()
         vec = np.zeros(ITEM_DIM, dtype=np.float32)
-        kw = card.get("keywords", [])
-        eff = card.get("effects", {})
-        vec[0] = card.get("cost", 0) / 10.0
-        vec[1] = card.get("atk", 0) / 12.0
-        vec[2] = card.get("hp", 0) / 12.0
-        vec[3] = 1.0 if card.get("type") == "follower" else 0.0
+        eff = card.get("effects", {}) or {}
+        vec[0] = min(10, max(0, int(card.get("cost", 0) or 0))) / 10.0
+        vec[1] = min(15, max(0, int(card.get("atk", 0) or 0))) / 12.0
+        vec[2] = min(15, max(0, int(card.get("hp", 0) or 0))) / 12.0
+        vec[3] = {"follower": 1.0, "amulet": 0.5}.get(
+            card.get("type"), 0.25)
         vec[4] = 1.0 if "storm" in kw else 0.0
         vec[5] = 1.0 if "rush" in kw else 0.0
         vec[6] = 1.0 if "ward" in kw else 0.0
@@ -1169,8 +1185,13 @@ class CardDatabase:
         vec[10] = eff.get("dmg_face", 0) / 8.0
         vec[11] = eff.get("dmg_follower", 0) / 8.0
         vec[12] = eff.get("heal", 0) / 8.0
-        vec[13] = float(eff.get("ramp", 0))
-        vec[14] = (eff.get("buff_atk", 0) + eff.get("buff_hp", 0)) / 8.0
+        vec[13] = (4 * bool(eff.get("ramp", 0))
+                   + 2 * ("ambush" in kw)
+                   + ("intimidate" in kw)) / 7.0
+        flag_code = (8 * flags[0] + 4 * flags[1]
+                     + 2 * flags[2] + flags[3])
+        vec[14] = ((eff.get("buff_atk", 0) + eff.get("buff_hp", 0)) / 8.0
+                   + flag_code / 128.0)
         vec[15] = eff.get("sevo_face", 0) / 5.0
         if cache_key is not None:
             if len(cache) >= 8192:

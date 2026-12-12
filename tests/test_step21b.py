@@ -198,17 +198,20 @@ class TestB2TwoStageRegression(unittest.TestCase):
         self.assertTrue(needs_regression_extension(_res(20, 8)))
         self.assertFalse(is_regression(_res(20, 8)))
 
-    def test_final_below_42_is_regression(self):
-        self.assertTrue(is_regression(_res(100, 41)))
-        self.assertEqual(regression_decision(_res(100, 41)),
+    def test_final_below_43_is_regression(self):
+        # Step 26C 校準：累計 120 局 <=51 勝（42.5% <43%）判退步
+        self.assertTrue(is_regression(_res(120, 51)))
+        self.assertEqual(regression_decision(_res(120, 51)),
                          "regression")
-        self.assertFalse(needs_regression_extension(_res(100, 41)))
+        self.assertFalse(needs_regression_extension(_res(120, 51)))
+        # 100 局尚未達累計局數：待加跑，不判退步
+        self.assertEqual(regression_decision(_res(100, 41)), "extend")
 
-    def test_final_at_or_above_42_passes(self):
-        # 累計 100 局 42%/44%：雖低於第一階段門檻 45%，不判退步
-        self.assertFalse(is_regression(_res(100, 42)))
-        self.assertFalse(is_regression(_res(100, 44)))
-        self.assertEqual(regression_decision(_res(100, 44)), "pass")
+    def test_final_at_or_above_43_passes(self):
+        # 累計 120 局 52 勝（43.3%）：雖低於第一階段門檻 45%，不判退步
+        self.assertFalse(is_regression(_res(120, 52)))
+        self.assertFalse(is_regression(_res(120, 54)))
+        self.assertEqual(regression_decision(_res(120, 54)), "pass")
 
     def test_unknown_and_merge(self):
         self.assertEqual(regression_decision(None), "unknown")
@@ -250,10 +253,13 @@ class TestB2RunTrainEvaluationExtension(unittest.TestCase):
 
     def _run(self, extra_wins):
         calls = []
-        results = [_res(20, 8), _res(80, extra_wins), _res(20, 15)]
+        # Step 26C：加跑局數依實際請求（累計 120-20=100）
+        results = [_res(20, 8), None, _res(20, 15)]
 
         def fake_eval(decks, pa, pb, games=20, seed=None, **kw):
             calls.append(games)
+            if len(calls) == 2:
+                return _res(games, extra_wins)
             return results[len(calls) - 1]
 
         orig = (train_eval_mod.evaluate_policies,
@@ -290,11 +296,12 @@ class TestB2RunTrainEvaluationExtension(unittest.TestCase):
              brain_mod.SVAlphaNetV2,
              brain_mod.make_torch_evaluator) = orig
 
-    def test_extends_to_100_and_regression_restores(self):
-        # 第一階段 8/20=40% 加跑 80 局勝 33 -> 總 41/100<42% 退步
+    def test_extends_to_120_and_regression_restores(self):
+        # Step 26C：第一階段 8/20=40% 加跑 100 局勝 33
+        # -> 總 41/120<43% 退步
         calls, record, model, content, ckpt = self._run(extra_wins=33)
-        self.assertEqual(calls, [20, 80, 20])  # vs_old, 加跑, vs_random
-        self.assertEqual(record["vs_old"]["games"], 100)
+        self.assertEqual(calls, [20, 100, 20])  # vs_old, 加跑, vs_random
+        self.assertEqual(record["vs_old"]["games"], 120)
         self.assertEqual(record["vs_old_stage1"]["games"], 20)
         self.assertTrue(record["regression"])
         self.assertEqual(record["regression_decision"], "regression")
@@ -305,10 +312,10 @@ class TestB2RunTrainEvaluationExtension(unittest.TestCase):
         self.assertTrue(record["restored_model"])
         self.assertFalse(ckpt)
 
-    def test_extends_to_100_and_passes_keeps_new(self):
-        # 加跑後總 43/100>=42%：通過，不還原
-        calls, record, model, content, ckpt = self._run(extra_wins=35)
-        self.assertEqual(calls, [20, 80, 20])
+    def test_extends_to_120_and_passes_keeps_new(self):
+        # Step 26C：加跑 100 局勝 45 -> 總 53/120>=43%：通過，不還原
+        calls, record, model, content, ckpt = self._run(extra_wins=45)
+        self.assertEqual(calls, [20, 100, 20])
         self.assertFalse(record["regression"])
         self.assertEqual(record["regression_decision"], "pass")
         self.assertEqual(content, "new-weights")

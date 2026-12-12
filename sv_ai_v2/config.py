@@ -39,6 +39,26 @@ GLOBAL_DIM = 18
 MAX_HAND = 9
 MAX_BOARD = 5
 
+# Step26A 特徵佈局（形狀契約不變：hand (9,16)、board (5,16)）。
+# 共用通道 0-8（hand/board 語意對齊，DeepSets 分開編碼但對齊
+# 有助遷移）：0 費用/10、1 ATK/12（夾 15）、2 HP/12（夾 15，
+# board 為當前 HP）、3 hand 類型碼（從者1/護符0.5/法術0.25，
+# 非零使 SetEncoder mask 不誤判空位）/ board 存在=1、
+# 4 hand 疾馳 / board 可打臉、5 hand 突進 / board 可攻擊、
+# 6 守護、7 必殺、8 吸血。
+# board 9-15：9 潛行(ambush)、10 威壓(intimidate)、
+# 11 進化序數（0/進化0.5/超進化1）、12 限制碼
+# (untargetable*4+cannot_attack*2+double_attack可用*1)/7、
+# 13 受傷比例 1-HP/maxHP、14 免傷（immune_damage 或超進化
+# 當回合 immune_turn）、15 sevo_face/5。
+# hand 9-15（已滿，壓縮打包）：9 draw/3、10 dmg_face/8、
+# 11 dmg_follower/8、12 heal/8、13 (ramp*4+ambush*2+
+# intimidate*1)/7、14 buff合計/8 + Step22旗標碼/128
+# (untargetable*8+immune_damage*4+cannot_attack*2+
+# double_attack*1，偏移 < buff 量化步距 1/8 故可唯一解碼)、
+# 15 sevo_face/5。打包取捨：旗標步距小於專屬通道，但
+# 16 維已滿且不改形狀下唯一可逆編碼；舊權重需重訓。
+
 # Step 24: 單人/特殊模式（實機 BOSS 戰雙方血量 25、牌庫 45 張）。
 # 一般對戰血量 20 / 牌庫 40 僅為基準，不是合理值上限；偵測與
 # OCR clamp 放寬至 30 / 60，超過基準時標示特殊模式（見

@@ -34,6 +34,7 @@ hiddenimports = [
     "module_3_belief_tracker", "module_4_brain",
     "module_5_perception", "module_6_overlay",
     "module_7_calibrator", "compile_effects_llm", "config",
+    "token_stats",
     # 第三方延遲/動態載入
     "dxcam", "keyboard", "rapidocr_onnxruntime",
     "imagehash", "PIL", "cv2", "httpx",

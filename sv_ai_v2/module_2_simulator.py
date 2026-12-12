@@ -3,6 +3,7 @@ import numpy as np
 from config import (ACTION_SIZE, ITEM_DIM, GLOBAL_DIM, MAX_HAND, MAX_BOARD,
                     ROI_MAP, board_slot_boxes)
 from module_1_database import CardDatabase
+from token_stats import lookup_token
 
 # Step 17：咒術增幅機制判定快取。_effective_cost 在 legal mask /
 # encode 熱路徑反覆呼叫，原本每次掃 effects_v2 branches。
@@ -20,6 +21,9 @@ class Follower:
         "card_id", "name", "atk", "hp", "max_hp",
         "can_attack", "can_face", "ward", "bane", "drain",
         "immune_turn", "sevo_face", "card_data",
+        # Step26A：潛行/威壓與進化狀態（特徵通道 9/10/11；
+        # 戰鬥語意未改，僅追蹤與編碼，見回報）
+        "ambush", "intimidate", "evolved", "super_evolved",
         # Step22 常駐限制/暫時效果（預設 False/空 = 舊行為）
         "untargetable", "immune_damage", "cannot_attack",
         "double_attack", "extra_attack_used",
@@ -38,6 +42,10 @@ class Follower:
         self.ward = "ward" in kw
         self.bane = "bane" in kw
         self.drain = "drain" in kw
+        self.ambush = "ambush" in kw
+        self.intimidate = "intimidate" in kw
+        self.evolved = bool(card.get("evolved", False))
+        self.super_evolved = bool(card.get("super_evolved", False))
         self.sevo_face = int(card.get("effects", {}).get("sevo_face", 0))
         self.immune_turn = False
         v2 = card.get("effects_v2") or {}
@@ -71,6 +79,10 @@ class Follower:
             self.bane = True
         elif kw == "drain":
             self.drain = True
+        elif kw == "ambush":
+            self.ambush = True
+        elif kw == "intimidate":
+            self.intimidate = True
 
     def clone(self) -> "Follower":
         f = Follower.__new__(Follower)
@@ -78,6 +90,10 @@ class Follower:
         f.atk, f.hp, f.max_hp = self.atk, self.hp, self.max_hp
         f.can_attack, f.can_face = self.can_attack, self.can_face
         f.ward, f.bane, f.drain = self.ward, self.bane, self.drain
+        f.ambush = getattr(self, "ambush", False)
+        f.intimidate = getattr(self, "intimidate", False)
+        f.evolved = getattr(self, "evolved", False)
+        f.super_evolved = getattr(self, "super_evolved", False)
         f.immune_turn, f.sevo_face = self.immune_turn, self.sevo_face
         f.card_data = self.card_data
         f.untargetable = getattr(self, "untargetable", False)
@@ -108,6 +124,10 @@ class Follower:
                 self.bane = False
             elif kw == "drain":
                 self.drain = False
+            elif kw == "ambush":
+                self.ambush = False
+            elif kw == "intimidate":
+                self.intimidate = False
         self.temp_keywords = []
 
     def write_feature_vector(self, vec: np.ndarray) -> None:
@@ -115,16 +135,34 @@ class Follower:
 
         vec 須為長度 ITEM_DIM 的零列（encode 的矩陣列），
         只寫非零維度，語意與 to_feature_vector 相同。
+        佈局見 config Step26A 說明（形狀不變）：0 費用、
+        9 潛行、10 威壓、11 進化序數、12 限制碼、
+        13 受傷比例、14 免傷（immune_damage/immune_turn）。
+        getattr 容錯手刻 Follower（舊測試/感知層逐欄賦值）。
         """
-        vec[1] = self.atk / 12.0
-        vec[2] = self.hp / 12.0
+        vec[0] = min(10, max(0, int(
+            (self.card_data or {}).get("cost", 0) or 0))) / 10.0
+        vec[1] = min(15, max(0, self.atk)) / 12.0
+        vec[2] = min(15, max(0, self.hp)) / 12.0
         vec[3] = 1.0
         vec[4] = float(self.can_face)
         vec[5] = float(self.can_attack)
         vec[6] = float(self.ward)
         vec[7] = float(self.bane)
         vec[8] = float(self.drain)
-        vec[14] = float(self.immune_turn)
+        vec[9] = float(getattr(self, "ambush", False))
+        vec[10] = float(getattr(self, "intimidate", False))
+        vec[11] = (1.0 if getattr(self, "super_evolved", False)
+                   else 0.5 if getattr(self, "evolved", False) else 0.0)
+        double_ready = (getattr(self, "double_attack", False)
+                        and not getattr(self, "extra_attack_used", False))
+        vec[12] = (4 * bool(getattr(self, "untargetable", False))
+                   + 2 * bool(getattr(self, "cannot_attack", False))
+                   + bool(double_ready)) / 7.0
+        if self.max_hp > 0 and self.hp < self.max_hp:
+            vec[13] = 1.0 - max(0, self.hp) / self.max_hp
+        vec[14] = float(bool(self.immune_turn)
+                        or bool(getattr(self, "immune_damage", False)))
         vec[15] = self.sevo_face / 5.0
 
     def to_feature_vector(self) -> np.ndarray:
@@ -364,6 +402,87 @@ class SVHeadlessEnv:
         _SPELLBOOST_MECHANIC_CACHE[id(card)] = (card, result)
         return result
 
+    @staticmethod
+    def _cost_filter_ok(act: dict, cost: int) -> bool:
+        """filter_cost（等於）/min/max 費用過濾（Step26B）。
+
+        三欄位皆 -1/缺欄位 = 不過濾（舊資料行為不變）；多欄位
+        同時存在時全部須滿足（如檢索費用範圍 min+max）。
+        cost 為印刷費用，不含手牌減費/增幅修正。
+        """
+        exact = int(act.get("filter_cost", -1))
+        if exact >= 0 and cost != exact:
+            return False
+        lo = int(act.get("filter_cost_min", -1))
+        if lo >= 0 and cost < lo:
+            return False
+        hi = int(act.get("filter_cost_max", -1))
+        if hi >= 0 and cost > hi:
+            return False
+        return True
+
+    @staticmethod
+    def _has_cost_filter(act: dict) -> bool:
+        return any(int(act.get(k, -1)) >= 0 for k in
+                   ("filter_cost", "filter_cost_min", "filter_cost_max"))
+
+    def _fanfare_target_filters(self, card: dict, tgt_mode: str):
+        """出牌指定目標的費用過濾約束（Step26B，供 legal mask）。
+
+        回傳 (constraints, has_untargeted_alternative)：
+        - constraints=None：無費用約束（無 fanfare 指定動作、
+          有未過濾的指定動作、或約束 branch 條件未滿足），
+          mask 維持舊行為不過濾，避免誤擋可打牌（Step24 教訓）。
+        - constraints=[act, ...]：目標須滿足任一 act 的費用
+          過濾（多效果共用一個指定編碼的近似：不滿足者由
+          _resolve_targets 安全跳過，不會誤作用於超費目標）。
+        - has_untargeted_alternative：choose-one 有不需指定
+          目標的選項，mask 另開放無目標打出。
+        條件未滿足的 branch 不產生約束（效果不會執行）。
+        """
+        want = {"opp_follower": "chosen_opp_follower",
+                "my_follower": "chosen_my_follower"}.get(tgt_mode)
+        if want is None:
+            return None, False
+        # target 空字串的舊資料：依 action_type 預設指定方向
+        legacy_opp = {"destroy_opp_follower", "dmg_follower",
+                      "destroy_follower", "banish_follower",
+                      "bounce_follower", "transform_follower",
+                      "steal_follower", "buff_follower"}
+        legacy_my = {"buff_ally", "heal", "gain_keyword",
+                     "copy_follower"}
+        legacy = legacy_opp if tgt_mode == "opp_follower" else legacy_my
+        v2 = card.get("effects_v2") or {}
+        branches = [br for br in v2.get("branches", [])
+                    if br.get("trigger") == "fanfare"]
+        if not branches:
+            return None, False
+
+        def targeted_acts(br):
+            return [a for a in br.get("actions", [])
+                    if a.get("target") == want
+                    or (not a.get("target")
+                        and a.get("action_type") in legacy)]
+
+        constraints, saw_targeted, untargeted_alt = [], False, False
+        for br in branches:
+            acts = targeted_acts(br)
+            group = int(br.get("choose_group", 0))
+            if group > 0 and not acts:
+                untargeted_alt = True
+            if not acts:
+                continue
+            if not self._condition_met(br, self.active, card):
+                continue
+            saw_targeted = True
+            for a in acts:
+                if not self._has_cost_filter(a):
+                    return None, untargeted_alt  # 有未過濾指定效果
+                constraints.append(a)
+        if not saw_targeted or not constraints:
+            return None, untargeted_alt
+        return constraints, untargeted_alt
+
     def get_legal_mask(self) -> np.ndarray:
         self._ensure_state()
         mask = np.zeros(ACTION_SIZE, dtype=np.float32)
@@ -381,25 +500,29 @@ class SVHeadlessEnv:
                     and len(board) >= MAX_BOARD:
                 continue
             tgt_mode = card.get("target", "none")
-            if tgt_mode == "opp_follower":
-                # Step22: 不能被指定者排除於指定目標外（隨機/全體不受影響）
-                targetable = [j for j, f in enumerate(opp_board)
-                              if not getattr(f, "untargetable", False)]
-                if targetable:
-                    for j in targetable:
-                        mask[i * 13 + (2 + j)] = 1.0
-                elif card.get("type") in ("follower", "amulet"):
-                    # 從者/護符本體可先進場，入場指定目標無對象
-                    # 時以無目標打出（法術則仍不可打）。
-                    mask[i * 13 + 0] = 1.0
-            elif tgt_mode == "my_follower":
-                # Step23: 不能被指定者排除於指定目標外（同 opp 分支）
-                targetable = [j for j, f in enumerate(board)
-                              if not getattr(f, "untargetable", False)]
-                if targetable:
-                    for j in targetable:
-                        mask[i * 13 + (8 + j)] = 1.0
-                elif card.get("type") in ("follower", "amulet"):
+            if tgt_mode in ("opp_follower", "my_follower"):
+                # Step22/23: 不能被指定者排除於指定目標外
+                # （隨機/全體不受影響）。Step26B：fanfare 指定
+                # 效果帶 filter_cost/min/max 時，超費/低費目標
+                # 不可選；無合法目標時法術不可打、從者/護符
+                # 本體以無目標進場、choose-one 有無目標選項
+                # 時開放無目標打出。
+                tgt_board = opp_board if tgt_mode == "opp_follower" \
+                    else board
+                offset = 2 if tgt_mode == "opp_follower" else 8
+                constraints, untargeted_alt = \
+                    self._fanfare_target_filters(card, tgt_mode)
+                targetable = [
+                    j for j, f in enumerate(tgt_board)
+                    if not getattr(f, "untargetable", False)
+                    and (constraints is None or any(
+                        self._cost_filter_ok(
+                            a, int(f.card_data.get("cost", 0)))
+                        for a in constraints))]
+                for j in targetable:
+                    mask[i * 13 + (offset + j)] = 1.0
+                if untargeted_alt or (not targetable and card.get(
+                        "type") in ("follower", "amulet")):
                     mask[i * 13 + 0] = 1.0
             else:
                 # "none" 與未知/新版 target_mode 一律可無目標打出：
@@ -492,16 +615,19 @@ class SVHeadlessEnv:
         no-op，Step21 行為不變）。明確 chosen_* 而無指定索引時
         （進化/攻擊/回合觸發）以最佳目標近似玩家選擇；random_*
         用 env.rng 不放回抽選（determinized）；all_* 全體。
-        filter_cost_max 過濾指定目標（mask 不過濾，見報告）。
+        Step26B：filter_cost/min/max 過濾所有目標型態（指定/
+        隨機/全體/任一/自身/攻擊者，印刷費用）；指定到不合
+        費用者回空（效果安全跳過、不改選他人），legal mask
+        同步過濾出牌指定槽位。
         """
         opp = 1 - p
         target = act.get("target", "") or default_target
         strict = not act.get("target", "")
         count = max(1, int(act.get("target_count", 1)))
-        cost_max = int(act.get("filter_cost_max", -1))
 
         def eligible(f):
-            return cost_max < 0 or int(f.card_data.get("cost", 0)) <= cost_max
+            return self._cost_filter_ok(
+                act, int(f.card_data.get("cost", 0)))
 
         def best(board, side):
             cand = [(i, f) for i, f in enumerate(board)
@@ -511,9 +637,13 @@ class SVHeadlessEnv:
             return [(side, max(cand, key=lambda x: x[1].atk + x[1].hp)[1])]
 
         if target == "self":
-            return [(p, self_follower)] if self_follower is not None else []
+            if self_follower is not None and eligible(self_follower):
+                return [(p, self_follower)]
+            return []
         if target == "attacker":
-            return [(opp, context_follower)] if context_follower is not None else []
+            if context_follower is not None and eligible(context_follower):
+                return [(opp, context_follower)]
+            return []
         if target == "chosen_opp_follower":
             idx = chosen_opp
             if idx is None or idx < 0:
@@ -529,9 +659,8 @@ class SVHeadlessEnv:
                 idx = t_idx - 8 if 8 <= t_idx <= 12 else -1
             if 0 <= idx < len(self.boards[p]):
                 f = self.boards[p][idx]
-                if getattr(f, "untargetable", False):
-                    return []
-                return [(p, f)]
+                ok = eligible(f) and not getattr(f, "untargetable", False)
+                return [(p, f)] if ok else []
             return [] if strict else best(self.boards[p], p)
         if target == "chosen_any_follower":
             # 無動作編碼可指定任一從者：最佳敵方、次弱我方近似
@@ -539,7 +668,8 @@ class SVHeadlessEnv:
             if got:
                 return got
             cand = [f for f in self.boards[p]
-                    if not getattr(f, "untargetable", False)]
+                    if eligible(f)
+                    and not getattr(f, "untargetable", False)]
             if cand:
                 return [(p, min(cand, key=lambda f: f.atk + f.hp))]
             return []
@@ -557,29 +687,101 @@ class SVHeadlessEnv:
                 return []
             return self.rng.sample(pool, min(count, len(pool)))
         if target == "all_opp_followers":
-            return [(opp, f) for f in self.boards[opp]]
+            return [(opp, f) for f in self.boards[opp] if eligible(f)]
         if target == "all_my_followers":
-            return [(p, f) for f in self.boards[p]]
+            return [(p, f) for f in self.boards[p] if eligible(f)]
         if target == "all_followers":
-            return ([(p, f) for f in self.boards[p]]
-                    + [(opp, f) for f in self.boards[opp]])
+            return ([(p, f) for f in self.boards[p] if eligible(f)]
+                    + [(opp, f) for f in self.boards[opp] if eligible(f)])
         return []
+
+    @staticmethod
+    def _reset_cost_mods(card: dict) -> dict:
+        """區域變更重置費用修正（Step26B）：減費綁手牌實例，
+        抽牌/檢索進手、回手、複製進手、洗回牌庫時清除
+        permanent/temp/pending，避免打出後消耗的減費被
+        複製/回手卡繼承、或洗回後重抽仍帶舊減費。無修正
+        時回原物件（身分不變，舊行為）；有修正時複製，
+        不污染 clone/牌庫共用的 dict。"""
+        keys = ("cost_reduction", "cost_reduction_temp",
+                "cost_reduction_next_pending")
+        if not any(k in card for k in keys):
+            return card
+        card = dict(card)
+        for k in keys:
+            card.pop(k, None)
+        return card
 
     def _draw_cards(self, player: int, n: int):
         for _ in range(max(0, n)):
             if self.decks[player] and len(self.hands[player]) < MAX_HAND:
-                self.hands[player].append(self.decks[player].pop())
+                self.hands[player].append(
+                    self._reset_cost_mods(self.decks[player].pop()))
+
+    def _token_template(self, act, val, kw, default_name) -> dict:
+        """召喚/變身 token 模板（Step26A）。
+
+        明文身材（value 或 hp_value 非零）優先，不被查表覆寫
+        （含 0 攻 token：value=0 但 hp_value>0 視為明文）；
+        兩者皆零且具名時查 TOKEN_STAT_MAP 用正確身材/關鍵字；
+        查不到維持 1/1 佔位（compile 端標 needs_llm）。
+        """
+        hp_value = int(act.get("hp_value", 0) or 0)
+        name = act.get("token_name") or default_name
+        if val == 0 and hp_value == 0:
+            hit = lookup_token(act.get("token_name"))
+            if hit:
+                kws = list(hit.get("keywords") or [])
+                if kw and kw not in kws:
+                    kws.append(kw)
+                tpl = {"id": "token", "name": name, "type": "follower",
+                       "atk": hit["atk"], "hp": hit["hp"],
+                       "keywords": kws}
+                if hit.get("cost") is not None:
+                    tpl["cost"] = int(hit["cost"])
+                return tpl
+            return {"id": "token", "name": name, "type": "follower",
+                    "atk": 1, "hp": 1,
+                    "keywords": [kw] if kw else []}
+        return {"id": "token", "name": name, "type": "follower",
+                "atk": max(0, val),
+                "hp": max(1, hp_value or val),
+                "keywords": [kw] if kw else []}
 
     def _generated_card(self, act) -> dict:
         """生成卡近似（Step22）：身分僅有名稱/類型/費用資訊時，
-        以 1 費 1/1 從者（或指定費用法術/護符）佔位，見報告。"""
+        以 1 費 1/1 從者（或指定費用法術/護符）佔位，見報告。
+        Step26B：filter_cost_max/min 佔位費用取上限/下限。
+        Step26A：具名 token 查 TOKEN_STAT_MAP（或 compile 嵌入
+        secondary_value=ATK/hp_value=HP）用正確身材，查不到
+        維持 1/1 佔位不臆測；費用未知維持 1 費佔位。"""
         ftype = act.get("filter_type") or "follower"
         cost = int(act.get("filter_cost", -1))
+        if cost < 0:
+            cost = int(act.get("filter_cost_max", -1))
+        if cost < 0:
+            cost = int(act.get("filter_cost_min", -1))
+        atk, hp, keywords = 1, 1, []
+        embedded_hp = int(act.get("hp_value", 0) or 0)
+        if embedded_hp > 0:
+            atk = max(0, int(act.get("secondary_value", 0) or 0))
+            hp, ftype = embedded_hp, "follower"
+        else:
+            hit = lookup_token(act.get("token_name"))
+            if hit:
+                atk, hp, ftype = hit["atk"], hit["hp"], "follower"
+                keywords = list(hit.get("keywords") or [])
+                if cost < 0 and hit.get("cost") is not None:
+                    cost = int(hit["cost"])
+        if act.get("keyword") and act["keyword"] not in keywords:
+            keywords.append(act["keyword"])
         return {"id": "generated", "name": act.get("token_name") or "生成卡",
                 "type": ftype, "cost": cost if cost >= 0 else 1,
-                "atk": 1, "hp": 1, "target": "none", "keywords": [],
+                "atk": atk, "hp": hp, "target": "none",
+                "keywords": keywords,
                 "effects": {}, "effects_v2": {"target_mode": "none",
-                "keywords": [], "is_earth_sigil": False, "branches": []}}
+                "keywords": list(keywords), "is_earth_sigil": False,
+                "branches": []}}
 
     # --- Step25B 局面價值評估（choose-one / 策動閘門共用）---
     def _evaluate_state(self, p: int) -> float:
@@ -624,6 +826,10 @@ class SVHeadlessEnv:
             score += 1.35 + 0.12 * min(cost, 8)
             score += 0.2 * min(3, int(c.get("cost_reduction", 0))
                                + int(c.get("cost_reduction_temp", 0)))
+            # Step26B：下回合 pending 減費折現計值（choose-one
+            # 比較 next_turn 減費選項時不至於視為零價值）
+            score += 0.1 * min(
+                3, int(c.get("cost_reduction_next_pending", 0)))
             score += 0.1 * min(3, int(c.get("spellboost_count", 0)))
             if p == self.active and self._effective_cost(c) <= self.cur_pp[p]:
                 score += 0.35  # 本回合可打出的牌節奏價值較高
@@ -777,8 +983,9 @@ class SVHeadlessEnv:
         return score
 
     def _expire_cost_temp(self, side: int):
-        """本回合減費到期還原（Step25B）：清持有者手牌 temp 減費。
-        以 dict 複製修改，避免污染 clone 共用的卡片 dict。"""
+        """本回合減費到期還原（Step25B/26B）：清該側手牌 temp
+        減費（step 158 雙方皆清）。以 dict 複製修改，避免
+        污染 clone 共用的卡片 dict；permanent/pending 不動。"""
         if any(int(c.get("cost_reduction_temp", 0))
                for c in self.hands[side]):
             new_hand = []
@@ -790,8 +997,10 @@ class SVHeadlessEnv:
             self.hands[side] = new_hand
 
     def _activate_next_cost(self, side: int):
-        """下回合減費生效（Step25B）：持有者回合開始時 pending
-        轉入 temp（該回合結束到期）。"""
+        """下回合減費生效（Step25B/26B）：持有者回合開始時
+        pending 與既有 temp 加算轉入 temp（該回合結束到期，
+        不覆蓋）；dict 複製修改，clone 隔離。回合開始抽進
+        的新牌無 pending，不受影響（快照語意）。"""
         if any(int(c.get("cost_reduction_next_pending", 0))
                for c in self.hands[side]):
             new_hand = []
@@ -909,6 +1118,21 @@ class SVHeadlessEnv:
 
             ctype = br.get("condition_type", "none")
             thresh = int(br.get("condition_threshold", 0))
+            # Step26D（simulator 小修正，Gemini 審查 Step25）：
+            # fuse 素材檢查前置於消耗型條件扣除之前，素材
+            # 不足整段不執行且不白消耗土印/墓地/葬送素材；
+            # 葬送亦消耗手牌從者，素材需求須一併計入。
+            fuse_acts = [a for a in br.get("actions", [])
+                         if a.get("action_type") == "fuse"]
+            if fuse_acts:
+                need = sum(int(a.get("value", 1))
+                           for a in fuse_acts)
+                if ctype == "burial_rite":
+                    need += max(1, thresh)
+                have = sum(1 for c in self.hands[p]
+                           if c.get("type") == "follower")
+                if have < need:
+                    continue
             if ctype in ("earth_rite", "necromancy", "burial_rite"):
                 if not self._condition_met(br, p, card):
                     continue
@@ -925,16 +1149,6 @@ class SVHeadlessEnv:
                         self.graveyard[p] += 1
             elif not self._condition_met(br, p, card):
                 continue
-
-            # 融合近似：素材不足整段不執行（避免無素材白拿增益）
-            fuse_acts = [a for a in br.get("actions", [])
-                         if a.get("action_type") == "fuse"]
-            if fuse_acts:
-                need = sum(int(a.get("value", 1)) for a in fuse_acts)
-                have = sum(1 for c in self.hands[p]
-                           if c.get("type") == "follower")
-                if have < need:
-                    continue
 
             if act_cost:
                 self.cur_pp[p] -= act_cost  # 策動扣費（條件通過後）
@@ -975,7 +1189,8 @@ class SVHeadlessEnv:
                 elif atype == "shuffle_hand_to_deck":
                     for _ in range(min(val, len(self.hands[p]))):
                         idx = self.rng.randrange(len(self.hands[p]))
-                        self.decks[p].append(self.hands[p].pop(idx))
+                        self.decks[p].append(self._reset_cost_mods(
+                            self.hands[p].pop(idx)))
                     self.rng.shuffle(self.decks[p])
                 elif atype == "dmg_face":
                     if target == "my_leader":
@@ -1041,7 +1256,8 @@ class SVHeadlessEnv:
                             continue
                         self.boards[side].remove(f)
                         if len(self.hands[side]) < MAX_HAND:
-                            self.hands[side].append(dict(f.card_data))
+                            self.hands[side].append(
+                                self._reset_cost_mods(dict(f.card_data)))
                         else:
                             self.graveyard[side] += 1  # 手牌滿近似進墓地
                 elif atype == "transform_follower":
@@ -1049,11 +1265,8 @@ class SVHeadlessEnv:
                         if f not in self.boards[side]:
                             continue
                         idx = self.boards[side].index(f)
-                        tpl = {"id": "token",
-                               "name": act.get("token_name") or "變身衍生物",
-                               "atk": max(0, val),
-                               "hp": max(1, int(act.get("hp_value", 0)) or val),
-                               "keywords": [kw] if kw else []}
+                        tpl = self._token_template(act, val, kw,
+                                                   "變身衍生物")
                         new_f = Follower(tpl, summon_sick=True)
                         new_f.can_attack, new_f.can_face = f.can_attack, f.can_face
                         self.boards[side][idx] = new_f
@@ -1068,11 +1281,7 @@ class SVHeadlessEnv:
                 elif atype == "summon_follower":
                     side = opp if act.get("side") == "opp" else p
                     count = max(1, sec)
-                    hp = int(act.get("hp_value", 0)) or val
-                    tpl = {"id": "token",
-                           "name": act.get("token_name") or "衍生物",
-                           "atk": max(1, val), "hp": max(1, hp),
-                           "keywords": [kw] if kw else []}
+                    tpl = self._token_template(act, val, kw, "衍生物")
                     for _ in range(count):
                         if len(self.boards[side]) < MAX_BOARD:
                             self.boards[side].append(
@@ -1100,7 +1309,8 @@ class SVHeadlessEnv:
                             src_card = got[0][1].card_data
                     for _ in range(max(1, val)):
                         if len(self.hands[p]) < MAX_HAND:
-                            self.hands[p].append(dict(src_card))
+                            self.hands[p].append(
+                                self._reset_cost_mods(dict(src_card)))
                 elif atype == "add_to_hand":
                     for _ in range(max(1, val)):
                         if len(self.hands[p]) >= MAX_HAND:
@@ -1116,9 +1326,6 @@ class SVHeadlessEnv:
                     # 檢索逐張重評（手牌曲線隨之更新）。同分取近
                     # 牌頂者（index 大），保留舊行為決勝。
                     ftype = act.get("filter_type", "")
-                    fcost = int(act.get("filter_cost", -1))
-                    fcost_max = int(act.get("filter_cost_max", -1))
-                    fcost_min = int(act.get("filter_cost_min", -1))
                     for _ in range(max(1, val)):
                         if len(self.hands[p]) >= MAX_HAND:
                             break
@@ -1126,19 +1333,18 @@ class SVHeadlessEnv:
                         for i, c in enumerate(self.decks[p]):
                             if ftype and c.get("type") != ftype:
                                 continue
-                            ccost = int(c.get("cost", 0))
-                            if fcost >= 0 and ccost != fcost:
-                                continue
-                            if fcost_max >= 0 and ccost > fcost_max:
-                                continue
-                            if fcost_min >= 0 and ccost < fcost_min:
+                            # Step26B：exact/min/max 全過濾（印刷
+                            # 費用）；無合法目標 hit=None 安全跳過
+                            if not self._cost_filter_ok(
+                                    act, int(c.get("cost", 0))):
                                 continue
                             key = (self._tutor_score(c, p), i)
                             if hit_key is None or key > hit_key:
                                 hit, hit_key = i, key
                         if hit is None:
                             break
-                        self.hands[p].append(self.decks[p].pop(hit))
+                        self.hands[p].append(self._reset_cost_mods(
+                            self.decks[p].pop(hit)))
                 elif atype == "gain_keyword" and kw:
                     if target:
                         got = targets("self")
@@ -1149,25 +1355,53 @@ class SVHeadlessEnv:
                     else:
                         got = []
                     for _side, f in got:
-                        f.apply_keyword(kw, act.get("duration", ""))
+                        # Step26B：舊 target 空字串路徑同樣過濾費用
+                        if self._cost_filter_ok(
+                                act, int(f.card_data.get("cost", 0))):
+                            f.apply_keyword(kw, act.get("duration", ""))
                 elif atype == "add_earth_sigil":
                     self.earth_sigils[p] += val
                 elif atype == "spellboost_hand":
                     self._apply_spellboost_to_hand(p, val)
                 elif atype == "cost_reduce_hand":
-                    # Step25B duration：until_end_of_turn→temp
-                    # （持有者回合結束到期）、next_turn→pending
-                    # （下個持有者回合開始生效、該回合結束到期）、
-                    # 空/permanent→cost_reduction（舊行為永久）。
+                    # Step25B/26B duration 三軌+雙軌：
+                    # until_end_of_turn→temp（任一玩家回合結束
+                    # 到期，含對手回合中觸發者）、next_turn→
+                    # pending（下個持有者回合開始生效、該回合
+                    # 結束到期）、until_next_turn_end→temp+pending
+                    # （本回合與下個自己回合皆可用）、空/permanent
+                    # →cost_reduction（舊行為永久）。未知 duration
+                    # 字串保守視為本回合，不再靜默當永久高估。
+                    # 疊加規則：同軌/跨軌皆加算（_effective_cost
+                    # 下限 0），到期只清 temp 軌、pending 轉入
+                    # temp 時與既有 temp 加算，不覆蓋。減費綁
+                    # 觸發當下手牌實例，之後抽進的牌不受影響。
+                    # filter_type 與 filter_cost/min/max（印刷
+                    # 費用）同時過濾。
                     ftype = act.get("filter_type", "")
-                    key = {"until_end_of_turn": "cost_reduction_temp",
-                           "next_turn": "cost_reduction_next_pending"}.get(
-                               act.get("duration", ""), "cost_reduction")
+                    duration = act.get("duration", "") or ""
+                    keys = {
+                        "until_end_of_turn": ("cost_reduction_temp",),
+                        "this_turn": ("cost_reduction_temp",),
+                        "end_of_turn": ("cost_reduction_temp",),
+                        "until_end_of_opponent_turn":
+                            ("cost_reduction_temp",),
+                        "next_turn": ("cost_reduction_next_pending",),
+                        "next_own_turn": ("cost_reduction_next_pending",),
+                        "until_next_turn_end": (
+                            "cost_reduction_temp",
+                            "cost_reduction_next_pending"),
+                        "permanent": ("cost_reduction",),
+                        "": ("cost_reduction",),
+                    }.get(duration, ("cost_reduction_temp",))
                     new_hand = []
                     for c in self.hands[p]:
-                        if not ftype or c.get("type") == ftype:
+                        if (not ftype or c.get("type") == ftype) and \
+                                self._cost_filter_ok(
+                                    act, int(c.get("cost", 0))):
                             c = dict(c)
-                            c[key] = int(c.get(key, 0)) + val
+                            for key in keys:
+                                c[key] = int(c.get(key, 0)) + val
                         new_hand.append(c)
                     self.hands[p] = new_hand
                 elif atype in ("cost_reduce_self", "set_cost_self"):
@@ -1192,7 +1426,8 @@ class SVHeadlessEnv:
         eff = card.get("effects", {})
         for _ in range(eff.get("draw", 0)):
             if self.decks[p] and len(self.hands[p]) < MAX_HAND:
-                self.hands[p].append(self.decks[p].pop())
+                self.hands[p].append(
+                    self._reset_cost_mods(self.decks[p].pop()))
         self.hp[opp] -= eff.get("dmg_face", 0)
         self._ensure_state()
         self.hp[p] = min(self.max_hp_leader[p], self.hp[p] + eff.get("heal", 0))
@@ -1296,6 +1531,7 @@ class SVHeadlessEnv:
             f.hp += 2
             f.max_hp += 2
             f.can_attack = True
+            f.evolved = True
             self.execute_compiled_branches(f.card_data, trigger="evolve", owner=p, self_follower=f)
 
         elif 122 <= action <= 126:
@@ -1307,6 +1543,8 @@ class SVHeadlessEnv:
             f.max_hp += 3
             f.can_attack = True
             f.immune_turn = True
+            f.evolved = True
+            f.super_evolved = True
             if f.card_data.get("effects_v2"):
                 self.execute_compiled_branches(f.card_data, trigger="super_evolve", owner=p, self_follower=f)
             else:
@@ -1395,10 +1633,14 @@ class SVHeadlessEnv:
                 for f in self.boards[side]:
                     f.remove_temp_effects()
                 self._cleanup_dead_followers(side)
-            # Step25B 本回合減費到期：清結束回合玩家手牌 temp
-            # （持有者回合語意；對手回合觸發的 temp 保留至
-            # 持有者回合結束，見報告近似說明）。
+            # Step26B 本回合減費到期：任一玩家回合結束皆清
+            # 雙方 temp。until_end_of_turn 在對手回合中觸發
+            # （謝幕曲/敵方回合效果）者於對手回合結束到期，
+            # 不再保留至持有者下回合整回合（Step25 近似修正）。
+            # end_of_turn/opp_end_of_turn 觸發在本步先執行，
+            # 其授予的本回合減費同回合結束即到期。
             self._expire_cost_temp(p)
+            self._expire_cost_temp(opp)
 
             self.combo_count[p] = 0
             self._ensure_state()
@@ -1420,7 +1662,8 @@ class SVHeadlessEnv:
                 f.extra_attack_used = False
 
             if self.decks[self.active] and len(self.hands[self.active]) < MAX_HAND:
-                self.hands[self.active].append(self.decks[self.active].pop())
+                self.hands[self.active].append(self._reset_cost_mods(
+                    self.decks[self.active].pop()))
             elif not self.decks[self.active]:
                 self.hp[self.active] = 0
 
