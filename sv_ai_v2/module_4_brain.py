@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from config import ACTION_SIZE, ITEM_DIM, GLOBAL_DIM, MODEL_WEIGHTS_PATH
-from module_1_database import CardDatabase
+from module_1_database import CardDatabase, deck_copy_cap, is_deck_card
 from module_2_simulator import SVHeadlessEnv
 from module_3_belief_tracker import OpponentBeliefTracker
 
@@ -271,7 +271,10 @@ def sanitize_deck_ids(deck_ids, db: CardDatabase, class_id=None,
         if cid not in db.cards:
             warnings.append(f"未知 card_id {cid} 已跳過")
             continue
-        if counts.get(cid, 0) >= max_copies:
+        if not is_deck_card(db.cards[cid]):
+            warnings.append(f"衍生物/不可組牌 card_id {cid} 已跳過")
+            continue
+        if counts.get(cid, 0) >= deck_copy_cap(db.cards[cid], max_copies):
             continue
         counts[cid] = counts.get(cid, 0) + 1
         cards.append(db.cards[cid])
@@ -283,13 +286,12 @@ def sanitize_deck_ids(deck_ids, db: CardDatabase, class_id=None,
         warnings.append(f"牌組 {len(cards)} 張超過 {deck_size}，已截斷")
         cards = cards[:deck_size]
     if len(cards) < deck_size:
-        fillers = sorted(
-            (c for c in db.cards.values()
-             if class_id is None or c.get("class_id") in (class_id, 0)),
-            key=lambda c: str(c["id"]))
+        fillers = sorted(db.deck_cards(class_id=class_id),
+                         key=lambda c: str(c["id"]))
         for card in fillers:
             while (len(cards) < deck_size
-                   and counts.get(card["id"], 0) < max_copies):
+                   and counts.get(card["id"], 0)
+                   < deck_copy_cap(card, max_copies)):
                 counts[card["id"]] = counts.get(card["id"], 0) + 1
                 cards.append(card)
             if len(cards) >= deck_size:
@@ -298,10 +300,11 @@ def sanitize_deck_ids(deck_ids, db: CardDatabase, class_id=None,
             # 種子卡池等小卡池：同職業/中立不足時以任意卡補滿供訓練，
             # 明確警告（正式 meta 構築不應走到這裡）。
             warnings.append("同職業/中立卡不足，改以任意卡補齊（僅供訓練）")
-            for card in sorted(db.cards.values(),
+            for card in sorted(db.deck_cards(),
                                key=lambda c: str(c["id"])):
                 while (len(cards) < deck_size
-                       and counts.get(card["id"], 0) < max_copies):
+                       and counts.get(card["id"], 0)
+                       < deck_copy_cap(card, max_copies)):
                     counts[card["id"]] = counts.get(card["id"], 0) + 1
                     cards.append(card)
                 if len(cards) >= deck_size:
@@ -359,7 +362,7 @@ def build_random_decks(db: CardDatabase, num_decks: int = 10,
                        rng: random.Random = None) -> list:
     """隨機組牌（fallback），遵守同名上限 3 張。"""
     rng = rng or random
-    pool = list(db.cards.values())
+    pool = db.deck_cards()  # 排除衍生物/不可組牌卡（Step 6）
     decks = []
     if not pool:
         return decks
@@ -370,7 +373,7 @@ def build_random_decks(db: CardDatabase, num_decks: int = 10,
         while len(deck) < 40 and attempts < 4000:
             attempts += 1
             card = rng.choice(pool)
-            if counts.get(card["id"], 0) >= 3:
+            if counts.get(card["id"], 0) >= deck_copy_cap(card):
                 continue
             counts[card["id"]] = counts.get(card["id"], 0) + 1
             deck.append(card)

@@ -120,50 +120,243 @@ def compile_with_openai(card_payload: str, model_name: str) -> dict:
     return resp.choices[0].message.parsed.model_dump()
 
 
-def compile_with_local_heuristic(raw_text: str) -> dict:
-    kw_map = {"疾馳": "storm", "突進": "rush", "守護": "ward", "必殺": "bane", "吸血": "drain", "潛行": "ambush", "威壓": "intimidate"}
-    keywords = [v for k, v in kw_map.items() if k in raw_text]
-    is_sigil = "土之印" in raw_text and "土之秘術" not in raw_text
-    target_mode = "opp_follower" if "1個敵方從者" in raw_text else ("my_follower" if "1個自己的從者" in raw_text else "none")
-    branches = []
+# --- 規則式效果編譯（Step 6）---
+# 無 LLM 金鑰時的 fallback：解析中文 skill_text 常見模式產出
+# effects_v2。無法可靠解析的段落標記 needs_llm（附 unparsed
+# 段落），供之後 LLM 編譯只處理這些卡並統計覆蓋率。契約
+# target_mode / keywords / branches 結構不變，needs_llm 與
+# unparsed_segments 為附加 metadata，模擬器忽略。
 
-    def extract_actions(segment: str) -> list[dict]:
-        acts = []
-        if m := re.search(r"抽取(\d+)張", segment):
-            acts.append({"action_type": "draw", "value": int(m.group(1)), "secondary_value": 0, "keyword": ""})
-        if m := re.search(r"給予敵方主戰者(\d+)點傷害", segment):
-            acts.append({"action_type": "dmg_face", "value": int(m.group(1)), "secondary_value": 0, "keyword": ""})
-        if m := re.search(r"給予1個敵方從者(\d+)點傷害", segment):
-            acts.append({"action_type": "dmg_follower", "value": int(m.group(1)), "secondary_value": 0, "keyword": ""})
-        if m := re.search(r"給予敵方全體從者(\d+)點傷害", segment):
-            acts.append({"action_type": "dmg_all_opp", "value": int(m.group(1)), "secondary_value": 0, "keyword": ""})
-        if m := re.search(r"回復自己的主戰者(\d+)點", segment):
-            acts.append({"action_type": "heal", "value": int(m.group(1)), "secondary_value": 0, "keyword": ""})
-        if "PP最大值+1" in segment:
-            acts.append({"action_type": "ramp", "value": 1, "secondary_value": 0, "keyword": ""})
-        if m := re.search(r"土之印\+(\d+)", segment):
-            acts.append({"action_type": "add_earth_sigil", "value": int(m.group(1)), "secondary_value": 0, "keyword": ""})
-        return acts
+_KEYWORD_ZH = {"疾馳": "storm", "突進": "rush", "守護": "ward",
+               "必殺": "bane", "吸血": "drain", "潛伏": "ambush",
+               "潛行": "ambush", "威壓": "intimidate"}
 
-    cond_type, cond_val = "none", 0
-    if m := re.search(r"連擊[_\s]*(\d+)", raw_text):
-        cond_type, cond_val = "combo", int(m.group(1))
-    elif m := re.search(r"土之秘術[_\s]*(\d+)", raw_text):
-        cond_type, cond_val = "earth_rite", int(m.group(1))
-    elif "葬送" in raw_text:
-        cond_type, cond_val = "burial_rite", 1
+# 觸發標記 → trigger（長標記優先，避免「超進化時」被「進化時」吃掉）
+_TRIGGER_MARKERS = [
+    ("超進化時", "super_evolve"), ("進化時", "evolve"),
+    ("入場曲", "fanfare"), ("謝幕曲", "last_words"),
+    ("攻擊時", "strike"), ("自己回合結束時", "end_of_turn"),
+    ("回合結束時", "end_of_turn"), ("回合開始時", "end_of_turn"),
+]
 
-    base_acts = extract_actions(raw_text.split("超進化時")[0])
-    if base_acts:
-        branches.append({"trigger": "fanfare", "condition_type": cond_type, "condition_threshold": cond_val, "actions": base_acts})
+# 規則式無法可靠處理的複雜語意（出現即標 needs_llm）
+_COMPLEX_MARKERS = [
+    "選擇", "模式", "複製", "返回手牌", "回到手牌", "放逐", "變身",
+    "費用變為", "費用-","費用+", "不能攻擊", "免疫", "檢索",
+    "加入手牌", "加入自己的手牌", "捨棄", "洗入牌組", "直到回合結束",
+    "攻擊力變為", "生命值變為", "隨機棄", "奪取", "操控",
+]
 
-    if "超進化時" in raw_text:
-        sevo_part = raw_text.split("超進化時", 1)[1]
-        sevo_acts = extract_actions(sevo_part)
-        if sevo_acts:
-            branches.append({"trigger": "super_evolve", "condition_type": "none", "condition_threshold": 0, "actions": sevo_acts})
 
-    return {"target_mode": target_mode, "keywords": keywords, "is_earth_sigil": is_sigil, "branches": branches}
+def _act(action_type, value=0, secondary=0, keyword=""):
+    return {"action_type": action_type, "value": int(value),
+            "secondary_value": int(secondary), "keyword": keyword}
+
+
+def _extract_actions(segment: str):
+    """從一段中文效果文字抽原子動作，回傳 (actions, needs_llm)。"""
+    acts, needs_llm = [], False
+    seg = segment
+    # 抽牌
+    if m := re.search(r"(?:抽取|抽)(\d+)張", seg):
+        acts.append(_act("draw", m.group(1)))
+    # 傷害：全體 → 指定/隨機從者 → 主戰者（避免重複命中）
+    if m := re.search(r"(?:敵方全體從者|所有敵方從者|敵方所有從者)"
+                      r"[^。]*?(\d+)點傷害", seg):
+        acts.append(_act("dmg_all_opp", m.group(1)))
+    elif m := re.search(r"(?:1個敵方從者|隨機1個敵方從者|"
+                        r"指定1個敵方從者)[^。]*?(\d+)點傷害", seg):
+        acts.append(_act("dmg_follower", m.group(1)))
+    if m := re.search(r"敵方主戰者[^。]*?(\d+)點傷害", seg):
+        acts.append(_act("dmg_face", m.group(1)))
+    # 破壞
+    if re.search(r"破壞(?:敵方全體|所有敵方|全體敵方)", seg):
+        needs_llm = True  # 無對應原子動作
+    elif re.search(r"破壞(?:1個|隨機1個|指定1個)?敵方從者", seg):
+        acts.append(_act("destroy_opp_follower"))
+    # 回復
+    if m := re.search(r"回復(?:自己的)?主戰者(\d+)點", seg) or \
+            re.search(r"回復(\d+)點生命", seg):
+        acts.append(_act("heal", m.group(1)))
+    # 跳費
+    if m := re.search(r"PP(?:最大值|上限)\+(\d+)", seg):
+        acts.append(_act("ramp", m.group(1)))
+    # 增益：指定我方從者 / 全體 / 自身
+    if m := re.search(r"(?:1個自己的從者|自己的1個從者|指定1個自己的從者)"
+                      r"[^。]*?\+(\d+)/\+(\d+)", seg):
+        acts.append(_act("buff_ally", m.group(1), m.group(2)))
+    elif m := re.search(r"(?:自己全體從者|自己的全體從者|所有自己的從者)"
+                        r"[^。]*?\+(\d+)/\+(\d+)", seg):
+        acts.append(_act("buff_ally", m.group(1), m.group(2)))
+    elif m := re.search(r"(?:自身|此從者|這張卡)[^。]*?\+(\d+)/\+(\d+)", seg) \
+            or re.search(r"獲得\+(\d+)/\+(\d+)", seg):
+        acts.append(_act("buff_self", m.group(1), m.group(2)))
+    # 召喚：召喚N個 a/b ... / 召喚1個「名稱」
+    if m := re.search(r"召喚(\d+)個[^。]*?(\d+)/(\d+)", seg):
+        count, atk, hp = (int(m.group(i)) for i in (1, 2, 3))
+        acts.append(_act("summon_follower", atk, count))
+        if atk != hp:
+            needs_llm = True  # schema 僅能表達 ATK=HP=value
+    elif m := re.search(r"召喚(\d+)個", seg):
+        acts.append(_act("summon_follower", 0, m.group(1)))
+        needs_llm = True  # 衍生物數值未知
+    # 獲得關鍵字
+    for zh, en in _KEYWORD_ZH.items():
+        if re.search(rf"獲得【?{zh}】?", seg):
+            acts.append(_act("gain_keyword", keyword=en))
+    # 土之印 / 魔力增幅
+    if m := re.search(r"土之印\+(\d+)", seg) or \
+            re.search(r"(?:獲得|增加)(\d+)個土之印", seg):
+        acts.append(_act("add_earth_sigil", m.group(1)))
+    if m := re.search(r"魔力增幅\+(\d+)", seg) or \
+            re.search(r"手牌[^。]*魔力增幅(\d+)次", seg):
+        acts.append(_act("spellboost_hand", m.group(1)))
+    if any(marker in seg for marker in _COMPLEX_MARKERS):
+        needs_llm = True
+    return acts, needs_llm
+
+
+def _segment_condition(segment: str):
+    """段落條件（combo/土印/葬送/死靈/覺醒/超進化狀態）。"""
+    if m := re.search(r"連擊[_\s]*(\d+)", segment) or \
+            re.search(r"本回合[^。]*已使用[^。]*?(\d+)張以上", segment):
+        return "combo", int(m.group(1))
+    if m := re.search(r"土之秘術[_\s]*(\d+)", segment) or \
+            re.search(r"消耗(\d+)個土之印", segment):
+        return "earth_rite", int(m.group(1))
+    if m := re.search(r"死靈術[_\s]*(\d+)", segment) or \
+            re.search(r"消耗墓地[^。]*?(\d+)", segment):
+        return "necromancy", int(m.group(1))
+    if "葬送" in segment:
+        return "burial_rite", 1
+    if "覺醒" in segment:
+        return "overflow", 7
+    if re.search(r"若自己已超進化|處於超進化狀態|已超進化", segment):
+        return "super_evolved_state", 0
+    if m := re.search(r"魔力增幅(\d+)次以上", segment):
+        return "spellboost", int(m.group(1))
+    return "none", 0
+
+
+def _split_segments(raw_text: str):
+    """依觸發標記切段，回傳 [(trigger, segment_text)]。
+
+    無標記的開頭段（法術/護符效果、常駐關鍵字）歸 fanfare；
+    純關鍵字段不產生 branch（由呼叫端過濾無動作段）。
+    """
+    pattern = "(" + "|".join(re.escape(m) for m, _ in _TRIGGER_MARKERS) + ")"
+    parts = re.split(pattern, raw_text)
+    marker_trigger = dict(_TRIGGER_MARKERS)
+    segments, current = [], "fanfare"
+    for part in parts:
+        if part in marker_trigger:
+            current = marker_trigger[part]
+            continue
+        if part and part.strip(" 。；;，,"):
+            segments.append((current, part))
+    return segments
+
+
+def compile_with_local_heuristic(raw_text: str, card_name: str = "",
+                                 card_type: str = "") -> dict:
+    """規則式編譯中文技能文字 → effects_v2（+ needs_llm metadata）。"""
+    raw_text = (raw_text or "").strip()
+    # 常駐關鍵字：排除「獲得X」的暫時賦予後仍出現者
+    static_text = re.sub(r"獲得【?(?:" + "|".join(_KEYWORD_ZH) + r")】?",
+                         "", raw_text)
+    keywords = [en for zh, en in _KEYWORD_ZH.items() if zh in static_text]
+    keywords = list(dict.fromkeys(keywords))
+    is_sigil = ("【土之印】" in raw_text or "土之印" in (card_name or "")
+                or (card_type == "amulet" and "土之印" in raw_text
+                    and "土之秘術" not in raw_text))
+    # 目標模式：明確指定單體才填，隨機/全體為 none
+    if re.search(r"(?:給予|破壞|指定)(?:1個|指定1個)敵方從者", raw_text) \
+            and "隨機" not in raw_text.split("敵方從者")[0][-6:]:
+        target_mode = "opp_follower"
+    elif re.search(r"(?:給予|指定)(?:1個|指定1個)自己的從者", raw_text):
+        target_mode = "my_follower"
+    else:
+        target_mode = "none"
+
+    branches, unparsed, needs_llm = [], [], False
+    pending_cond = None  # 觸發標記前的條件前綴（連擊_2 入場曲…）
+    for trigger, segment in _split_segments(raw_text):
+        acts, seg_llm = _extract_actions(segment)
+        cond_type, cond_val = _segment_condition(segment)
+        if not acts and cond_type != "none" and re.fullmatch(
+                r"[\s。；;，,、]*(?:連擊|土之秘術|死靈術)[_\s]*\d+"
+                r"[\s。；;，,、]*|葬送|覺醒", segment.strip()):
+            pending_cond = (cond_type, cond_val)
+            continue
+        if pending_cond and cond_type == "none":
+            cond_type, cond_val = pending_cond
+        pending_cond = None
+        # 純關鍵字/土印屬性段：無動作且無複雜語意，不算未解析
+        residue = re.sub(r"【?(?:" + "|".join(_KEYWORD_ZH) + r"|土之印)】?",
+                         "", segment).strip(" 。；;，,、")
+        if acts:
+            branches.append({"trigger": trigger,
+                             "condition_type": cond_type,
+                             "condition_threshold": cond_val,
+                             "actions": acts})
+            if seg_llm:
+                needs_llm = True
+                unparsed.append(segment.strip())
+        elif residue:
+            needs_llm = True
+            unparsed.append(segment.strip())
+    return {"target_mode": target_mode, "keywords": keywords,
+            "is_earth_sigil": is_sigil, "branches": branches,
+            "needs_llm": needs_llm, "unparsed_segments": unparsed}
+
+
+def compile_card_rule_based(card: dict) -> dict:
+    """以卡片 dict 編譯：skill_text 主文 + evo_skill_text 進化分支。"""
+    skill = (card.get("skill_text") or "").strip()
+    evo = (card.get("evo_skill_text") or "").strip()
+    if skill or evo:
+        compiled = compile_with_local_heuristic(
+            skill, card_name=card.get("name", ""),
+            card_type=card.get("type", ""))
+        if evo and evo != skill:
+            evo_compiled = compile_with_local_heuristic(evo)
+            for br in evo_compiled["branches"]:
+                if br["trigger"] == "fanfare":
+                    br = {**br, "trigger": "evolve"}
+                if br not in compiled["branches"]:
+                    compiled["branches"].append(br)
+            compiled["needs_llm"] = (compiled["needs_llm"]
+                                     or evo_compiled["needs_llm"])
+            compiled["unparsed_segments"] += \
+                evo_compiled["unparsed_segments"]
+        return compiled
+    return compile_with_local_heuristic(
+        card.get("raw_text", ""), card_name=card.get("name", ""),
+        card_type=card.get("type", ""))
+
+
+def effects_coverage(cards) -> dict:
+    """規則式編譯覆蓋率統計（純函式）。
+
+    cards 為 dict 或 iterable；以 compile_card_rule_based 重算，
+    回傳總數/有技能文字數/完全解析/needs_llm 與覆蓋率。
+    覆蓋率分母為有技能文字的卡（白板不計）。
+    """
+    values = cards.values() if isinstance(cards, dict) else list(cards or [])
+    with_text = fully = needs = 0
+    for card in values:
+        text = (card.get("skill_text") or card.get("raw_text") or "").strip()
+        if not text:
+            continue
+        with_text += 1
+        if compile_card_rule_based(card)["needs_llm"]:
+            needs += 1
+        else:
+            fully += 1
+    return {"total": len(values), "with_text": with_text,
+            "fully_parsed": fully, "needs_llm": needs,
+            "coverage": (fully / with_text) if with_text else 1.0}
+
 
 
 def sync_legacy_effects(card: dict, compiled: dict):
@@ -204,8 +397,9 @@ def process_single_card(cid: str, card: dict, provider: str, model_name: str) ->
             elif provider == "openai":
                 compiled = compile_with_openai(user_prompt, model_name)
             else:
-                compiled = compile_with_local_heuristic(raw_text)
+                compiled = compile_card_rule_based(card)
             sync_legacy_effects(card, compiled)
+            card["needs_llm"] = bool(compiled.get("needs_llm"))
             return cid, card, None
         except Exception as e:
             if attempt == 2:
@@ -229,7 +423,12 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
     targets = [
         (cid, info) for cid, info in cards_db.items()
         if force or not info.get("compiled_v2")
+        or (provider != "local" and info.get("needs_llm"))
     ]
+    cov = effects_coverage(cards_db)
+    print(f"[Compiler] 規則式覆蓋率: {cov['fully_parsed']}/"
+          f"{cov['with_text']} ({cov['coverage']:.1%})，"
+          f"needs_llm {cov['needs_llm']} 張")
     print(f"[Compiler] 總卡數: {len(cards_db)} | 待編譯卡數: {len(targets)} | 引擎: {provider} ({model_name})")
     if not targets:
         print("[Compiler] 所有卡片皆已完成 v2 編譯，若需重新編譯請加上 --force 參數。")

@@ -259,7 +259,10 @@ class TestPhashConsistency(unittest.TestCase):
 
     def test_identify_crop_uses_art_crop(self):
         target = synthetic_card((200, 30, 30), (0, 0, 0))
-        other = synthetic_card((30, 30, 200), (0, 0, 0))
+        # Step 6: 原 (30,30,200) 與目標灰階 pHash 完全相同（真歧義，
+        # margin 檢查會回 unknown）；改高亮度綠使插畫可區分，
+        # 保留本測試「裁切一致性」意圖。
+        other = synthetic_card((30, 220, 30), (0, 0, 0))
         db = make_db([make_card("a"), make_card("b")])
         import imagehash
         db.hash_index = [
