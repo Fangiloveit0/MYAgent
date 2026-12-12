@@ -209,7 +209,7 @@ if __name__ == "__main__":
                              "自我演進變體/天梯沙盒，雙擊 "
                              "start_ui.bat）；"
                              "sandbox: 天梯沙盒（每職業10名AI拿"
-                             "主流/變體構築依CR配對，CR<1000淘汰"
+                             "主流/變體構築依CR配對，CR<1500淘汰"
                              "填補新變體，整夜推演看排行榜）")
     # Step 35B：check-meta 指定「今天」以便重現檢查結果
     parser.add_argument("--check-date", type=str, default=None,

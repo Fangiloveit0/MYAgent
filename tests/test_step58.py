@@ -97,12 +97,12 @@ class TestDeckDiffPresentation(unittest.TestCase):
 class TestLadderCR(unittest.TestCase):
     def test_tiers(self):
         self.assertEqual(lc.tier_of(500), "青銅")
-        self.assertEqual(lc.tier_of(1000), "黃金")
-        self.assertEqual(lc.tier_of(1650), "大師")
-        self.assertEqual(lc.tier_of(2000), "宗師")
-        name, gap = lc.next_tier(1150)
+        self.assertEqual(lc.tier_of(1500), "黃金")
+        self.assertEqual(lc.tier_of(2150), "大師")
+        self.assertEqual(lc.tier_of(2500), "宗師")
+        name, gap = lc.next_tier(1650)
         self.assertEqual((name, gap), ("白金", 50.0))
-        self.assertEqual(lc.next_tier(1900), (None, 0.0))
+        self.assertEqual(lc.next_tier(2400), (None, 0.0))
 
     def test_expected_and_zero_sum(self):
         self.assertAlmostEqual(lc.expected_score(1000, 1000), 0.5)
@@ -117,7 +117,7 @@ class TestLadderCR(unittest.TestCase):
     def test_k_factor(self):
         self.assertEqual(lc.k_factor(1000, 0), 40.0)
         self.assertEqual(lc.k_factor(1000, 100), 24.0)
-        self.assertEqual(lc.k_factor(1700, 100), 16.0)
+        self.assertEqual(lc.k_factor(2200, 100), 16.0)
 
     def test_matchmaking_weights(self):
         weights = lc.matchmaking_weights(
@@ -130,7 +130,7 @@ class TestLadderCR(unittest.TestCase):
     def test_record_and_persist(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = lc.load_state(tmp)
-            self.assertEqual(state["model_cr"], 1000.0)
+            self.assertEqual(state["model_cr"], 1500.0)
             change = lc.record_matches(state, {
                 "線索皇家": {"wins": 2, "losses": 0, "draws": 0},
                 "跳費龍": {"wins": 0, "losses": 2, "draws": 0}})
@@ -209,7 +209,7 @@ class TestOvernight(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = self._run(
                 tmp, lambda r: {"ok": True, "episodes": 200,
-                                "cr": 1010.0, "tier": "黃金"},
+                                "cr": 1510.0, "tier": "黃金"},
                 max_rounds=3)
             self.assertTrue(result["ok"])
             self.assertEqual(result["rounds_run"], 3)
