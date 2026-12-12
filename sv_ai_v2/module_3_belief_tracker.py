@@ -115,7 +115,12 @@ class OpponentBeliefTracker:
                 self.all_archetypes = json.load(f)
 
     def reset_for_new_match(self, opp_class_id: str = "2"):
-        self.active_class_id = opp_class_id if opp_class_id in self.all_archetypes else "2"
+        # Step 1: 接受 "unknown"（職業未辨識）並保留，不臆測、不 KeyError；
+        # get_posteriors 對未知職業回空清單、sample_hidden_pool 走 fallback。
+        if opp_class_id == "unknown" or opp_class_id in self.all_archetypes:
+            self.active_class_id = opp_class_id
+        else:
+            self.active_class_id = "2"
         self.exposed_cards.clear()
         self.known_hand_tokens.clear()
 
