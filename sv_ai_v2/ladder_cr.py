@@ -1,0 +1,296 @@
+"""Step58：天梯 CR（Competitive Rating）機制。
+
+借鏡遊戲內天梯：模型與每套對手構築各有 CR 分數，
+依 CR 接近程度配對（打實力相近的對手學最多），
+勝負依 Elo 期望值增減分（爆冷贏高分對手加分多，
+輸給低分對手扣分多），分數對應段位。
+
+設計：
+- 初始 CR 1000（黃金段位起點附近，避免新模型被
+  高段對手碾壓或只打弱者刷分）。
+- 段位：青銅 <800、白銀 800、黃金 1000、白金 1200、
+  鑽石 1400、大師 1600、宗師 1800+。
+- K 係數：定位期（前 30 局）K=40 快速定位，之後
+  K=24，大師以上 K=16（高段穩定、防單局波動跳段）。
+- 對手構築 CR 同步反向更新（零和）：構築被打爆會
+  降分，模型贏它拿的分自然變少，防刷弱者。
+- 配對權重：CR 差高斯權重 + 多樣性下限（每套至少
+  保留基礎權重，避免永遠不打遠段對手造成盲區，
+  與 Step55 防過擬合對手多樣性一致）。
+- 狀態存 data/ladder_cr.json（模型 CR/局數/勝負、
+  各對手 CR、歷史紀錄上限 200 筆），原子寫入。
+
+誠實標示：CR 為自我對局相對評分（對手是主流構築
++ 同模型策略），不是遊戲內真實天梯分數；段位名稱
+僅借用分級概念。
+"""
+import json
+import math
+import os
+import time
+
+try:
+    from config import BASE_DIR as _CONFIG_BASE_DIR
+except Exception:
+    _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+LADDER_STATE_REL = os.path.join("data", "ladder_cr.json")
+INITIAL_CR = 1000.0
+MIN_CR = 100.0
+MAX_CR = 3000.0
+PLACEMENT_GAMES = 30
+HISTORY_LIMIT = 200
+
+# (段位下限, 名稱) 由低到高
+TIERS = (
+    (0, "青銅"),
+    (800, "白銀"),
+    (1000, "黃金"),
+    (1200, "白金"),
+    (1400, "鑽石"),
+    (1600, "大師"),
+    (1800, "宗師"),
+)
+
+LADDER_HINT = (
+    "天梯 CR：模型與每套對手構築各有 CR 分數（初始 "
+    "1000），依 CR 接近程度配對、勝負依 Elo 期望增減"
+    "分（贏高分對手加分多、輸低分對手扣分多），段位"
+    "青銅→宗師。CR 為自我對局相對評分，非遊戲內真實"
+    "天梯分。")
+
+
+def tier_of(cr) -> str:
+    """CR -> 段位名稱。"""
+    cr = float(cr)
+    name = TIERS[0][1]
+    for floor, tier_name in TIERS:
+        if cr >= floor:
+            name = tier_name
+    return name
+
+
+def next_tier(cr):
+    """(下一段位名稱, 還差幾分)；已宗師回 (None, 0)。"""
+    cr = float(cr)
+    for floor, tier_name in TIERS:
+        if cr < floor:
+            return tier_name, round(floor - cr, 1)
+    return None, 0.0
+
+
+def expected_score(cr_a, cr_b) -> float:
+    """Elo 期望勝率：A 對 B。"""
+    return 1.0 / (1.0 + 10.0 ** ((float(cr_b) - float(cr_a)) / 400.0))
+
+
+def k_factor(cr, games) -> float:
+    """K 係數：定位期大、高段小。"""
+    if int(games or 0) < PLACEMENT_GAMES:
+        return 40.0
+    if float(cr) >= 1600:
+        return 16.0
+    return 24.0
+
+
+def _clamp_cr(cr) -> float:
+    return round(min(MAX_CR, max(MIN_CR, float(cr))), 1)
+
+
+def update_cr(cr_a, cr_b, score_a, games_a=0, games_b=0):
+    """一局後雙方新 CR（零和，score_a: 1 勝/0.5 和/0 敗）。
+
+    回傳 (new_a, new_b, delta_a)。K 取雙方各自 K 的
+    平均，保證 delta 互為相反數（零和）。
+    """
+    score_a = min(1.0, max(0.0, float(score_a)))
+    exp_a = expected_score(cr_a, cr_b)
+    k = (k_factor(cr_a, games_a) + k_factor(cr_b, games_b)) / 2.0
+    delta = round(k * (score_a - exp_a), 1)
+    return _clamp_cr(cr_a + delta), _clamp_cr(cr_b - delta), delta
+
+
+def matchmaking_weights(model_cr, opponent_crs,
+                        sigma: float = 200.0,
+                        diversity_floor: float = 0.15) -> list:
+    """配對權重：CR 越接近權重越高 + 多樣性下限。
+
+    回傳與 opponent_crs 等長、正規化總和 1 的權重清單。
+    diversity_floor 為均勻分布占比（0..1），保證遠段
+    對手仍有機會交手（防盲區/過擬合）。
+    """
+    crs = [float(c) for c in (opponent_crs or [])]
+    if not crs:
+        return []
+    sigma = max(1.0, float(sigma))
+    floor = min(1.0, max(0.0, float(diversity_floor)))
+    raw = [math.exp(-0.5 * ((float(model_cr) - c) / sigma) ** 2)
+           for c in crs]
+    total = sum(raw) or 1.0
+    uniform = 1.0 / len(crs)
+    weights = [(1.0 - floor) * (r / total) + floor * uniform
+               for r in raw]
+    total_w = sum(weights) or 1.0
+    return [round(w / total_w, 6) for w in weights]
+
+
+def default_state() -> dict:
+    return {"model_cr": INITIAL_CR, "model_games": 0,
+            "model_wins": 0, "model_losses": 0, "model_draws": 0,
+            "opponents": {}, "history": []}
+
+
+def state_path(base_dir=None) -> str:
+    return os.path.join(base_dir or _CONFIG_BASE_DIR,
+                        LADDER_STATE_REL)
+
+
+def load_state(base_dir=None) -> dict:
+    """讀 CR 狀態；不存在/損壞回預設（不捏造歷史）。"""
+    path = state_path(base_dir)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return default_state()
+    state = default_state()
+    if isinstance(data, dict):
+        for key in state:
+            if key in data:
+                state[key] = data[key]
+    if not isinstance(state["opponents"], dict):
+        state["opponents"] = {}
+    if not isinstance(state["history"], list):
+        state["history"] = []
+    return state
+
+
+def save_state(state, base_dir=None) -> str:
+    """原子寫入 CR 狀態，回傳路徑。"""
+    path = state_path(base_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+    return path
+
+
+def opponent_cr(state, name) -> float:
+    entry = (state.get("opponents") or {}).get(str(name)) or {}
+    try:
+        return float(entry.get("cr", INITIAL_CR))
+    except (TypeError, ValueError):
+        return INITIAL_CR
+
+
+def record_matches(state, per_opponent) -> dict:
+    """把一批對局結果記入 CR（就地更新 state）。
+
+    per_opponent: {name: {wins, losses, draws}}（主方視角）。
+    逐局更新（順序：勝->和->敗，局內 CR 連動）。
+    回傳 {cr_before, cr_after, delta, tier_before,
+    tier_after, games, per_opponent: {name: {...}}}。
+    """
+    cr_before = float(state.get("model_cr", INITIAL_CR))
+    summary = {"cr_before": cr_before, "cr_after": cr_before,
+               "delta": 0.0, "tier_before": tier_of(cr_before),
+               "tier_after": tier_of(cr_before), "games": 0,
+               "per_opponent": {}}
+    opponents = state.setdefault("opponents", {})
+    for name, stat in (per_opponent or {}).items():
+        stat = stat or {}
+        wins = int(stat.get("wins") or 0)
+        draws = int(stat.get("draws") or 0)
+        losses = int(stat.get("losses") or 0)
+        if wins + draws + losses <= 0:
+            continue
+        entry = opponents.setdefault(
+            str(name), {"cr": INITIAL_CR, "games": 0,
+                        "wins": 0, "losses": 0, "draws": 0})
+        opp_before = float(entry.get("cr", INITIAL_CR))
+        scores = [1.0] * wins + [0.5] * draws + [0.0] * losses
+        for score in scores:
+            new_model, new_opp, _ = update_cr(
+                state["model_cr"], entry["cr"], score,
+                games_a=state.get("model_games", 0),
+                games_b=entry.get("games", 0))
+            state["model_cr"] = new_model
+            entry["cr"] = new_opp
+            state["model_games"] = int(
+                state.get("model_games", 0)) + 1
+            entry["games"] = int(entry.get("games", 0)) + 1
+        state["model_wins"] = int(state.get("model_wins", 0)) + wins
+        state["model_losses"] = int(
+            state.get("model_losses", 0)) + losses
+        state["model_draws"] = int(
+            state.get("model_draws", 0)) + draws
+        entry["wins"] = int(entry.get("wins", 0)) + wins
+        entry["losses"] = int(entry.get("losses", 0)) + losses
+        entry["draws"] = int(entry.get("draws", 0)) + draws
+        summary["games"] += wins + draws + losses
+        summary["per_opponent"][str(name)] = {
+            "cr_before": opp_before, "cr_after": entry["cr"],
+            "delta": round(entry["cr"] - opp_before, 1),
+            "wins": wins, "losses": losses, "draws": draws}
+    summary["cr_after"] = float(state["model_cr"])
+    summary["delta"] = round(summary["cr_after"] - cr_before, 1)
+    summary["tier_after"] = tier_of(summary["cr_after"])
+    if summary["games"]:
+        history = state.setdefault("history", [])
+        history.append({
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "cr_before": cr_before,
+            "cr_after": summary["cr_after"],
+            "delta": summary["delta"],
+            "games": summary["games"],
+            "tier": summary["tier_after"]})
+        del history[:-HISTORY_LIMIT]
+    return summary
+
+
+def ranked_opponents(state, names=None) -> list:
+    """對手依 CR 由高到低（天梯榜）：[{name, cr, tier, games}]。"""
+    opponents = state.get("opponents") or {}
+    if names is None:
+        names = list(opponents.keys())
+    rows = []
+    for name in names:
+        entry = opponents.get(str(name)) or {}
+        cr = opponent_cr(state, name)
+        rows.append({"name": str(name), "cr": cr,
+                     "tier": tier_of(cr),
+                     "games": int(entry.get("games", 0))})
+    rows.sort(key=lambda r: r["cr"], reverse=True)
+    return rows
+
+
+def format_ladder_summary(state, change=None) -> str:
+    """天梯 CR 顯示（純函式）。change 為 record_matches 回傳。"""
+    cr = float(state.get("model_cr", INITIAL_CR))
+    tier = tier_of(cr)
+    nxt, gap = next_tier(cr)
+    lines = [f"天梯 CR：{cr:.0f}（{tier}）"
+             + (f"，距{nxt}還差 {gap:.0f} 分" if nxt
+                else "，已達最高段位")
+             + f"；累計 {int(state.get('model_games', 0))} 局"
+             f"（{int(state.get('model_wins', 0))}勝"
+             f"{int(state.get('model_losses', 0))}敗"
+             f"{int(state.get('model_draws', 0))}和）"]
+    if change and change.get("games"):
+        delta = change.get("delta", 0.0)
+        lines.append(
+            f"本輪 CR 變化：{change['cr_before']:.0f} -> "
+            f"{change['cr_after']:.0f}（{delta:+.1f}，"
+            f"{change['games']} 局）"
+            + (f"，段位 {change['tier_before']} -> "
+               f"{change['tier_after']}"
+               if change.get("tier_before") != change.get("tier_after")
+               else ""))
+    rows = ranked_opponents(state)
+    if rows:
+        top = "、".join(f"{r['name']} {r['cr']:.0f}"
+                        for r in rows[:3])
+        lines.append(f"對手 CR 前三：{top}")
+    lines.append("註：CR 為自我對局相對評分，非遊戲內真實天梯分。")
+    return "\n".join(lines)

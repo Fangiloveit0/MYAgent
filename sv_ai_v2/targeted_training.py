@@ -30,6 +30,10 @@ weight decay、dropout（僅梯度更新）、驗證保留對手
 指標。結果顯示獎勵統計與過擬合指標（泛化差距/
 驗證回落/有效對手數/風險分級）；機制降低並偵測
 過擬合，不假裝絕對保證。
+
+Step58 天梯 CR：對手依 CR 接近程度排序配對（權重
+明示），訓練後評估結果記入 ladder_cr（模型與對手
+構築零和增減分、段位），結果顯示 CR 變化。
 """
 import json
 import os
@@ -205,6 +209,11 @@ def format_targeted_result(result: dict) -> str:
             f"訓練中主方勝率：{pct(stats['winrate'])}"
             f"（{stats.get('wins', 0)}勝{stats.get('losses', 0)}敗"
             f"{stats.get('draws', 0)}和）")
+    ladder = result.get("ladder")
+    if ladder:
+        from ladder_cr import format_ladder_summary
+        state = result.get("ladder_state") or {}
+        lines.append(format_ladder_summary(state, change=ladder))
     lines.append("各對手勝率（訓練前 -> 訓練後）：")
     for name, entry in (cmp_.get("per_opponent") or {}).items():
         d = entry.get("delta")
@@ -227,7 +236,7 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                           archetypes_path=None, workers=0,
                           opponent_league=True,
                           weight_decay=None, dropout_rate=None,
-                          early_stopping=True) -> dict:
+                          early_stopping=True, ladder=True) -> dict:
     """針對性訓練完整流程：前評估 -> targeted 訓練 -> 後評估。
 
     train_fn/evaluate_fn 可注入（測試用）。失敗明示不假裝成功；
@@ -241,7 +250,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
               "opponent_league": bool(opponent_league),
               "league_info": None, "reward_info": None,
               "anti_overfit_info": None,
-              "episodes_per_sec": None}
+              "episodes_per_sec": None, "ladder": None,
+              "ladder_state": None, "matchmaking": None}
     main_ids = [str(c) for c in (main_deck_ids or [])]
     if len(main_ids) != 40:
         result["error"] = (
@@ -260,6 +270,39 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
             result["error"] = "主流對手池為空"
             result["guidance"] = "請先 crawl + build-meta 後再試"
             return result
+        if ladder:
+            # Step58 天梯配對：CR 越接近配對權重越高，
+            # 評估順序依權重（訓練輪替仍涵蓋全部對手，
+            # 多樣性下限防盲區）
+            from ladder_cr import (load_state, matchmaking_weights,
+                                   opponent_cr, tier_of)
+            ladder_state = load_state(base_dir)
+            weights = matchmaking_weights(
+                ladder_state["model_cr"],
+                [opponent_cr(ladder_state, e["name"])
+                 for e in entries])
+            for entry, weight in zip(entries, weights):
+                entry["ladder_cr"] = opponent_cr(
+                    ladder_state, entry["name"])
+                entry["matchmaking_weight"] = weight
+            entries.sort(
+                key=lambda e: e["matchmaking_weight"],
+                reverse=True)
+            result["matchmaking"] = {
+                "model_cr": ladder_state["model_cr"],
+                "tier": tier_of(ladder_state["model_cr"]),
+                "top_opponents": [
+                    {"name": e["name"], "cr": e["ladder_cr"],
+                     "weight": e["matchmaking_weight"]}
+                    for e in entries[:5]]}
+            if log_callback:
+                top = "、".join(
+                    f"{e['name']}(CR {e['ladder_cr']:.0f})"
+                    for e in entries[:3])
+                log_callback(
+                    f"天梯 CR {ladder_state['model_cr']:.0f}"
+                    f"（{tier_of(ladder_state['model_cr'])}），"
+                    f"優先配對接近段位對手：{top}")
 
         def evaluate():
             if evaluate_fn is not None:
@@ -332,6 +375,31 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
         result["after"] = evaluate()
         result["comparison"] = compare_evaluations(
             result["before"], result["after"])
+        if ladder:
+            try:
+                from ladder_cr import (load_state, record_matches,
+                                       save_state)
+                ladder_state = load_state(base_dir)
+                per_opp = {
+                    name: {"wins": st.get("wins", 0),
+                           "losses": st.get("losses", 0),
+                           "draws": st.get("draws", 0)}
+                    for name, st in (
+                        (result["after"] or {}).get(
+                            "per_opponent") or {}).items()}
+                result["ladder"] = record_matches(
+                    ladder_state, per_opp)
+                save_state(ladder_state, base_dir)
+                result["ladder_state"] = ladder_state
+                if log_callback:
+                    log_callback(
+                        f"天梯 CR：{result['ladder']['cr_before']:.0f}"
+                        f" -> {result['ladder']['cr_after']:.0f}"
+                        f"（{result['ladder']['delta']:+.1f}，"
+                        f"{result['ladder']['tier_after']}）")
+            except Exception as e:
+                result["warnings"].append(
+                    f"天梯 CR 更新失敗（不影響訓練）：{e}")
         result["ok"] = True
     except Exception as e:
         result["error"] = f"針對性訓練失敗：{e}"
@@ -356,6 +424,7 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                 "league"),
             "reward": (result.get("training_stats") or {}).get(
                 "reward_summary") or result.get("reward_info"),
+            "ladder": result.get("ladder"),
             "anti_overfit": (result.get("training_stats")
                              or {}).get("anti_overfit")
             or result.get("anti_overfit_info"),

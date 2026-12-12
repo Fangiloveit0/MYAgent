@@ -33,6 +33,9 @@ board (5,16)；本模組只組牌與對弈，不改張量形狀。
                 population, games_per_eval, log_callback,
                 should_stop, seed, db, save, ...) -> dict
     Step 49B：以匯入牌組為母體種子自然演進出其變體
+Step 58：變體差異明示（format_deck_diff 逐卡列出
+    移除/加入哪些牌、張數變化、費用曲線變化），log 與
+    回傳 diff_text 皆附，UI 直接顯示「換了哪些牌」。
     （原牌組納入菁英、突變 1-3 張、同 slug 主流/變體作
     交叉第二親本）；slug 推斷不出時存 user_evolved 目錄
     明示，不亂歸入主流 archetype。
@@ -948,9 +951,11 @@ def deck_similarity(deck_a, deck_b) -> float:
 def deck_diff_detail(base_ids, variant_ids, db=None) -> dict:
     """變體相對原牌組的增減明細（供 UI 顯示換了哪些卡）。
 
-    回傳 {added: [{card_id, count, name}], removed: [...]}，
-    name 由 db 卡名（name_ja 優先）填，db 未給或查無時為
-    card_id 本身，不捏造卡名。
+    Step58：每條含費用、原張數->變體張數，卡名中文優先
+    （name/card_name/name_ja），依費用->卡名排序。
+    回傳 {added, removed, diff_count, cost_curve_before,
+    cost_curve_after}；db 未給或查無時 name 為 card_id
+    本身、cost 為 None，不捏造。
     """
     cards = _cards_of(db) if db is not None else {}
     base = Counter(map(str, base_ids or []))
@@ -958,16 +963,89 @@ def deck_diff_detail(base_ids, variant_ids, db=None) -> dict:
 
     def entries(diff):
         out = []
-        for cid in sorted(diff):
+        for cid in diff:
             card = cards.get(cid) or {}
+            cost = card.get("cost")
             out.append({
                 "card_id": cid, "count": diff[cid],
-                "name": card.get("name_ja") or card.get("name")
-                or cid})
+                "base_count": base.get(cid, 0),
+                "variant_count": variant.get(cid, 0),
+                "cost": cost,
+                "name": card.get("name") or card.get("card_name")
+                or card.get("name_ja") or cid})
+        out.sort(key=lambda e: (
+            e["cost"] if isinstance(e["cost"], (int, float)) else 99,
+            str(e["name"])))
         return out
 
-    return {"added": entries(variant - base),
-            "removed": entries(base - variant)}
+    def curve(counter):
+        buckets = {}
+        for cid, n in counter.items():
+            cost = (cards.get(cid) or {}).get("cost")
+            if isinstance(cost, (int, float)):
+                key = int(min(cost, 10))
+                buckets[key] = buckets.get(key, 0) + n
+        return buckets
+
+    added = entries(variant - base)
+    return {"added": added,
+            "removed": entries(base - variant),
+            "diff_count": sum(e["count"] for e in added),
+            "cost_curve_before": curve(base),
+            "cost_curve_after": curve(variant)}
+
+
+EVOLUTION_EXPLAIN = (
+    "變體演進是什麼：以你的牌組為母體，電腦自動嘗試"
+    "「換掉 1-3 張牌」的不同組合（突變），也可能與同"
+    "職業主流構築混血（交叉），每種組合都跟主流牌組"
+    "模擬對打評分，留高分者再下一代繼續換牌，幾代後"
+    "得到勝率較高的新構築。下方列出最佳變體實際換了"
+    "哪些牌，你可以自行決定要不要照著改。")
+
+
+def format_deck_diff(diff, base_name="原牌組") -> str:
+    """變體換牌明細顯示（純函式，Step58）。
+
+    diff 為 deck_diff_detail 回傳。明示移除/加入逐卡、
+    張數變化（原 x -> 變體 y）與費用曲線變化。
+    """
+    diff = diff or {}
+    added = diff.get("added") or []
+    removed = diff.get("removed") or []
+    if not added and not removed:
+        return f"與{base_name}完全相同，沒有換牌。"
+    total = diff.get("diff_count")
+    if total is None:
+        total = sum(e.get("count", 0) for e in added)
+    lines = [f"換牌明細（共換 {total} 張）："]
+
+    def fmt(entry, sign):
+        cost = entry.get("cost")
+        cost_text = f"{int(cost)}費 " if isinstance(
+            cost, (int, float)) else ""
+        return (f"  {sign} {cost_text}{entry.get('name')} "
+                f"×{entry.get('count')}"
+                f"（{base_name} {entry.get('base_count', 0)} 張"
+                f" -> 變體 {entry.get('variant_count', 0)} 張）")
+
+    if removed:
+        lines.append("移除：")
+        lines += [fmt(e, "-") for e in removed]
+    if added:
+        lines.append("加入：")
+        lines += [fmt(e, "+") for e in added]
+    before = diff.get("cost_curve_before") or {}
+    after = diff.get("cost_curve_after") or {}
+    if before or after:
+        def curve_text(curve):
+            return " ".join(
+                f"{c}費:{curve.get(c, curve.get(str(c), 0))}"
+                for c in range(0, 11)
+                if curve.get(c, curve.get(str(c), 0)))
+        lines.append(f"費用曲線：{base_name} [{curve_text(before)}]"
+                     f" -> 變體 [{curve_text(after)}]")
+    return "\n".join(lines)
 
 
 def infer_deck_slug(deck_ids, db, meta_pool: list,
@@ -1399,6 +1477,9 @@ def run_evolution_from_deck(deck_ids, deck_name: str = None,
         "origin": cand["origin"],
         "diff_count": deck_diff_count(base_ids, cand["deck_ids"]),
         "diff": deck_diff_detail(base_ids, cand["deck_ids"], db),
+        "diff_text": format_deck_diff(
+            deck_diff_detail(base_ids, cand["deck_ids"], db),
+            base_name=deck_name),
         "kept": kept, "saved_path": None, "note": "",
     }
     if not kept:
@@ -1439,5 +1520,7 @@ def run_evolution_from_deck(deck_ids, deck_name: str = None,
         f"{original_ind['winrate'] * 100:.1f}%，最佳變體 "
         f"{cand['winrate'] * 100:.1f}%"
         f"（差 {entry['diff_count']} 張，{entry['note']}）")
+    for line in entry["diff_text"].splitlines():
+        log(f"[evolution-from-deck] {line}")
     log(f"[evolution-from-deck] {EVOLUTION_HONEST_NOTE}")
     return summary
