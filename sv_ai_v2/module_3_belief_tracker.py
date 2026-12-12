@@ -8,7 +8,55 @@ import httpx
 import numpy as np
 from PyQt6.QtWidgets import QApplication
 from config import DECKS_DIR, META_ARCHETYPES_PATH
-from module_1_database import CardDatabase
+from module_1_database import CardDatabase, deck_copy_cap, is_deck_card
+
+
+def sanitize_archetypes(raw, db: CardDatabase):
+    """清理 meta archetypes（Step 6），回傳 (clean_dict, warnings)。
+
+    種子構築含 28 張同名與 placeholder id（真實卡池不存在）：
+    未知/衍生物/不可組牌 id 移除、同名截斷至上限（含
+    deck_enabled_num）。不捏造補齊卡（避免假構築成分扭曲
+    後驗）；改以 completeness=合法張數/40 降權 prior，缺失
+    質量在 sample_hidden_pool 以同職業組牌池補抽。合法卡
+    為 0 的構築直接移除。
+    """
+    warnings, clean = [], {}
+    if not isinstance(raw, dict):
+        return {}, ["meta_archetypes 格式不符，belief 改用 fallback"]
+    for cls_id, archs in raw.items():
+        kept = []
+        for arch in archs or []:
+            if not isinstance(arch, dict):
+                continue
+            counts, deck_ids = Counter(), []
+            dropped = 0
+            for cid in arch.get("deck_ids", []) or []:
+                cid = str(cid)
+                card = db.cards.get(cid)
+                if card is None or not is_deck_card(card):
+                    dropped += 1
+                    continue
+                if counts[cid] >= deck_copy_cap(card):
+                    dropped += 1
+                    continue
+                counts[cid] += 1
+                deck_ids.append(cid)
+            name = arch.get("name", "?")
+            if dropped:
+                warnings.append(
+                    f"[{name}] 移除/截斷 {dropped} 張未知、衍生物或超量卡")
+            if not deck_ids:
+                warnings.append(f"[{name}] 無合法卡，構築移除")
+                continue
+            completeness = min(1.0, len(deck_ids) / 40.0)
+            kept.append({**arch, "deck_ids": deck_ids,
+                         "prior": float(arch.get("prior", 1.0))
+                         * max(completeness, 0.01),
+                         "completeness": completeness})
+        if kept:
+            clean[str(cls_id)] = kept
+    return clean, warnings
 
 
 class PlayerDeckManager:
@@ -54,7 +102,8 @@ class PlayerDeckManager:
                     return True
             except Exception:
                 pass
-        raw_ids = [cid for cid in re.findall(r"\b\d{4,10}\b", text) if cid in self.db.cards]
+        raw_ids = [cid for cid in re.findall(r"\b\d{4,10}\b", text)
+                   if cid in self.db.cards and is_deck_card(self.db.cards[cid])]
         if len(raw_ids) == 40:
             self.save_deck(f"imported_{int(time.time()) % 10000}", raw_ids)
             return True
@@ -89,7 +138,7 @@ class PlayerDeckManager:
     def get_remaining_self_deck(self, hand_ids: list[str], seen_ids: list[str]) -> list[dict]:
         full_deck = self.auto_match_by_hand(hand_ids)
         if not full_deck:
-            pool = list(self.db.cards.values())
+            pool = self.db.deck_cards()
             return (pool * 5)[:30]
         used = Counter(hand_ids + seen_ids)
         remaining = []
@@ -113,9 +162,14 @@ class OpponentBeliefTracker:
         # Step 2: 上一 tick 對手場上卡計數，供曝光去重差分（見
         # observe_opponent_board 語意說明）。
         self._prev_board_counter: Counter = Counter()
+        self.archetype_warnings: list[str] = []
         if os.path.exists(META_ARCHETYPES_PATH):
             with open(META_ARCHETYPES_PATH, "r", encoding="utf-8") as f:
-                self.all_archetypes = json.load(f)
+                raw_arch = json.load(f)
+            self.all_archetypes, self.archetype_warnings = \
+                sanitize_archetypes(raw_arch, card_db)
+            for w in self.archetype_warnings:
+                print(f"[Belief] 構築清理：{w}")
 
     def reset_for_new_match(self, opp_class_id: str = "2"):
         # Step 1: 接受 "unknown"（職業未辨識）並保留，不臆測、不 KeyError；
@@ -139,7 +193,11 @@ class OpponentBeliefTracker:
         場上從者請改用 observe_opponent_board 做差分去重，勿每 tick
         重複呼叫本方法，否則同一張從者會被灌水至上限 3。
         """
-        if cid and cid in self.db.cards and self.exposed_cards[cid] < 3:
+        # 衍生物曝光不提供構築資訊（不在任何牌組內），不記錄，
+        # 否則所有構築同等受罰、後驗被無資訊事件稀釋。
+        if (cid and cid in self.db.cards
+                and is_deck_card(self.db.cards[cid])
+                and self.exposed_cards[cid] < 3):
             self.exposed_cards[cid] += 1
             if cid in self.known_hand_tokens:
                 self.known_hand_tokens.remove(cid)
@@ -196,7 +254,11 @@ class OpponentBeliefTracker:
 
     def sample_hidden_pool(self) -> list[dict]:
         posts = self.get_posteriors()
-        fallback = list(self.db.cards.values()) * 4
+        try:
+            cls = int(self.active_class_id)
+        except (TypeError, ValueError):
+            cls = None
+        fallback = self.db.deck_cards(class_id=cls) * 4
         if not posts:
             return fallback
         archs, probs = zip(*posts)
@@ -210,4 +272,10 @@ class OpponentBeliefTracker:
         for cid, qty in rem_cnt.items():
             if cid in self.db.cards:
                 pool.extend([self.db.cards[cid]] * qty)
+        # sanitize 後構築不足 40 張的缺失質量：以同職業/中立
+        # 組牌池補抽（不含衍生物），維持隱藏池規模。
+        missing = 40 - len(pool)
+        if missing > 0 and fallback:
+            pool.extend(fallback[i % len(fallback)]
+                        for i in range(missing))
         return pool if pool else fallback

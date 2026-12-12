@@ -20,8 +20,53 @@ KEYWORD_MAP = {
     "必殺": "bane",
     "吸血": "drain",
     "潛行": "ambush",
+    "潛伏": "ambush",
     "威壓": "intimidate",
 }
+
+
+# --- 卡池區分（Step 6）---
+# API 982 張含衍生物/相關卡（列表僅 887）：is_token 或
+# deck_enabled_num==0 的卡不可組入牌組，必須排除於組牌池、
+# belief 構築與訓練抽樣；但 pHash 辨識與模擬器召喚仍保留在
+# self.cards 全池。舊格式/種子卡無此 metadata，視為可組牌。
+
+def is_deck_card(card: dict) -> bool:
+    """此卡能否組入 40 張牌組（純函式）。"""
+    if not isinstance(card, dict):
+        return False
+    if card.get("is_token"):
+        return False
+    enabled = card.get("deck_enabled_num")
+    if enabled is not None:
+        try:
+            return int(enabled) > 0
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
+def deck_copy_cap(card: dict, max_copies: int = 3) -> int:
+    """同名上限：min(通用上限, deck_enabled_num)；非組牌卡回 0。"""
+    if not is_deck_card(card):
+        return 0
+    enabled = card.get("deck_enabled_num")
+    if enabled is None:
+        return max_copies
+    return max(0, min(max_copies, int(enabled)))
+
+
+def deck_pool_cards(cards, class_id=None) -> list:
+    """從 dict 或 iterable 篩出可組牌卡（可選職業含中立）。"""
+    values = cards.values() if isinstance(cards, dict) else (cards or [])
+    return [c for c in values if is_deck_card(c)
+            and (class_id is None or c.get("class_id") in (class_id, 0))]
+
+
+def token_cards(cards) -> list:
+    """衍生物/不可組牌卡清單（辨識與召喚用）。"""
+    values = cards.values() if isinstance(cards, dict) else (cards or [])
+    return [c for c in values if isinstance(c, dict) and not is_deck_card(c)]
 
 
 # 中央插畫裁切比例（x1, y1, x2, y2）：建庫（官網卡圖）、calibrator
@@ -468,6 +513,7 @@ def parse_raw_card(raw: dict, phash_str: str = "") -> dict | None:
                 "evo_card_image_hash", "evo_atk", "evo_life"):
         if raw.get(key) is not None:
             card[key] = raw[key]
+    card["is_deck_card"] = is_deck_card(card)
     if skill_parts:
         card["skill_text"] = " ".join(skill_parts)
     if evo_parts:
@@ -910,6 +956,14 @@ class CardDatabase:
             if info.get("phash")
         ]
 
+    def deck_cards(self, class_id=None) -> list:
+        """可組牌卡池（排除衍生物/deck_enabled_num=0）。"""
+        return deck_pool_cards(self.cards, class_id=class_id)
+
+    def token_cards(self) -> list:
+        """衍生物池：pHash 辨識與模擬器召喚保留，組牌排除。"""
+        return token_cards(self.cards)
+
     def save(self):
         with open(self.db_path, "w", encoding="utf-8") as f:
             json.dump(self.cards, f, ensure_ascii=False, indent=2)
@@ -1345,17 +1399,40 @@ class CardDatabase:
         self.load()
         print(f"[Database] 全卡池建庫完成，共 {len(self.cards)} 張卡片。")
 
-    def identify_crop(self, bgr_crop: np.ndarray, max_dist: int = 10) -> dict | None:
+    def identify_crop_detailed(self, bgr_crop: np.ndarray,
+                               max_dist: int = 10,
+                               min_margin: int = 3) -> dict | None:
+        """pHash 辨識含信心檢查（Step 6）。
+
+        回傳 {"card", "dist", "second_dist", "margin"} 或 None：
+        - 最佳距離 > max_dist：未知，不亂猜。
+        - 次佳（不同 card id）與最佳差距 < min_margin：歧義
+          （異畫/衍生物插畫相近），回 None 視為 unknown；
+          唯一例外是最佳距離 0 且次佳 >0 的完全命中。
+        辨識池含衍生物（場上 token 也需辨識），與組牌池不同。
+        """
         if not self.hash_index or bgr_crop is None or bgr_crop.size == 0:
             return None
         pil_img = Image.fromarray(cv2.cvtColor(bgr_crop, cv2.COLOR_BGR2RGB))
-        # 與建庫/錄製共用中央插畫裁切（Step 3 pHash 一致性修正）：
-        # 舊版對整圖算 phash，與 compute_art_phash 系統性不一致。
+        # 與建庫/錄製共用中央插畫裁切（Step 3 pHash 一致性修正）
         target_hash = imagehash.hex_to_hash(compute_art_phash(pil_img))
-        best_card, best_dist = None, max_dist + 1
-        for _, db_hash, info in self.hash_index:
-            dist = target_hash - db_hash
-            if dist < best_dist:
-                best_dist = dist
-                best_card = info
-        return best_card
+        ranked = sorted(
+            ((target_hash - db_hash, cid, info)
+             for cid, db_hash, info in self.hash_index),
+            key=lambda x: x[0])
+        best_dist, best_cid, best_card = ranked[0]
+        if best_dist > max_dist:
+            return None
+        second_dist = next(
+            (d for d, cid, _ in ranked[1:] if cid != best_cid), 64)
+        margin = second_dist - best_dist
+        if margin < min_margin and not (best_dist == 0 and margin >= 1):
+            return None
+        return {"card": best_card, "dist": int(best_dist),
+                "second_dist": int(second_dist), "margin": int(margin)}
+
+    def identify_crop(self, bgr_crop: np.ndarray, max_dist: int = 10,
+                      min_margin: int = 3) -> dict | None:
+        found = self.identify_crop_detailed(
+            bgr_crop, max_dist=max_dist, min_margin=min_margin)
+        return found["card"] if found else None
