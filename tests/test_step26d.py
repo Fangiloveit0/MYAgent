@@ -300,9 +300,9 @@ class TestDetectionBoolAndDisplay(unittest.TestCase):
             "evidence_count": 45, "opp_evidence_count": 99,
             "rally_count": 99, "fusion_count": 99,
             "opp_fusion_count": 99})
-        self.assertIn("證據 我30/敵30", text)
-        self.assertIn("連携 我60", text)
-        self.assertIn("融合 我40/敵40", text)
+        self.assertIn("證30/30", text)
+        self.assertIn("連60", text)
+        self.assertIn("融40/40", text)
 
     def test_evidence_confidence_by_source(self):
         fsm = MatchLifecycleTracker(make_belief())

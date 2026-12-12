@@ -144,10 +144,13 @@ def _card_name_cost(cid, card, card_lookup):
 
 def _build_self_section(remaining_cards, card_lookup, max_rows,
                         deck_imported=True, hand_observed=True,
-                        special_mode=None):
+                        special_mode=None, unknown_deduction=0,
+                        opp_unidentified=0):
     """remaining_cards: 剩餘牌庫的卡片 dict 清單（每張一筆）或 id 清單。"""
     cards = list(remaining_cards or [])
-    total = len(cards)
+    # Step30: 未辨識/牌組外手牌仍佔張數，總數須扣除（明細為推估）
+    unknown_deduction=max(0,int(unknown_deduction or 0))
+    total = max(0, len(cards)-unknown_deduction)
     counts = Counter()
     representative = {}
     for card in cards:
@@ -181,7 +184,9 @@ def _build_self_section(remaining_cards, card_lookup, max_rows,
         "truncated_cards": sum(r["count"] for r in truncated),
         # Step 7: 未匯入牌組時 remaining 為組牌池推估，面板須標示
         "deck_imported": bool(deck_imported),
-        "estimated": not deck_imported,
+        "estimated": (not deck_imported) or unknown_deduction>0,
+        "unknown_deduction": unknown_deduction,
+        "opp_unidentified": int(opp_unidentified or 0),
         # Step 20: 手牌尚未辨識時剩餘未扣手牌，面板須標示
         "hand_observed": bool(hand_observed),
         # Step 24: 單人/特殊模式（牌庫顯示 45 等）僅標示差異，
@@ -328,7 +333,9 @@ def build_tracker_panel_data(remaining_cards=None, posteriors=None,
                              observed_opp_deck_count=None,
                              my_hp=None, opp_hp=None,
                              opp_class_id=None, class_source=None,
-                             class_uncertain=False) -> dict:
+                             class_uncertain=False,
+                             unknown_deduction=0,
+                             opp_unidentified=0) -> dict:
     """組裝記牌器面板資料（純函式）。
 
     remaining_cards: 我方剩餘牌庫（卡片 dict 或 id 清單，每張一筆）。
@@ -352,7 +359,9 @@ def build_tracker_panel_data(remaining_cards=None, posteriors=None,
                                     max_self_rows,
                                     deck_imported=deck_imported,
                                     hand_observed=hand_observed,
-                                    special_mode=special_mode),
+                                    special_mode=special_mode,
+                                    unknown_deduction=unknown_deduction,
+                                    opp_unidentified=opp_unidentified),
         "opponent": _build_opponent_section(
             posteriors, exposed_cards, card_lookup, key_card_ids,
             max_opp_rows, opp_class_id=opp_class_id,
@@ -370,7 +379,21 @@ def build_from_managers(deck_mgr, belief, hand_ids=None, seen_ids=None,
     任一來源缺漏或例外時以空資料降級顯示，不讓背景執行緒崩潰。
     """
     remaining = []
-    hand_observed = hand_ids is not None
+    # Step30: 手牌品質與未命中扣減
+    _hand=list(hand_ids or []); _seen=list(seen_ids or [])
+    _unknown=sum(1 for c in _hand if str(c) in ('unknown_hand','unit',''))
+    hand_observed = hand_ids is not None and not (_hand and _unknown>len(_hand)/2)
+    unknown_deduction=_unknown
+    try:
+        _deck=list(getattr(deck_mgr,'active_deck_ids',[]) or [])
+        if _deck:
+            from collections import Counter as _C
+            _avail=_C(_deck); _unmatched=0
+            for _cid in _hand+_seen:
+                if _avail[str(_cid)]>0: _avail[str(_cid)]-=1
+                else: _unmatched+=1
+            unknown_deduction=_unmatched
+    except Exception: pass
     try:
         if deck_mgr is not None:
             remaining = deck_mgr.get_remaining_self_deck(
@@ -411,4 +434,6 @@ def build_from_managers(deck_mgr, belief, hand_ids=None, seen_ids=None,
         opp_class_id=getattr(belief, "active_class_id", None),
         class_source=getattr(belief, "class_source", None),
         class_uncertain=bool(getattr(belief, "class_uncertain", False)),
+        unknown_deduction=unknown_deduction,
+        opp_unidentified=int(getattr(belief,'opp_unidentified_count',0) or 0),
     )

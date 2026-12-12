@@ -1688,9 +1688,14 @@ class CardDatabase:
         if not scored:
             return None
         best = scored[0]
-        if best["dist"] > max_dist:
+        # Step30: 護符無攻防證據，type=amulet 且 margin 足夠時放寬
+        _is_amulet=str((best.get("card") or {}).get("type","")).lower() in ("amulet","3")
+        _second0=next((r["adj_dist"] for r in scored[1:] if r["id"]!=best["id"]),64.0)
+        _margin0=_second0-best["adj_dist"]
+        _limit=18 if (_is_amulet and _margin0>=4) else max_dist
+        if best["dist"] > _limit:
             return None
-        if best["dist"] > 10 and best["stat_bonus"] >= 0:
+        if best["dist"] > 10 and best["stat_bonus"] >= 0 and not (_is_amulet and _margin0>=4):
             return None
         second_adj = next(
             (r["adj_dist"] for r in scored[1:] if r["id"] != best["id"]),
