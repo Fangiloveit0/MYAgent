@@ -2754,7 +2754,7 @@ class ControlPanel(QWidget):
         """匯入成功後自動清除同目錄完全相同的重複牌組。"""
         try:
             result = deduplicate_saved_decks(
-                base_dir=self.base_dir, manager=self._deck_manager)
+                    base_dir=self.base_dir, manager=self._deck_manager)
         except Exception:
             return None
         if result.get("removed"):
@@ -2982,7 +2982,7 @@ class ControlPanel(QWidget):
                      or self.training_name_edit.text().strip() or None,
                 base_dir=self.base_dir,
                 db=getattr(mgr, "db", None),
-                log_callback=lambda msg: self._msg_queue.put(
+                    log_callback=lambda msg: self._msg_queue.put(
                     ("eval_log", str(msg))))
             self._msg_queue.put(("eval_done", outcome))
 
@@ -4139,17 +4139,31 @@ class ControlPanel(QWidget):
             getattr(self, "sandbox_progress", None), True)
 
         def work():
-            outcome = start_ladder_sandbox(
-                manager=self._deck_manager, hours=hours,
-                max_rounds=max_rounds, games_per_agent=games,
+            try:
+                outcome = start_ladder_sandbox(
+                    manager=self._deck_manager, hours=hours,
+                    max_rounds=max_rounds, games_per_agent=games,
                 base_dir=self.base_dir,
                 log_callback=lambda msg: self._msg_queue.put(
-                    ("sandbox_log", str(msg))),
-                should_stop=lambda: self._sandbox_stop,
-                agents_per_class=agents_per_class,
-                workers=workers,
-                record_replays=bool(getattr(
-                    self, "_sandbox_record_replays", False)))
+                        ("sandbox_log", str(msg))),
+                    should_stop=lambda: self._sandbox_stop,
+                    agents_per_class=agents_per_class,
+                    workers=workers,
+                    record_replays=bool(getattr(
+                        self, "_sandbox_record_replays", False)))
+            except Exception as e:
+                # Step67：背景執行緒例外不可靜默死亡，必須回報
+                # UI 顯示停止原因並恢復按鈕
+                outcome = {
+                    "ok": False,
+                    "stop_reason": f"未預期錯誤停止：{type(e).__name__}: {e}",
+                    "error": f"{type(e).__name__}: {e}",
+                    "guidance": "進度已保存，重新按啟動可續跑；"
+                                "若反覆發生請截圖此訊息",
+                    "rounds_run": 0, "games_run": 0,
+                    "eliminated_total": 0, "refilled_total": 0,
+                    "elapsed_hours": 0.0, "state": None,
+                    "champions": []}
             self._msg_queue.put(("sandbox_done", outcome))
 
         self._sandbox_thread = threading.Thread(
@@ -4416,6 +4430,15 @@ class ControlPanel(QWidget):
                     format_class_champions, format_sandbox_summary)
                 self.sandbox_log_box.setPlainText(
                     format_sandbox_summary(payload))
+                summary_label = getattr(
+                    self, "sandbox_summary_label", None)
+                if summary_label is not None:
+                    summary_label.setText(
+                        "沙盒已停止："
+                        + str((payload or {}).get("stop_reason")
+                              or (payload or {}).get("error")
+                              or "完成")
+                        + "（進度已保存，可重新啟動續跑）")
                 champions_box = getattr(
                     self, "sandbox_champions_box", None)
                 if champions_box is not None:

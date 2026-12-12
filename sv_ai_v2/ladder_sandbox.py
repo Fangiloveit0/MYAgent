@@ -61,6 +61,7 @@ CR 最高。每個職業固定 10 個 AI；CR 跌破 1500 者
 核心契約不變：ACTION_SIZE=160、GLOBAL_DIM=18、
 hand (9,16)、board (5,16)；本模組只組牌與對弈。
 """
+import copy
 import hashlib
 import json
 import os
@@ -1692,6 +1693,10 @@ def format_sandbox_summary(result) -> str:
         f"淘汰 {result.get('eliminated_total', 0)} 名、"
         f"填補 {result.get('refilled_total', 0)} 名新 AI、"
         f"耗時 {result.get('elapsed_hours', 0):.2f} 小時"]
+    if result.get("errors_recovered"):
+        lines.append(
+            f"推演中自動重試恢復 {result['errors_recovered']} 次"
+            "（錯誤不停止整夜推演）")
     if result.get("workers_effective") is not None:
         lines.append(
             "同時打牌 worker："
@@ -1890,7 +1895,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 should_stop=None, play_fn=None, policy=None,
                 evaluator=None, clock=None, reset=False,
                 record_replays=False,
-                workers=DEFAULT_SANDBOX_WORKERS) -> dict:
+                workers=DEFAULT_SANDBOX_WORKERS,
+                sleeper=None) -> dict:
     """天梯沙盒整夜推演（同步，UI 放背景執行緒）。
 
     hours 為時長上限（預設 8 小時，睡覺運行）；max_rounds
@@ -1909,7 +1915,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
               "workers_requested": None, "workers_effective": None,
               "parallel_mode": None, "parallel_fallback": None,
               "roster_adjustment": None,
-              "warnings": [],
+              "warnings": [], "errors_recovered": 0,
               "error": None, "guidance": None}
     try:
         games_per_agent = max(1, int(games_per_agent))
@@ -2009,6 +2015,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         f"同時打牌 worker {format_sandbox_workers(workers)}，"
         f"CR<{float(elimination_cr):.0f} 且打滿 {min_games} 局淘汰"
         "並自動填補新 AI")
+    consecutive_errors = 0
     while True:
         if max_rounds is not None \
                 and result["rounds_run"] >= max_rounds:
@@ -2020,27 +2027,58 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         if deadline is not None and clock() >= deadline:
             result["stop_reason"] = f"達到時長上限 {hours_value} 小時"
             break
-        summary = run_round(
-            state, db, meta_pool=meta_pool,
-            games_per_agent=games_per_agent,
-            agents_per_class=agents_per_class,
-            elimination_cr=elimination_cr, min_games=min_games,
-            max_eliminations_per_class=max_eliminations_per_class,
-            rng=rng, play_fn=play_fn, policy=policy,
-            evaluator=evaluator, log_callback=log,
-            should_stop=should_stop, base_dir=base_dir,
-            record_replays=record_replays, workers=workers)
+        # Step67：單輪例外/配對失敗不停止整夜推演。先快照，
+        # 失敗還原（避免半輪 CR/局數重複計算）後退避重試，
+        # 直到時長上限/最大輪數/使用者停止。
+        state_snapshot = copy.deepcopy(state)
+        log(f"[天梯沙盒] 第 {int(state.get('round') or 0) + 1} 輪"
+            f"推演中（已運行 "
+            f"{max(0.0, clock() - start) / 3600.0:.2f} 小時"
+            + (f"，上限 {hours_value} 小時" if deadline else "")
+            + "）…")
+        try:
+            summary = run_round(
+                state, db, meta_pool=meta_pool,
+                games_per_agent=games_per_agent,
+                agents_per_class=agents_per_class,
+                elimination_cr=elimination_cr, min_games=min_games,
+                max_eliminations_per_class=max_eliminations_per_class,
+                rng=rng, play_fn=play_fn, policy=policy,
+                evaluator=evaluator, log_callback=log,
+                should_stop=should_stop, base_dir=base_dir,
+                record_replays=record_replays, workers=workers)
+        except Exception as e:
+            summary = {"ok": False,
+                       "error": f"{type(e).__name__}: {e}",
+                       "guidance": "已自動重試"}
+        if not summary.get("ok"):
+            state.clear(); state.update(state_snapshot)
+            result["state"] = state
+            consecutive_errors += 1
+            result["errors_recovered"] += 1
+            delay = min(60.0, 5.0 * (2 ** min(consecutive_errors - 1, 4)))
+            log(f"[天梯沙盒] 第 {int(state.get('round') or 0) + 1} 輪"
+                f"失敗（{summary.get('error')}），狀態已還原，"
+                f"{delay:.0f} 秒後自動重試（連續第 "
+                f"{consecutive_errors} 次），不停止推演")
+            # 可中斷退避：使用者停止/到時長上限立即結束等待
+            waited = 0.0
+            while waited < delay:
+                if should_stop is not None and should_stop():
+                    break
+                if deadline is not None and clock() >= deadline:
+                    break
+                step = min(1.0, delay - waited)
+                (sleeper or time.sleep)(step)
+                waited += step
+            continue
+        consecutive_errors = 0
         result["warnings"].extend(summary.get("warnings") or [])
         result["workers_requested"] = summary.get("workers_requested")
         result["workers_effective"] = summary.get("workers_effective")
         result["parallel_mode"] = summary.get("parallel_mode")
         if summary.get("parallel_fallback"):
             result["parallel_fallback"] = summary["parallel_fallback"]
-        if not summary.get("ok"):
-            result["error"] = summary.get("error")
-            result["guidance"] = summary.get("guidance")
-            result["stop_reason"] = "配對失敗"
-            break
         result["games_run"] += int(summary.get("games") or 0)
         result["replays_recorded"] += int(
             summary.get("replays_recorded") or 0)
