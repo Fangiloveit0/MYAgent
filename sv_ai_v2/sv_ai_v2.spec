@@ -28,8 +28,8 @@ datas = [
 
 hiddenimports = [
     # 本專案動態 import
-    "bench", "build_meta", "class_icon", "match_log", "mulligan",
-    "startup_check", "tracker_panel",
+    "bench", "build_meta", "class_icon", "launcher", "match_log",
+    "mulligan", "startup_check", "tracker_panel",
     "module_1_database", "module_2_simulator",
     "module_3_belief_tracker", "module_4_brain",
     "module_5_perception", "module_6_overlay",

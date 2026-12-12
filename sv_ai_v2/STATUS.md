@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 28）
+# sv_ai_v2 狀態總覽（Step 29）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、打包準備、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -18,8 +18,10 @@ live計數器FSM累積（證據回合基線對稱/連携場上差分對帳/融�
 board/hand特徵通道全利用（舊權重語意改變需重訓）、TOKEN_STAT_MAP靜態+動態卡池表、filter_cost mask與duration雙軌、訓練課程（後段使用者牌組x3）、評估門檻30局45%→120局43%、Gemini審查Step25採納7項。608項測試全過。詳見STEP26_REPORT.md。
 ## Step28
 緊急更正：先/後攻起手皆4張（後攻補償Bonus PP），expected恆4、is_second僅行動順序面板判定（移除張數推斷）、後攻策略理由改Bonus PP；simulator/訓練稽核無後攻5張假設。換牌容錯：滿4完整建議（後攻不扣留）、張數異常/低信心給部分建議+不確定標示。Gemini審查Step26-27採納4+自查3。訓練速度stub量測4.17→6.47 eps/s（+55%，無torch不含NN）、進度列episodes/sec、--sims接train。679項測試全過。詳見STEP28_REPORT.md。
+## Step29
+補回 test_step26d.py（step27/28 缺失）並修復 8 項回歸：choose 計數遮蔽、計數器 format 依上限 clamp、bool 非數值訊號排除、證據信心來源分級、佔位 board id 不重複計連携、explicit counter override 同步（module_5_perception.py 逐段移植 step26 行為，未覆蓋 step27/28 新功能）。Gemini 審查 Step28（無高嚴重度）採納 4 條：手牌特徵快取指紋補齊、--sims 明示 None 檢查且下限 1、換牌 advice is_second 未知回 None、lookup_token 正規化鍵直查；1 條查證不採納。啟動器：install_shortcut.bat 在桌面建即時輔助/更新/訓練三捷徑（WorkingDirectory=腳本目錄）；main.py 啟動自動 chdir 至腳本目錄（launcher.py，frozen 時 exe 目錄），從任意目錄執行皆可，import-deck 相對路徑先回原 cwd 解析。721 項 unittest + step19 腳本全過。詳見 STEP29_REPORT.md。
 ## 待實機驗證
 Step25 計數器推估準確度/特殊模式latch/防呆擴大建議；
-Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防呆與勝率顯示、職業圖示與牌庫數字diag裁切（ROI推估待確認）；Step20 對局偵測（選單等待/進對局切換/剩餘牌庫扣手牌/對手推斷 prior）、Step21 overlay 版面、Step22 重編譯後 live 建議品質、live完整對局截圖、bench含forward耗時、換牌diag裁切與分數/藍色比例/空位門檻、後攻第5張位置、live換牌標記截圖、先攻換牌、職業徽章模板、場上辨識門檻、13套build-meta、打包exe。
+Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防呆與勝率顯示、職業圖示與牌庫數字diag裁切（ROI推估待確認）；Step20 對局偵測（選單等待/進對局切換/剩餘牌庫扣手牌/對手推斷 prior）、Step21 overlay 版面、Step22 重編譯後 live 建議品質、live完整對局截圖、bench含forward耗時、換牌diag裁切與分數/藍色比例/空位門檻、live換牌標記截圖、先攻換牌、職業徽章模板、場上辨識門檻、13套build-meta、打包exe。
 ## 後續路線
 實機回報修正 → 以真實 cards.json skill_text 重跑 effects 盤點（盛行率加權）→ 長期訓練累積 → 打包發布決策。

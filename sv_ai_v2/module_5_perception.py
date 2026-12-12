@@ -378,7 +378,10 @@ def card_counter_effects(card) -> dict:
 
     只計 fanfare 分支的 gain_evidence / fuse（與 sim 出牌時
     execute_compiled_branches(trigger="fanfare") 一致）；choose
-    群組只計第一選項（sim 近似）。evolve/start_of_turn 等其他
+    群組只計第一個帶計數效果的選項（Step26D Gemini 審查：
+    第一選項無計數效果時不遮蔽後續選項；多選項時標
+    conditional，因曝光無法得知實際選擇，不取各選項最大值
+    併集避免互斥選項疊加）。evolve/start_of_turn 等其他
     trigger 的增益在曝光當下尚未發生，不計（已知低估來源）。
     回傳 {gain_evidence, fuse_materials, conditional}；分支帶
     condition 時 conditional=True，呼叫端標低信心（條件未必成立，
@@ -389,23 +392,35 @@ def card_counter_effects(card) -> dict:
     if not isinstance(card, dict):
         return result
     v2 = card.get("effects_v2") or {}
-    seen_groups = set()
-    for br in v2.get("branches", []) or []:
-        if not isinstance(br, dict) or br.get("trigger") != "fanfare":
-            continue
+    branches = [br for br in v2.get("branches", []) or []
+                if isinstance(br, dict)
+                and br.get("trigger") == "fanfare"]
+
+    def _group(br):
         try:
-            group = int(br.get("choose_group", 0) or 0)
+            return int(br.get("choose_group", 0) or 0)
         except (TypeError, ValueError):
-            group = 0
-        if group > 0:
-            if group in seen_groups:
-                continue
-            seen_groups.add(group)
+            return 0
+
+    group_sizes = {}
+    for br in branches:
+        if _group(br) > 0:
+            group_sizes[_group(br)] = \
+                group_sizes.get(_group(br), 0) + 1
+    seen_groups = set()
+    for br in branches:
+        group = _group(br)
+        if group > 0 and group in seen_groups:
+            continue
         acts = [a for a in br.get("actions", []) or []
                 if isinstance(a, dict)
                 and a.get("action_type") in ("gain_evidence", "fuse")]
         if not acts:
-            continue
+            continue  # 不標 seen：後選項的計數效果仍可計
+        if group > 0:
+            seen_groups.add(group)
+            if group_sizes.get(group, 0) > 1:
+                result["conditional"] = True
         if br.get("condition_type", "none") not in (None, "none"):
             result["conditional"] = True
         for act in acts:
@@ -448,19 +463,21 @@ def format_counter_state(state: dict | None) -> str:
     """
     s = state or {}
 
-    def _v(*keys):
+    def _v(cap, *keys):
+        # Step26D：各計數器依自身上限 clamp，不一律 MAX_RALLY
         for key in keys:
             if s.get(key) is not None:
-                return clamp_int(s[key], 0, MAX_RALLY)
+                return clamp_int(s[key], 0, cap)
         return 0
 
-    return (f"計數 證據 我{_v('evidence_count')}"
-            f"/敵{_v('opp_evidence_count')}"
-            f" 連携 我{_v('rally_count')}/敵{_v('opp_rally_count')}"
-            f"(本回合{_v('rally_this_turn')}"
-            f"/{_v('opp_rally_this_turn')})"
-            f" 融合 我{_v('fusion_count')}"
-            f"/敵{_v('opp_fusion_count')}（推估）")
+    return (f"計數 證據 我{_v(MAX_EVIDENCE, 'evidence_count')}"
+            f"/敵{_v(MAX_EVIDENCE, 'opp_evidence_count')}"
+            f" 連携 我{_v(MAX_RALLY, 'rally_count')}"
+            f"/敵{_v(MAX_RALLY, 'opp_rally_count')}"
+            f"(本回合{_v(MAX_RALLY, 'rally_this_turn')}"
+            f"/{_v(MAX_RALLY, 'opp_rally_this_turn')})"
+            f" 融合 我{_v(MAX_FUSION, 'fusion_count')}"
+            f"/敵{_v(MAX_FUSION, 'opp_fusion_count')}（推估）")
 
 
 def apply_snapshot_state(env: SVHeadlessEnv, state: dict) -> SVHeadlessEnv:
@@ -564,6 +581,13 @@ def detect_mulligan_screen(obs: dict) -> dict:
     return score_mulligan_signals(obs)
 
 
+def _is_number(value) -> bool:
+    """數值型別檢查（Step26D）：bool 為 int 子類，True/False
+    不可偽裝成血量/PP/張數 1/0 參與偵測計分。"""
+    return isinstance(value, (int, float)) \
+        and not isinstance(value, bool)
+
+
 def detect_mulligan_phase(obs: dict) -> bool:
     """保守判定換牌階段（純函式）：多訊號全成立才回 True。
 
@@ -579,7 +603,7 @@ def detect_mulligan_phase(obs: dict) -> bool:
     if not (obs.get("my_hp_ok") and obs.get("opp_hp_ok")):
         return False
     if obs.get("my_hp") != obs.get("opp_hp") \
-            or not isinstance(obs.get("my_hp"), (int, float)) \
+            or not _is_number(obs.get("my_hp")) \
             or not 20 <= obs["my_hp"] <= MAX_LEADER_HP:
         return False
     if (obs.get("my_max_pp") or 0) > 1:
@@ -604,7 +628,7 @@ def detect_gameover(obs: dict) -> bool:
         return False
 
     def _dead(hp, ok):
-        return bool(ok) and hp is not None and hp <= 0
+        return bool(ok) and _is_number(hp) and hp <= 0
 
     return (_dead(obs.get("my_hp"), obs.get("my_hp_ok"))
             or _dead(obs.get("opp_hp"), obs.get("opp_hp_ok")))
@@ -633,30 +657,29 @@ def detect_in_match(obs: dict) -> dict:
     my_hp, opp_hp = obs.get("my_hp"), obs.get("opp_hp")
     signals["hp_pair"] = bool(
         obs.get("my_hp_ok") and obs.get("opp_hp_ok")
-        and isinstance(my_hp, (int, float))
-        and isinstance(opp_hp, (int, float))
+        and _is_number(my_hp) and _is_number(opp_hp)
         and 0 <= my_hp <= MAX_LEADER_HP
         and 0 <= opp_hp <= MAX_LEADER_HP
         and (my_hp > 0 or opp_hp > 0))
     cur_pp, max_pp = obs.get("my_cur_pp"), obs.get("my_max_pp")
     signals["pp"] = bool(
         obs.get("pp_ok")
-        and isinstance(max_pp, (int, float)) and 1 <= max_pp <= 10
-        and isinstance(cur_pp, (int, float)) and 0 <= cur_pp <= max_pp)
+        and _is_number(max_pp) and 1 <= max_pp <= 10
+        and _is_number(cur_pp) and 0 <= cur_pp <= max_pp)
     def _deck_ok(key):
         value = obs.get(key)
         return bool(obs.get(f"{key}_ok")
-                    and isinstance(value, (int, float))
+                    and _is_number(value)
                     and 1 <= value <= DECK_COUNT_MAX)
     signals["deck_count"] = bool(
         _deck_ok("my_deck_count") or _deck_ok("opp_deck_count"))
     ratio = obs.get("end_turn_blue_ratio")
     signals["end_turn_btn"] = bool(
-        isinstance(ratio, (int, float)) and ratio > 0.04)
+        _is_number(ratio) and ratio > 0.04)
     hand_count = obs.get("hand_count")
     signals["hand"] = bool(
         obs.get("hand_count_ok")
-        and isinstance(hand_count, (int, float))
+        and _is_number(hand_count)
         and 1 <= hand_count <= 9)
     score = (2 * signals["hp_pair"] + 2 * signals["pp"]
              + signals["deck_count"] + signals["end_turn_btn"]
@@ -970,8 +993,15 @@ class MatchLifecycleTracker:
                     self._evidence_baseline[side]
                     + self._evidence_extra[side]),
                 0, MAX_EVIDENCE)
+        # Step26D 補充：先後手僅 explicit/換牌手牌來源可稱
+        # high；牌庫張數/開局場面推斷（OCR 未校準）維持 medium。
+        # （Step 28B 後 mulligan_hand/deck_count 已不再產生，
+        # 開局推斷來源 opp_board_turn1/opp_turn_first 同屬
+        # 推斷，維持 medium；explicit 仍為 high。）
         self.counter_confidence["evidence"] = (
             "high" if self.is_first_player is not None
+            and self.first_player_source in (
+                "explicit", "mulligan_hand")
             and not any(self._evidence_extra) else "medium")
         return list(self.evidence_count)
 
@@ -1040,10 +1070,19 @@ class MatchLifecycleTracker:
                 continue
             follower_counter = None
             unknown_ids = 0
+            placeholder_ids = 0
             if ids is not None:
                 follower_counter = Counter()
                 for cid in ids:
                     if not cid:
+                        continue
+                    if str(cid) in ("unit", "unknown_hand"):
+                        # Step26D：Alt+S 未辨識佔位 id 非真實身分，
+                        # 不入 id 差分（否則 unit->真實 id 重複計
+                        # 連携）；首次觀測 floor 另計格子數，之後
+                        # 待辨識出真實 id 時才計入（延遲不重複）。
+                        placeholder_ids += 1
+                        unknown_ids += 1
                         continue
                     card = self._lookup_card(cid)
                     if card is None:
@@ -1060,7 +1099,9 @@ class MatchLifecycleTracker:
             id_delta = Counter()
             source = "board_count"
             if first_obs:
-                floor = (sum(follower_counter.values())
+                floor = (min(clamp_int(count, 0, 5),
+                             sum(follower_counter.values())
+                             + placeholder_ids)
                          if follower_counter is not None
                          else clamp_int(count, 0, 5))
                 effective = self.rally_count[side] \
@@ -1326,14 +1367,26 @@ class MatchLifecycleTracker:
                  MAX_RALLY),
                 ("fusion_count", "fusion_count", 0, MAX_FUSION),
                 ("opp_fusion_count", "fusion_count", 1, MAX_FUSION)):
-            if obs.get(key) is not None:
+            if obs.get(key) is not None \
+                    and obs.get(f"{key}_ok", True) is not False:
+                # Step26D：明確值覆寫須同步推估狀態——rally
+                # 明確總數已含離手 pending，清 pending 防
+                # resource_state 重複疊加；evidence 明確值
+                # 同步 extra（explicit-baseline），後續回合
+                # 基線成長不被舊 extra 重複計、亦不拉回。
+                # ok=False 的低信心值不覆寫（原僅不標 high）。
                 values = getattr(self, attr)
                 values[idx] = clamp_int(
                     obs[key], 0, cap, values[idx])
+                if attr == "rally_count":
+                    self._pending_rally[idx] = 0
+                elif attr == "evidence_count":
+                    self._evidence_extra[idx] = max(
+                        0, values[idx]
+                        - self._evidence_baseline[idx])
                 kind = attr.replace("_count", "").replace(
                     "_this_turn", "")
-                if obs.get(f"{key}_ok", True) \
-                        and kind in self.counter_confidence:
+                if kind in self.counter_confidence:
                     self.counter_confidence[kind] = "high"
         if obs.get("has_super_evolved"):
             self.has_super_evolved = True
