@@ -83,6 +83,14 @@ def format_startup_report(results: list) -> list:
     if missing:
         lines.append(f"[Startup] 共 {missing} 項未就緒，將降級啟動（不崩潰）；"
                      "依上方指令修復後重啟即可。")
+        # Step 16（Gemini 審查）：權重/meta 缺失時建議品質不可信，
+        # 明確警示避免誤採納降級建議（記牌器仍可用）。
+        critical = [r["item"] for r in results if not r["ok"] and
+                    ("權重" in r["item"] or "meta" in r["item"])]
+        if critical:
+            lines.append("[Startup] ⚠️ 降級模式：缺 " + "、".join(critical) +
+                         "，Alt+S 戰術建議品質不可信，僅建議使用記牌器；"
+                         "修復後重啟再採納建議。")
     else:
         lines.append("[Startup] 全部就緒。")
     return lines

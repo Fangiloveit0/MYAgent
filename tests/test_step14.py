@@ -258,7 +258,7 @@ class TestEffects14(unittest.TestCase):
             "入場曲 自己的主戰者回復3點生命值。使自己的PP最大值增加1。"
             "給予自己的全體從者+1/+1並獲得【守護】。召喚2個2/2的衍生物。")
         types = [a["action_type"] for a in acts(c)]
-        for t in ("heal", "ramp", "buff_ally", "gain_keyword", "summon_follower"):
+        for t in ("heal", "ramp", "buff_all_ally", "gain_keyword", "summon_follower"):  # Step16 全體增益獨立
             self.assertIn(t, types)
         self.assertFalse(c["needs_llm"])
 

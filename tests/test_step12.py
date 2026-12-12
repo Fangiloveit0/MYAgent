@@ -331,7 +331,7 @@ class TestBundledMetaDecks(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             draft = json.load(f)
         archs = [a for v in draft.values() for a in v]
-        self.assertEqual(len(archs), 8)
+        self.assertEqual(len(archs), 13)  # Step16 補齊至13套
         for arch in archs:
             total = sum(e["count"] for e in arch["deck_cards"])
             self.assertEqual(total, 40, arch["name"])
@@ -342,7 +342,7 @@ class TestBundledMetaDecks(unittest.TestCase):
         meta_dir = os.path.join(SRC, "meta_decks")
         txts = [f for f in os.listdir(meta_dir)
                 if f.endswith(".txt")]
-        self.assertEqual(len(txts), 8)
+        self.assertEqual(len(txts), 13)  # Step16
 
 
 if __name__ == "__main__":

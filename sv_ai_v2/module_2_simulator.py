@@ -318,6 +318,13 @@ class SVHeadlessEnv:
                         ally.atk += val
                         ally.hp += sec
                         ally.max_hp += sec
+                elif atype == "buff_all_ally":
+                    # Step 16：全體增益套用我方場上所有從者（含自身，
+                    # 若已進場），不再以單體 buff_ally 近似低估。
+                    for ally in self.boards[p]:
+                        ally.atk += val
+                        ally.hp += sec
+                        ally.max_hp += sec
                 elif atype == "destroy_opp_follower":
                     if 2 <= t_idx <= 6 and (t_idx - 2) < len(self.boards[opp]):
                         self.boards[opp][t_idx - 2].hp = 0
@@ -382,9 +389,17 @@ class SVHeadlessEnv:
             return False, f"非法動作: {action}（費用/目標/攻擊限制不符）"
         return True, ""
 
-    def step(self, action: int) -> bool:
-        """執行一步；非法動作安全 no-op 回 False，不崩潰不改狀態。"""
-        ok, reason = self.validate_action(action)
+    def step(self, action: int, skip_validation: bool = False) -> bool:
+        """執行一步；非法動作安全 no-op 回 False，不崩潰不改狀態。
+
+        skip_validation=True 僅供內部搜尋熱路徑（Step 16，Gemini
+        審查）：動作已由 legal mask 產生時跳過重複 get_legal_mask，
+        外部/根節點動作仍走完整驗證。呼叫端須保證動作合法。
+        """
+        if skip_validation:
+            ok, reason = True, ""
+        else:
+            ok, reason = self.validate_action(action)
         if not ok:
             self.last_illegal_action = (action, reason)
             self.illegal_count = getattr(self, "illegal_count", 0) + 1

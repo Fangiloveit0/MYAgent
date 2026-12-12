@@ -163,7 +163,7 @@ class _DeterminizedTree:
                     node.children.items(),
                     key=lambda kv: kv[1].q
                     + 1.4 * kv[1].prior * sqrt_n / (1 + kv[1].visits))
-                sim.step(act)
+                sim.step(act, skip_validation=True)  # 動作源自 legal mask
                 node = child
                 path.append((node, sim.active))
             if sim.done:
@@ -480,10 +480,10 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
     if not os.path.exists(path):
         return 0
     try:
-        try:
-            ckpt = torch.load(path, map_location="cpu", weights_only=False)
-        except TypeError:
-            ckpt = torch.load(path, map_location="cpu")
+        # Step 16（Gemini 審查）：checkpoint 只含 state_dict/數值，
+        # 強制 weights_only=True 阻斷 pickle 任意代碼執行；舊版
+        # checkpoint 若載入失敗僅失去續訓狀態，退回權重檔。
+        ckpt = torch.load(path, map_location="cpu", weights_only=True)
         model.load_state_dict(ckpt["model"])
         if optimizer is not None and ckpt.get("optimizer"):
             optimizer.load_state_dict(ckpt["optimizer"])

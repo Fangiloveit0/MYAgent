@@ -38,6 +38,7 @@ ActionType = Literal[
     "ramp",                 # 我方 PP 最大值 +value
     "buff_self",            # 自身獲得 +value / +secondary_value
     "buff_ally",            # 指定我方從者獲得 +value / +secondary_value
+    "buff_all_ally",        # 我方全體從者獲得 +value / +secondary_value
     "destroy_opp_follower", # 直接破壞指定敵方從者
     "summon_follower",      # 召喚 secondary_value 個 ATK=value, HP=value 的衍生物
     "gain_keyword",         # 獲得關鍵字 (填入 keyword 欄位)
@@ -215,9 +216,15 @@ def _extract_actions(segment: str):
     elif re.search(r"(?:回復|獲得)\d+點PP", seg):
         needs_llm = True
     buff_found = False
+    # Step 16：全體增益獨立為 buff_all_ally，不再降格單體近似
     for m in re.finditer(
-            r"(?:1個自己的從者|自己的1個從者|指定1個自己的從者|"
-            r"自己全體從者|自己的全體從者|所有自己的從者|自己的從者全體)"
+            r"(?:自己全體從者|自己的全體從者|所有自己的從者|"
+            r"自己的從者全體|我方全體從者)"
+            r"[^。；;]*?\+(\d+)/\+(\d+)", seg):
+        acts.append(_act("buff_all_ally", m.group(1), m.group(2)))
+        buff_found = True
+    for m in re.finditer(
+            r"(?:1個自己的從者|自己的1個從者|指定1個自己的從者)"
             r"[^。；;]*?\+(\d+)/\+(\d+)", seg):
         acts.append(_act("buff_ally", m.group(1), m.group(2)))
         buff_found = True
