@@ -417,6 +417,17 @@ class OpponentBeliefTracker:
         """
         # 衍生物曝光不提供構築資訊（不在任何牌組內），不記錄，
         # 否則所有構築同等受罰、後驗被無資訊事件稀釋。
+        # Step 16（Gemini 審查）：曝光卡職業與辨識職業不符（且非
+        # 中立）代表徽章誤判，職業重設 unknown，避免錯誤 prior
+        # 污染 belief；曝光紀錄保留供後續正確職業使用。
+        card = self.db.cards.get(cid) if cid else None
+        if (card is not None
+                and getattr(self, "active_class_id", "unknown") != "unknown"
+                and int(card.get("class_id", 0) or 0) not in
+                (0, int(self.active_class_id))):
+            print(f"[Belief] 曝光卡職業 {card.get('class_id')} 與辨識職業 "
+                  f"{self.active_class_id} 不符，職業重設 unknown")
+            self.active_class_id = "unknown"
         if (cid and cid in self.db.cards
                 and is_deck_card(self.db.cards[cid])
                 and self.exposed_cards[cid] < 3):

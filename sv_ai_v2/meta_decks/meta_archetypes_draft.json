@@ -2,7 +2,7 @@
   "1": [
     {
       "name": "Combo Forestcraft",
-      "prior": 1.0,
+      "prior": 0.55,
       "deck_ids": [],
       "deck_cards": [
         {
@@ -102,12 +102,109 @@
       "source_url": "https://gamewith.jp/shadowverse-wb/559139",
       "source_note": "GameWith コンボエルフ（搜尋摘要擷取，合計40張已驗證；頁面更新日未確認）",
       "collected_at": "2026-12-12"
+    },
+    {
+      "name": "Tempo Forestcraft",
+      "prior": 0.45,
+      "deck_ids": [],
+      "deck_cards": [
+        {
+          "name_ja": "達筆の怪異",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "大遊戯世界",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "エルフトラッパー",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "グルーミーガールモエル",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "好奇のネズミ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "天踏む《吊るされた男》ローフラッド",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "エターナルクリスタリアティア",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "鳥獣の述懐",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "虫風花ミロク",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "煙管の咎人マガチヨ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "ノーシェの尋問",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "伝心の相棒犬",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "獣言探偵ノーシェ",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "離合の有終セタス&メイシア",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        }
+      ],
+      "class_name": "精靈 Forestcraft",
+      "language": "ja",
+      "total": 40,
+      "source_url": "https://gamewith.jp/shadowverse-wb/507802",
+      "source_note": "GameWith テンポエルフ ローテ版（2026-12-12更新，A Tier；原頁完整擷取，合計40張已驗證）",
+      "collected_at": "2026-12-12"
     }
   ],
   "2": [
     {
       "name": "Clue Swordcraft",
-      "prior": 1.0,
+      "prior": 0.35,
       "deck_ids": [],
       "deck_cards": [
         {
@@ -207,12 +304,115 @@
       "source_url": "https://game8.jp/shadowverse-beyond/838129",
       "source_note": "Game8 証拠ロイヤル（2026-11-07更新，11/26能力調整前，時效較弱；搜尋摘要擷取，合計40張已驗證）",
       "collected_at": "2026-12-12"
+    },
+    {
+      "name": "Pirate Swordcraft",
+      "prior": 0.65,
+      "deck_ids": [],
+      "deck_cards": [
+        {
+          "name_ja": "刹那のクイックブレイダー",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "無音の包囲",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "旧き天剣イドメタ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "海域の斥候",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "二等分の日常",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "渦潮の砲手",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "千金の大参謀アルメリゼ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "栄耀なる麗金花",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "燃え落ちる縁",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "アージュドール",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "麗金花ウンケイ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "波濤の副船長",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "逆行の咎人バルバロス",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "焦がれし炎将マーズ",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "武皇の変貌ベルテゾール",
+          "count": 1,
+          "card_id": null,
+          "status": "待對應 card_id"
+        }
+      ],
+      "class_name": "皇家 Swordcraft",
+      "language": "ja",
+      "total": 40,
+      "source_url": "https://gamewith.jp/shadowverse-wb/573927",
+      "source_note": "GameWith 海賊ロイヤル（2026-12-11更新，A Tier；原頁完整擷取，合計40張已驗證）",
+      "collected_at": "2026-12-12"
     }
   ],
   "3": [
     {
       "name": "Sephie Runecraft",
-      "prior": 0.49,
+      "prior": 0.38,
       "deck_ids": [],
       "deck_cards": [
         {
@@ -315,7 +515,7 @@
     },
     {
       "name": "Earth Rite Runecraft",
-      "prior": 0.51,
+      "prior": 0.4,
       "deck_ids": [],
       "deck_cards": [
         {
@@ -427,12 +627,109 @@
       "source_url": "https://gamewith.jp/shadowverse-wb/503024",
       "source_note": "GameWith 秘術ウィッチ ローテーション（2026-12-12更新，A Tier；原頁完整擷取，合計40張已驗證）",
       "collected_at": "2026-12-12"
+    },
+    {
+      "name": "Spellboost Runecraft",
+      "prior": 0.22,
+      "deck_ids": [],
+      "deck_cards": [
+        {
+          "name_ja": "大遊戯世界",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "理想郷ニーゲルヘリア",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "歩む《愚者》リンクル",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "知恵の輝き",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "ストームブラスト",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "謎解く旋律",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "相承の意思",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "睦まやかな団欒",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "ノインハウエルの尋問",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "マナリアスクリプターティコ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "鋼鉄の微睡み",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "ハッピーフラワーサミー＆マリー",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "恩愛の大地テトラ&ラティカ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "明越花アラ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        }
+      ],
+      "class_name": "巫師 Runecraft",
+      "language": "ja",
+      "total": 40,
+      "source_url": "https://gamewith.jp/shadowverse-wb/527318",
+      "source_note": "GameWith スペルウィッチ ローテ版（2026-12-12更新，B Tier；原頁完整擷取，合計40張已驗證）",
+      "collected_at": "2026-12-12"
     }
   ],
   "4": [
     {
       "name": "Ramp Dragoncraft",
-      "prior": 1.0,
+      "prior": 0.8,
       "deck_ids": [],
       "deck_cards": [
         {
@@ -525,6 +822,103 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/503022",
       "source_note": "GameWith ランプドラゴン ローテーション（2026-12-12更新，S Tier；原頁完整擷取，合計40張已驗證。Game8同名頁牌表僅37張不完整，未採用）",
+      "collected_at": "2026-12-12"
+    },
+    {
+      "name": "Face Dragoncraft",
+      "prior": 0.2,
+      "deck_ids": [],
+      "deck_cards": [
+        {
+          "name_ja": "寸裂の盗人",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "幼竜の癇癪",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "旧き天刀・ヴォーラライ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "笑顔の調理・キミカ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "絶倒の襲撃者",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "ウンギア",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "果断のドラゴニュート",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "偵察のドラゴニュート",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "キャリーワイバーン",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "天刀授与",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "塵土の無頼漢",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "ドラゴニックフィアー・ギルヴァ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "断頭の斬姫・サガツマツ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "穿孔の咎人・アンテマリア",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        }
+      ],
+      "class_name": "龍族 Dragoncraft",
+      "language": "ja",
+      "total": 40,
+      "source_url": "https://gamewith.jp/shadowverse-wb/503021",
+      "source_note": "GameWith フェイスドラゴン（2026-12-12更新，C Tier但勝率61.0%居第二；原頁完整擷取，合計40張已驗證）",
       "collected_at": "2026-12-12"
     }
   ],
@@ -741,7 +1135,7 @@
   "7": [
     {
       "name": "Fusion Portalcraft",
-      "prior": 1.0,
+      "prior": 0.65,
       "deck_ids": [],
       "deck_cards": [
         {
@@ -846,6 +1240,115 @@
       "total": 40,
       "source_url": "https://gamewith.jp/shadowverse-wb/585592",
       "source_note": "GameWith 融合ネメシス（搜尋摘要擷取，合計40張已驗證；頁面更新日未確認）",
+      "collected_at": "2026-12-12"
+    },
+    {
+      "name": "Artifact Portalcraft",
+      "prior": 0.35,
+      "deck_ids": [],
+      "deck_cards": [
+        {
+          "name_ja": "誠心なる尽小花",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "ストリートラン",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "尽小花・イマリ",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "旧き天斧・ヨグゼンタ",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "チルスケーター",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "アナタの先輩・エース",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "ワイルドキャスター",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "ポータルコネクター・ラズリ",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "エッジーマスター",
+          "count": 1,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "奮励の追走・ミュー",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "決断の交差・アシュレイ＆リディア",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "ランチャーキャット",
+          "count": 1,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "劣悪の純心・カミシラ",
+          "count": 2,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "弾哭の変貌・アイズエデン",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "愚劣の兵器",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        },
+        {
+          "name_ja": "虚刻のアナテマ・スカーレット",
+          "count": 3,
+          "card_id": null,
+          "status": "待對應 card_id"
+        }
+      ],
+      "class_name": "超越者 Portalcraft",
+      "language": "ja",
+      "total": 40,
+      "source_url": "https://gamewith.jp/shadowverse-wb/503019",
+      "source_note": "GameWith AFネメシス（2026-12-12更新，B Tier；原頁完整擷取，合計40張已驗證）",
       "collected_at": "2026-12-12"
     }
   ]
