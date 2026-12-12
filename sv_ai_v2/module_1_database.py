@@ -1506,3 +1506,102 @@ class CardDatabase:
         found = self.identify_crop_detailed(
             bgr_crop, max_dist=max_dist, min_margin=min_margin)
         return found["card"] if found else None
+
+    def match_card_name(self, ocr_text,
+                        min_score: float = 0.55) -> dict | None:
+        """OCR 卡名模糊比對（Step 8，手牌辨識主要路徑）。"""
+        return match_card_name(ocr_text, self.cards,
+                               min_score=min_score)
+
+
+# --- 卡名 OCR 模糊比對（Step 8）---
+# 實機 diag 顯示手牌 pHash 最佳距離 14-18、margin 0-2 且候選錯誤，
+# 光調門檻無法救回；手牌頂部卡名橫幅清晰可見，改以 OCR 卡名
+# 為主要辨識、pHash 輔助驗證。比對容忍 OCR 錯字（編輯距離）、
+# 橫幅截斷（子字串）、標點/空白差異；資料庫混有日文名卡片，
+# OCR 為中文時日文名相似度自然偏低，不需特別排除，但同分時
+# 優先中文名（遊戲語言為繁中）。
+
+def normalize_card_name(text) -> str:
+    """正規化卡名供比對：去空白與常見標點、全形轉半形。"""
+    if not text:
+        return ""
+    s = str(text)
+    s = s.translate({0x3000: " ", 0xFF0E: ".", 0x30FB: "·",
+                     0xFF3F: "_"})
+    s = re.sub(r"[\s\-—–_·・.。,'\"「」『』【】\[\]()（）:：;；!！?？/\\|]+",
+               "", s)
+    return s.strip().lower()
+
+
+def _edit_distance(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                           prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def card_name_similarity(ocr_text, card_name) -> float:
+    """OCR 文字與卡名的相似度 0..1（編輯距離 + 子字串加成）。"""
+    a, b = normalize_card_name(ocr_text), normalize_card_name(card_name)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    dist = _edit_distance(a, b)
+    score = 1.0 - dist / max(len(a), len(b))
+    # 橫幅可能被鄰卡/費用圓圈遮住尾字：OCR 為卡名前綴或子字串時
+    # 依覆蓋比例給分，避免長卡名被編輯距離過度懲罰。
+    if a in b or b in a:
+        cover = min(len(a), len(b)) / max(len(a), len(b))
+        score = max(score, 0.55 + 0.45 * cover)
+    return round(max(0.0, min(1.0, score)), 4)
+
+
+def _has_kana(text: str) -> bool:
+    return any("぀" <= c <= "ヿ" for c in str(text or ""))
+
+
+def match_card_name(ocr_text, cards: dict,
+                    min_score: float = 0.55) -> dict | None:
+    """以 OCR 卡名在卡池中模糊比對，回傳最佳候選或 None。
+
+    回傳 {"card", "id", "name", "score", "second_score", "margin"}。
+    門檻 min_score 以下視為未辨識（不亂猜）；同名多張（異畫/
+    衍生物）取分數最高者，同分優先中文名、非衍生物。
+    """
+    if not normalize_card_name(ocr_text) or not cards:
+        return None
+    scored = []
+    for cid, info in cards.items():
+        name = (info or {}).get("name") or ""
+        score = card_name_similarity(ocr_text, name)
+        if score <= 0:
+            continue
+        # 同分排序鍵：中文名優先、非 token 優先
+        bonus = (0 if _has_kana(name) else 1,
+                 0 if (info or {}).get("is_token") else 1)
+        scored.append((score, bonus, str(cid), info))
+    if not scored:
+        return None
+    scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    best_score, _, best_id, best_info = scored[0]
+    if best_score < min_score:
+        return None
+    second = next((s for s, _, cid, _ in scored[1:] if cid != best_id
+                   and normalize_card_name((cards.get(cid) or {}).get("name"))
+                   != normalize_card_name(best_info.get("name"))), 0.0)
+    return {"card": best_info, "id": best_id,
+            "name": best_info.get("name", ""),
+            "score": best_score, "second_score": second,
+            "margin": round(best_score - second, 4)}
