@@ -360,6 +360,12 @@ def choose_planned_action(votes, legal_mask, action_q=None,
       （附類別、票數、Q、visits 數字，可驗證）；舊欄位
       playable_actions / best_playable / best_playable_q
       保留相容（best_playable 現指最佳 meaningful 行動）。
+    - Step31（Gemini 審查 Step29-30 #3）：untrusted_actions
+      （未辨識手牌假卡動作）直接排除於最佳選擇之外，不再
+      先選中再由呼叫端強制改 158——否則假卡票數最高時會
+      蓋掉合法攻擊/已知手牌，變成空過。扣除後無可信動作
+      （或僅剩結束回合且 meaningful 全為 untrusted）時才
+      回 158，reason 標明手牌辨識不足。
     """
     votes = np.asarray(votes, dtype=np.float64).reshape(-1)
     mask = np.asarray(legal_mask).reshape(-1)
@@ -372,15 +378,32 @@ def choose_planned_action(votes, legal_mask, action_q=None,
                      "meaningful_actions": [],
                      "playable_actions": [],
                      "reason": "無合法動作，結束回合"}
-    _untrusted=set(untrusted_actions or [])
-    meaningful = [a for a in legal if a != 158 and a not in _untrusted]
-    playable = [a for a in legal if a < 117]
-    best = max(legal, key=lambda a: (votes[a], -a))
+    untrusted = set(untrusted_actions or [])
+    meaningful = [a for a in legal
+                  if a != 158 and a not in untrusted]
+    playable = [a for a in legal
+                if a < 117 and a not in untrusted]
+    # Step31 #3：最佳只在可信合法動作中選，untrusted 不參選
+    # （含票數佔比分母，見下方 total_votes）。
+    trusted_legal = [a for a in legal if a not in untrusted]
     info = {"overridden": False, "allowed_end_turn": False,
             "meaningful_actions": meaningful,
-            "playable_actions": playable, "reason": None}
+            "playable_actions": playable,
+            "untrusted_actions": sorted(untrusted & set(legal)),
+            "reason": None}
+    if not trusted_legal:
+        info["allowed_end_turn"] = True
+        info["reason"] = ("手牌辨識不足，合法動作皆為未辨識手牌，"
+                          "結束回合，請重按 Alt+S")
+        return 158, info
+    best = max(trusted_legal, key=lambda a: (votes[a], -a))
     if best != 158 or not meaningful:
         info["allowed_end_turn"] = best == 158
+        if best == 158 and info["untrusted_actions"]:
+            # meaningful 全被 untrusted 排除才落到結束回合：
+            # 明示辨識不足，而非搜尋證明結束最佳。
+            info["reason"] = ("手牌辨識不足，未辨識牌不建議打出，"
+                              "結束回合，請重按 Alt+S")
         return best, info
     q = action_q or {}
 
@@ -393,7 +416,8 @@ def choose_planned_action(votes, legal_mask, action_q=None,
         meaningful,
         key=lambda a: (votes[a],
                        _q(a) if _q(a) is not None else -2.0, -a))
-    total_votes = float(sum(votes[a] for a in legal)) or 1.0
+    # Step31 #3：佔比分母只計可信動作，untrusted 票數不稀釋
+    total_votes = float(sum(votes[a] for a in trusted_legal)) or 1.0
     end_share = float(votes[158] / total_votes)
     end_q = _q(158)
     # Q 證明須勝過 meaningful 中最高 Q，而非僅票數最佳者
@@ -591,8 +615,8 @@ def load_user_deck(db: CardDatabase, path: str = None):
     """
     import os as _os
     if path is None:
-        from config import BASE_DIR
-        path = _os.path.join(BASE_DIR, "examples", "nai_deck.txt")
+        from config import resource_path
+        path = resource_path("examples", "nai_deck.txt")
     if not _os.path.exists(path):
         return None, [f"找不到使用者牌組 {path}，訓練僅用主流構築"]
     try:
@@ -1253,13 +1277,25 @@ class TacticalBrainV2:
 
             # Step 24: 合法動作內選票 + 結束回合防呆（有合法
             # 出牌時不得只建議結束回合，除非 Q/票數明確證明）
-            # Step30: 未辨識手牌假卡不得觸發防呆/被建議打出
-            _untrusted={i*13+t for i,c in enumerate(sim_env.hands[sim_env.active]) if str(c.get('id'))=='unknown_hand' for t in range(13)}
+            # Step30: 未辨識手牌假卡不得觸發防呆/被建議打出。
+            # Step31 #3：choose_planned_action 已排除 untrusted
+            # 選最佳（攻擊/已知手牌不再被假卡蓋成結束回合）；
+            # 下方強制 158 僅保留作最後防線，正常路徑不觸發。
+            untrusted = {
+                i * 13 + t
+                for i, c in enumerate(
+                    sim_env.hands[sim_env.active])
+                if str(c.get("id")) == "unknown_hand"
+                for t in range(13)}
             best_act, guard = choose_planned_action(
                 votes, sim_env.get_legal_mask(), action_q=action_q,
-                action_visits=visit_sum, untrusted_actions=_untrusted)
-            if best_act in _untrusted:
-                best_act=158; guard=dict(guard, reason='手牌辨識不足，未辨識牌不建議打出，請重按 Alt+S')
+                action_visits=visit_sum, untrusted_actions=untrusted)
+            if best_act in untrusted:
+                best_act = 158
+                guard = dict(
+                    guard,
+                    reason="手牌辨識不足，未辨識牌不建議打出，"
+                           "請重按 Alt+S")
             info = sim_env.describe_action(
                 best_act, hand_boxes or None,
                 dynamic_board_boxes=board_boxes)

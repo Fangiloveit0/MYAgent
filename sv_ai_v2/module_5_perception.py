@@ -454,10 +454,12 @@ def evidence_baselines(turn, is_my_turn: bool,
 
 
 def format_counter_state(state: dict | None) -> str:
-    """計數器狀態列片段（Step 25A，純函式）。
+    """計數器狀態列片段（Step 25A，Step30 精簡格式，純函式）。
 
-    格式「計數 證據 我a/敵b 連携 我c/敵d(本回合e/f) 融合
-    我g/敵h（推估）」；來源/信心明細見 FSM.counter_state()，
+    格式「證a/b 連c/d(e/f) 融g/h（推估）」：a/b=我/敵證據、
+    c/d=我/敵連携（e/f=本回合連携）、g/h=我/敵融合；各欄
+    依自身上限 clamp（證 MAX_EVIDENCE、連 MAX_RALLY、融
+    MAX_FUSION）。來源/信心明細見 FSM.counter_state()，
     狀態列僅標推估避免誤認為實測值。state 為 counter_state()
     或 resource_state() 形狀皆可（缺欄位以 0 顯示）。
     """
@@ -471,10 +473,15 @@ def format_counter_state(state: dict | None) -> str:
         return 0
 
     # Step30: 狀態列精簡（證/連/融 我/敵）
-    return (f"證{_v(MAX_EVIDENCE,'evidence_count')}/{_v(MAX_EVIDENCE,'opp_evidence_count')}"
-            f" 連{_v(MAX_RALLY,'rally_count')}/{_v(MAX_RALLY,'opp_rally_count')}"
-            f"({_v(MAX_RALLY,'rally_this_turn')}/{_v(MAX_RALLY,'opp_rally_this_turn')})"
-            f" 融{_v(MAX_FUSION,'fusion_count')}/{_v(MAX_FUSION,'opp_fusion_count')}（推估）")
+    return (
+        f"證{_v(MAX_EVIDENCE, 'evidence_count')}"
+        f"/{_v(MAX_EVIDENCE, 'opp_evidence_count')}"
+        f" 連{_v(MAX_RALLY, 'rally_count')}"
+        f"/{_v(MAX_RALLY, 'opp_rally_count')}"
+        f"({_v(MAX_RALLY, 'rally_this_turn')}"
+        f"/{_v(MAX_RALLY, 'opp_rally_this_turn')})"
+        f" 融{_v(MAX_FUSION, 'fusion_count')}"
+        f"/{_v(MAX_FUSION, 'opp_fusion_count')}（推估）")
 
 
 def apply_snapshot_state(env: SVHeadlessEnv, state: dict) -> SVHeadlessEnv:
@@ -2610,13 +2617,21 @@ class ScreenPerception:
             if card:
                 opp_board_ids.append(card["id"])
                 opp_board_cards.append(card)
-        # Step30: 未辨識格顯性化與品質旗標（靜止重試）
-        _opp_unid=max(0,len(opp_board_boxes)-len(opp_board_ids))
-        try: self.belief.opp_unidentified_count=_opp_unid
-        except Exception: pass
-        _unknown_hand=sum(1 for c in hand_ids or [] if str(c)=='unknown_hand')
-        self._obs_quality_poor=bool(_opp_unid or (hand_ids and _unknown_hand>len(hand_ids)/2))
-        self.hand_observed=bool(hand_ids) and not (hand_ids and _unknown_hand>len(hand_ids)/2)
+        # Step30: 未辨識格顯性化與品質旗標（靜止重試）；
+        # Step31 #2：opp_unidentified_count 已正式初始化並
+        # 跨局歸零（module_3），此處每次完整觀測覆寫。
+        opp_unidentified = max(
+            0, len(opp_board_boxes) - len(opp_board_ids))
+        try:
+            self.belief.opp_unidentified_count = opp_unidentified
+        except Exception:
+            pass
+        unknown_hand = sum(
+            1 for c in hand_ids or [] if str(c) == "unknown_hand")
+        hand_poor = bool(
+            hand_ids and unknown_hand > len(hand_ids) / 2)
+        self._obs_quality_poor = bool(opp_unidentified or hand_poor)
+        self.hand_observed = bool(hand_ids) and not hand_poor
         # Step 25A: 我方場上辨識供連携差分（須辨識卡型排除
         # 護符進場誤計連携；未辨識格不計 id 差分，離手 pending
         # 可補打出從者）。

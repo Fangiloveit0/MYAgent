@@ -22,8 +22,8 @@ python -m playwright install chromium
 
 ```powershell
 python main.py --mode crawl        # 抓取官網卡片資料庫（約 993 張）
+python main.py --mode compile --provider local  # 效果編譯（更新後重跑；亦可 python compile_effects_llm.py --provider local）
 python main.py --mode build-meta   # 13 套主流構築 card_id 對應
-python compile_effects_llm.py --provider local  # 效果編譯（更新後重跑）
 python main.py --mode import-deck --file meta_decks\06_midrange_abysscraft.txt
 python main.py --mode train --episodes 500
 ```
@@ -35,6 +35,7 @@ python main.py --mode train --episodes 500
 | `start_live.bat` | 啟動即時輔助（live） |
 | `start_train.bat` | 離線訓練（可輸入局數，預設 500，自動續訓） |
 | `update.bat` | git pull + build-meta + 效果編譯更新 |
+| `build_exe.bat` | 一鍵打包 exe（PyInstaller onedir，見下方打包章節） |
 
 ## 模式指令表
 
@@ -44,6 +45,7 @@ python main.py --mode train --episodes 500
 | `python main.py --mode diag` | 手牌辨識診斷，存 `data/hand_crop_*.png` 與職業徽章裁切 |
 | `python main.py --mode train --episodes N [--resume] [--lr X] [--eval-games N] [--no-curriculum] [--curriculum-split 0.6] [--user-deck-weight 3]` | 離線自我對弈訓練（課程：前 60% 均勻配對、後 40% 使用者牌組 x3 加權；結束自動評估新 vs 舊/隨機，30 局 <45% 加跑至 120 局、<43% 判退步保留舊權重） |
 | `python main.py --mode crawl [--detail] [--max-pages N]` | 官網卡片資料庫爬取 |
+| `python main.py --mode compile [--provider local\|gemini\|openai] [--force]` | 卡片效果編譯（與 `compile_effects_llm.py` 等價；打包版 exe 用此模式） |
 | `python compile_effects_llm.py --provider local` | 卡片效果規則式編譯 |
 | `python main.py --mode import-deck --file <牌表.txt>` | 文字牌表匯入（中/日文卡名，格式見 `examples/deck_example.txt`） |
 | `python main.py --mode build-meta [--offline]` | 主流構築日文卡名→card_id 對應 |
@@ -75,6 +77,31 @@ python main.py --mode train --episodes 500
   設 `false` 顯示牌組/勝率/耗時等完整資訊）
 
 建議標籤會自動避開下方手牌區與場上中央（上移/靠側），不需設定。
+
+## 打包成 exe（PyInstaller，Step 31）
+
+雙擊 `build_exe.bat` 一鍵打包（或在 `sv_ai_v2\` 目錄執行
+`.\build_exe.bat`）：腳本會先檢查執行依賴與 PyInstaller，
+未安裝時自動 `pip install`，再依 `sv_ai_v2.spec` 產出
+onedir 資料夾，並把 `meta_decks\`、`examples\` 與說明文件
+複製到 exe 旁、準備 `data\` 目錄（既有資料自動複製沿用）。
+
+```powershell
+dist\sv_ai_v2\sv_ai_v2.exe --mode live     # 啟動即時輔助（Ctrl+C 停止）
+dist\sv_ai_v2\sv_ai_v2.exe --mode bench    # 延遲量測
+```
+
+- 產出在 `dist\sv_ai_v2\`：**整包資料夾一起複製/搬移**，
+  不要只複製 exe（`_internal\` 內含 torch/PyQt6 等函式庫）。
+- 打包版 `data\` 在 exe 旁（`dist\sv_ai_v2\data\`），與
+  原始碼版互不相通；首次執行會自動建立 `data\decks\`、
+  `data\class_icons\`，缺資料時主控台依序印出引導指令：
+  `--mode crawl` → `--mode compile --provider local` →
+  `--mode build-meta` → `--mode import-deck --file <牌表>`，
+  依序執行後重啟 live 即可（未完成前降級運作、不崩潰）。
+- 詳細說明、已知限制（未簽章、體積、Playwright Chromium
+  不隨包等）見 `PACKAGING.md`。打包規格尚未在 Windows
+  實機驗證，首次打包失敗請截圖主控台錯誤回報。
 
 ## 常見問題
 

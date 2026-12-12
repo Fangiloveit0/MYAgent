@@ -1327,10 +1327,29 @@ def process_single_card(cid: str, card: dict, provider: str, model_name: str,
     return cid, card, "Unknown error"
 
 
-def batch_compile_database(provider: str, model_name: str, workers: int, force: bool, save_interval: int):
+def resolve_provider(provider: str, environ=None) -> str:
+    """無 API 金鑰時 gemini/openai 自動退回 local（Step 31）。
+
+    供 compile_effects_llm.py 直接執行與 main.py --mode compile
+    （打包版 exe 無法執行獨立 .py，引導指令改走此模式）共用，
+    避免兩處邏輯漂移。environ 可注入供測試。
+    """
+    environ = os.environ if environ is None else environ
+    if provider == "gemini" and not environ.get("GEMINI_API_KEY"):
+        print("[警告] 未偵測到環境變數 GEMINI_API_KEY，自動切換為 --provider local 啟發式編譯模式。")
+        return "local"
+    if provider == "openai" and not environ.get("OPENAI_API_KEY"):
+        print("[警告] 未偵測到環境變數 OPENAI_API_KEY，自動切換為 --provider local 啟發式編譯模式。")
+        return "local"
+    return provider
+
+
+def batch_compile_database(provider: str, model_name: str, workers: int, force: bool, save_interval: int) -> bool:
+    """批次編譯；回 True 成功（含無待編譯），False 缺 cards.json。"""
     if not os.path.exists(CARDS_DB_PATH):
-        print(f"[Compiler] 找不到 {CARDS_DB_PATH}，請先執行 python main.py --mode crawl")
-        return
+        print(f"[Compiler] 找不到 {CARDS_DB_PATH}，請先執行 --mode crawl 抓取卡片資料庫"
+              "（原始碼版：python main.py --mode crawl；打包版：sv_ai_v2.exe --mode crawl）")
+        return False
 
     backup_path = CARDS_DB_PATH + ".bak"
     shutil.copy2(CARDS_DB_PATH, backup_path)
@@ -1349,7 +1368,7 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
         print("[Compiler] 所有卡片皆已完成 v2 編譯，若需重新編譯請加上 --force 參數。")
         for line in format_coverage_summary(effects_coverage(cards_db)):
             print(line)
-        return
+        return True
 
     # Step26A：卡池（含衍生物）建 token 身材表供具名召喚查表
     token_stat_map, ambiguous_tokens = build_token_stat_map(cards_db)
@@ -1381,6 +1400,7 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
     # Step 7: 覆蓋率統計印在最後（以編譯後卡表重算），避免捲走
     for line in format_coverage_summary(effects_coverage(cards_db)):
         print(line)
+    return True
 
 
 if __name__ == "__main__":
@@ -1392,11 +1412,6 @@ if __name__ == "__main__":
     parser.add_argument("--save-interval", type=int, default=25)
     args = parser.parse_args()
 
-    if args.provider == "gemini" and not os.environ.get("GEMINI_API_KEY"):
-        print("[警告] 未偵測到環境變數 GEMINI_API_KEY，自動切換為 --provider local 啟發式編譯模式。")
-        args.provider = "local"
-    elif args.provider == "openai" and not os.environ.get("OPENAI_API_KEY"):
-        print("[警告] 未偵測到環境變數 OPENAI_API_KEY，自動切換為 --provider local 啟發式編譯模式。")
-        args.provider = "local"
-
-    batch_compile_database(args.provider, args.model, args.workers, args.force, args.save_interval)
+    args.provider = resolve_provider(args.provider)
+    ok = batch_compile_database(args.provider, args.model, args.workers, args.force, args.save_interval)
+    raise SystemExit(0 if ok else 1)

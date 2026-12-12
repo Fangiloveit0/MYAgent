@@ -167,7 +167,7 @@ def run_live_suite(db: CardDatabase, sims: int = None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "train", "live", "diag", "import-deck", "build-meta", "bench", "match-report"],
+    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "bench", "match-report"],
                         default="live",
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
                              "並印出 pHash 候選距離；"
@@ -224,7 +224,38 @@ if __name__ == "__main__":
     parser.add_argument("--offline", action="store_true",
                         help="build-meta: 只用本機 cards.json/快取"
                              "對應日文卡名，不連網")
+    # Step 31：compile 模式（效果編譯）。打包版 exe 無法執行
+    # compile_effects_llm.py，首次引導 crawl -> compile ->
+    # build-meta -> import-deck 必須在 exe 內可完成，故把編譯
+    # 入口收進 main；原始碼版兩種跑法等價。
+    parser.add_argument("--provider", choices=["gemini", "openai", "local"],
+                        default="local",
+                        help="compile: 編譯引擎（預設 local 本機"
+                             "規則式，不需 API 金鑰；gemini/openai"
+                             "無金鑰時自動退回 local）")
+    parser.add_argument("--model", type=str, default="gemini-2.5-flash",
+                        help="compile: LLM 模型名稱（local 時忽略）")
+    parser.add_argument("--workers", type=int, default=6,
+                        help="compile: 平行編譯執行緒數（預設 6）")
+    parser.add_argument("--force", action="store_true",
+                        help="compile: 強制重新編譯全部卡片")
+    parser.add_argument("--save-interval", type=int, default=25,
+                        help="compile: 每編譯 N 張存檔一次（預設 25）")
     args = parser.parse_args()
+
+    # Step 31：首次執行自動建立 data/、data/decks/、
+    # data/class_icons/（失敗只印中文提示不崩潰）。live 模式
+    # 另跑完整啟動自我檢查與首次引導（見下方）。
+    from startup_check import ensure_data_dirs
+    ensure_data_dirs()
+
+    if args.mode == "compile":
+        from compile_effects_llm import (batch_compile_database,
+                                         resolve_provider)
+        ok = batch_compile_database(
+            resolve_provider(args.provider), args.model,
+            args.workers, args.force, args.save_interval)
+        sys.exit(0 if ok else 1)
 
     if args.mode == "match-report":
         from match_report import run_match_report

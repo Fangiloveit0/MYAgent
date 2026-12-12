@@ -1,21 +1,35 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Step 17：PyInstaller 打包規格（onedir、console）。
+"""Step 17/31：PyInstaller 打包規格（onedir、console，一鍵產出）。
 
 未實機驗證：本規格在 Linux 開發環境撰寫，尚未在 Windows
-實際打包/執行。已知限制見 PACKAGING.md。
+實際打包/執行。已知限制見 PACKAGING.md。打包入口為
+build_exe.bat（檢查/自動安裝 PyInstaller 後呼叫本規格）。
 
 設計要點：
-- onedir（非 onefile）：啟動快、data/ 可寫在 exe 旁
-  （config.base_dir() 在 frozen 時回傳 exe 目錄）。
+- onedir（EXE exclude_binaries=True + COLLECT，非 onefile）：
+  啟動快、data/ 可寫在 exe 旁（config.base_dir() 在 frozen
+  時回傳 exe 目錄）。產出 dist/sv_ai_v2/sv_ai_v2.exe + _internal/。
 - console=True：保留 log 輸出與 Ctrl+C 停止方式。
-- datas 只含唯讀資源（meta_decks/examples/README）；
-  data/（cards.json、權重、牌組、對局紀錄）不打包，
-  由 build_exe.bat 建立空目錄或複製既有 data。
-- hiddenimports：動態 import 的模組（build_meta/match_log/
-  mulligan/bench/class_icon/startup_check）與第三方延遲載入
-  （dxcam/rapidocr/keyboard）明確列出，避免 frozen 後缺模組。
+- datas 只含唯讀資源（meta_decks/examples/README/PACKAGING）；
+  PyInstaller 6 會把 datas 放進 _internal/，程式以
+  config.resource_path() 先找 exe 旁（build_exe.bat 另複製
+  一份到 dist 根目錄供使用者查看/覆蓋）、再退回 _internal。
+  data/（cards.json、權重、牌組、對局紀錄）不打包，由
+  build_exe.bat 建立空目錄或複製既有 data，首次執行亦會
+  自動建立（startup_check.ensure_data_dirs）。
+- hiddenimports 依實際 import 盤點（Step 31）：本專案模組
+  （多為函式內延遲 import，靜態分析易漏）+ 第三方延遲載入。
+  本專案未使用 tkinter / easyocr（OCR 為 rapidocr-onnxruntime，
+  UI 為 PyQt6），故 tkinter 列入 excludes、不列 easyocr。
+- collect_all：rapidocr_onnxruntime（ONNX 模型檔）、playwright
+  （driver 執行檔，crawl/build-meta 連網需要；Chromium 本體
+  仍在使用者目錄，見 PACKAGING.md）、dxcam/keyboard 以
+  collect_submodules 補齊。套件缺失時 collect 失敗不中斷，
+  交由 Analysis 對直接 import 報錯，避免規格本身先崩。
 """
 import os
+
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 block_cipher = None
 HERE = os.path.dirname(os.path.abspath(SPEC))
@@ -24,34 +38,55 @@ datas = [
     (os.path.join(HERE, "meta_decks"), "meta_decks"),
     (os.path.join(HERE, "examples"), "examples"),
     (os.path.join(HERE, "README.md"), "."),
+    (os.path.join(HERE, "PACKAGING.md"), "."),
 ]
+binaries = []
 
 hiddenimports = [
-    # 本專案動態 import
-    "bench", "build_meta", "class_icon", "launcher", "match_log",
-    "mulligan", "startup_check", "tracker_panel",
+    # 本專案模組（main 為入口，其餘多為延遲 import）
+    "bench", "build_meta", "class_icon", "compile_effects_llm",
+    "config", "curriculum", "explain", "ismcts_config",
+    "launcher", "match_log", "match_report",
     "module_1_database", "module_2_simulator",
     "module_3_belief_tracker", "module_4_brain",
     "module_5_perception", "module_6_overlay",
-    "module_7_calibrator", "compile_effects_llm", "config",
-    "token_stats",
-    # 第三方延遲/動態載入
-    "dxcam", "keyboard", "rapidocr_onnxruntime",
-    "imagehash", "PIL", "cv2", "httpx",
-    "playwright", "playwright.sync_api",
+    "module_7_calibrator", "mulligan", "startup_check",
+    "token_stats", "tracker_panel", "train_eval",
+    # 第三方（依實際 import；torch/PyQt6/opencv 為推論與 UI 必需）
+    "torch", "torch.nn", "torch.nn.functional",
+    "numpy", "cv2", "PIL", "PIL.Image", "imagehash",
+    "PyQt6.QtCore", "PyQt6.QtGui", "PyQt6.QtWidgets",
+    "dxcam", "keyboard", "rapidocr_onnxruntime", "onnxruntime",
+    "httpx", "playwright", "playwright.sync_api",
+    "pydantic", "google.genai", "google.genai.types", "openai",
 ]
+
+for _pkg in ("rapidocr_onnxruntime", "playwright"):
+    try:
+        _datas, _binaries, _hidden = collect_all(_pkg)
+        datas += _datas
+        binaries += _binaries
+        hiddenimports += _hidden
+    except Exception:
+        pass
+for _pkg in ("dxcam", "keyboard"):
+    try:
+        hiddenimports += collect_submodules(_pkg)
+    except Exception:
+        pass
+hiddenimports = sorted(set(hiddenimports))
 
 a = Analysis(
     [os.path.join(HERE, "main.py")],
     pathex=[HERE],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        # 訓練/爬蟲以外的重型可選依賴不排除 torch（推論必需）
+        # 未使用的重型/互動套件（torch 為推論必需，不排除）
         "tkinter", "matplotlib", "IPython", "jupyter",
     ],
     win_no_prefer_redirects=False,
@@ -65,7 +100,7 @@ exe = EXE(
     pyz,
     a.scripts,
     [],
-    exclude_binaries=True,
+    exclude_binaries=True,  # onedir：二進位由 COLLECT 收集
     name="sv_ai_v2",
     debug=False,
     bootloader_ignore_signals=False,

@@ -347,16 +347,26 @@ class PlayerDeckManager:
         obs = Counter(cid for cid in visible_card_ids if cid in self.db.cards)
         if obs and self.saved_decks:
             best_name, best_score = "", -1
+            scores = []
             for name, deck_ids in self.saved_decks.items():
                 deck_cnt = Counter(deck_ids)
-                score = sum(min(qty, deck_cnt[cid]) for cid, qty in obs.items())
+                score = sum(min(qty, deck_cnt[cid])
+                            for cid, qty in obs.items())
+                scores.append(score)
                 if score > best_score:
                     best_score, best_name = score, name
             # Step30: 對局中手牌誤辨識不得切換牌組；需至少
-            # 命中3張且領先次名2張才 auto-match。
-            scores=sorted((sum(min(q,Counter(d)[c]) for c,q in obs.items()) for d in self.saved_decks.values()),reverse=True)
-            runner=scores[1] if len(scores)>1 else 0
-            if best_score >= 3 and best_score-runner>=2 and best_name != self.active_deck_name:
+            # 命中 3 張且領先次名 2 張才 auto-match。
+            # Step31 #4（僅文件化，門檻不變）：已知限制——兩套
+            # 同職業高重疊構築時，手牌命中差常 <2，auto_match
+            # 可能永遠不切換；此為刻意取捨（對局中誤切後果比
+            # 不切嚴重，不切時沿用使用者手動設定的 active
+            # deck）。高重疊牌組請手動切換；門檻放寬待實機
+            # 誤辨識率/牌組重疊度資料再議。
+            scores.sort(reverse=True)
+            runner = scores[1] if len(scores) > 1 else 0
+            if (best_score >= 3 and best_score - runner >= 2
+                    and best_name != self.active_deck_name):
                 self._set_active_deck_locked(best_name)
         return [self.db.cards[cid] for cid in self.active_deck_ids if cid in self.db.cards]
 
@@ -431,6 +441,12 @@ class OpponentBeliefTracker:
         self.class_evidence: Counter = Counter()
         self._class_evidence_order: list[str] = []
         self.exposed_cards = Counter()
+        # Step31（Gemini 審查 #2＋自發現 A）：對手未辨識格數與
+        # token 職業證據計數須正式初始化並於新局歸零，否則
+        # 跨局殘留（面板短暫顯示上一局未辨識數；同一 token
+        # 第二局起不再貢獻職業證據）。
+        self.opp_unidentified_count: int = 0
+        self._token_exposed: Counter = Counter()
         self.known_hand_tokens: list[str] = []
         # Step 2: 上一 tick 對手場上卡計數，供曝光去重差分（見
         # observe_opponent_board 語意說明）。
@@ -468,6 +484,13 @@ class OpponentBeliefTracker:
         else:
             order.clear()
         self.exposed_cards.clear()
+        # Step31 #2＋A：跨局歸零（getattr 防禦 __new__ 舊物件）
+        self.opp_unidentified_count = 0
+        token_exposed = getattr(self, "_token_exposed", None)
+        if token_exposed is None:
+            self._token_exposed = Counter()
+        else:
+            token_exposed.clear()
         self.known_hand_tokens.clear()
         # getattr 防禦:以 __new__ 建構的舊測試物件可能缺此欄位
         prev = getattr(self, "_prev_board_counter", None)
@@ -486,6 +509,11 @@ class OpponentBeliefTracker:
             self.class_source = None
         if not hasattr(self, "class_uncertain"):
             self.class_uncertain = False
+        # Step31 #2＋A：__new__ 舊物件補齊跨局歸零欄位
+        if not hasattr(self, "opp_unidentified_count"):
+            self.opp_unidentified_count = 0
+        if getattr(self, "_token_exposed", None) is None:
+            self._token_exposed = Counter()
 
     def _apply_class_evidence_locked(self):
         """依曝光證據重算職業（多數/最新同票）並標記不確定。"""
@@ -558,14 +586,21 @@ class OpponentBeliefTracker:
         # 衍生物曝光不提供構築資訊（不在任何牌組內），不記錄，
         # 否則所有構築同等受罰、後驗被無資訊事件稀釋。
         # Step30: 衍生物不進構築似然，但職業仍為證據。
-        if cid and cid in self.db.cards and not is_deck_card(self.db.cards[cid]):
-            try: cc=int(self.db.cards[cid].get("class_id",0) or 0)
-            except (TypeError,ValueError): cc=0
-            if str(cc) in CLASS_NAMES and getattr(self,'_token_exposed',Counter())[cid] < 3:
-                if not hasattr(self,'_token_exposed'): self._token_exposed=Counter()
-                self._token_exposed[cid]+=1
-                self.class_evidence[str(cc)]+=1
-                self._class_evidence_order.append(str(cc))
+        if (cid and cid in self.db.cards
+                and not is_deck_card(self.db.cards[cid])):
+            try:
+                token_class = int(
+                    self.db.cards[cid].get("class_id", 0) or 0)
+            except (TypeError, ValueError):
+                token_class = 0
+            # Step31 A：_token_exposed 已由 __init__/reset/
+            # _ensure_class_state 保證存在並跨局歸零；每 cid
+            # 上限 3 次計入職業證據，但不進 exposed_cards。
+            if (str(token_class) in CLASS_NAMES
+                    and self._token_exposed[cid] < 3):
+                self._token_exposed[cid] += 1
+                self.class_evidence[str(token_class)] += 1
+                self._class_evidence_order.append(str(token_class))
                 self._apply_class_evidence_locked()
             return
         if (cid and cid in self.db.cards
