@@ -82,7 +82,8 @@ from module_2_simulator import SVHeadlessEnv  # noqa: E402
 from module_3_belief_tracker import OpponentBeliefTracker  # noqa: E402
 from module_5_perception import (  # noqa: E402
     MatchLifecycleTracker, MatchPhase, ScreenPerception,
-    apply_snapshot_state, clamp_int, count_earth_sigils, count_lit_orbs,
+    apply_snapshot_state, choose_board_count, clamp_int, classify_orb_cell,
+    count_earth_sigils, count_lit_orbs,
     join_ocr_segments, parse_ocr_int, parse_pp_text, prepare_ocr_image,
 )
 from module_7_calibrator import label_position  # noqa: E402
@@ -109,19 +110,44 @@ class TestConfigContract(unittest.TestCase):
                      "my_graveyard", "opp_graveyard", "opp_class_icon",
                      "opp_pp"):
             self.assertIn(name, config.ROI_MAP)
-        # 2026-12-12 實機校準後：HP/PP/墓地已校準，不再列為未校準；
-        # EP/SEP 語意與職業分類仍待確認，保留標記。
+        # 第二輪校準後：HP/PP/墓地/EP/SEP 菱形語意皆已實機驗證；
+        # 僅 opp_class_icon 分類器未完成，保留未校準標記。
         for name in ("opp_hp", "my_hp", "my_pp", "opp_pp",
-                     "my_graveyard", "opp_graveyard"):
+                     "my_graveyard", "opp_graveyard",
+                     "ep_orbs", "sep_orbs", "opp_ep_orbs", "opp_sep_orbs"):
             self.assertNotIn(name, config.UNCALIBRATED_ROIS)
-        for name in ("ep_orbs", "sep_orbs", "opp_class_icon"):
-            self.assertIn(name, config.UNCALIBRATED_ROIS)
+        self.assertIn("opp_class_icon", config.UNCALIBRATED_ROIS)
         config.validate_roi_map()  # 不應 raise
+
+    def test_dynamic_slot_boxes_centered(self):
+        # 場上依數量置中：1 隻在中央、3 隻間距 205px、對手 4 隻 210px
+        one = config.board_slot_boxes(1, "my")
+        self.assertEqual(len(one), 1)
+        self.assertAlmostEqual((one[0][0] + one[0][2]) / 2, 0.5, places=3)
+        three = config.board_slot_boxes(3, "my")
+        centers = [(b[0] + b[2]) / 2 * 1920 for b in three]
+        self.assertAlmostEqual(centers[1] - centers[0], 205, places=1)
+        four = config.board_slot_boxes(4, "opp")
+        centers = [(b[0] + b[2]) / 2 * 1920 for b in four]
+        self.assertAlmostEqual(centers[0], 645, places=1)
+        self.assertAlmostEqual(centers[1] - centers[0], 210, places=1)
+        self.assertEqual(config.board_slot_boxes(0, "my"), [])
+        self.assertEqual(len(config.board_slot_boxes(99, "my")), 5)
+        # 手牌 6 張間距約 185px、整體中心約 x=1015
+        six = config.hand_slot_boxes(6)
+        centers = [(b[0] + b[2]) / 2 * 1920 for b in six]
+        self.assertAlmostEqual(centers[1] - centers[0], 185, places=1)
+        self.assertAlmostEqual(sum(centers) / len(centers), 1015, places=1)
+        config.validate_roi_map({"slots": config.board_slot_boxes(5, "opp")})
+        config.validate_roi_map({"slots": config.hand_slot_boxes(9)})
 
     def test_parse_pp_text(self):
         self.assertEqual(parse_pp_text("1/1"), (1, 1, True))
         self.assertEqual(parse_pp_text("0D/1"), (0, 1, True))
         self.assertEqual(parse_pp_text("10/10"), (10, 10, True))
+        # 第二輪實機：opp_pp「0/6」斜線誤讀為 1，黏成「016」
+        self.assertEqual(parse_pp_text("016"), (0, 6, True))
+        self.assertEqual(parse_pp_text("1010"), (10, 10, True))
         self.assertEqual(parse_pp_text("1"), (0, 0, False))
         self.assertEqual(parse_pp_text(None), (0, 0, False))
 
@@ -185,6 +211,19 @@ class TestPureHelpers(unittest.TestCase):
         self.assertEqual(count_lit_orbs([0.5, 0.01]), 1)
         self.assertEqual(count_lit_orbs([0.0, 0.0]), 0)
         self.assertEqual(count_lit_orbs([0.9, 0.9]), 2)
+        # 中心取樣實機值：亮 SEP 0.27/0.43、灰 SEP <=0.14
+        self.assertEqual(count_lit_orbs([0.265, 0.43]), 2)
+        self.assertEqual(count_lit_orbs([0.14, 0.029]), 0)
+
+    def test_classify_orb_cell(self):
+        self.assertEqual(classify_orb_cell(0.75, 180), "lit")
+        self.assertEqual(classify_orb_cell(0.06, 77), "spent")   # 已消耗深暗
+        self.assertEqual(classify_orb_cell(0.03, 156), "locked")  # 灰未解鎖
+
+    def test_choose_board_count(self):
+        self.assertEqual(choose_board_count({1: 0.53, 3: 0.41, 5: 0.27}), 1)
+        self.assertEqual(choose_board_count({1: -0.06, 4: -0.20}), 0)
+        self.assertEqual(choose_board_count({}), 0)
 
     def test_count_earth_sigils(self):
         cards = [
@@ -341,6 +380,9 @@ class TestCaptureSnapshot(unittest.TestCase):
             [config.ROI_MAP["my_hand_slots"][i] for i in range(3)],
         )
         perc._color_ratio = lambda img, hsv: 0.0
+        # 空白 stub 畫面偵測不到場上數量，mock 為滿場 5 格
+        perc.detect_board_boxes = lambda frame, side: \
+            config.board_slot_boxes(5, side)
         orb_values = {"ep": (1, True), "sep": (2, True),
                       "opp_ep": (0, False), "opp_sep": (1, True)}
         perc._read_orb_count = lambda frame, roi, hsv, key, max_orbs=2: \

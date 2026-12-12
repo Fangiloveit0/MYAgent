@@ -62,10 +62,18 @@ def run_roi_diagnostic(perception: ScreenPerception):
     draw_and_log("extra_pp_btn", ROI_MAP["extra_pp_btn"], (0, 165, 255), read_ocr=False)
     draw_and_log("end_turn_btn", ROI_MAP["end_turn_btn"], (255, 255, 0), read_ocr=False)
 
-    for idx, box in enumerate(ROI_MAP["my_board_slots"]):
+    # 場上依數量置中：畫偵測到的實際格子（無偵測方法時退回滿額模板）
+    detect = getattr(perception, "detect_board_boxes", None)
+    my_boxes = detect(frame, "my") if detect else ROI_MAP["my_board_slots"]
+    opp_boxes = detect(frame, "opp") if detect else ROI_MAP["opp_board_slots"]
+    print(f"  [場上偵測] 我方 {len(my_boxes)} 格 / 對手 {len(opp_boxes)} 格")
+    for idx, box in enumerate(my_boxes):
         draw_and_log(f"my_board_{idx}", box, (0, 255, 0), read_ocr=False)
-    for idx, box in enumerate(ROI_MAP["opp_board_slots"]):
+    for idx, box in enumerate(opp_boxes):
         draw_and_log(f"opp_board_{idx}", box, (255, 0, 255), read_ocr=False)
+    for name in ("my_hand_count", "opp_hand_count"):
+        if name in ROI_MAP:
+            draw_and_log(name, ROI_MAP[name], (0, 255, 128))
 
     # 資源 ROI（2026-12-12 實機校準；UNCALIBRATED 者語意/閾值待確認）
     print("  [資源 ROI]")
@@ -85,8 +93,8 @@ def run_roi_diagnostic(perception: ScreenPerception):
             ("opp_sep_orbs", HSV_SEP_ORB, "opp_sep"),
         ):
             count, ok = perception._read_orb_count(frame, roi_key, hsv, key)
-            print(f"  - {roi_key:16s} | 亮起菱形: {count} | "
-                  f"信心: {'ok' if ok else '低（全暗/未對準，回退 last-known）'}")
+            print(f"  - {roi_key:16s} | 剩餘點數: {count} | "
+                  f"信心: {'ok' if ok else '低（讀取失敗，回退 last-known）'}")
     if hasattr(perception, "_extract_opp_class_icon"):
         info = perception._extract_opp_class_icon(frame)
         print(f"  - opp_class_icon   | 擷取形狀: {info['icon_shape']} | "

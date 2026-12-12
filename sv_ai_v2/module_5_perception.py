@@ -5,7 +5,8 @@ import numpy as np
 from rapidocr_onnxruntime import RapidOCR
 from config import (
     ROI_MAP, HSV_GREEN_GLOW, HSV_RED_COST, HSV_PURPLE_SEVO,
-    HSV_EP_ORB, HSV_SEP_ORB, HSV_END_TURN_BLUE,
+    HSV_EP_ORB, HSV_SEP_ORB, HSV_END_TURN_BLUE, HSV_ATK_BADGE_BLUE,
+    board_slot_boxes, hand_slot_boxes,
 )
 from module_1_database import CardDatabase
 from module_2_simulator import SVHeadlessEnv, Follower
@@ -87,6 +88,17 @@ def parse_pp_text(text) -> tuple[int, int, bool]:
     無法取得兩個整數時回 (0, 0, False)。
     """
     nums = [int(n) for n in re.findall(r"\d+", str(text or ""))]
+    if len(nums) == 1:
+        # 斜線被誤讀為「1」時整段黏成一個數字，如實機圖「0/6」讀成
+        # 「016」：三位數且中間為 1 時拆為 cur/max；「1010」視為 10/10。
+        digits = re.findall(r"\d+", str(text or ""))[0]
+        if len(digits) == 3 and digits[1] == "1":
+            cur, max_pp = int(digits[0]), int(digits[2])
+            if 1 <= max_pp <= 10 and cur <= max_pp:
+                return cur, max_pp, True
+        if digits == "1010":
+            return 10, 10, True
+        return 0, 0, False
     if len(nums) < 2:
         return 0, 0, False
     cur = clamp_int(nums[0], 0, 10)
@@ -94,9 +106,41 @@ def parse_pp_text(text) -> tuple[int, int, bool]:
     return cur, max_pp, True
 
 
-def count_lit_orbs(color_ratios: list[float], threshold: float = 0.08) -> int:
-    """依每個圓球格子的亮色比例計算亮起的圓球數（純函式，可測試）。"""
+def count_lit_orbs(color_ratios: list[float], threshold: float = 0.18) -> int:
+    """依每個菱形中心區的亮色比例計算亮起數（純函式，可測試）。
+
+    門檻 0.18 依第二輪實機量測：亮起 EP 中心比例 0.61-0.87、
+    亮起 SEP 0.27-0.43，未解鎖灰 SEP <=0.14、已消耗 <=0.06。
+    """
     return sum(1 for r in color_ratios if r is not None and r > threshold)
+
+
+def classify_orb_cell(color_ratio: float, mean_value: float,
+                      threshold: float = 0.18) -> str:
+    """分類單顆 EP/SEP 菱形狀態（純函式，可測試）。
+
+    - "lit"：亮色（可用，或 EP 未解鎖的淡金，點數仍在）
+    - "spent"：中心深暗（mean V < 95，已消耗）
+    - "locked"：灰色未解鎖（SEP），點數仍在
+    剩餘點數 = lit + locked。
+    """
+    if color_ratio is not None and color_ratio > threshold:
+        return "lit"
+    if mean_value is not None and mean_value < 95:
+        return "spent"
+    return "locked"
+
+
+def choose_board_count(scores: dict, min_score: float = 0.15) -> int:
+    """由各數量假設的佔據分數選場上數量（純函式，可測試）。
+
+    scores 為 {count: 分數}，分數已含每格懲罰；最高分不超過
+    min_score 時視為空場回 0。
+    """
+    if not scores:
+        return 0
+    best = max(scores, key=lambda c: scores[c])
+    return int(best) if scores[best] > min_score else 0
 
 
 def count_earth_sigils(board_cards: list[dict]) -> int:
@@ -418,6 +462,8 @@ class ScreenPerception:
         self.last_snapshot_meta: dict = {}
         # Step 2: 最近一次觀測到的我方手牌 id（供記牌器面板扣除手牌）
         self.last_hand_ids: list[str] = []
+        # 最近一次偵測到的雙方場上格子（置中排版，供 overlay 對位）
+        self.last_board_boxes: dict = {"my": [], "opp": []}
         self.ocr = RapidOCR()
         self.camera = None
         try:
@@ -456,10 +502,13 @@ class ScreenPerception:
     def _read_orb_count(self, frame: np.ndarray, roi_key: str,
                         hsv_range: tuple, key: str,
                         max_orbs: int = 2) -> tuple[int, bool]:
-        """以色彩比例計算 ROI 內亮起的 EP/SEP 菱形點數。
+        """以菱形中心取樣分類 EP/SEP，回傳剩餘點數（lit+locked）。
 
-        ROI 為主戰者下方金/紫徽章底部的兩顆菱形（2026-12-12 校準）；
-        SEP 未解鎖時菱形呈灰色，亮起數 0 標低信心並回退 last-known。
+        ROI 為主戰者下方金/紫徽章底部的兩顆菱形。整格色彩比例會被
+        徽章光暈灌水（第二輪實機：對手 EP 一亮一暗整格皆 >0.30），
+        故只取每格中心 40%x40% 區域分類：亮色=lit、深暗=spent、
+        灰色=locked（未解鎖但點數仍在，與模擬器 ep/sep 語意一致，
+        可用時機由 legal mask 的回合門檻把關）。
         """
         fallback = clamp_int(self.last_known.get(key, max_orbs), 0, max_orbs)
         box = ROI_MAP.get(roi_key)
@@ -469,17 +518,22 @@ class ScreenPerception:
         if img is None or img.size == 0 or img.shape[1] < max_orbs:
             return fallback, False
         cell_w = img.shape[1] // max_orbs
-        ratios = [
-            self._color_ratio(img[:, i * cell_w:(i + 1) * cell_w], hsv_range)
-            for i in range(max_orbs)
-        ]
-        count = clamp_int(count_lit_orbs(ratios), 0, max_orbs)
-        # 全暗可能是尚未解鎖/座標未對準而非真的 0 點：保留讀值但標低信心，
-        # 由呼叫端決定是否採用（capture 時與 FSM last-known 取較可信者）。
-        ok = count > 0
-        if ok:
-            self.last_known[key] = count
-        return count, ok
+        states = []
+        for i in range(max_orbs):
+            cell = img[:, i * cell_w:(i + 1) * cell_w]
+            h, w = cell.shape[:2]
+            center = cell[int(h * 0.3):int(h * 0.7),
+                          int(w * 0.3):int(w * 0.7)]
+            if center.size == 0:
+                return fallback, False
+            ratio = self._color_ratio(center, hsv_range)
+            hsv = cv2.cvtColor(center, cv2.COLOR_BGR2HSV)
+            mean_v = float(hsv[:, :, 2].mean())
+            states.append(classify_orb_cell(ratio, mean_v))
+        count = clamp_int(
+            sum(1 for s in states if s in ("lit", "locked")), 0, max_orbs)
+        self.last_known[key] = count
+        return count, True
 
     def _extract_opp_class_icon(self, frame: np.ndarray) -> dict:
         """擷取對手職業徽章區域並保留介面；尚未分類，一律回 unknown。"""
@@ -498,6 +552,45 @@ class ScreenPerception:
         mask = cv2.inRange(hsv, np.array(hsv_range[0]), np.array(hsv_range[1]))
         return float(np.count_nonzero(mask)) / mask.size
 
+    def _board_slot_score(self, frame: np.ndarray, box: tuple) -> float:
+        """單一從者格子的佔據分數：攻擊徽章藍色比例 x2 + 肖像邊緣密度。
+
+        實機量測：有從者藍徽章比例 0.24-0.34、邊緣密度 0.16-0.25；
+        空位藍比例約 0、邊緣密度 0.02-0.07。護符無攻擊徽章，
+        靠邊緣密度（約 0.20）補足。邊緣以 numpy 梯度計算，不依賴
+        cv2.Canny，stub 環境亦可跑。
+        """
+        img = self._crop(frame, box)
+        if img is None or img.size == 0:
+            return 0.0
+        h, w = img.shape[:2]
+        atk_zone = img[int(h * 0.62):, :int(w * 0.42)]
+        blue = self._color_ratio(atk_zone, HSV_ATK_BADGE_BLUE)
+        upper = img[:int(h * 0.6), :]
+        gray = upper.mean(axis=2) if upper.ndim == 3 else upper
+        grad = np.zeros_like(gray, dtype=float)
+        grad[:, :-1] += np.abs(np.diff(gray.astype(float), axis=1))
+        grad[:-1, :] += np.abs(np.diff(gray.astype(float), axis=0))
+        edge = float((grad > 40).mean())
+        return 2.0 * blue + edge
+
+    def detect_board_boxes(self, frame: np.ndarray,
+                           side: str) -> list[tuple]:
+        """偵測某方場上數量並回傳置中排版的格子 ROI 清單。
+
+        場上從者依數量置中（第二輪實機確認），故逐一評估 0-5 隻
+        假設的佔據分數總和（每格扣 0.10 懲罰避免高估），取最佳者。
+        兩張實機圖驗證：我方 1/3 隻、對手 0/4 隻皆正確。
+        """
+        scores = {}
+        for count in range(1, 6):
+            boxes = board_slot_boxes(count, side)
+            scores[count] = sum(
+                self._board_slot_score(frame, b) for b in boxes
+            ) - 0.10 * count
+        count = choose_board_count(scores)
+        return board_slot_boxes(count, side)
+
     def extract_all_hand_cards(self, frame: np.ndarray, cur_pp: int) -> tuple[list[dict], list[tuple]]:
         h, w, _ = frame.shape
         y0, x0 = int(h * 0.80), int(w * 0.14)
@@ -513,6 +606,26 @@ class ScreenPerception:
             [cv2.boundingRect(c) for c in contours if 16 <= cv2.boundingRect(c)[2] <= 46],
             key=lambda b: b[0]
         )
+
+        # 資訊列手牌張數校驗：費用圓圈錨點易受卡圖綠/紅色干擾
+        # （第二輪實機 6 張手牌偵測到 9-17 個假錨點），錨點數與
+        # 手牌數不符時改用依張數置中的 hand_slot_boxes 槽位。
+        hand_count, hc_ok = parse_ocr_int(
+            self._ocr_text(self._crop(frame, ROI_MAP["my_hand_count"])),
+            0, 0, 9)
+        if hc_ok and hand_count > 0 and len(anchors) != hand_count:
+            cards, boxes = [], []
+            for box in hand_slot_boxes(hand_count):
+                slot_img = self._crop(frame, box)
+                info = self.db.identify_crop(slot_img) or {
+                    "id": "unknown_hand", "name": "未辨識手牌",
+                    "cost": min(cur_pp, 2), "atk": 2, "hp": 2,
+                    "type": "follower", "target": "none",
+                    "keywords": [], "effects": {},
+                }
+                cards.append(info)
+                boxes.append(box)
+            return cards, boxes
 
         if not anchors:
             cards, boxes = [], []
@@ -578,7 +691,7 @@ class ScreenPerception:
         except Exception:
             hand_ids = None
         opp_board_ids = []
-        for box in ROI_MAP["opp_board_slots"]:
+        for box in self.detect_board_boxes(frame, "opp"):
             card = self.db.identify_crop(self._crop(frame, box))
             if card:
                 opp_board_ids.append(card["id"])
@@ -659,24 +772,37 @@ class ScreenPerception:
         self.fsm.observe_hand_cards(self.last_hand_ids, is_my_turn=True)
 
         my_board_cards: list[dict] = []
-        for side_idx, key in enumerate(["my_board_slots", "opp_board_slots"]):
-            for box in ROI_MAP[key]:
+        # 場上依數量置中排版：先偵測雙方數量取得實際格子，
+        # 偵測到的每格皆為佔據狀態，不再以 hp OCR >0 作為存在門檻
+        # （護符無攻擊徽章、部分血量徽章 OCR 會漏讀，如實機圖2
+        # 我方第三格 hp=1 未讀到）；hp 漏讀時以 1 佔位。
+        self.last_board_boxes = {
+            "my": self.detect_board_boxes(frame, "my"),
+            "opp": self.detect_board_boxes(frame, "opp"),
+        }
+        meta["board_counts"] = {
+            side: len(boxes) for side, boxes in self.last_board_boxes.items()
+        }
+        for side_idx, side in enumerate(["my", "opp"]):
+            for box in self.last_board_boxes[side]:
                 slot_img = self._crop(frame, box)
                 h, w, _ = slot_img.shape
-                atk = self._read_int(slot_img[int(h*0.65):, :int(w*0.45)], 0)
-                hp = self._read_int(slot_img[int(h*0.65):, int(w*0.55):], 0)
-                if hp > 0:
-                    c_info = self.db.identify_crop(slot_img) or {"id": "unit", "name": "場上從者", "keywords": []}
-                    f = Follower({**c_info, "atk": atk, "hp": hp}, summon_sick=False)
-                    if self._color_ratio(slot_img, HSV_PURPLE_SEVO) > 0.05:
-                        f.immune_turn = True
-                        # 場上出現超進化無敵外框 -> 記錄該方已超進化
-                        self.fsm.record_super_evolve(side_idx)
-                    if side_idx == 0:
-                        f.can_attack = self._color_ratio(slot_img, HSV_GREEN_GLOW) > 0.04
-                        f.can_face = f.can_attack
-                        my_board_cards.append(c_info)
-                    env.boards[side_idx].append(f)
+                # 攻防徽章位於框內下半部左右兩側（第二輪校準驗證：
+                # 圖2 對手 2/2、2/2、2/2、3/5 與我方 4/4 皆正確）
+                atk = self._read_int(slot_img[int(h*0.62):, :int(w*0.42)], 0)
+                hp = self._read_int(slot_img[int(h*0.62):, int(w*0.58):], 0)
+                c_info = self.db.identify_crop(slot_img) or {"id": "unit", "name": "場上從者", "keywords": []}
+                f = Follower({**c_info, "atk": atk, "hp": hp if hp > 0 else 1},
+                             summon_sick=False)
+                if self._color_ratio(slot_img, HSV_PURPLE_SEVO) > 0.05:
+                    f.immune_turn = True
+                    # 場上出現超進化無敵外框 -> 記錄該方已超進化
+                    self.fsm.record_super_evolve(side_idx)
+                if side_idx == 0:
+                    f.can_attack = self._color_ratio(slot_img, HSV_GREEN_GLOW) > 0.04
+                    f.can_face = f.can_attack
+                    my_board_cards.append(c_info)
+                env.boards[side_idx].append(f)
 
         # 土印：場地掃描為主；辨識失敗時 FSM 保存值可能較可信，取較大者
         scanned_sigils = count_earth_sigils(my_board_cards)

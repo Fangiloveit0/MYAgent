@@ -28,14 +28,60 @@ MAX_BOARD = 5
 # HP 為主戰者右側紅色盾牌數字、PP 為右側 PP 牌數字（不含 "PP" 字樣）、
 # 墓地為左下「墓場 xN」與右上骷髏後數字、EP/SEP 為主戰者下方金/紫
 # 徽章底部的兩顆菱形點（左下與右上的五個暗圓圈並非 EP/SEP，未納入）。
-# UNCALIBRATED_ROIS 位置已對準，但語意/色彩閾值仍待實機確認：
-# SEP 菱形在未解鎖回合呈灰色（亮起數 0 不等於 SEP=0，讀取回退
-# last-known），opp_class_icon 分類器尚未實作。board/hand slots 為
-# 空場/扇形手牌下無法完全驗證的保留值（手牌以動態費用圓圈偵測為主）。
+# 第二輪校準（2026-12-12 兩張重跑圖）：資源 ROI 與 EP/SEP 菱形語意
+# 已驗證——菱形亮色=可用、淡金/灰=未解鎖但點數仍在、深藍黑=已消耗，
+# 感知層以菱形中心取樣分類，計數為「剩餘點數」。
+# 場上從者依數量置中排版（非固定 5 格）：1 隻在中央、3 隻間距約
+# 205px、對手 4 隻間距約 210px，見 board_slot_boxes()；2/5 隻為
+# 同公式外推，尚未實機驗證。手牌同樣依張數置中且間距隨張數壓縮，
+# 見 hand_slot_boxes()（6 張間距約 185px 已驗證）。
+# opp_class_icon 分類器尚未實作，保留未校準標記。
 UNCALIBRATED_ROIS = (
-    "ep_orbs", "sep_orbs", "opp_ep_orbs", "opp_sep_orbs",
     "opp_class_icon",
 )
+
+
+def board_slot_boxes(count: int, side: str) -> list:
+    """依場上數量回傳置中排版的從者格子 ROI 清單（正規化座標）。
+
+    side 為 "my" 或 "opp"。量測依據（1920x1080）：格子中心 x=960，
+    我方間距 205px、對手 210px，框寬 190px（含攻防徽章）；
+    我方 y 475-705、對手 y 255-460（完整涵蓋肖像與攻防徽章，
+    徽章位於框內下半部左右兩側）。count 夾在 0..MAX_BOARD。
+    """
+    count = max(0, min(MAX_BOARD, int(count)))
+    if count == 0:
+        return []
+    spacing = 210 if side == "opp" else 205
+    width = 190
+    y1, y2 = (255, 460) if side == "opp" else (475, 705)
+    boxes = []
+    for i in range(count):
+        cx = 960 + (i - (count - 1) / 2) * spacing
+        boxes.append(((cx - width / 2) / 1920, y1 / 1080,
+                      (cx + width / 2) / 1920, y2 / 1080))
+    return boxes
+
+
+def hand_slot_boxes(count: int) -> list:
+    """依手牌張數回傳置中排版的手牌 ROI 清單（正規化座標）。
+
+    量測依據（1920x1080，6 張手牌）：卡片中心約 x=565..1500，
+    間距約 185px、整體中心約 x=1015，卡頂約 y=855。
+    張數少時間距上限 200px，張數多時依 925/(count-1) 壓縮重疊；
+    僅 5-6 張有實機圖驗證，其餘為外推。count 夾在 0..MAX_HAND。
+    """
+    count = max(0, min(MAX_HAND, int(count)))
+    if count == 0:
+        return []
+    spacing = 200.0 if count <= 5 else max(120.0, 925.0 / (count - 1))
+    width = 190.0
+    boxes = []
+    for i in range(count):
+        cx = 1015 + (i - (count - 1) / 2) * spacing
+        boxes.append(((cx - width / 2) / 1920, 855 / 1080,
+                      (cx + width / 2) / 1920, 1.0))
+    return boxes
 ROI_MAP = {
     "opp_hp": (0.563, 0.085, 0.604, 0.145),
     "my_hp": (0.582, 0.690, 0.623, 0.750),
@@ -45,15 +91,15 @@ ROI_MAP = {
     "end_turn_btn": (0.857, 0.344, 0.976, 0.549),
     "mulligan_btn": (0.430, 0.760, 0.570, 0.830),
     "turn_banner": (0.380, 0.440, 0.620, 0.540),
-    "my_hand_slots": [
-        (0.180 + i * 0.072, 0.810, 0.250 + i * 0.072, 0.970) for i in range(9)
-    ],
-    "my_board_slots": [
-        (0.240 + i * 0.104, 0.510, 0.335 + i * 0.104, 0.645) for i in range(5)
-    ],
-    "opp_board_slots": [
-        (0.240 + i * 0.104, 0.310, 0.335 + i * 0.104, 0.445) for i in range(5)
-    ],
+    # 槽位清單為滿額模板（9 張手牌 / 5 隻從者）；實際排版依數量置中，
+    # 感知層應以 hand_slot_boxes(count) / board_slot_boxes(count, side)
+    # 取得當下格子，不要直接假設固定位置。
+    "my_hand_slots": hand_slot_boxes(MAX_HAND),
+    "my_board_slots": board_slot_boxes(MAX_BOARD, "my"),
+    "opp_board_slots": board_slot_boxes(MAX_BOARD, "opp"),
+    # 雙方手牌張數數字（左下/右上資訊列第一個數字），供手牌偵測校驗
+    "my_hand_count": (0.029, 0.894, 0.060, 0.944),
+    "opp_hand_count": (0.849, 0.065, 0.880, 0.116),
     # --- 2026-12-12 實機校準（見上方說明）---
     # 我方 EP/SEP：主戰者下方金色徽章(3) / 紫色徽章(5) 底部菱形點
     "ep_orbs": (0.422, 0.710, 0.462, 0.750),
@@ -95,11 +141,16 @@ validate_roi_map()
 HSV_GREEN_GLOW = ((38, 110, 110), (85, 255, 255))    # 可打出 / 可攻擊 / 減費圓圈
 HSV_RED_COST = ((0, 120, 120), (12, 255, 255))       # 增費圓圈
 HSV_PURPLE_SEVO = ((135, 90, 90), (168, 255, 255))   # 超進化無敵外框
-# EP 菱形亮起為金黃色（實機圖每格比例約 0.14-0.21，高於 0.08 門檻）；
-# SEP 菱形未解鎖時呈灰色（比例約 0.01），解鎖後預期轉紫，閾值待實機確認；
-# 讀不到時感知層回退 last-known 並標低信心。
-HSV_EP_ORB = ((18, 90, 90), (38, 255, 255))          # 進化點菱形（金黃）
-HSV_SEP_ORB = HSV_PURPLE_SEVO                        # 超進化點菱形（紫，待確認）
+# EP/SEP 菱形以「中心取樣」分類（第二輪實機量測）：亮起時中心區
+# 色彩比例 EP 約 0.61-0.87、SEP 約 0.27-0.43；未解鎖淡金 EP 中心
+# 比例仍約 0.61-0.73（點數仍在），未解鎖灰 SEP 比例 <=0.14，
+# 已消耗菱形中心呈深藍黑（mean V 約 77）。整格比例會被徽章光暈
+# 灌水（對手 EP 一亮一暗整格比例皆 >0.30），故不可用整格計數。
+HSV_EP_ORB = ((10, 70, 90), (40, 255, 255))          # 進化點菱形（金黃）
+HSV_SEP_ORB = ((125, 110, 90), (165, 255, 255))      # 超進化點菱形（亮紫）
+# 場上從者攻擊徽章為藍色菱形，作為格子佔據偵測訊號（空位約 0，
+# 有從者約 0.24-0.34；護符無攻擊徽章，靠肖像邊緣密度補足）。
+HSV_ATK_BADGE_BLUE = ((95, 80, 80), (115, 255, 255))
 # 回合結束圓鈕在我方回合為藍色（實機圖藍色比例約 0.35，綠色比例為 0），
 # 以此判斷 is_my_turn；對手回合的按鈕顏色待實機確認。
 HSV_END_TURN_BLUE = ((85, 80, 80), (105, 255, 255))
