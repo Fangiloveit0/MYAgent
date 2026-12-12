@@ -537,25 +537,97 @@ def candidate_weights_path(weights_path: str = None) -> str:
     return (weights_path or MODEL_WEIGHTS_PATH) + ".candidate.pt"
 
 
+def handle_regression_weights(model, old_state=None,
+                              weights_path: str = None,
+                              save_fn=None) -> dict:
+    """退步權重處置（Step 21 S3+B1）：還原優先、例外互不跳過。
+
+    順序刻意為：先擷取新權重 state（僅擷取、不存檔）→ 還原
+    正式權重檔（.prev.pt 覆寫；無備份但有 old_state 時直接
+    寫入 old_state）→ model.load_state_dict(old_state) 還原
+    記憶體模型（B1：回傳/後續使用的 model 不可仍是退步
+    權重）→ 移除含新權重的 checkpoint → 最後才把新權重
+    存為 candidate。每步獨立 try/except：candidate 存檔失敗
+    （如磁碟滿）不可跳過還原，還原失敗也不可跳過其餘步驟。
+    save_fn 可注入（測試用），預設 torch.save。
+    回傳 {restored_file, restored_model, checkpoint_removed,
+    candidate, errors}。
+    """
+    weights_path = weights_path or MODEL_WEIGHTS_PATH
+    save = save_fn or torch.save
+    result = {"restored_file": False, "restored_model": False,
+              "checkpoint_removed": False, "candidate": None,
+              "errors": []}
+    # 先擷取新權重（還原後 model 已是舊權重，擷取須在此之前）
+    new_state = None
+    try:
+        new_state = copy.deepcopy(model.state_dict())
+    except Exception as e:
+        result["errors"].append(f"擷取新權重失敗: {e}")
+    # 1) 還原正式權重檔（優先於 candidate 存檔）
+    backup = prev_weights_path(weights_path)
+    try:
+        if os.path.exists(backup):
+            shutil.copyfile(backup, weights_path)
+            result["restored_file"] = True
+        elif old_state is not None:
+            save(copy.deepcopy(old_state), weights_path)
+            result["restored_file"] = True
+    except Exception as e:
+        result["errors"].append(f"還原正式權重檔失敗: {e}")
+    # 2) 還原記憶體模型（B1）
+    if old_state is not None:
+        try:
+            model.load_state_dict(copy.deepcopy(old_state))
+            result["restored_model"] = True
+        except Exception as e:
+            result["errors"].append(f"還原記憶體模型失敗: {e}")
+    # 3) checkpoint 含新權重，移除避免 --resume 載回退步權重
+    try:
+        ckpt = checkpoint_path(weights_path)
+        if os.path.exists(ckpt):
+            os.remove(ckpt)
+            result["checkpoint_removed"] = True
+    except Exception as e:
+        result["errors"].append(f"移除 checkpoint 失敗: {e}")
+    # 4) 最後才存 candidate（失敗不影響上述還原）
+    if new_state is not None:
+        candidate = candidate_weights_path(weights_path)
+        try:
+            save(new_state, candidate)
+            result["candidate"] = candidate
+        except Exception as e:
+            result["errors"].append(f"candidate 存檔失敗: {e}")
+    for err in result["errors"]:
+        print(f"[Brain V2] 警告：退步權重處置：{err}")
+    return result
+
+
 def run_train_evaluation(db: CardDatabase, decks: list, model, device,
                          old_state=None, eval_games: int = 20,
                          seed: int = None, weights_path: str = None,
                          episodes: int = 0) -> dict:
-    """訓練後評估（Step 18）：新 vs 舊（若有）+ 新 vs 隨機。
+    """訓練後評估（Step 18/21 B2）：新 vs 舊（若有）+ 新 vs 隨機。
 
-    退步（vs 舊勝率 <45% 且 >=10 局）時：新權重存 candidate、
-    正式權重還原為備份舊權重並警告，不自動覆蓋舊權重；
-    未退步保留新權重（備份 .prev.pt 仍保留供手動還原）。
+    退步採兩階段檢定：第一階段 eval_games（預設 20）局勝率
+    >=45% 通過；<45% 加跑至累計 100 局，總勝率 <42% 才判
+    退步。退步時還原正式權重與記憶體模型為舊權重（優先於
+    candidate 存檔，見 handle_regression_weights）；未退步
+    保留新權重（備份 .prev.pt 仍保留供手動還原）。
     結果 append data/train_eval.jsonl。回傳評估 record。
     """
-    from train_eval import (append_train_eval, evaluate_policies,
-                            format_eval_summary, is_regression,
-                            make_greedy_policy, make_random_policy)
+    from train_eval import (REGRESSION_FINAL_GAMES, append_train_eval,
+                            evaluate_policies, format_eval_summary,
+                            is_regression, make_greedy_policy,
+                            make_random_policy, merge_eval_results,
+                            needs_regression_extension,
+                            regression_decision)
     weights_path = weights_path or MODEL_WEIGHTS_PATH
     model.eval()
     new_policy = make_greedy_policy(
         make_torch_evaluator(model, device), db)
     vs_old = None
+    vs_old_stage1 = None
     if old_state is not None:
         old_model = SVAlphaNetV2().to(device)
         try:
@@ -566,6 +638,27 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
             vs_old = evaluate_policies(
                 decks, new_policy, old_policy,
                 games=eval_games, seed=seed)
+            # Step 21 B2：第一階段 <45% 加跑至累計 100 局再判定；
+            # 加跑用不同 seed 避免重演第一階段的洗牌序列。
+            # 加跑失敗保留第一階段結果（不判退步、不丟資料）。
+            if needs_regression_extension(vs_old):
+                vs_old_stage1 = dict(vs_old)
+                extra = REGRESSION_FINAL_GAMES - vs_old["games"]
+                print(f"[Brain V2] 第一階段勝率 "
+                      f"{vs_old['winrate'] * 100:.1f}%"
+                      f"（{vs_old['games']}局）<45%，"
+                      f"加跑 {extra} 局至累計 "
+                      f"{REGRESSION_FINAL_GAMES} 局再判定退步。",
+                      flush=True)
+                try:
+                    more = evaluate_policies(
+                        decks, new_policy, old_policy, games=extra,
+                        seed=(seed + 100003) if seed is not None
+                        else None)
+                    vs_old = merge_eval_results(vs_old, more)
+                except Exception as e:
+                    print(f"[Brain V2] 警告：退步加跑評估失敗（{e}），"
+                          "保留第一階段結果，不判退步。")
         except Exception as e:
             print(f"[Brain V2] 警告：舊權重評估失敗（{e}），略過 vs 舊。")
             vs_old = None
@@ -580,26 +673,24 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
         "vs_old": vs_old,
         "vs_random": vs_random,
         "regression": bool(regression),
+        "regression_decision": regression_decision(vs_old),
         "weights": weights_path,
         "backup": prev_weights_path(weights_path)
         if os.path.exists(prev_weights_path(weights_path)) else None,
     }
+    if vs_old_stage1 is not None:
+        record["vs_old_stage1"] = vs_old_stage1
     if regression:
-        candidate = candidate_weights_path(weights_path)
-        try:
-            torch.save(model.state_dict(), candidate)
-            backup = prev_weights_path(weights_path)
-            if os.path.exists(backup):
-                shutil.copyfile(backup, weights_path)
-            # checkpoint 含新權重，退步時移除避免 --resume
-            # 又載回退步權重（續訓將改用還原後的舊權重檔）
-            ckpt = checkpoint_path(weights_path)
-            if os.path.exists(ckpt):
-                os.remove(ckpt)
-            record["candidate"] = candidate
-        except Exception as e:
-            print(f"[Brain V2] 警告：退步權重處理失敗（{e}），"
-                  "正式權重可能為新權重，備份仍在 .prev.pt。")
+        # Step 21 S3+B1：還原（檔案+記憶體）優先於 candidate
+        # 存檔，各步例外互不跳過。
+        outcome = handle_regression_weights(
+            model, old_state=old_state, weights_path=weights_path)
+        record["restored_file"] = outcome["restored_file"]
+        record["restored_model"] = outcome["restored_model"]
+        if outcome["candidate"]:
+            record["candidate"] = outcome["candidate"]
+        if outcome["errors"]:
+            record["regression_errors"] = outcome["errors"]
     print(f"[Brain V2] 訓練評估："
           f"{format_eval_summary(vs_old, vs_random, regression)}",
           flush=True)
@@ -848,9 +939,11 @@ class TacticalBrainV2:
 
         # Step 18: 依實測耗時微調下一次 sims（手動指定 sims
         # 時不微調，尊重覆寫）；bench 以 brain.sims 固定量測。
+        # Step 21 S1: 傳入實際規劃步數，短規劃不上調 sims。
         self.last_plan_ms = (time.perf_counter() - plan_start) * 1000.0
         if sims is None and hasattr(self, "sims"):
             self.sims = adapt_sims(
                 use_sims, self.last_plan_ms,
-                getattr(self, "target_ms", 1000.0))
+                getattr(self, "target_ms", 1000.0),
+                planned_steps=len(actions_ui))
         return actions_ui, win_prob

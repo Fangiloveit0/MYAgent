@@ -5,8 +5,11 @@
 - 低費曲線優先：先手 4 張、後手 5 張（+額外 PP），確保前
   2-3 回合有牌可打，避免前期空過。
 - 關鍵卡保留：低費抽牌/跳費引擎、或牌組中稀有（1-2 張）的
-  中費核心卡，後手可保留一張。
-- 高費（>=6）與重複中高費一律換掉；同名第二張以上中費換掉。
+  中費核心卡，後手可保留一張；引擎卡計入關鍵卡名額。
+- 曲線保留有上限（Step 21 A1）：低費曲線至多保留 3 張、
+  3 費至多保留 2 張，多出的低費換找中費/關鍵卡。
+- 高費（>=6）與重複中高費一律換掉；同名第二張以上中費換掉，
+  重複 3 費不以補曲線/稀有理由救回。
 - 牌組曲線本身偏高（低費卡稀少）時放寬保留門檻，避免把
   唯一能打的牌換掉換回更差的曲線。
 
@@ -73,10 +76,14 @@ def advise_mulligan(hand_cards: list, deck_cards: list,
     decisions = []
     kept_low = 0
     kept_key = 0
+    kept_three = 0
     seen_counts = Counter()
-    # 先依費用由低至高評估保留名額，輸出仍依手牌原順序
-    order = sorted(range(len(hand)),
-                   key=lambda i: int(hand[i].get("cost", 0)))
+    # 先依費用由低至高評估保留名額，輸出仍依手牌原順序；
+    # 同費用引擎卡優先佔名額（Step 21 A1 上限下先保引擎）。
+    order = sorted(
+        range(len(hand)),
+        key=lambda i: (int(hand[i].get("cost", 0)),
+                       0 if _is_engine_card(hand[i]) else 1, i))
     verdict = {}
     for idx in order:
         card = hand[idx]
@@ -86,23 +93,43 @@ def advise_mulligan(hand_cards: list, deck_cards: list,
         duplicate = seen_counts[cid] > 1
         engine = _is_engine_card(card)
         rare = deck_counts.get(cid, 0) <= 2
-        if cost <= low_threshold and not (duplicate and cost >= 3):
+        # Step 21 A1 保留上限：曲線保留 kept_low<=3、3 費保留
+        # 至多 2 張（不論以曲線/引擎/稀有理由保留皆計入）；
+        # 引擎卡不論走哪個分支保留都計 kept_key，關鍵卡名額
+        # （kept_key<1）不再被低費引擎繞過；重複 3 費不被
+        # 「補足曲線」或稀有分支救回。
+        three_ok = cost != 3 or kept_three < 2
+        if cost <= low_threshold and kept_low < 3 and three_ok \
+                and not (duplicate and cost >= 3):
             keep, reason = True, f"{cost}費低費曲線，前期可打"
             kept_low += 1
-        elif cost <= 3 and kept_low < 2:
+            kept_three += cost == 3
+            kept_key += bool(engine)
+        elif cost <= 3 and kept_low < 2 and three_ok \
+                and not (duplicate and cost >= 3):
             keep, reason = True, f"{cost}費補足前期曲線"
             kept_low += 1
-        elif engine and cost <= key_cost_cap and not duplicate:
+            kept_three += cost == 3
+            kept_key += bool(engine)
+        elif engine and cost <= key_cost_cap and not duplicate \
+                and kept_key < 1 and three_ok \
+                and not (cost <= low_threshold and kept_low >= 3):
             keep, reason = True, f"{cost}費抽牌/跳費引擎，關鍵卡保留"
             kept_key += 1
+            kept_three += cost == 3
         elif rare and cost <= key_cost_cap and kept_key < 1 \
-                and kept_low >= 2:
+                and kept_low >= 2 and three_ok and not duplicate:
             keep, reason = True, f"{cost}費牌組稀有核心卡，保留一張"
             kept_key += 1
+            kept_three += cost == 3
         elif cost >= 6:
             keep, reason = False, f"{cost}費過高，前期無法打出"
         elif duplicate:
             keep, reason = False, f"同名重複（{cost}費），換找曲線"
+        elif cost == 3 and kept_three >= 2:
+            keep, reason = False, "3費已保留2張，換找曲線"
+        elif cost <= low_threshold and kept_low >= 3:
+            keep, reason = False, "低費曲線已保留3張，換找中費"
         elif cost >= 5 and not is_second:
             keep, reason = False, f"先手{cost}費太慢，換找低費"
         else:

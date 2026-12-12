@@ -9,9 +9,10 @@ sims=20、最多 7 步規劃）的耗時，拆分：
   則載入，否則隨機初始化，forward 耗時相同）量測含推論的
   完整延遲。無 torch 時明確標示略過，不假裝量到。
 
-合成狀態不碰使用者牌組與權重（唯讀載入）；Step 18 起
-bench 結束依實測耗時推薦 sims 並寫入 data/ismcts_config.json
-（--no-write-config 可略過），live 讀取該設定自適應。
+合成狀態不碰使用者牌組與權重（唯讀載入）；bench 結束依
+實測 p95 推薦 sims（Step 21 S2），僅真實模型量測寫入
+data/ismcts_config.json（--no-write-config 可略過、stub
+不寫），live 讀取該設定自適應。
 """
 import random
 import statistics
@@ -250,17 +251,41 @@ def bench_real_model(iters: int = 5, sims: int = 20) -> dict | None:
         return None
 
 
+def bench_recommendation(real, stub, bench_sims: int,
+                         target_ms: float) -> dict:
+    """sims 推薦決策（Step 21 S2，純函式）。
+
+    - 推薦以 p95 而非中位數計算：Alt+S 體感由尾端延遲決定，
+      以中位數推薦會讓約半數分析超標。
+    - stub（無真實模型量測）不寫設定：stub 不含 NN forward，
+      耗時系統性低估，寫入會把 sims 樂觀上調污染 live 設定；
+      推薦值僅供參考顯示，write_allowed=False。
+    回傳 {source, measured_ms(p95), recommended_sims,
+    write_allowed}。
+    """
+    from ismcts_config import recommend_sims
+    measured = real if real is not None else stub
+    source = "bench-real" if real is not None else "bench-stub"
+    p95 = float((measured or {}).get("p95_ms", 0.0) or 0.0)
+    return {
+        "source": source,
+        "measured_ms": p95,
+        "recommended_sims": recommend_sims(p95, bench_sims, target_ms),
+        "write_allowed": real is not None,
+    }
+
+
 def run_bench(iters: int = 10, sims: int = None,
               write_config: bool = True,
               config_path: str = None) -> dict:
     """執行全部量測並印出報告，回傳結果 dict（供測試/報告引用）。
 
-    Step 18: 依實測中位數（真實模型優先，否則 stub）推薦
-    sims 使 Alt+S < 1 秒，寫入 ismcts_config.json 供 live
-    讀取；sims 參數為量測基準（預設讀設定檔現值）。
+    Step 18/21 S2: 依實測 p95 推薦 sims 使 Alt+S < 1 秒；
+    僅真實模型量測才寫入 ismcts_config.json 供 live 讀取，
+    stub 量測不寫設定（不含 forward，推薦偏樂觀）。
+    sims 參數為量測基準（預設讀設定檔現值）。
     """
-    from ismcts_config import (load_ismcts_config, recommend_sims,
-                               save_ismcts_config)
+    from ismcts_config import load_ismcts_config, save_ismcts_config
     cfg = load_ismcts_config(config_path)
     bench_sims = sims if sims is not None else cfg["sims"]
     print("[Bench] 合成中盤狀態（Turn 6、手牌 6、雙方場上各 3、"
@@ -287,21 +312,29 @@ def run_bench(iters: int = 10, sims: int = None,
               f"p95 {real['p95_ms']}ms | 平均規劃 {real['avg_steps']} 步")
     print("[Bench] 目標：實機單次分析中位數 < 1000ms、p95 < 1500ms"
           "（回合時限內可多次 Alt+S 重算）。")
-    # Step 18: sims 推薦（真實模型中位數優先；stub 不含 forward，
-    # 推薦值偏樂觀，source 標明供判讀，live 仍會實測微調）
-    measured = real if real is not None else stub
-    source = "bench-real" if real is not None else "bench-stub"
-    recommended = recommend_sims(
-        measured["median_ms"], bench_sims, cfg["target_ms"])
-    print(f"[Bench] sims 推薦：目前 {bench_sims}（中位數 "
-          f"{measured['median_ms']}ms，{source}）→ 建議 {recommended}"
+    # Step 21 S2: sims 推薦以 p95 計算；stub 不寫設定。
+    rec = bench_recommendation(real, stub, bench_sims, cfg["target_ms"])
+    recommended = rec["recommended_sims"]
+    print(f"[Bench] sims 推薦：目前 {bench_sims}（p95 "
+          f"{rec['measured_ms']}ms，{rec['source']}）→ 建議 {recommended}"
           f"（目標 < {cfg['target_ms']:.0f}ms）")
-    if write_config:
-        path = save_ismcts_config(
+    config_written = False
+    written_path = None
+    if write_config and rec["write_allowed"]:
+        written_path = save_ismcts_config(
             {"sims": recommended, "target_ms": cfg["target_ms"],
-             "source": source, "measured_ms": measured["median_ms"]},
+             "source": rec["source"],
+             "measured_ms": rec["measured_ms"]},
             path=config_path)
-        print(f"[Bench] 已寫入 {path}，live 將自動採用"
+        config_written = True
+        print(f"[Bench] 已寫入 {written_path}，live 將自動採用"
               "（--sims 可手動覆寫）。")
+    elif write_config:
+        print("[Bench] stub 量測不含 NN forward，推薦僅供參考，"
+              "不寫入設定檔（避免樂觀 sims 污染 live）；"
+              "請在有 torch 的實機重跑 --mode bench。")
     return {"micro": micro, "stub": stub, "real": real,
-            "recommended_sims": recommended, "bench_sims": bench_sims}
+            "recommended_sims": recommended, "bench_sims": bench_sims,
+            "source": rec["source"], "measured_ms": rec["measured_ms"],
+            "config_written": config_written,
+            "config_path": written_path}

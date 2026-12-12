@@ -1,3 +1,5 @@
+import json
+import math
 import os
 import sys
 import ctypes
@@ -207,3 +209,113 @@ HSV_ATK_BADGE_BLUE = ((95, 80, 80), (115, 255, 255))
 # 回合結束圓鈕在我方回合為藍色（實機圖藍色比例約 0.35，綠色比例為 0），
 # 以此判斷 is_my_turn；對手回合的按鈕顏色待實機確認。
 HSV_END_TURN_BLUE = ((85, 80, 80), (105, 255, 255))
+
+
+# ---------------------------------------------------------------------------
+# Step 21: overlay 視覺設定（data/overlay_config.json，可手動編輯）
+#
+# 實機問題：記牌器面板佔左側大面積、狀態列資訊過多。設定項：
+#   panel_opacity     面板/狀態列底色不透明度 0.30~1.00（預設 0.80，
+#                     約舊版 alpha 204；調低可透視後方畫面）
+#   font_size         面板基準字體 pt 8~16（預設 10；標題/狀態列 +1、
+#                     次要文字 -1，行距隨字體等比縮放）
+#   panel_width_ratio 記牌器面板寬度佔畫面寬比例 0.12~0.30
+#                     （預設 0.20，略窄於舊版 0.215 減少遮擋；
+#                     卡名截斷字數依寬度/字體自動換算）
+#   status_compact    狀態列精簡模式（預設 True：只顯示
+#                     對局/Turn/對手 top1 信心；False 顯示完整資訊）
+# 讀取容錯比照 ismcts_config：檔案缺失/損壞/非 dict 回全預設；
+# 單欄異常只回該欄預設，其餘欄位照常生效；數值一律 clamp。
+# ---------------------------------------------------------------------------
+OVERLAY_CONFIG_PATH = os.path.join(DATA_DIR, "overlay_config.json")
+
+OVERLAY_OPACITY_DEFAULT = 0.80
+OVERLAY_OPACITY_MIN = 0.30
+OVERLAY_OPACITY_MAX = 1.00
+OVERLAY_FONT_SIZE_DEFAULT = 10
+OVERLAY_FONT_SIZE_MIN = 8
+OVERLAY_FONT_SIZE_MAX = 16
+OVERLAY_PANEL_WIDTH_RATIO_DEFAULT = 0.20
+OVERLAY_PANEL_WIDTH_RATIO_MIN = 0.12
+OVERLAY_PANEL_WIDTH_RATIO_MAX = 0.30
+OVERLAY_STATUS_COMPACT_DEFAULT = True
+
+
+def default_overlay_config() -> dict:
+    return {
+        "panel_opacity": OVERLAY_OPACITY_DEFAULT,
+        "font_size": OVERLAY_FONT_SIZE_DEFAULT,
+        "panel_width_ratio": OVERLAY_PANEL_WIDTH_RATIO_DEFAULT,
+        "status_compact": OVERLAY_STATUS_COMPACT_DEFAULT,
+    }
+
+
+def _overlay_float(value, default, lo, hi) -> float:
+    # bool 是 int 子類，True/False 不是合法數值設定，視為異常回預設
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(lo, min(hi, number))
+
+
+def _overlay_bool(value, default) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "1", "yes", "on"):
+            return True
+        if lowered in ("false", "0", "no", "off"):
+            return False
+    return default
+
+
+def normalize_overlay_config(raw) -> dict:
+    """把任意來源的 overlay 設定正規化（clamp + 逐欄容錯，純函式）。"""
+    cfg = default_overlay_config()
+    if not isinstance(raw, dict):
+        return cfg
+    if "panel_opacity" in raw:
+        cfg["panel_opacity"] = _overlay_float(
+            raw["panel_opacity"], OVERLAY_OPACITY_DEFAULT,
+            OVERLAY_OPACITY_MIN, OVERLAY_OPACITY_MAX)
+    if "font_size" in raw:
+        cfg["font_size"] = int(round(_overlay_float(
+            raw["font_size"], float(OVERLAY_FONT_SIZE_DEFAULT),
+            float(OVERLAY_FONT_SIZE_MIN), float(OVERLAY_FONT_SIZE_MAX))))
+    if "panel_width_ratio" in raw:
+        cfg["panel_width_ratio"] = _overlay_float(
+            raw["panel_width_ratio"], OVERLAY_PANEL_WIDTH_RATIO_DEFAULT,
+            OVERLAY_PANEL_WIDTH_RATIO_MIN, OVERLAY_PANEL_WIDTH_RATIO_MAX)
+    if "status_compact" in raw:
+        cfg["status_compact"] = _overlay_bool(
+            raw["status_compact"], OVERLAY_STATUS_COMPACT_DEFAULT)
+    return cfg
+
+
+def load_overlay_config(path: str = None) -> dict:
+    """讀取 data/overlay_config.json；缺失/損壞回預設，不崩潰。"""
+    path = path or OVERLAY_CONFIG_PATH
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception:
+        return default_overlay_config()
+    return normalize_overlay_config(raw)
+
+
+def save_overlay_config(cfg: dict, path: str = None) -> str:
+    """寫入 overlay 設定（先正規化 clamp）；回傳實際路徑。"""
+    path = path or OVERLAY_CONFIG_PATH
+    out = normalize_overlay_config(cfg)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    return path

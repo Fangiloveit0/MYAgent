@@ -58,6 +58,23 @@ python main.py --mode train --episodes 500
 - **對局紀錄**：每局自動寫入 `data/match_log.jsonl`（結果/對手推斷/辨識信心統計，不含截圖）
 - 停止 live：切到 PowerShell/啟動視窗按 **Ctrl+C**
 
+## Overlay 視覺設定（Step 21）
+
+編輯 `data/overlay_config.json`（不存在時用預設值，損壞/超範圍自動容錯 clamp），
+重啟 live 生效：
+
+```json
+{"panel_opacity": 0.8, "font_size": 10, "panel_width_ratio": 0.2, "status_compact": true}
+```
+
+- `panel_opacity`：面板/狀態列不透明度 0.30–1.00（調低可透視後方畫面）
+- `font_size`：面板基準字體 8–16pt（行距、卡名截斷字數自動連動）
+- `panel_width_ratio`：記牌器面板寬度佔畫面比例 0.12–0.30
+- `status_compact`：狀態列精簡（預設開，只顯示對局/Turn/對手 top1 信心；
+  設 `false` 顯示牌組/勝率/耗時等完整資訊）
+
+建議標籤會自動避開下方手牌區與場上中央（上移/靠側），不需設定。
+
 ## 常見問題
 
 - **辨識不到手牌/拍到桌面**：擷取類指令（live/diag）必須讓**遊戲保持最前景**。
