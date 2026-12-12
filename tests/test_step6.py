@@ -320,11 +320,15 @@ class TestRuleBasedEffects(unittest.TestCase):
                          "destroy_opp_follower")
 
     def test_complex_needs_llm(self):
+        # Step22: choose-one/複製已支援（第一選項近似），改驗新語意；
+        # 具名衍生物身材未知仍標 needs_llm。
         c = compile_with_local_heuristic(
             "選擇1個模式：抽取2張卡片，或破壞1個敵方從者。")
-        self.assertTrue(c["needs_llm"])
-        self.assertTrue(c["unparsed_segments"])
-        unknown = compile_with_local_heuristic("入場曲 將這張卡複製到手牌。")
+        self.assertFalse(c["needs_llm"])
+        self.assertEqual([b["choose_group"] for b in c["branches"]], [1, 1])
+        copied = compile_with_local_heuristic("入場曲 將這張卡複製到手牌。")
+        self.assertFalse(copied["needs_llm"])
+        unknown = compile_with_local_heuristic("召喚1個「鋼鐵巨像」。")
         self.assertTrue(unknown["needs_llm"])
 
     def test_evo_text_branch_and_coverage(self):

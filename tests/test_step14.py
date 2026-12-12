@@ -260,23 +260,27 @@ class TestEffects14(unittest.TestCase):
         types = [a["action_type"] for a in acts(c)]
         for t in ("heal", "ramp", "buff_all_ally", "gain_keyword", "summon_follower"):  # Step16 全體增益獨立
             self.assertIn(t, types)
-        # Step21 effects: gain_keyword 無全體目標欄位，標 needs_llm
-        self.assertTrue(c["needs_llm"])
+        # Step22: gain_keyword 已有全體 target，不再標 needs_llm
+        self.assertFalse(c["needs_llm"])
 
     def test_unexpressible_still_needs_llm(self):
+        # Step22: 自傷/全體破壞/回復PP/召喚HP 已支援；身材未知仍標記
         for text in ("入場曲 給予自己的主戰者2點傷害。",
                      "破壞所有敵方從者。",
                      "入場曲 回復2點PP。",
                      "入場曲 召喚1個3/5的衍生物。"):
-            self.assertTrue(compile_with_local_heuristic(text)["needs_llm"], text)
+            self.assertFalse(compile_with_local_heuristic(text)["needs_llm"], text)
+        self.assertTrue(compile_with_local_heuristic(
+            "召喚1個「鋼鐵巨像」。")["needs_llm"])
 
     def test_coverage_improves(self):
         cards = [{"skill_text": t} for t in (
             "入場曲 抽兩張卡片。", "對敵方全體從者造成2點傷害。",
             "守護", "入場曲 將這張卡複製到手牌。")]
         cov = effects_coverage(cards)
-        self.assertEqual(cov["fully_parsed"], 3)
-        self.assertEqual(cov["needs_llm"], 1)
+        # Step22: 複製已支援，四張全解析
+        self.assertEqual(cov["fully_parsed"], 4)
+        self.assertEqual(cov["needs_llm"], 0)
 
 
 class TestSimulatorLegality(unittest.TestCase):
