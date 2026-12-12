@@ -113,6 +113,8 @@ SANDBOX_HINT = (
     "Elo 增減分；CR 跌破 1500 且打滿 30 局者自動淘汰，"
     "並自動填補新變體維持設定名額。睡覺時整夜運行，"
     "醒來看排行榜哪些變體最強與最終 CR>1800 職業分布。"
+    "段位：Epic 1650、Ultimate 1750、Legend 1850，"
+    "CR>=1850 且全體前 5% 為 Beyond。"
     "啟動前請把 Windows 電源改為「永不睡眠」。"
     "CR/勝率為自我對局相對指標，非實戰。")
 
@@ -1192,7 +1194,7 @@ def run_round(state, db, meta_pool=None,
 # 排行榜與顯示
 # ------------------------------------------------------------------
 
-def _agent_summary(agent) -> dict:
+def _agent_summary(agent, all_crs=None) -> dict:
     from ladder_cr import tier_of
     return {
         "id": agent.get("id"), "name": agent.get("name"),
@@ -1211,7 +1213,8 @@ def _agent_summary(agent) -> dict:
         "deck_diff": agent.get("deck_diff"),
         "deck_diff_size": deck_diff_size(agent.get("deck_diff")),
         "cr": round(float(agent.get("cr") or 0), 1),
-        "tier": tier_of(float(agent.get("cr") or 0)),
+        # Step65：Beyond 需全體前 5%，以全體 AI CR 判定
+        "tier": tier_of(float(agent.get("cr") or 0), all_crs),
         "games": int(agent.get("games") or 0),
         "wins": int(agent.get("wins") or 0),
         "losses": int(agent.get("losses") or 0),
@@ -1222,9 +1225,15 @@ def _agent_summary(agent) -> dict:
 
 
 def leaderboard(state, class_id=None, limit=None) -> list:
-    """排行榜：CR 高到低（同分勝率、局數），附名次。"""
-    rows = [_agent_summary(a)
-            for a in (state or {}).get("agents") or []
+    """排行榜：CR 高到低（同分勝率、局數），附名次。
+
+    Beyond 以全體牌組（所有職業）前 5% 判定，職業篩選
+    時仍用全體 CR，不因只看單職業而灌水。
+    """
+    agents = (state or {}).get("agents") or []
+    all_crs = [float(a.get("cr") or 0) for a in agents]
+    rows = [_agent_summary(a, all_crs)
+            for a in agents
             if class_id is None
             or int(a.get("class_id") or 0) == int(class_id)]
     rows.sort(key=lambda r: (r["cr"], r["winrate"] or 0, r["games"]),

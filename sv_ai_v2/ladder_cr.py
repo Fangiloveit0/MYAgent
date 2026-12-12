@@ -8,10 +8,12 @@
 設計：
 - 初始 CR 1500（Step63 起，黃金段位起點附近，避免新模型被
   高段對手碾壓或只打弱者刷分）。
-- 段位整體上移 500：青銅 <1300、白銀 1300、黃金 1500、
-  白金 1700、鑽石 1900、大師 2100、宗師 2300+。
+- 段位（Step65 Nai 定義）：青銅 <1300、白銀 1300、
+  黃金 1500（起始段位）、Epic 1650、Ultimate 1750、
+  Legend 1850；Beyond 為特殊段位，須 CR>=1850 且
+  位於全體牌組 CR 前 5%（見 tier_of 的 all_crs）。
 - K 係數：定位期（前 30 局）K=40 快速定位，之後
-  K=24，大師以上 K=16（高段穩定、防單局波動跳段）。
+  K=24，Legend 以上 K=16（高段穩定、防單局波動跳段）。
 - 對手構築 CR 同步反向更新（零和）：構築被打爆會
   降分，模型贏它拿的分自然變少，防刷弱者。
 - 配對權重：CR 差高斯權重 + 多樣性下限（每套至少
@@ -46,28 +48,62 @@ HISTORY_LIMIT = 200
 # 舊條目依局數最少淘汰，本輪交手者不刪），不無限累積
 OPPONENT_LIMIT = 200
 
-# (段位下限, 名稱) 由低到高
+# (段位下限, 名稱) 由低到高；Beyond 不在此表（需全體
+# 排名前 5% 的相對條件，單看 CR 無法判定）
 TIERS = (
     (0, "青銅"),
     (1300, "白銀"),
     (1500, "黃金"),
-    (1700, "白金"),
-    (1900, "鑽石"),
-    (2100, "大師"),
-    (2300, "宗師"),
+    (1650, "Epic"),
+    (1750, "Ultimate"),
+    (1850, "Legend"),
 )
+BEYOND_CR = 1850.0
+BEYOND_TOP_RATIO = 0.05  # 全體牌組 CR 前 5%
+BEYOND_TIER = "Beyond"
 
 LADDER_HINT = (
     "天梯 CR：模型與每套對手構築各有 CR 分數（初始 "
     "1500），依 CR 接近程度配對、勝負依 Elo 期望增減"
     "分（贏高分對手加分多、輸低分對手扣分多），段位"
-    "青銅→宗師。CR 為自我對局相對評分，非遊戲內真實"
+    "青銅→黃金→Epic（1650）→Ultimate（1750）→"
+    "Legend（1850）；CR>=1850 且全體前 5% 為 Beyond。"
+    "CR 為自我對局相對評分，非遊戲內真實"
     "天梯分。")
 
 
-def tier_of(cr) -> str:
-    """CR -> 段位名稱。"""
+def beyond_cutoff(all_crs):
+    """Beyond 門檻 CR：全體前 5% 的最低分（至少 1850）。
+
+    all_crs 為全體牌組 CR 清單（含自己）；名額以
+    ceil(總數*5%) 計（70 名取前 4 名），同分並列者
+    一併列入（CR>=門檻即算，可能略多於 5%）。
+    無全體資料回 None（無法判定 Beyond）。
+    """
+    crs = sorted((float(c) for c in (all_crs or [])),
+                 reverse=True)
+    if not crs:
+        return None
+    slots = max(1, math.ceil(len(crs) * BEYOND_TOP_RATIO))
+    return max(BEYOND_CR, crs[min(slots, len(crs)) - 1])
+
+
+def is_beyond(cr, all_crs=None) -> bool:
+    """CR>=1850 且全體前 5% 才 Beyond；無全體資料為 False。"""
+    cutoff = beyond_cutoff(all_crs)
+    return cutoff is not None and float(cr) >= cutoff
+
+
+def tier_of(cr, all_crs=None) -> str:
+    """CR -> 段位名稱。
+
+    all_crs（全體牌組 CR）有提供且 CR>=1850 位於前 5%
+    時回 Beyond；未提供時最高只到 Legend（不假裝
+    判定相對排名）。
+    """
     cr = float(cr)
+    if is_beyond(cr, all_crs):
+        return BEYOND_TIER
     name = TIERS[0][1]
     for floor, tier_name in TIERS:
         if cr >= floor:
@@ -75,13 +111,22 @@ def tier_of(cr) -> str:
     return name
 
 
-def next_tier(cr):
-    """(下一段位名稱, 還差幾分)；已宗師回 (None, 0)。"""
+def next_tier(cr, all_crs=None):
+    """(下一段位名稱, 還差幾分)；已 Beyond 回 (None, 0)。
+
+    Legend 未達 Beyond：有全體資料回距門檻分數，無全體
+    資料回 ("Beyond", None)（還需全體前 5%，非只差分數）。
+    """
     cr = float(cr)
     for floor, tier_name in TIERS:
         if cr < floor:
             return tier_name, round(floor - cr, 1)
-    return None, 0.0
+    if is_beyond(cr, all_crs):
+        return None, 0.0
+    cutoff = beyond_cutoff(all_crs)
+    if cutoff is None:
+        return BEYOND_TIER, None
+    return BEYOND_TIER, round(cutoff - cr, 1)
 
 
 def expected_score(cr_a, cr_b) -> float:
@@ -93,7 +138,7 @@ def k_factor(cr, games) -> float:
     """K 係數：定位期大、高段小。"""
     if int(games or 0) < PLACEMENT_GAMES:
         return 40.0
-    if float(cr) >= 2100:
+    if float(cr) >= BEYOND_CR:  # Legend 以上
         return 16.0
     return 24.0
 
@@ -218,6 +263,18 @@ def opponent_cr(state, name) -> float:
         return INITIAL_CR
 
 
+def population_crs(state, model_cr=None) -> list:
+    """全體 CR（模型 + 全部對手構築），供 Beyond 前 5% 判定。"""
+    crs = [float(state.get("model_cr", INITIAL_CR))
+           if model_cr is None else float(model_cr)]
+    for entry in (state.get("opponents") or {}).values():
+        try:
+            crs.append(float((entry or {}).get("cr", INITIAL_CR)))
+        except (TypeError, ValueError):
+            crs.append(INITIAL_CR)
+    return crs
+
+
 def record_matches(state, per_opponent) -> dict:
     """把一批對局結果記入 CR（就地更新 state）。
 
@@ -228,8 +285,12 @@ def record_matches(state, per_opponent) -> dict:
     """
     cr_before = float(state.get("model_cr", INITIAL_CR))
     summary = {"cr_before": cr_before, "cr_after": cr_before,
-               "delta": 0.0, "tier_before": tier_of(cr_before),
-               "tier_after": tier_of(cr_before), "games": 0,
+               "delta": 0.0,
+               "tier_before": tier_of(cr_before,
+                                      population_crs(state)),
+               "tier_after": tier_of(cr_before,
+                                     population_crs(state)),
+               "games": 0,
                "per_opponent": {}}
     opponents = state.setdefault("opponents", {})
     for name, stat in (per_opponent or {}).items():
@@ -280,7 +341,8 @@ def record_matches(state, per_opponent) -> dict:
                 del opponents[name]
     summary["cr_after"] = float(state["model_cr"])
     summary["delta"] = round(summary["cr_after"] - cr_before, 1)
-    summary["tier_after"] = tier_of(summary["cr_after"])
+    summary["tier_after"] = tier_of(summary["cr_after"],
+                                    population_crs(state))
     if summary["games"]:
         history = state.setdefault("history", [])
         history.append({
@@ -299,12 +361,13 @@ def ranked_opponents(state, names=None) -> list:
     opponents = state.get("opponents") or {}
     if names is None:
         names = list(opponents.keys())
+    all_crs = population_crs(state)
     rows = []
     for name in names:
         entry = opponents.get(str(name)) or {}
         cr = opponent_cr(state, name)
         rows.append({"name": str(name), "cr": cr,
-                     "tier": tier_of(cr),
+                     "tier": tier_of(cr, all_crs),
                      "games": int(entry.get("games", 0))})
     rows.sort(key=lambda r: r["cr"], reverse=True)
     return rows
@@ -313,11 +376,14 @@ def ranked_opponents(state, names=None) -> list:
 def format_ladder_summary(state, change=None) -> str:
     """天梯 CR 顯示（純函式）。change 為 record_matches 回傳。"""
     cr = float(state.get("model_cr", INITIAL_CR))
-    tier = tier_of(cr)
-    nxt, gap = next_tier(cr)
+    all_crs = population_crs(state)
+    tier = tier_of(cr, all_crs)
+    nxt, gap = next_tier(cr, all_crs)
     lines = [f"天梯 CR：{cr:.0f}（{tier}）"
-             + (f"，距{nxt}還差 {gap:.0f} 分" if nxt
-                else "，已達最高段位")
+             + (f"，距{nxt}還差 {gap:.0f} 分"
+                if nxt and gap is not None
+                else f"，{nxt} 需 CR>=1850 且全體前 5%"
+                if nxt else "，已達最高段位 Beyond")
              + f"；累計 {int(state.get('model_games', 0))} 局"
              f"（{int(state.get('model_wins', 0))}勝"
              f"{int(state.get('model_losses', 0))}敗"

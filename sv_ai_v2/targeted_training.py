@@ -278,7 +278,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
             # 評估順序依權重（訓練輪替仍涵蓋全部對手，
             # 多樣性下限防盲區）
             from ladder_cr import (load_state, matchmaking_weights,
-                                   opponent_cr, tier_of)
+                                   opponent_cr, population_crs,
+                                   tier_of)
             ladder_state = load_state(base_dir)
             weights = matchmaking_weights(
                 ladder_state["model_cr"],
@@ -293,7 +294,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                 reverse=True)
             result["matchmaking"] = {
                 "model_cr": ladder_state["model_cr"],
-                "tier": tier_of(ladder_state["model_cr"]),
+                "tier": tier_of(ladder_state["model_cr"],
+                                population_crs(ladder_state)),
                 "top_opponents": [
                     {"name": e["name"], "cr": e["ladder_cr"],
                      "weight": e["matchmaking_weight"]}
@@ -304,7 +306,7 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                     for e in entries[:3])
                 log_callback(
                     f"天梯 CR {ladder_state['model_cr']:.0f}"
-                    f"（{tier_of(ladder_state['model_cr'])}），"
+                    f"（{tier_of(ladder_state['model_cr'], population_crs(ladder_state))}），"
                     f"優先配對接近段位對手：{top}")
 
         def evaluate():
