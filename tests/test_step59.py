@@ -1,10 +1,10 @@
 """Step59 測試：天梯沙盒（每職業 10 AI / CR 配對 /
-CR<1000 淘汰自動填補 / 整夜運行 / UI 分頁排行榜）。
+CR<1500 淘汰自動填補 / 整夜運行 / UI 分頁排行榜）。
 
 覆蓋：族群建立（主流代表+變體優先、不足交叉/突變補滿
 每職業 10 名、指紋不重複、來源明示）、CR 接近配對與
 賽程局數/先攻平衡、淘汰保護（未滿 30 局不刪、每輪每
-職業上限、封存紀錄）與填補維持 10 名（新 AI CR1000、
+職業上限、封存紀錄）與填補維持 10 名（新 AI CR1500、
 已淘汰構築不回鍋）、整夜運行（輪數/時長/停止半輪不
 淘汰/checkpoint 續跑/reset 封存）、排行榜與勝率榜、
 UI 同一 control_panel 新增「6 天梯沙盒」分頁（排行榜
@@ -82,7 +82,7 @@ class TestPopulation(unittest.TestCase):
         self.assertEqual(len(generated), 28)
         for agent in state["agents"]:
             self.assertEqual(len(agent["deck_ids"]), 40)
-            self.assertEqual(agent["cr"], 1000.0)
+            self.assertEqual(agent["cr"], 1500.0)
             if agent["origin"].startswith("generated_"):
                 self.assertTrue(agent["parent_names"])
         self.assertEqual(info["warnings"], [])
@@ -160,7 +160,7 @@ class TestEliminationRefill(unittest.TestCase):
         # 4 輪 * 6 局 = 24 局 < 30，CR 再低也不淘汰
         self.assertTrue(all(not s["eliminated"] for s in summaries))
 
-    def test_eliminate_below_1000_and_refill_to_ten(self):
+    def test_eliminate_below_1500_and_refill_to_ten(self):
         _db, _pool, state, summaries = self._state_after_rounds(6)
         eliminated = [e for s in summaries for e in s["eliminated"]]
         refilled = [r for s in summaries for r in s["refilled"]]
@@ -169,11 +169,11 @@ class TestEliminationRefill(unittest.TestCase):
         self.assertEqual(ls.roster_counts(state),
                          {cid: 10 for cid in range(1, 8)})
         for record in eliminated:
-            self.assertLess(record["cr"], 1000)
+            self.assertLess(record["cr"], 1500)
             self.assertGreaterEqual(record["games"], 30)
             self.assertIn("eliminated_round", record)
         for record in refilled:
-            self.assertEqual(record["cr"], 1000.0)
+            self.assertEqual(record["cr"], 1500.0)
             self.assertEqual(record["games"], 0)
         # 已淘汰構築不立即回鍋：現役指紋與封存指紋不重疊
         active_fps = {a["fingerprint"] for a in state["agents"]}

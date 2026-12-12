@@ -4,7 +4,7 @@ Nai 的想法：打造一個如同真實天梯的沙盒環境——很多 AI
 各拿一套牌（主流代表構築 + 各變體，含最主流構築），
 依 Step58 天梯 CR 機制配對（CR 接近者對打、勝負 Elo
 零和增減分），睡覺時整夜運行推演，看哪些變體勝率/
-CR 最高。每個職業固定 10 個 AI；CR 跌破 1000 者
+CR 最高。每個職業固定 10 個 AI；CR 跌破 1500 者
 自動淘汰刪除，並自動填補新 AI（未上場的既有變體 /
 演進產出 / 同職業強者交叉 / 突變新變體），維持每
 職業 10 個，族群持續演化。
@@ -18,17 +18,17 @@ CR 最高。每個職業固定 10 個 AI；CR 跌破 1000 者
 - 配對如真實天梯：每輪每名 AI 打 N 局，逐局依 CR
   接近程度貪婪配對（同原型/立即重賽加懲罰但不禁止
   鏡像對局），先後攻依雙方先攻局數平衡。
-- 淘汰保護：CR<1000 且已打滿 min_games（預設 30 局，
+- 淘汰保護：CR<1500 且已打滿 min_games（預設 30 局，
   定位期）才淘汰，避免新 AI 幾局噪音就被刪；每輪每
-  職業最多淘汰 3 名（CR 最低優先），其餘低於 1000 者
-  下輪仍面臨淘汰——避免零和下約半數在 1000 以下時
+  職業最多淘汰 3 名（CR 最低優先），其餘低於 1500 者
+  下輪仍面臨淘汰——避免零和下約半數在 1500 以下時
   單輪一次刪掉半個族群、排行榜失去意義。淘汰者存入
   封存紀錄（名稱/職業/CR/勝負/勝率/淘汰輪次），不刪
   任何原始牌表檔，只移出沙盒名單。
 - 填補：淘汰後立即補新 AI 維持每職業 10 名。優先序：
   未上場的既有變體/代表表（剛被淘汰的構築冷卻不立即
   回鍋）-> 同職業目前 CR 最高兩名交叉 -> 最高者突變
-  1-3 張（演進產出）。新 AI CR=1000、局數歸零重新
+  1-3 張（演進產出）。新 AI CR=1500、局數歸零重新
   定位，指紋與現役名單不重複（重試上限，失敗明示
   不假裝補滿）。
 - 整夜運行：run_sandbox 以時長上限（預設 8 小時）/
@@ -74,8 +74,11 @@ AGENTS_PER_CLASS = 10
 CLASS_IDS = (1, 2, 3, 4, 5, 6, 7)
 CLASS_NAMES_ZH = {1: "精靈", 2: "皇家", 3: "巫師", 4: "龍族",
                   5: "夢魘", 6: "主教", 7: "超越者"}
-INITIAL_CR = 1000.0
-ELIMINATION_CR = 1000.0
+INITIAL_CR = 1500.0
+# Step63：起始 CR 1000 -> 1500，淘汰門檻同步上移至起始分
+ELIMINATION_CR = 1500.0
+CR_SCALE_VERSION = 2
+_LEGACY_CR_OFFSET = 500.0
 MIN_GAMES_BEFORE_ELIMINATION = 30
 MAX_ELIMINATIONS_PER_CLASS_PER_ROUND = 3
 DEFAULT_GAMES_PER_AGENT_PER_ROUND = 6
@@ -98,7 +101,7 @@ ORIGIN_LABELS = {
 SANDBOX_HINT = (
     "天梯沙盒：每職業 10 個 AI 各拿一套主流/變體構築，"
     "依 CR 接近程度配對如真實天梯，勝負 Elo 增減分；"
-    "CR 跌破 1000 且打滿 30 局者自動淘汰，並自動填補"
+    "CR 跌破 1500 且打滿 30 局者自動淘汰，並自動填補"
     "新變體維持每職業 10 名。睡覺時整夜運行，醒來看"
     "排行榜哪些變體最強。啟動前請把 Windows 電源改為"
     "「永不睡眠」。CR/勝率為自我對局相對指標，非實戰。")
@@ -135,7 +138,7 @@ def log_path(base_dir=None) -> str:
 
 
 def default_state() -> dict:
-    return {"version": 1, "round": 0, "total_games": 0,
+    return {"version": 1, "cr_scale_version": CR_SCALE_VERSION, "round": 0, "total_games": 0,
             "next_agent_seq": 1, "agents": [], "eliminated": [],
             "history": [], "created_at": None, "updated_at": None}
 
@@ -158,6 +161,25 @@ def load_state(base_dir=None):
         state["eliminated"] = []
     if not isinstance(state["history"], list):
         state["history"] = []
+    # Step63 遷移：舊版（起始/淘汰 1000）狀態整體 +500，
+    # 避免既有 AI 在新淘汰門檻 1500 下被整批誤刪；只遷移一次。
+    if int(data.get("cr_scale_version") or 1) < CR_SCALE_VERSION:
+        for agent in state["agents"]:
+            if isinstance(agent, dict):
+                try:
+                    agent["cr"] = round(
+                        float(agent.get("cr", 1000.0))
+                        + _LEGACY_CR_OFFSET, 1)
+                except (TypeError, ValueError):
+                    agent["cr"] = INITIAL_CR
+        for record in state["eliminated"]:
+            if isinstance(record, dict) and "cr" in record:
+                try:
+                    record["cr"] = round(
+                        float(record["cr"]) + _LEGACY_CR_OFFSET, 1)
+                except (TypeError, ValueError):
+                    pass
+    state["cr_scale_version"] = CR_SCALE_VERSION
     return state
 
 
@@ -768,7 +790,7 @@ def run_round(state, db, meta_pool=None,
         for record in outcome["refilled"]:
             log(f"[天梯沙盒] 新 AI 填補：{record['class_name']} "
                 f"{record['name']}（{record['origin_label']}，"
-                "CR 1000 重新定位）")
+                "CR 1500 重新定位）")
     del state["history"][:-HISTORY_LIMIT]
     return summary
 

@@ -26,7 +26,7 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
   5 訓練進度與準確度：權重檔時間/大小、calibration 狀態、
       match_log 統計、train_eval 最新結果。
   6 天梯沙盒（Step59/60）：每職業 10 個 AI 拿主流/變體
-      構築依 CR 配對如真實天梯，CR<1000 淘汰並自動填補
+      構築依 CR 配對如真實天梯，CR<1500 淘汰並自動填補
       新變體維持 10 名；排行榜表格 + 啟動/停止（睡眠整夜
       運行）+ 淘汰填補紀錄 + 冠軍/精選對局回放（選對局
       上一步/下一步逐步看手牌/場面/血量/PP 變化），
@@ -3143,7 +3143,7 @@ class ControlPanel(QWidget):
             "天梯沙盒：每職業 10 個 AI 各拿一套主流代表/變體"
             "構築（不足者交叉/突變新變體補滿），依 CR 接近"
             "程度配對如真實天梯，勝負 Elo 增減分；CR 跌破 "
-            "1000 且打滿 30 局者自動淘汰，並自動填補新 AI "
+            "1500 且打滿 30 局者自動淘汰，並自動填補新 AI "
             "維持每職業 10 名。睡覺時整夜運行，醒來看排行"
             "榜哪些變體最強。啟動前請把 Windows 電源改為"
             "「永不睡眠」；與睡眠持續訓練擇一啟動，避免 "
@@ -3772,7 +3772,7 @@ class ControlPanel(QWidget):
                  else f"上限 {hours} 小時")
         self.sandbox_log_box.setPlainText(
             f"天梯沙盒啟動（{scope}，每輪每名 {games} 局；"
-            "每職業 10 名 AI、CR 配對、CR<1000 淘汰填補）。"
+            "每職業 10 名 AI、CR 配對、CR<1500 淘汰填補）。"
             "請確認 Windows 電源已設為永不睡眠。")
         self.sandbox_btn.setEnabled(False)
         self.sandbox_one_round_btn.setEnabled(False)

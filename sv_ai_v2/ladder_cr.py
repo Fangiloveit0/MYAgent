@@ -6,10 +6,10 @@
 輸給低分對手扣分多），分數對應段位。
 
 設計：
-- 初始 CR 1000（黃金段位起點附近，避免新模型被
+- 初始 CR 1500（Step63 起，黃金段位起點附近，避免新模型被
   高段對手碾壓或只打弱者刷分）。
-- 段位：青銅 <800、白銀 800、黃金 1000、白金 1200、
-  鑽石 1400、大師 1600、宗師 1800+。
+- 段位整體上移 500：青銅 <1300、白銀 1300、黃金 1500、
+  白金 1700、鑽石 1900、大師 2100、宗師 2300+。
 - K 係數：定位期（前 30 局）K=40 快速定位，之後
   K=24，大師以上 K=16（高段穩定、防單局波動跳段）。
 - 對手構築 CR 同步反向更新（零和）：構築被打爆會
@@ -35,9 +35,11 @@ except Exception:
     _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 LADDER_STATE_REL = os.path.join("data", "ladder_cr.json")
-INITIAL_CR = 1000.0
+INITIAL_CR = 1500.0
+CR_SCALE_VERSION = 2  # Step63：起始 CR 1000 -> 1500
+_LEGACY_CR_OFFSET = 500.0
 MIN_CR = 100.0
-MAX_CR = 3000.0
+MAX_CR = 3500.0
 PLACEMENT_GAMES = 30
 HISTORY_LIMIT = 200
 # Step62 保留上限：對手 CR 條目上限（構築改名/退環境的
@@ -47,17 +49,17 @@ OPPONENT_LIMIT = 200
 # (段位下限, 名稱) 由低到高
 TIERS = (
     (0, "青銅"),
-    (800, "白銀"),
-    (1000, "黃金"),
-    (1200, "白金"),
-    (1400, "鑽石"),
-    (1600, "大師"),
-    (1800, "宗師"),
+    (1300, "白銀"),
+    (1500, "黃金"),
+    (1700, "白金"),
+    (1900, "鑽石"),
+    (2100, "大師"),
+    (2300, "宗師"),
 )
 
 LADDER_HINT = (
     "天梯 CR：模型與每套對手構築各有 CR 分數（初始 "
-    "1000），依 CR 接近程度配對、勝負依 Elo 期望增減"
+    "1500），依 CR 接近程度配對、勝負依 Elo 期望增減"
     "分（贏高分對手加分多、輸低分對手扣分多），段位"
     "青銅→宗師。CR 為自我對局相對評分，非遊戲內真實"
     "天梯分。")
@@ -91,7 +93,7 @@ def k_factor(cr, games) -> float:
     """K 係數：定位期大、高段小。"""
     if int(games or 0) < PLACEMENT_GAMES:
         return 40.0
-    if float(cr) >= 1600:
+    if float(cr) >= 2100:
         return 16.0
     return 24.0
 
@@ -138,7 +140,8 @@ def matchmaking_weights(model_cr, opponent_crs,
 
 
 def default_state() -> dict:
-    return {"model_cr": INITIAL_CR, "model_games": 0,
+    return {"cr_scale_version": CR_SCALE_VERSION,
+            "model_cr": INITIAL_CR, "model_games": 0,
             "model_wins": 0, "model_losses": 0, "model_draws": 0,
             "opponents": {}, "history": []}
 
@@ -165,6 +168,34 @@ def load_state(base_dir=None) -> dict:
         state["opponents"] = {}
     if not isinstance(state["history"], list):
         state["history"] = []
+    # Step63 遷移：舊版（起始 1000）狀態整體 +500，避免
+    # 既有分數在新門檻下被誤判低段；只遷移一次。
+    if int(data.get("cr_scale_version") or 1) < CR_SCALE_VERSION:
+        try:
+            state["model_cr"] = _clamp_cr(
+                float(state.get("model_cr", 1000.0))
+                + _LEGACY_CR_OFFSET)
+        except (TypeError, ValueError):
+            state["model_cr"] = INITIAL_CR
+        for entry in state["opponents"].values():
+            if isinstance(entry, dict):
+                try:
+                    entry["cr"] = _clamp_cr(
+                        float(entry.get("cr", 1000.0))
+                        + _LEGACY_CR_OFFSET)
+                except (TypeError, ValueError):
+                    entry["cr"] = INITIAL_CR
+        for row in state["history"]:
+            if isinstance(row, dict):
+                for key in ("cr_before", "cr_after"):
+                    try:
+                        row[key] = _clamp_cr(
+                            float(row[key]) + _LEGACY_CR_OFFSET)
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                if "tier" in row and "cr_after" in row:
+                    row["tier"] = tier_of(row["cr_after"])
+    state["cr_scale_version"] = CR_SCALE_VERSION
     return state
 
 
