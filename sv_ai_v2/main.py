@@ -260,6 +260,12 @@ if __name__ == "__main__":
     parser.add_argument("--save-interval", type=int, default=25,
                         help="compile: 每編譯 N 張存檔一次（預設 25；"
                              "<=0 自動調整為 1）")
+    parser.add_argument("--latest-packs", type=int, default=6,
+                        help="compile: 只編譯最新 N 彈卡包（預設 6；"
+                             "舊彈標 skipped_old_pack）")
+    parser.add_argument("--all-packs", action="store_true",
+                        help="compile: 編譯全部卡包（覆寫 "
+                             "--latest-packs）")
     args = parser.parse_args()
 
     # Step 31：首次執行自動建立 data/、data/decks/、
@@ -273,7 +279,8 @@ if __name__ == "__main__":
                                          resolve_provider)
         ok = batch_compile_database(
             resolve_provider(args.provider), args.model,
-            args.workers, args.force, args.save_interval)
+            args.workers, args.force, args.save_interval,
+            latest_packs=0 if args.all_packs else args.latest_packs)
         sys.exit(0 if ok else 1)
 
     if args.mode == "match-report":

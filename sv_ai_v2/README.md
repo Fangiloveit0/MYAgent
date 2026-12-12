@@ -67,7 +67,7 @@ calibrate 不必重訓）。結束碼：0 全成功、1 致命停點、2 跑完�
 | `python main.py --mode diag` | 手牌辨識診斷，存 `data/hand_crop_*.png` 與職業徽章裁切 |
 | `python main.py --mode train --episodes N [--resume] [--lr X] [--eval-games N] [--no-curriculum] [--curriculum-split 0.6] [--user-deck-weight 3]` | 離線自我對弈訓練（課程：前 60% 均勻配對、後 40% 使用者牌組 x3 加權；結束自動評估新 vs 舊/隨機，30 局 <45% 加跑至 120 局、<43% 判退步保留舊權重） |
 | `python main.py --mode crawl [--detail] [--max-pages N]` | 官網卡片資料庫爬取 |
-| `python main.py --mode compile [--provider local\|gemini\|openai] [--force]` | 卡片效果編譯（與 `compile_effects_llm.py` 等價；打包版 exe 用此模式） |
+| `python main.py --mode compile [--provider local\|gemini\|openai] [--force] [--latest-packs 6\|--all-packs]` | 卡片效果編譯（預設只編最新 6 彈，舊彈標 skipped_old_pack 保留身材/關鍵字；與 `compile_effects_llm.py` 等價；打包版 exe 用此模式） |
 | `python compile_effects_llm.py --provider local` | 卡片效果規則式編譯 |
 | `python main.py --mode import-deck --file <牌表.txt>` | 文字牌表匯入（中/日文卡名，格式見 `examples/deck_example.txt`） |
 | `python main.py --mode build-meta [--offline]` | 主流構築日文卡名→card_id 對應 |
