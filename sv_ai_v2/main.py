@@ -10,12 +10,19 @@ from module_3_belief_tracker import PlayerDeckManager, OpponentBeliefTracker
 from module_4_brain import train_offline_v2, TacticalBrainV2
 from module_5_perception import ScreenPerception
 from module_6_overlay import TacticalOverlay
+from tracker_panel import build_from_managers
 
 
 class UIBridge(QObject):
-    """跨執行緒安全訊號橋接器，確保背景推演不阻塞 PyQt6 主迴圈"""
+    """跨執行緒安全訊號橋接器，確保背景推演不阻塞 PyQt6 主迴圈。
+
+    背景執行緒一律經 signal 更新 UI，不直接碰 Qt widget。
+    """
     sig_full_hud = pyqtSignal(list, str)
     sig_status = pyqtSignal(str)
+    # Step 2: 記牌器面板資料（tracker_panel 組裝的 plain dict）與收合切換
+    sig_tracker = pyqtSignal(dict)
+    sig_toggle_tracker = pyqtSignal()
 
 
 def run_live_suite(db: CardDatabase):
@@ -27,6 +34,8 @@ def run_live_suite(db: CardDatabase):
     bridge = UIBridge()
     bridge.sig_full_hud.connect(overlay.update_hud)
     bridge.sig_status.connect(overlay.update_status_bar)
+    bridge.sig_tracker.connect(overlay.update_tracker)
+    bridge.sig_toggle_tracker.connect(overlay.toggle_tracker)
 
     deck_mgr = PlayerDeckManager(db)
     deck_mgr.start_clipboard_watcher()
@@ -34,15 +43,35 @@ def run_live_suite(db: CardDatabase):
     perception = ScreenPerception(db, deck_mgr, belief)
     brain = TacticalBrainV2(db)
 
+    def emit_tracker(hand_ids=None):
+        """組裝記牌器面板並經 signal 送往 overlay（背景執行緒安全）。"""
+        panel = build_from_managers(
+            deck_mgr, belief,
+            hand_ids=(perception.last_hand_ids
+                      if hand_ids is None else hand_ids),
+            seen_ids=list(perception.fsm.seen_self_cards),
+        )
+        bridge.sig_tracker.emit(panel)
+
     def background_daemon():
+        tick = 0
         while True:
             status_msg = perception.background_tick()
             bridge.sig_status.emit(status_msg)
+            tick += 1
+            # Step 2: 約每 2 秒更新一次記牌器面板（tick 間隔 0.25 秒）
+            if tick % 8 == 0:
+                emit_tracker()
             time.sleep(0.25)
 
     def hotkey_worker():
         last_trigger = 0.0
+        last_toggle = 0.0
         while True:
+            # Step 2: Alt+H 收合/展開記牌器（與 Alt+S 相同防抖模式）
+            if keyboard.is_pressed("alt+h") and (time.time() - last_toggle) > 0.45:
+                last_toggle = time.time()
+                bridge.sig_toggle_tracker.emit()
             if keyboard.is_pressed("alt+s") and (time.time() - last_trigger) > 0.45:
                 last_trigger = time.time()
                 bridge.sig_status.emit("⚡ 正在進行 8 樹平行 ISMCTS 推演...")
@@ -51,6 +80,8 @@ def run_live_suite(db: CardDatabase):
                 if live_env is None:
                     bridge.sig_full_hud.emit([], "擷取失敗：請確認遊戲處於無邊框視窗模式")
                     continue
+                # Step 2: 分析前以最新手牌/seen 立即刷新記牌器面板
+                emit_tracker(hand_ids=[c["id"] for c in live_env.hands[0]])
                 actions, win_prob = brain.plan_turn_safe(live_env, belief, hand_boxes, num_trees=8)
                 ms = round((time.perf_counter() - t0) * 1000, 1)
                 summary = f"預估勝率: {win_prob}% | 建議步驟: {len(actions)} | 耗時: {ms}ms | 對手: {belief.get_top_prediction_label()}"

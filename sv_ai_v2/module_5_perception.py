@@ -153,6 +153,9 @@ class MatchLifecycleTracker:
         self.opp_class_id = "unknown"
         self.last_hand_count: int | None = None
         self.low_confidence_fields: set[str] = set()
+        # Step 2: 上次觀測手牌計數（None=尚無基準），供 seen_self_cards
+        # 以「離手差分」追蹤已打出/已離開手牌的卡。
+        self._prev_hand_counter = None
 
     def reset_match(self, reason: str):
         self.match_id += 1
@@ -186,6 +189,58 @@ class MatchLifecycleTracker:
             self.record_card_played(played)
         self.last_hand_count = hand_count
         return played
+
+    def observe_hand_cards(self, hand_ids, is_my_turn: bool = True) -> list[str]:
+        """以手牌 id 差分追蹤已離手的我方卡片，填入 seen_self_cards。
+
+        語意（Step 2）：
+        - 首次觀測只建立基準，不記錄（開局手牌仍在手上，由
+          get_remaining_self_deck 以 hand_ids 扣除，不可重複扣）。
+        - 之後某 id 在手牌中的張數減少，減少量視為已打出/棄置，
+          逐張加入 seen_self_cards；抽牌（張數增加）不記錄。
+        - 回手再打出同一張會再次離手而多記一次；每 id 在 seen 中
+          上限 3 張（牌組同名上限）作為防線，扣除時亦不超過牌組張數。
+        - unknown_hand 等未辨識 id 不記錄，避免污染扣除。
+        - combo 同步更新：我方回合離手總張數計入 combo_count
+          （與 observe_hand_count 語意一致，二者擇一呼叫勿重複）。
+        回傳本次新加入 seen 的 id 清單。
+        """
+        from collections import Counter
+        current = Counter(
+            str(cid) for cid in (hand_ids or [])
+            if cid and str(cid) != "unknown_hand"
+        )
+        newly_seen: list[str] = []
+        if (self._prev_hand_counter is None
+                and self.last_hand_count is not None
+                and self.phase != MatchPhase.MULLIGAN):
+            # 先前僅以張數觀測（observe_hand_count）：只能推估 combo，
+            # 不知離手的是哪些 id，故不填 seen，僅建立 id 基準。
+            left = self.last_hand_count - sum(current.values())
+            if is_my_turn and left > 0:
+                self.record_card_played(left)
+            self._prev_hand_counter = current
+            self.last_hand_count = sum(current.values())
+            return newly_seen
+        if self.phase == MatchPhase.MULLIGAN:
+            # 換牌階段離手是退回牌庫，不可記為 seen；僅更新基準。
+            self._prev_hand_counter = current
+            self.last_hand_count = sum(current.values())
+            return newly_seen
+        if self._prev_hand_counter is not None:
+            left_total = 0
+            for cid, prev_qty in self._prev_hand_counter.items():
+                left = prev_qty - current.get(cid, 0)
+                for _ in range(max(0, left)):
+                    left_total += 1
+                    if self.seen_self_cards.count(cid) < 3:
+                        self.seen_self_cards.append(cid)
+                        newly_seen.append(cid)
+            if is_my_turn and left_total:
+                self.record_card_played(left_total)
+        self._prev_hand_counter = current
+        self.last_hand_count = sum(current.values())
+        return newly_seen
 
     def record_super_evolve(self, side: int = 0) -> None:
         """記錄某方已發動超進化（side 0=我方、1=對手）。"""
@@ -270,12 +325,24 @@ class MatchLifecycleTracker:
         self.phase = new_phase
 
         self.update_resources(obs)
-        if obs.get("hand_count") is not None:
+        if obs.get("hand_ids") is not None:
+            # Step 2: 以 id 差分同時更新 combo 與 seen_self_cards
+            self.observe_hand_cards(
+                obs["hand_ids"],
+                is_my_turn=(new_phase == MatchPhase.MY_TURN))
+        elif obs.get("hand_count") is not None:
             self.observe_hand_count(obs["hand_count"],
                                     is_my_turn=(new_phase == MatchPhase.MY_TURN))
 
-        for cid in obs.get("opp_board_ids", []):
-            self.belief.record_opponent_card(cid)
+        # Step 2: 對手場上卡以差分去重記錄，避免每 tick 灌水。
+        # obs 未含 opp_board_ids 代表未觀測，不呼叫（勿與空場混淆）。
+        if "opp_board_ids" in obs and obs["opp_board_ids"] is not None:
+            observe = getattr(self.belief, "observe_opponent_board", None)
+            if observe is not None:
+                observe(obs["opp_board_ids"])
+            else:
+                for cid in obs["opp_board_ids"]:
+                    self.belief.record_opponent_card(cid)
 
 
 class ScreenPerception:
@@ -292,6 +359,8 @@ class ScreenPerception:
             "my_graveyard": 0, "opp_graveyard": 0,
         }
         self.last_snapshot_meta: dict = {}
+        # Step 2: 最近一次觀測到的我方手牌 id（供記牌器面板扣除手牌）
+        self.last_hand_ids: list[str] = []
         self.ocr = RapidOCR()
         self.camera = None
         try:
@@ -442,11 +511,23 @@ class ScreenPerception:
 
         pp_res, _ = self.ocr(self._crop(frame, ROI_MAP["my_pp"]))
         my_max_pp = 0
+        my_cur_pp = 0
         if pp_res and "/" in pp_res[0][1]:
             parts = pp_res[0][1].split("/")
+            my_cur_pp = int("".join(c for c in parts[0] if c.isdigit()) or 0)
             my_max_pp = int("".join(c for c in parts[1] if c.isdigit()) or 0)
 
         is_my_turn = self._color_ratio(self._crop(frame, ROI_MAP["end_turn_btn"]), HSV_GREEN_GLOW) > 0.04
+
+        # Step 2: 觀測手牌 id 供 seen_self_cards 差分與記牌器面板；
+        # 擷取失敗時 hand_ids=None（未觀測），不以空清單誤判全手離手。
+        hand_ids = None
+        try:
+            hand_cards, _ = self.extract_all_hand_cards(frame, my_cur_pp)
+            hand_ids = [c["id"] for c in hand_cards]
+            self.last_hand_ids = list(hand_ids)
+        except Exception:
+            hand_ids = None
         opp_board_ids = []
         for box in ROI_MAP["opp_board_slots"]:
             card = self.db.identify_crop(self._crop(frame, box))
@@ -471,6 +552,7 @@ class ScreenPerception:
             "opp_hp": self._read_int(self._crop(frame, ROI_MAP["opp_hp"]), 20),
             "my_max_pp": my_max_pp,
             "is_my_turn": is_my_turn,
+            "hand_ids": hand_ids,
             "opp_board_ids": opp_board_ids,
             "ep": ep if ep_ok else self.fsm.ep, "ep_ok": ep_ok,
             "sep": sep if sep_ok else self.fsm.sep, "sep_ok": sep_ok,
@@ -527,8 +609,9 @@ class ScreenPerception:
 
         hand_cards, hand_boxes = self.extract_all_hand_cards(frame, env.cur_pp[0])
         env.hands[0] = hand_cards
-        # 以手牌數減少推估本回合已打出張數（combo）
-        self.fsm.observe_hand_count(len(hand_cards), is_my_turn=True)
+        # Step 2: 以手牌 id 差分推估 combo 並填入 seen_self_cards
+        self.last_hand_ids = [c["id"] for c in hand_cards]
+        self.fsm.observe_hand_cards(self.last_hand_ids, is_my_turn=True)
 
         my_board_cards: list[dict] = []
         for side_idx, key in enumerate(["my_board_slots", "opp_board_slots"]):
