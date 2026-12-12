@@ -1930,7 +1930,9 @@ TARGETED_MECHANISM_HINT = (
     "為相對指標（對手也變強，持平不代表沒進步）。"
     + _REWARD_HINT + _ANTI_HINT
     + "天梯 CR：模型與對手構築依 CR 配對、勝負增減分"
-      "（青銅→宗師），結果顯示 CR 變化。")
+      "（Epic 1650/Ultimate 1750/Legend 1850，"
+      "CR>=1850 且全體前 5% 為 Beyond），"
+      "結果顯示 CR 變化。")
 
 
 def start_targeted_training(manager=None, episodes=200,

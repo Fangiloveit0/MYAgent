@@ -98,11 +98,14 @@ class TestLadderCR(unittest.TestCase):
     def test_tiers(self):
         self.assertEqual(lc.tier_of(500), "青銅")
         self.assertEqual(lc.tier_of(1500), "黃金")
-        self.assertEqual(lc.tier_of(2150), "大師")
-        self.assertEqual(lc.tier_of(2500), "宗師")
-        name, gap = lc.next_tier(1650)
-        self.assertEqual((name, gap), ("白金", 50.0))
-        self.assertEqual(lc.next_tier(2400), (None, 0.0))
+        # Step65 段位改名：Epic/Ultimate/Legend/Beyond
+        self.assertEqual(lc.tier_of(1650), "Epic")
+        self.assertEqual(lc.tier_of(1750), "Ultimate")
+        self.assertEqual(lc.tier_of(2150), "Legend")
+        self.assertEqual(lc.tier_of(2500), "Legend")
+        name, gap = lc.next_tier(1600)
+        self.assertEqual((name, gap), ("Epic", 50.0))
+        self.assertEqual(lc.next_tier(2400), ("Beyond", None))
 
     def test_expected_and_zero_sum(self):
         self.assertAlmostEqual(lc.expected_score(1000, 1000), 0.5)
