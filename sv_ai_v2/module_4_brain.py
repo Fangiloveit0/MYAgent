@@ -577,6 +577,7 @@ def load_archetype_decks(db: CardDatabase, path: str = None):
 
     檔案不存在/格式錯誤回 ([], [警告])，由呼叫端 fallback。
     每副構築經 sanitize_deck_ids 合法化（上限 3 張等）。
+    Step 38：arch["variants"] 的變體構築一併載入訓練輪替。
     """
     from config import META_ARCHETYPES_PATH
     path = path or META_ARCHETYPES_PATH
@@ -602,14 +603,26 @@ def load_archetype_decks(db: CardDatabase, path: str = None):
             class_id = int(cls) if cls is not None else None
         except (TypeError, ValueError):
             class_id = None
-        cards, warns = sanitize_deck_ids(
-            arch.get("deck_ids", []), db, class_id=class_id)
         name = arch.get("name", "?")
-        warnings.extend(f"[{name}] {w}" for w in warns)
-        if len(cards) >= 20:  # 太短的構築不具訓練價值
-            decks.append(cards)
-        else:
-            warnings.append(f"[{name}] 合法化後僅 {len(cards)} 張，略過")
+        # Step 38：代表構築 + 每份 variant 構築皆進訓練輪替，
+        # 模型不只見單一代表牌表。注意 archetype 在輪替中的
+        # 占比隨蒐集到的 variant 份數增加，屬已知取捨（變體
+        # 多的 archetype 本就更常見於實戰分布）。
+        deck_specs = [(name, arch.get("deck_ids", []))]
+        for var in arch.get("variants") or []:
+            if isinstance(var, dict) and var.get("deck_ids"):
+                deck_specs.append((
+                    f"{name}/{var.get('name', 'variant')}",
+                    var.get("deck_ids", [])))
+        for deck_name, deck_ids in deck_specs:
+            cards, warns = sanitize_deck_ids(
+                deck_ids, db, class_id=class_id)
+            warnings.extend(f"[{deck_name}] {w}" for w in warns)
+            if len(cards) >= 20:  # 太短的構築不具訓練價值
+                decks.append(cards)
+            else:
+                warnings.append(
+                    f"[{deck_name}] 合法化後僅 {len(cards)} 張，略過")
     return decks, warnings
 
 

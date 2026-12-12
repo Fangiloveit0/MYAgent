@@ -126,18 +126,35 @@ def tracker_panel_lines(panel: dict | None,
             f"  {shown:.1f}%{suffix}",
             "row",
         ))
+    # Step 38：變體不確定性標示（推估/變體份數/彈性張數），
+    # 後驗與剩餘張數皆為變體分布期望，非確定牌表。
+    if opp.get("variant_label"):
+        lines.append((str(opp["variant_label"]), "muted"))
     opp_rows = opp.get("rows") or []
     if opp_rows:
-        lines.append((
-            f"關鍵牌剩餘（未交出共 {opp.get('total_remaining', 0)} 張）",
-            "muted",
-        ))
+        expected_total = opp.get("expected_total_remaining")
+        if expected_total is not None:
+            lines.append((
+                f"關鍵牌期望剩餘（共約 {expected_total:.0f} 張，"
+                "變體推估）",
+                "muted",
+            ))
+        else:
+            lines.append((
+                f"關鍵牌剩餘（未交出共 {opp.get('total_remaining', 0)} 張）",
+                "muted",
+            ))
         for row in opp_rows:
+            flex_suffix = ""
+            if row.get("is_flex") \
+                    and row.get("inclusion_prob") is not None:
+                flex_suffix = (
+                    f"·彈性{row['inclusion_prob'] * 100:.0f}%")
             lines.append((
                 f"{row.get('cost', 0):>2}費 "
                 f"{_truncate_name(row.get('name', '?'), max_name_chars)}"
                 f" ×{row.get('remaining', 0)}"
-                f"（已交{row.get('exposed', 0)}）",
+                f"（已交{row.get('exposed', 0)}）{flex_suffix}",
                 "row",
             ))
         if opp.get("truncated_kinds"):

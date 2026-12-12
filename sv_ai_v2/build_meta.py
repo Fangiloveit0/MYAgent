@@ -28,11 +28,16 @@ import argparse
 import copy
 import json
 import os
+import re
 import time
 from collections import Counter
 
 from config import BASE_DIR, DATA_DIR, META_ARCHETYPES_PATH, resource_path
 from io_utils import atomic_write_json
+from variant_model import (
+    build_variant_profile, profile_summary,
+    slugify_archetype_name,
+)
 from module_1_database import (
     CARD_LIST_API_PAGE_SIZE, CRAWL_MAX_RETRIES, CRAWL_PAGE_DELAY_SEC,
     CardDatabase, _edit_distance, api_page_offsets,
@@ -152,6 +157,82 @@ def fuzzy_name_candidates(name, name_index: dict, max_dist=2):
     return scored
 
 
+def _map_deck_entries(entries, name_index, cards, class_id):
+    """deck_cards 清單 -> (deck_ids, unresolved, ambiguous,
+    fuzzy, suggestions)，就地填 entry card_id/status（Step 38
+    抽出供代表構築與 variant 共用，行為與 Step 12/13 一致）。"""
+    deck_ids, unresolved, ambiguous, fuzzy = [], [], [], []
+    suggestions = {}
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        name_ja = entry.get("name_ja") or entry.get("name")
+        try:
+            count = int(entry.get("count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        cands = name_index.get(normalize_card_name(name_ja), [])
+        fuzzy_key = None
+        if not cands:
+            # Step 13：正規化後仍對應不到時以編輯距離找最接近
+            # 候選；最佳距離唯一才自動採用並標記，否則列候選
+            # 請人工確認，不臆測。
+            near = fuzzy_name_candidates(name_ja, name_index)
+            if near:
+                suggestions[name_ja] = [
+                    (d, k, ids) for d, k, ids in near[:3]]
+                if len(near) == 1 or near[0][0] < near[1][0]:
+                    fuzzy_key = near[0][1]
+                    cands = near[0][2]
+        cid, amb = pick_card_id(
+            cands, cards, class_id=class_id,
+            cost=entry.get("cost"))
+        if cid is None:
+            entry["card_id"] = None
+            entry["status"] = "對應不到 card_id"
+            unresolved.append(name_ja)
+            continue
+        entry["card_id"] = cid
+        if fuzzy_key is not None:
+            entry["status"] = "已對應（模糊比對，待確認）"
+            fuzzy.append((name_ja, fuzzy_key, cid))
+        else:
+            entry["status"] = ("已對應（同名多版本，待確認）"
+                               if amb else "已對應")
+        if amb:
+            ambiguous.append((name_ja, cands, cid))
+        deck_ids.extend([cid] * count)
+    return deck_ids, unresolved, ambiguous, fuzzy, suggestions
+
+
+def _attach_variant_profile(arch, cards):
+    """為 mapped arch 附加 variant_model 摘要與 inclusion_estimate。
+
+    inclusion_estimate 為推估/empirical 頻率的唯讀紀錄（供查閱
+    與記牌器），belief 載入時由 variant_model 重算 profile，
+    不把推估值當 explicit 策展資料回讀，避免來源混淆。
+    """
+    caps = {}
+    cids = set(str(c) for c in arch.get("deck_ids") or [])
+    for var in arch.get("variants") or []:
+        if isinstance(var, dict):
+            cids |= set(str(c) for c in var.get("deck_ids") or [])
+    for cid in cids:
+        card = (cards or {}).get(cid)
+        if card is not None:
+            caps[cid] = deck_copy_cap(card)
+    profile = build_variant_profile(arch, card_caps=caps)
+    arch["variant_model"] = profile_summary(profile)
+    arch["inclusion_estimate"] = {
+        cid: {"p_include": entry["p_include"],
+              "expected_count": entry["expected_count"],
+              "base_count": entry["base_count"],
+              "is_flex": entry["is_flex"],
+              "source": entry["source"]}
+        for cid, entry in sorted(profile["cards"].items())}
+    return profile
+
+
 def map_draft(draft: dict, name_index: dict, cards: dict):
     """把 draft 的日文卡名對應 card_id（純函式）。
 
@@ -159,6 +240,12 @@ def map_draft(draft: dict, name_index: dict, cards: dict):
     deck_cards[].card_id/status 的 draft 深拷貝；report 為
     每套構築的對應結果 list（含 unresolved / ambiguous 清單）。
     對應不到的卡不放入 deck_ids（不臆測），逐一記錄。
+
+    Step 38：arch["variants"][] 的 deck_cards 同樣對應並填
+    variant deck_ids；flex_cards 的 name_ja 對應 card_id；
+    每套附加 variant_model 摘要與 inclusion_estimate（無
+    variant 資料時為啟發式彈性位推估，明示 estimated）。
+    report 另含 variant_count / variant_unresolved。
     """
     mapped = copy.deepcopy(draft or {})
     report = []
@@ -168,53 +255,214 @@ def map_draft(draft: dict, name_index: dict, cards: dict):
         except (TypeError, ValueError):
             class_id = None
         for arch in archs or []:
-            deck_ids, unresolved, ambiguous, fuzzy = [], [], [], []
-            suggestions = {}
-            for entry in arch.get("deck_cards", []) or []:
+            if not isinstance(arch, dict):
+                continue
+            deck_ids, unresolved, ambiguous, fuzzy, suggestions = \
+                _map_deck_entries(arch.get("deck_cards"),
+                                  name_index, cards, class_id)
+            arch["deck_ids"] = deck_ids
+            variant_unresolved = []
+            variant_total = 0
+            for var in arch.get("variants") or []:
+                if not isinstance(var, dict):
+                    continue
+                if var.get("deck_cards"):
+                    v_ids, v_unres, v_amb, v_fuzzy, v_sugg = \
+                        _map_deck_entries(var.get("deck_cards"),
+                                          name_index, cards,
+                                          class_id)
+                    var["deck_ids"] = v_ids
+                    variant_unresolved.extend(
+                        f"{var.get('name', 'variant')}: {n}"
+                        for n in v_unres)
+                    ambiguous.extend(v_amb)
+                    fuzzy.extend(v_fuzzy)
+                    suggestions.update(v_sugg)
+                variant_total += 1
+            for entry in arch.get("flex_cards") or []:
+                if not isinstance(entry, dict) \
+                        or entry.get("card_id"):
+                    continue
                 name_ja = entry.get("name_ja") or entry.get("name")
-                count = int(entry.get("count") or 0)
-                cands = name_index.get(normalize_card_name(name_ja),
-                                       [])
-                fuzzy_key = None
-                if not cands:
-                    # Step 13：正規化後仍對應不到時以編輯距離
-                    # 找最接近候選；最佳距離唯一才自動採用並
-                    # 標記，否則列候選請人工確認，不臆測。
-                    near = fuzzy_name_candidates(name_ja, name_index)
-                    if near:
-                        suggestions[name_ja] = [
-                            (d, k, ids) for d, k, ids in near[:3]]
-                        if len(near) == 1 or near[0][0] < near[1][0]:
-                            fuzzy_key = near[0][1]
-                            cands = near[0][2]
-                cid, amb = pick_card_id(
+                if not name_ja:
+                    continue
+                cands = name_index.get(
+                    normalize_card_name(name_ja), [])
+                cid, _amb = pick_card_id(
                     cands, cards, class_id=class_id,
                     cost=entry.get("cost"))
                 if cid is None:
-                    entry["card_id"] = None
-                    entry["status"] = "對應不到 card_id"
-                    unresolved.append(name_ja)
-                    continue
-                entry["card_id"] = cid
-                if fuzzy_key is not None:
-                    entry["status"] = "已對應（模糊比對，待確認）"
-                    fuzzy.append((name_ja, fuzzy_key, cid))
+                    variant_unresolved.append(
+                        f"flex: {name_ja}")
                 else:
-                    entry["status"] = ("已對應（同名多版本，待確認）"
-                                       if amb else "已對應")
-                if amb:
-                    ambiguous.append((name_ja, cands, cid))
-                deck_ids.extend([cid] * count)
-            arch["deck_ids"] = deck_ids
+                    entry["card_id"] = cid
+            profile = _attach_variant_profile(arch, cards)
             report.append({
                 "class_id": cls_id, "name": arch.get("name", "?"),
                 "total": len(deck_ids),
                 "expected": sum(int(e.get("count") or 0)
-                                for e in arch.get("deck_cards", [])),
+                                for e in arch.get("deck_cards", [])
+                                if isinstance(e, dict)),
                 "unresolved": unresolved, "ambiguous": ambiguous,
                 "fuzzy": fuzzy, "suggestions": suggestions,
+                "variant_count": variant_total,
+                "variant_unresolved": variant_unresolved,
+                "variant_model": profile_summary(profile),
             })
     return mapped, report
+
+
+# --- variant 牌表檔案（Step 38）---
+# 慣例：meta_decks/variants/<archetype_slug>/*.txt，每檔一份
+# variant 構築（格式同 meta_decks/*.txt：檔頭註解 + 牌組名稱
+# + 卡名 x數量，日文卡名）。檔頭可寫：
+#   # variant_name: 名稱（缺漏以檔名計）
+#   # weight: 1.0（相對權重，缺漏 1）
+#   # 來源: URL
+#   # 2026-12-12 蒐集
+# 亦支援 variants/<slug>__<variant>.txt 單檔寫法。
+# slug 由構築名稱 slugify（Combo Forestcraft ->
+# combo_forestcraft），或 draft arch 明示 variant_dir。
+
+_VARIANT_META_PATTERNS = {
+    "name": re.compile(
+        r"^(?:variant_name|變體名稱|variant)\s*[:：]\s*(.+)$", re.I),
+    "weight": re.compile(
+        r"^(?:weight|權重|prior_share)\s*[:：]\s*([0-9.]+)", re.I),
+    "source_url": re.compile(
+        r"^(?:來源|source)\s*[:：]?\s*(https?://\S+)", re.I),
+    "collected_at": re.compile(
+        r"(\d{4}-\d{1,2}-\d{1,2})\s*(?:蒐集|收集)"),
+}
+
+
+def parse_variant_deck_text(text, fallback_name="variant"):
+    """variant 牌表文字 -> variant dict（純函式）。
+
+    回傳 {name, weight, deck_cards:[{name_ja,count,card_id,
+    status}], total, source_url?, collected_at?}。只解析，
+    不對應 card_id（交 map_draft）；無數量行以 1 張計。
+    """
+    name = None
+    weight = 1.0
+    meta = {}
+    counts = {}
+    order = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if line.startswith("#"):
+            comment = line.lstrip("#").strip()
+            for key, pat in _VARIANT_META_PATTERNS.items():
+                m = pat.search(comment)
+                if not m:
+                    continue
+                if key == "name" and name is None:
+                    name = m.group(1).strip()
+                elif key == "weight":
+                    try:
+                        weight = float(m.group(1))
+                    except ValueError:
+                        pass
+                elif key not in meta:
+                    meta[key] = m.group(1)
+            continue
+        if not line:
+            continue
+        m = re.match(r"^(?:牌組名稱|deck(?:\s*name)?)\s*[:：]\s*(.+)$",
+                     line, re.I)
+        if m:
+            if name is None:
+                name = m.group(1).strip()
+            continue
+        qty, card_name = 1, line
+        m = re.match(r"^(.+?)\s*[x×*]\s*(\d{1,2})\s*張?$", line, re.I)
+        if m:
+            card_name, qty = m.group(1).strip(), int(m.group(2))
+        else:
+            m = re.match(r"^(\d{1,2})\s*[x×*]\s*(.+)$", line, re.I)
+            if m:
+                qty, card_name = int(m.group(1)), m.group(2).strip()
+        if card_name not in counts:
+            order.append(card_name)
+        counts[card_name] = counts.get(card_name, 0) + qty
+    variant = {
+        "name": name or fallback_name,
+        "weight": weight,
+        "deck_cards": [
+            {"name_ja": n, "count": counts[n], "card_id": None,
+             "status": "待對應 card_id"} for n in order],
+        "deck_ids": [],
+        "total": sum(counts.values()),
+    }
+    variant.update(meta)
+    return variant
+
+
+def discover_variant_decks(meta_decks_dir, draft):
+    """掃描 meta_decks/variants 並合併進 draft 深拷貝。
+
+    回傳 (merged_draft, found)；found 為 {arch_name: [variant
+    名稱]}。同名 variant（draft 已有）以 draft 為準不重複
+    加入；目錄不存在回原 draft 與空 found，不 raise。
+    """
+    merged = copy.deepcopy(draft or {})
+    found = {}
+    variants_root = os.path.join(str(meta_decks_dir or ""),
+                                 "variants")
+    if not os.path.isdir(variants_root):
+        return merged, found
+    # slug -> (arch dict) 索引（variant_dir 明示優先）
+    slug_index = {}
+    for archs in merged.values():
+        for arch in archs or []:
+            if not isinstance(arch, dict):
+                continue
+            slug = arch.get("variant_dir") or \
+                slugify_archetype_name(arch.get("name"))
+            slug_index.setdefault(str(slug), arch)
+
+    def _add(arch, variant):
+        existing = {str(v.get("name"))
+                    for v in arch.get("variants") or []
+                    if isinstance(v, dict)}
+        if variant["name"] in existing:
+            return
+        arch.setdefault("variants", []).append(variant)
+        found.setdefault(str(arch.get("name", "?")), []).append(
+            variant["name"])
+
+    for entry in sorted(os.listdir(variants_root)):
+        path = os.path.join(variants_root, entry)
+        if os.path.isdir(path):
+            arch = slug_index.get(entry)
+            if arch is None:
+                continue
+            for fname in sorted(os.listdir(path)):
+                if not fname.lower().endswith(".txt") \
+                        or fname.startswith("_"):
+                    continue
+                try:
+                    with open(os.path.join(path, fname), "r",
+                              encoding="utf-8") as f:
+                        text = f.read()
+                except (OSError, UnicodeDecodeError):
+                    continue
+                _add(arch, parse_variant_deck_text(
+                    text, fallback_name=fname[:-4]))
+        elif entry.lower().endswith(".txt") \
+                and "__" in entry and not entry.startswith("_"):
+            slug, var_name = entry[:-4].split("__", 1)
+            arch = slug_index.get(slug)
+            if arch is None:
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    text = f.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            _add(arch, parse_variant_deck_text(
+                text, fallback_name=var_name))
+    return merged, found
 
 
 def validate_mapped(mapped: dict, cards: dict):
@@ -224,32 +472,61 @@ def validate_mapped(mapped: dict, cards: dict):
     deck_copy_cap 涵蓋）、且 sanitize_archetypes 不移除
     （合法張數仍為 40）。cards 為本機資料庫，未知 id 視為
     問題（表示本機卡池未含該卡，需先 crawl 更新）。
+    Step 38：variant deck_ids（若有）同樣須 40 張且不超
+    上限；flex_cards 機率須在 [0,1]。
     """
     from module_3_belief_tracker import sanitize_archetypes
 
     problems = []
+
+    def _check_deck(label, deck_ids):
+        if len(deck_ids) != 40:
+            problems.append(
+                f"[{label}] deck_ids 共 {len(deck_ids)} 張，"
+                "需為 40 張")
+        for cid, qty in Counter(deck_ids).items():
+            card = (cards or {}).get(cid)
+            if card is None:
+                problems.append(
+                    f"[{label}] card_id {cid} 不在本機卡池"
+                    "（請先跑 crawl 更新）")
+            elif qty > deck_copy_cap(card):
+                problems.append(
+                    f"[{label}] {card.get('name', cid)} x{qty} "
+                    f"超過同名上限 {deck_copy_cap(card)}")
+
     for cls_id, archs in (mapped or {}).items():
         for arch in archs or []:
+            if not isinstance(arch, dict):
+                continue
             name = arch.get("name", "?")
-            deck_ids = [str(c) for c in arch.get("deck_ids", [])]
-            if len(deck_ids) != 40:
-                problems.append(
-                    f"[{name}] deck_ids 共 {len(deck_ids)} 張，"
-                    "需為 40 張")
-            for cid, qty in Counter(deck_ids).items():
-                card = (cards or {}).get(cid)
-                if card is None:
-                    problems.append(
-                        f"[{name}] card_id {cid} 不在本機卡池"
-                        "（請先跑 crawl 更新）")
-                elif qty > deck_copy_cap(card):
-                    problems.append(
-                        f"[{name}] {card.get('name', cid)} x{qty} "
-                        f"超過同名上限 {deck_copy_cap(card)}")
+            _check_deck(name, [str(c) for c in
+                               arch.get("deck_ids", [])])
+            for var in arch.get("variants") or []:
+                if not isinstance(var, dict):
+                    continue
+                _check_deck(
+                    f"{name}/{var.get('name', 'variant')}",
+                    [str(c) for c in var.get("deck_ids", [])])
+            for entry in arch.get("flex_cards") or []:
+                if not isinstance(entry, dict):
+                    continue
+                p = entry.get("p_include", entry.get("p"))
+                if p is not None:
+                    try:
+                        p_val = float(p)
+                    except (TypeError, ValueError):
+                        p_val = -1
+                    if not 0.0 <= p_val <= 1.0:
+                        problems.append(
+                            f"[{name}] flex_cards p_include "
+                            f"{p} 不在 [0,1]")
     clean, warnings = sanitize_archetypes(mapped, _CardsView(cards))
     for cls_id, archs in (mapped or {}).items():
         kept = {a.get("name"): a for a in clean.get(str(cls_id), [])}
         for arch in archs or []:
+            if not isinstance(arch, dict):
+                continue
             name = arch.get("name", "?")
             if name not in kept:
                 problems.append(
@@ -387,6 +664,16 @@ def build_meta(offline: bool = False, draft_path: str = None,
         return {"ok": False, "report": [],
                 "problems": [f"draft 缺失或損壞：{draft_path}"],
                 "out_path": out_path, "cache_path": cache_path}
+    # Step 38：合併 meta_decks/variants/<slug>/*.txt 變體牌表
+    draft, variant_found = discover_variant_decks(
+        os.path.dirname(os.path.abspath(draft_path)), draft)
+    for arch_name, var_names in variant_found.items():
+        print(f"[BuildMeta] [{arch_name}] 合併 variant 牌表 "
+              f"{len(var_names)} 份：{'、'.join(var_names)}")
+    if not variant_found:
+        print("[BuildMeta] 無 variant 牌表（meta_decks/variants/），"
+              "belief 以啟發式彈性位模型推估變體不確定性；"
+              "加入變體牌表後重跑可升級為 empirical 頻率。")
     db = CardDatabase()
     cards = dict(db.cards or {})
 
@@ -397,7 +684,9 @@ def build_meta(offline: bool = False, draft_path: str = None,
         if key and cid not in name_index.get(key, []):
             name_index.setdefault(key, []).append(cid)
     _, probe = map_draft(draft, name_index, cards)
-    unresolved = [n for r in probe for n in r["unresolved"]]
+    unresolved = [n for r in probe for n in r["unresolved"]] \
+        + [n.split(": ", 1)[-1] for r in probe
+           for n in r.get("variant_unresolved", [])]
 
     # 2) 對照不足且允許連網：日文 locale 請求 API
     fetched = {}
@@ -439,7 +728,10 @@ def build_meta(offline: bool = False, draft_path: str = None,
         status = "OK" if r["total"] == 40 and not r["unresolved"] \
             else "未完成"
         print(f"[BuildMeta] [{status}] {r['name']}（職業 "
-              f"{r['class_id']}）：對應 {r['total']}/{r['expected']} 張")
+              f"{r['class_id']}）：對應 {r['total']}/{r['expected']} 張"
+              f"；{(r.get('variant_model') or {}).get('label', '')}")
+        for name_ja in r.get("variant_unresolved", []):
+            print(f"[BuildMeta]   variant 對應不到：{name_ja}")
         for name_ja in r["unresolved"]:
             print(f"[BuildMeta]   對應不到：{name_ja}")
             for dist, key, ids in r.get("suggestions", {}).get(
@@ -465,8 +757,14 @@ def build_meta(offline: bool = False, draft_path: str = None,
     cache = load_name_ja_cache(cache_path)
     for archs in mapped.values():
         for arch in archs or []:
-            for entry in arch.get("deck_cards", []) or []:
-                if entry.get("card_id"):
+            entries = list(arch.get("deck_cards", []) or [])
+            for var in arch.get("variants") or []:
+                if isinstance(var, dict):
+                    entries.extend(var.get("deck_cards", []) or [])
+            entries.extend(arch.get("flex_cards", []) or [])
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("card_id") \
+                        and entry.get("name_ja"):
                     cache[entry["name_ja"]] = str(entry["card_id"])
     for cid, item in fetched.items():
         if has_kana(item.get("name")):
@@ -492,6 +790,7 @@ def build_meta(offline: bool = False, draft_path: str = None,
     print("[BuildMeta] 重啟 live 後 belief 將使用主流構築"
           "推斷對手。")
     return {"ok": ok, "report": report, "problems": problems,
+            "variants_found": variant_found,
             "out_path": out_path, "cache_path": cache_path}
 
 

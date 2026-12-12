@@ -59,7 +59,7 @@ hiddenimports = [
     "module_3_belief_tracker", "module_4_brain",
     "module_5_perception", "module_6_overlay",
     "module_7_calibrator", "mulligan", "startup_check",
-    "token_stats", "tracker_panel", "train_eval",
+    "token_stats", "tracker_panel", "train_eval", "variant_model",
     # 第三方（依實際 import；torch/PyQt6/opencv 為推論與 UI 必需）
     "torch", "torch.nn", "torch.nn.functional",
     "numpy", "cv2", "PIL", "PIL.Image", "imagehash",
