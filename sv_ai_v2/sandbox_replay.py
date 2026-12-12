@@ -47,10 +47,11 @@ END_TURN_ACTION = 158
 MAX_REPLAY_STEPS = 600
 
 REPLAY_HINT = (
-    "對局回放：沙盒自動記錄冠軍/精選對局（每輪保留"
-    "前 5 局、總上限 30 局），選對局後用上一步/下一步"
-    "逐步看手牌、場面、血量與 PP 變化（雙方手牌全"
-    "公開的上帝視角，模擬對局非實戰錄影）。")
+    "對局展示：推演中預設不錄製、不一直產生資料；"
+    "訓練/推演完按「現場推演一局」即時打一局展示"
+    "訓練成果，再用上一步/下一步逐步看手牌、場面、"
+    "血量與 PP 變化（雙方手牌全公開的上帝視角，"
+    "模擬對局非實戰錄影）。")
 
 _KEYWORD_LABELS = (
     ("ward", "守護"), ("bane", "必殺"), ("drain", "吸血"),
@@ -554,8 +555,9 @@ def format_replay_step(replay, index=-1) -> str:
 def format_replay_list(replays) -> str:
     replays = list(replays or [])
     if not replays:
-        return ("尚無對局回放：啟動天梯沙盒推演後，冠軍/"
-                "精選對局會自動記錄在這裡。")
+        return ("尚無對局回放：推演中預設不錄製；按"
+                "「現場推演一局」即時展示一局，或開啟"
+                "訓練中記錄精選回放。")
     lines = [f"對局回放（{len(replays)} 局，新到舊）："]
     for replay in replays:
         lines.append("  " + format_replay_label(replay))

@@ -290,6 +290,11 @@ if __name__ == "__main__":
     parser.add_argument("--sandbox-reset", action="store_true",
                         help="sandbox: 封存舊沙盒狀態（不刪除）"
                              "並重新建立族群")
+    parser.add_argument("--sandbox-record-replays",
+                        action="store_true",
+                        help="sandbox: 推演中記錄冠軍/精選回放"
+                             "（預設不錄製、不一直產生資料；"
+                             "想看對局用 UI 現場推演一局）")
     parser.add_argument("--no-early-stopping", action="store_true",
                         help="train: 停用驗證集早停（預設啟用："
                              "保留驗證對手、驗證勝率連續回落"
@@ -516,7 +521,8 @@ if __name__ == "__main__":
             db=db, hours=args.hours,
             max_rounds=args.sandbox_rounds,
             games_per_agent=max(1, args.sandbox_games),
-            reset=args.sandbox_reset, log_callback=print)
+            reset=args.sandbox_reset, log_callback=print,
+            record_replays=args.sandbox_record_replays)
         print(format_sandbox_summary(result))
         sys.exit(0 if result["ok"] else 1)
     elif args.mode == "calibrate":
