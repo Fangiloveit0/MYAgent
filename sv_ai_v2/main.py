@@ -23,6 +23,8 @@ class UIBridge(QObject):
     # Step 2: 記牌器面板資料（tracker_panel 組裝的 plain dict）與收合切換
     sig_tracker = pyqtSignal(dict)
     sig_toggle_tracker = pyqtSignal()
+    # Step 17: 換牌建議（dict；空 dict 表示清除/不顯示）
+    sig_mulligan = pyqtSignal(dict)
 
 
 def run_live_suite(db: CardDatabase):
@@ -36,12 +38,19 @@ def run_live_suite(db: CardDatabase):
     bridge.sig_status.connect(overlay.update_status_bar)
     bridge.sig_tracker.connect(overlay.update_tracker)
     bridge.sig_toggle_tracker.connect(overlay.toggle_tracker)
+    bridge.sig_mulligan.connect(
+        lambda advice: overlay.update_mulligan(advice or None))
 
     deck_mgr = PlayerDeckManager(db)
     deck_mgr.start_clipboard_watcher()
     belief = OpponentBeliefTracker(db)
     perception = ScreenPerception(db, deck_mgr, belief)
     brain = TacticalBrainV2(db)
+    # Step 17: 對局紀錄（data/match_log.jsonl），結束/新局自動寫入
+    from match_log import MatchLogRecorder
+    match_log = MatchLogRecorder()
+    import atexit
+    atexit.register(match_log.finish_current)
 
     def emit_tracker(hand_ids=None):
         """組裝記牌器面板並經 signal 送往 overlay（背景執行緒安全）。"""
@@ -55,10 +64,29 @@ def run_live_suite(db: CardDatabase):
 
     def background_daemon():
         tick = 0
+        last_mulligan_key = None
         while True:
             status_msg = perception.background_tick()
             bridge.sig_status.emit(status_msg)
             tick += 1
+            # Step 17: 對局紀錄推進（新局/結束自動寫入 jsonl）
+            try:
+                match_log.observe(
+                    perception.match_log_snapshot(),
+                    belief_snapshot=belief.snapshot_state(),
+                    deck_name=deck_mgr.active_deck_name)
+            except Exception:
+                pass
+            # Step 17: 換牌建議僅在內容變化時送 overlay；
+            # 階段未確認時 advice=None，清除面板不臆測。
+            try:
+                advice = perception.mulligan_advice()
+            except Exception:
+                advice = None
+            advice_key = repr(advice) if advice else None
+            if advice_key != last_mulligan_key:
+                last_mulligan_key = advice_key
+                bridge.sig_mulligan.emit(advice or {})
             # Step 2: 約每 2 秒更新一次記牌器面板（tick 間隔 0.25 秒）
             if tick % 8 == 0:
                 emit_tracker()
@@ -87,6 +115,8 @@ def run_live_suite(db: CardDatabase):
                     live_env, belief, hand_boxes, num_trees=8,
                     dynamic_board_boxes=perception.board_boxes_snapshot())
                 ms = round((time.perf_counter() - t0) * 1000, 1)
+                # Step 17: 分析事件計入對局紀錄統計
+                match_log.record_analysis(win_prob, ms, len(actions))
                 summary = f"預估勝率: {win_prob}% | 建議步驟: {len(actions)} | 耗時: {ms}ms | 對手: {belief.get_top_prediction_label()}"
                 bridge.sig_full_hud.emit(actions, summary)
             time.sleep(0.05)
@@ -98,10 +128,13 @@ def run_live_suite(db: CardDatabase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "train", "live", "diag", "import-deck", "build-meta"],
+    parser.add_argument("--mode", choices=["crawl", "train", "live", "diag", "import-deck", "build-meta", "bench"],
                         default="live",
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
-                             "並印出 pHash 候選距離")
+                             "並印出 pHash 候選距離；"
+                             "bench: ISMCTS 延遲量測（合成狀態）")
+    parser.add_argument("--bench-iters", type=int, default=10,
+                        help="bench: Alt+S 分析量測次數（預設 10）")
     parser.add_argument("--episodes", type=int, default=400)
     parser.add_argument("--resume", action="store_true",
                         help="train: 自 checkpoint 續訓（含 optimizer 狀態）")
@@ -127,6 +160,11 @@ if __name__ == "__main__":
                              "對應日文卡名，不連網")
     args = parser.parse_args()
 
+    if args.mode == "bench":
+        # Step 17: 合成狀態量測，不讀寫 data/、不需卡片庫
+        from bench import run_bench
+        run_bench(iters=args.bench_iters)
+        sys.exit(0)
     db = CardDatabase()
     if args.mode == "build-meta":
         from build_meta import build_meta

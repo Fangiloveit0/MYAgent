@@ -4,6 +4,12 @@ from config import (ACTION_SIZE, ITEM_DIM, GLOBAL_DIM, MAX_HAND, MAX_BOARD,
                     ROI_MAP, board_slot_boxes)
 from module_1_database import CardDatabase
 
+# Step 17：咒術增幅機制判定快取。_effective_cost 在 legal mask /
+# encode 熱路徑反覆呼叫，原本每次掃 effects_v2 branches。
+# 以 id(card) 為鍵並保存 card 參照防 id 重用誤判；卡片
+# effects_v2 視為靜態（compile 重跑會產生新 dict 物件）。
+_SPELLBOOST_MECHANIC_CACHE: dict = {}
+
 
 class Follower:
     """場上從者實體：保存即時攻防、關鍵字狀態與卡片完整規則參照"""
@@ -59,8 +65,12 @@ class Follower:
         f.card_data = self.card_data
         return f
 
-    def to_feature_vector(self) -> np.ndarray:
-        vec = np.zeros(ITEM_DIM, dtype=np.float32)
+    def write_feature_vector(self, vec: np.ndarray) -> None:
+        """把特徵直接寫入既有列（Step 17：encode 熱路徑免配置）。
+
+        vec 須為長度 ITEM_DIM 的零列（encode 的矩陣列），
+        只寫非零維度，語意與 to_feature_vector 相同。
+        """
         vec[1] = self.atk / 12.0
         vec[2] = self.hp / 12.0
         vec[3] = 1.0
@@ -71,6 +81,10 @@ class Follower:
         vec[8] = float(self.drain)
         vec[14] = float(self.immune_turn)
         vec[15] = self.sevo_face / 5.0
+
+    def to_feature_vector(self) -> np.ndarray:
+        vec = np.zeros(ITEM_DIM, dtype=np.float32)
+        self.write_feature_vector(vec)
         return vec
 
 
@@ -140,10 +154,17 @@ class SVHeadlessEnv:
         return base_cost
 
     def _has_spellboost_mechanic(self, card: dict) -> bool:
+        hit = _SPELLBOOST_MECHANIC_CACHE.get(id(card))
+        if hit is not None and hit[0] is card:
+            return hit[1]
         v2 = card.get("effects_v2")
-        if not v2:
-            return False
-        return any(br.get("condition_type") == "spellboost" for br in v2.get("branches", []))
+        result = bool(v2) and any(
+            br.get("condition_type") == "spellboost"
+            for br in v2.get("branches", []))
+        if len(_SPELLBOOST_MECHANIC_CACHE) >= 8192:
+            _SPELLBOOST_MECHANIC_CACHE.clear()
+        _SPELLBOOST_MECHANIC_CACHE[id(card)] = (card, result)
+        return result
 
     def get_legal_mask(self) -> np.ndarray:
         mask = np.zeros(ACTION_SIZE, dtype=np.float32)
@@ -544,11 +565,11 @@ class SVHeadlessEnv:
 
         my_b_mat = np.zeros((MAX_BOARD, ITEM_DIM), dtype=np.float32)
         for i, f in enumerate(self.boards[p][:MAX_BOARD]):
-            my_b_mat[i] = f.to_feature_vector()
+            f.write_feature_vector(my_b_mat[i])
 
         opp_b_mat = np.zeros((MAX_BOARD, ITEM_DIM), dtype=np.float32)
         for i, f in enumerate(self.boards[opp][:MAX_BOARD]):
-            opp_b_mat[i] = f.to_feature_vector()
+            f.write_feature_vector(opp_b_mat[i])
 
         return g_vec, hand_mat, my_b_mat, opp_b_mat
 

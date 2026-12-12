@@ -1,0 +1,2 @@
+# 打包工具（僅 build_exe.bat 使用，執行時不需要）
+pyinstaller>=6.0

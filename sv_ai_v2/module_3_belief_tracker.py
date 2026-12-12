@@ -463,13 +463,32 @@ class OpponentBeliefTracker:
         self._prev_board_counter = current
         return newly
 
+    def _deck_counter(self, arch: dict) -> Counter:
+        """構築 deck_ids 計數快取（Step 17 熱路徑）。
+
+        後驗計算原本每次重建 Counter(40 張)；構築 dict 在
+        all_archetypes 中穩定，以 id(arch) 為鍵並保存參照防
+        id 重用。回傳的 Counter 僅供讀取，呼叫端不可修改。
+        """
+        cache = getattr(self, "_deck_counter_cache", None)
+        if cache is None:
+            cache = self._deck_counter_cache = {}
+        hit = cache.get(id(arch))
+        if hit is not None and hit[0] is arch:
+            return hit[1]
+        counter = Counter(arch["deck_ids"])
+        if len(cache) >= 256:
+            cache.clear()
+        cache[id(arch)] = (arch, counter)
+        return counter
+
     def _get_posteriors_locked(self) -> list[tuple[dict, float]]:
         candidates = self.all_archetypes.get(self.active_class_id, [])
         if not candidates:
             return []
         weights = []
         for arch in candidates:
-            deck_cnt = Counter(arch["deck_ids"])
+            deck_cnt = self._deck_counter(arch)
             lik = 1.0
             for cid, obs_qty in self.exposed_cards.items():
                 in_deck = deck_cnt.get(cid, 0)
@@ -499,6 +518,18 @@ class OpponentBeliefTracker:
         with _obj_lock(self):
             return self._sample_hidden_pool_locked()
 
+    def sample_hidden_pools(self, n: int) -> list:
+        """一次抽 n 個隱藏池（Step 17：Alt+S 8 樹共用一次後驗）。
+
+        原本 plan_turn_safe 每步對每棵樹各呼叫 sample_hidden_pool，
+        後驗（含每構築似然）重算 8 次。批次版後驗只算一次、
+        逐池依相同分布抽構築，分布語意不變。
+        """
+        with _obj_lock(self):
+            posts = self._get_posteriors_locked()
+            return [self._sample_hidden_pool_locked(posts)
+                    for _ in range(max(0, int(n))) ]
+
     def snapshot_state(self) -> dict:
         """執行緒安全快照（diag/記牌器用，不暴露可變參照）。"""
         with _obj_lock(self):
@@ -515,8 +546,9 @@ class OpponentBeliefTracker:
         top_arch, prob = max(posts, key=lambda x: x[1])
         return f"{top_arch['name']} ({round(prob * 100, 1)}%)"
 
-    def _sample_hidden_pool_locked(self) -> list[dict]:
-        posts = self._get_posteriors_locked()
+    def _sample_hidden_pool_locked(self, posts=None) -> list[dict]:
+        if posts is None:
+            posts = self._get_posteriors_locked()
         try:
             cls = int(self.active_class_id)
         except (TypeError, ValueError):
@@ -526,7 +558,7 @@ class OpponentBeliefTracker:
             return fallback
         archs, probs = zip(*posts)
         chosen = np.random.choice(archs, p=probs)
-        rem_cnt = Counter(chosen["deck_ids"])
+        rem_cnt = Counter(self._deck_counter(chosen))
         for cid, qty in self.exposed_cards.items():
             if rem_cnt[cid] > 0:
                 rem_cnt[cid] = max(0, rem_cnt[cid] - qty)

@@ -1,0 +1,270 @@
+"""Step 17：ISMCTS 延遲量測（--mode bench）。
+
+以合成中盤狀態量測單次 Alt+S 分析（plan_turn_safe，8 樹 x
+sims=20、最多 7 步規劃）的耗時，拆分：
+- stub evaluator：確定性偽 logits，量測搜尋機械本身
+  （clone / legal mask / encode / 樹選擇回傳 / 批次堆疊），
+  不含神經網路 forward。
+- real model：環境有 torch 時另外以 SVAlphaNetV2（有權重檔
+  則載入，否則隨機初始化，forward 耗時相同）量測含推論的
+  完整延遲。無 torch 時明確標示略過，不假裝量到。
+
+合成狀態不讀寫 data/、不碰使用者牌組與權重（唯讀載入）。
+"""
+import random
+import statistics
+import time
+
+import numpy as np
+
+from config import ACTION_SIZE
+from module_1_database import CardDatabase
+from module_2_simulator import SVHeadlessEnv, Follower
+
+
+def synthetic_cards() -> list:
+    """合成卡池：費用 1-8、從者/法術、關鍵字與 effects_v2 混合。"""
+    cards = []
+    specs = [
+        # (cost, atk, hp, type, keywords, target)
+        (1, 1, 1, "follower", ["storm"], "none"),
+        (1, 1, 2, "follower", [], "none"),
+        (2, 2, 2, "follower", ["rush"], "none"),
+        (2, 2, 3, "follower", ["ward"], "none"),
+        (2, 0, 0, "spell", [], "opp_follower"),
+        (3, 3, 3, "follower", ["bane"], "none"),
+        (3, 2, 4, "follower", ["drain"], "none"),
+        (3, 0, 0, "spell", [], "none"),
+        (4, 4, 4, "follower", ["rush"], "none"),
+        (4, 3, 5, "follower", ["ward"], "none"),
+        (5, 5, 5, "follower", ["storm"], "none"),
+        (5, 4, 6, "follower", [], "opp_follower"),
+        (6, 6, 6, "follower", ["ward", "drain"], "none"),
+        (7, 7, 7, "follower", ["storm"], "none"),
+        (8, 8, 8, "follower", [], "none"),
+        (2, 1, 3, "follower", [], "my_follower"),
+    ]
+    for i, (cost, atk, hp, ctype, kw, target) in enumerate(specs):
+        card = {
+            "id": f"bench{i:03d}", "name": f"合成卡{i}",
+            "class_id": 5, "cost": cost, "atk": atk, "hp": hp,
+            "type": ctype, "target": target, "keywords": list(kw),
+            "effects": {}, "phash": "",
+        }
+        if ctype == "spell":
+            card["effects_v2"] = {
+                "target_mode": target, "keywords": [],
+                "is_earth_sigil": False,
+                "branches": [{
+                    "trigger": "fanfare", "condition_type": "none",
+                    "condition_threshold": 0,
+                    "actions": [{"action_type": "dmg_follower",
+                                 "value": 3, "secondary_value": 0,
+                                 "keyword": ""}],
+                }],
+            }
+        cards.append(card)
+    return cards
+
+
+def synthetic_db() -> CardDatabase:
+    """記憶體合成 CardDatabase（不讀寫 data/cards.json）。"""
+    db = object.__new__(CardDatabase)
+    db.db_path = ""
+    db.cards = {c["id"]: c for c in synthetic_cards()}
+    db.hash_index = []
+    return db
+
+
+def synthetic_env(db: CardDatabase) -> SVHeadlessEnv:
+    """合成中盤：Turn 6、我方 6 PP、手牌 6、雙方場上各 3。"""
+    cards = list(db.cards.values())
+    deck = [cards[i % len(cards)] for i in range(40)]
+    env = SVHeadlessEnv.__new__(SVHeadlessEnv)
+    env.turn, env.active = 6, 0
+    env.hp = [16, 14]
+    env.max_pp, env.cur_pp = [6, 6], [6, 0]
+    env.ep, env.sep = [2, 2], [2, 2]
+    env.extra_pp_used = [False, False]
+    env.combo_count = [0, 0]
+    env.earth_sigils = [0, 0]
+    env.graveyard = [5, 7]
+    env.has_super_evolved = [False, False]
+    env.hands = [[cards[i] for i in (0, 2, 4, 5, 8, 10)],
+                 [cards[i] for i in (1, 3, 6, 9, 11)]]
+    env.decks = [list(deck[:24]), list(deck[:23])]
+    env.boards = [
+        [Follower(cards[i], summon_sick=False) for i in (3, 6, 9)],
+        [Follower(cards[i], summon_sick=False) for i in (2, 7, 12)],
+    ]
+    env.done, env.winner = False, -1
+    env.last_illegal_action, env.illegal_count = None, 0
+    return env
+
+
+class _StubBelief:
+    """bench 用 belief stub：固定隱藏池抽樣，不碰真實構築檔。"""
+
+    def __init__(self, db):
+        self._pool = list(db.cards.values()) * 3
+
+    def sample_hidden_pool(self):
+        pool = list(self._pool)
+        random.shuffle(pool)
+        return pool[:40]
+
+    def sample_hidden_pools(self, n):
+        return [self.sample_hidden_pool() for _ in range(n)]
+
+    def get_top_prediction_label(self):
+        return "bench stub"
+
+
+def make_stub_evaluator():
+    """確定性偽 evaluator：logits 由狀態內容導出，成本近乎零。
+
+    與真實 evaluator 同介面：states -> (logits (B,160), values (B,))。
+    用狀態總和播種 sin 產生分散 logits，使樹選擇/展開路徑
+    與真實推論相近（合法動作皆有正 prior）。
+    """
+    arange = np.arange(ACTION_SIZE, dtype=np.float64)
+
+    def evaluator(states):
+        logits = np.empty((len(states), ACTION_SIZE), dtype=np.float32)
+        values = np.empty(len(states), dtype=np.float32)
+        for i, (g, hm, mb, ob) in enumerate(states):
+            seed = float(g.sum() + hm.sum() + mb.sum() + ob.sum())
+            logits[i] = np.sin(seed + arange * 0.37).astype(np.float32)
+            values[i] = np.tanh(seed * 0.05)
+        return logits, values
+
+    return evaluator
+
+
+def _percentile(sorted_vals, q):
+    if not sorted_vals:
+        return 0.0
+    idx = min(len(sorted_vals) - 1,
+              max(0, int(round(q * (len(sorted_vals) - 1)))))
+    return sorted_vals[idx]
+
+
+def summarize_ms(samples_ms: list) -> dict:
+    vals = sorted(samples_ms)
+    return {
+        "n": len(vals),
+        "median_ms": round(statistics.median(vals), 2) if vals else 0.0,
+        "p95_ms": round(_percentile(vals, 0.95), 2),
+        "min_ms": round(vals[0], 2) if vals else 0.0,
+        "max_ms": round(vals[-1], 2) if vals else 0.0,
+    }
+
+
+def bench_plan(iters: int = 10, evaluator=None, seed: int = 17) -> dict:
+    """量測 plan_turn_safe 單次分析耗時（合成狀態、8 樹）。"""
+    from module_4_brain import TacticalBrainV2
+    db = synthetic_db()
+    belief = _StubBelief(db)
+    brain = object.__new__(TacticalBrainV2)
+    brain.db = db
+    brain.model = None
+    brain.device = None
+    evaluator = evaluator or make_stub_evaluator()
+    # warmup（快取/首次 import 成本不計入）
+    random.seed(seed)
+    brain.plan_turn_safe(synthetic_env(db), belief, num_trees=8,
+                         evaluator=evaluator)
+    samples, steps = [], []
+    for i in range(max(1, iters)):
+        random.seed(seed + i)
+        env = synthetic_env(db)
+        t0 = time.perf_counter()
+        actions, _ = brain.plan_turn_safe(
+            env, belief, num_trees=8, evaluator=evaluator)
+        samples.append((time.perf_counter() - t0) * 1000.0)
+        steps.append(len(actions))
+    result = summarize_ms(samples)
+    result["avg_steps"] = round(sum(steps) / len(steps), 2)
+    return result
+
+
+def bench_micro(iters: int = 2000) -> dict:
+    """熱路徑微量測：clone / legal_mask / encode / step(clone 後)。"""
+    db = synthetic_db()
+    env = synthetic_env(db)
+    out = {}
+
+    def _time(fn):
+        fn()  # warmup
+        t0 = time.perf_counter()
+        for _ in range(iters):
+            fn()
+        return round((time.perf_counter() - t0) * 1e6 / iters, 2)
+
+    out["clone_us"] = _time(lambda: env.clone())
+    out["legal_mask_us"] = _time(lambda: env.get_legal_mask())
+    out["encode_us"] = _time(lambda: env.encode_structured_state(db))
+
+    def _clone_step():
+        sim = env.clone()
+        sim.step(158, skip_validation=True)
+    out["clone_step_us"] = _time(_clone_step)
+    out["iters"] = iters
+    return out
+
+
+def bench_real_model(iters: int = 5) -> dict | None:
+    """有 torch 時以真實網路量測含 forward 的完整延遲。
+
+    無 torch / 建模失敗回 None（呼叫端標示略過）。權重檔存在
+    則唯讀載入，否則隨機初始化——forward 耗時與權重內容無關。
+    """
+    try:
+        import torch
+        from module_4_brain import (SVAlphaNetV2, make_torch_evaluator,
+                                    _load_weights)
+        from config import MODEL_WEIGHTS_PATH
+    except Exception:
+        return None
+    try:
+        device = torch.device(
+            "cuda" if torch.cuda.is_available() else "cpu")
+        model = SVAlphaNetV2().to(device)
+        loaded = _load_weights(model, MODEL_WEIGHTS_PATH, device)
+        model.eval()
+        evaluator = make_torch_evaluator(model, device)
+        result = bench_plan(iters=iters, evaluator=evaluator)
+        result["device"] = str(device)
+        result["weights_loaded"] = bool(loaded)
+        return result
+    except Exception:
+        return None
+
+
+def run_bench(iters: int = 10) -> dict:
+    """執行全部量測並印出報告，回傳結果 dict（供測試/報告引用）。"""
+    print("[Bench] 合成中盤狀態（Turn 6、手牌 6、雙方場上各 3、"
+          "8 樹 x sims=20、最多 7 步規劃）")
+    micro = bench_micro()
+    print(f"[Bench] 微量測（每項 {micro['iters']} 次平均）: "
+          f"clone {micro['clone_us']}us | "
+          f"legal_mask {micro['legal_mask_us']}us | "
+          f"encode {micro['encode_us']}us | "
+          f"clone+step {micro['clone_step_us']}us")
+    stub = bench_plan(iters=iters)
+    print(f"[Bench] Alt+S 分析（stub evaluator，不含 NN forward）"
+          f"x{stub['n']}: 中位數 {stub['median_ms']}ms | "
+          f"p95 {stub['p95_ms']}ms | min {stub['min_ms']}ms | "
+          f"max {stub['max_ms']}ms | 平均規劃 {stub['avg_steps']} 步")
+    real = bench_real_model(iters=max(3, iters // 2))
+    if real is None:
+        print("[Bench] 真實模型量測略過（此環境無 torch 或建模失敗）；"
+              "請在 Windows 實機重跑 --mode bench 取得含 forward 數字。")
+    else:
+        print(f"[Bench] Alt+S 分析（真實模型 {real['device']}，"
+              f"權重{'已載入' if real['weights_loaded'] else '隨機初始化'}）"
+              f"x{real['n']}: 中位數 {real['median_ms']}ms | "
+              f"p95 {real['p95_ms']}ms | 平均規劃 {real['avg_steps']} 步")
+    print("[Bench] 目標：實機單次分析中位數 < 1000ms、p95 < 1500ms"
+          "（回合時限內可多次 Alt+S 重算）。")
+    return {"micro": micro, "stub": stub, "real": real}

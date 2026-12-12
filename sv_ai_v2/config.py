@@ -1,4 +1,5 @@
 import os
+import sys
 import ctypes
 
 try:
@@ -6,7 +7,20 @@ try:
 except Exception:
     pass
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+def base_dir() -> str:
+    """程式基準目錄（Step 17 PyInstaller 打包準備）。
+
+    一般執行：本檔案所在目錄（sv_ai_v2/）。PyInstaller frozen
+    執行：exe 所在目錄，使 data/（卡片庫、權重、對局紀錄）
+    寫在 exe 旁可寫位置，而非 _MEIPASS 暫存解壓目錄。
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+BASE_DIR = base_dir()
 DATA_DIR = os.path.join(BASE_DIR, "data")
 DECKS_DIR = os.path.join(DATA_DIR, "decks")
 os.makedirs(DATA_DIR, exist_ok=True)
