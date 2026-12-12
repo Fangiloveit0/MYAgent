@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 38）
+# sv_ai_v2 狀態總覽（Step 39）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -56,3 +56,6 @@ Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防�
 
 ## Step38
 主流構築變體支援：新增 variant_model.py（inclusion 機率三層來源 empirical 多 variant 頻率/explicit flex_cards 策展/heuristic 彈性位推估 3張0.94/2張0.80/1張0.58，estimated 明示）；belief 似然改 log 空間變體模型（表外同職業 tech 卡 0.017 輕罰不強烈排除、表外其他職業重罰、曝光超過代表表張數仍可能），後驗不再過度收斂；ISMCTS 隱藏池抽 variant 構築（empirical 抽真實變體、否則依 inclusion 抽樣+構築內多帶補齊，fallback 懶建保留）；記牌器/狀態列標示變體不確定性與期望剩餘、彈性位 inclusion%。build-meta 合併 meta_decks/variants/<slug>/*.txt（13 套 variant_dir 已明示、variants/README 說明格式）並寫 variant_model 摘要+inclusion_estimate；check-meta 檢查 variant 牌表；訓練輪替載入 variant 構築。尚無真實 variant 牌表蒐集，13 套目前皆啟發式推估（彈性約5-6張），待蒐集變體後重跑 build-meta 升級 empirical。54 檔 992 項 unittest + step19 腳本全過（新增 test_step38 26 項）。詳見 STEP38_REPORT.md。未推送、未呼叫 Gemini。
+
+## Step39
+上網蒐集主流構築變體：27份完整40張文字牌表存入meta_decks/variants/<slug>/（12/13套；組合精靈3、節奏精靈3、證據皇家1、海賊皇家3、塞菲巫師2、土印巫師2、咒術巫師2、跳費龍2、臉龍0缺漏、中速夜魔3、兔子主教3、融合超越者1、AF超越者2），來源GameWith/Game8/shadowversewbwiki/nyantan/elpisoul並註明URL與頁面更新日，全部加總驗證40張。缺漏原因：調整後構築多僅圖片牌表（Dexel等）無文字清單、臉龍Game8文字表僅37張不完整，未臆造補牌。多份為11/26調整前版本；環境初期/子型差異大者5份權重0.5。重跑build-meta後12套升級empirical inclusion，臉龍維持啟發式推估。詳見STEP39_REPORT.md。未推送、未呼叫Gemini（額度用盡）。
