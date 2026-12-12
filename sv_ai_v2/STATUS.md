@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 32）
+# sv_ai_v2 狀態總覽（Step 33）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -28,7 +28,11 @@ Gemini 審查 Step29-30 採納修正（詳見 GEMINI_STEP29_30_REVIEW.md、STEP3
 ## Step32
 勝率校準：calibration.py Platt/isotonic(PAVA) 純Python離線擬合、5-fold CV Brier選模型（game_id分組防洩漏）、存data/calibration.json（權重sha256綁定，換權重失效）；main --mode calibrate 自我對局蒐集value/勝負配對（門檻n≥200、勝敗各≥30、≥20局，未過不寫檔、無權重拒絕）；brain僅顯示層套校準（搜尋不變）、mtime熱重載，overlay顯示「校準 n=...」，無校準維持未校準標示。分布落差誠實標示（貪婪自我對局 vs ISMCTS root平均）。
 Gemini審查Step31採納修正（GEMINI_STEP31_REVIEW.md）：build_exe.bat重打包備份/合併dist data不刪累積資料、startup_check抽檢compiled_v2未編譯引導compile、compile參數clamp與全失敗回False、chromium.launch友善失敗、spec collect_dynamic_libs(onnxruntime)、build_meta draft缺失不traceback。836項unittest+step19腳本全過（43檔）。詳見STEP32_REPORT.md。
+## Step33
+一鍵全流程 setup_all.bat：更新(git checkout main+pull)→重編譯(--force)→build-meta→bench→train 1000 --resume→calibrate，逐步[1/6]-[6/6]進度與errorlevel停點（git/編譯/build-meta/train致命停、bench警告續行、calibrate警告標未完全成功；結束碼0/1/2；開頭查git/python、提示耗時約15-40分鐘與Ctrl+C/續訓；git pull更新setup_all.bat本身時建議跑完再雙擊一次）。
+Gemini審查Step32未取得：503重試後429免費額度用盡（約20小時後重置），0條意見、未冒充；待額度重置補審（GEMINI_STEP32_REVIEW.md）。本地自查S1-S8已實作：校準標示改「校準·自我對局X局」、isotonic Laplace平滑、weights sha蒐集前計算且無digest不存檔、crawl回bool+main非零exit、min_samples下限200一致、None game_id CV分fold、無權重(隨機模型)不套校準、Platt參數驗證夾值。853項unittest+step19腳本全過（45檔）。詳見STEP33_REPORT.md。
 ## 待實機驗證
+Step33：雙擊setup_all.bat全流程（各停點/警告/結束碼）、live校準標示局數；Gemini補審Step32。
 Step32：calibrate 60局耗時/Brier、live校準顯示與刪檔/換權重退回、exe calibrate、重打包保留dist data。
 Step31 打包：Windows 雙擊 build_exe.bat 實際打包、dist 整包搬移後 exe --mode live/bench/compile、無 data 首次四步、SmartScreen/防毒、Playwright Chromium 既有安裝下 crawl/build-meta；Step31 修正：衍生多對局記牌器剩餘總數、未辨識手牌時 Alt+S 仍建議攻擊/已知手牌、新局換牌階段對手未辨識數不殘留。
 Step25 計數器推估準確度/特殊模式latch/防呆擴大建議；

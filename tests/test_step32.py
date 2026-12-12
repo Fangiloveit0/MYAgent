@@ -268,10 +268,11 @@ class TestIsotonic(unittest.TestCase):
         bps = fit_isotonic(samples)
         # 1,0 違反單調合併為 0.5 區塊（x 平均 -0.2）
         self.assertEqual(len(bps), 4)
-        self.assertAlmostEqual(bps[0][1], 0.0)
+        # Step33 S2 Laplace 平滑：(pos+1)/(count+2)
+        self.assertAlmostEqual(bps[0][1], 1 / 3)
         self.assertAlmostEqual(bps[1][0], -0.2)
         self.assertAlmostEqual(bps[1][1], 0.5)
-        self.assertAlmostEqual(bps[2][1], 1.0)
+        self.assertAlmostEqual(bps[2][1], 2 / 3)
         xs = [x for x, _p in bps]
         ps = [p for _x, p in bps]
         self.assertTrue(all(b > a for a, b in zip(xs, xs[1:])))

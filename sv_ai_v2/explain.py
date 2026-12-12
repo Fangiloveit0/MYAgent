@@ -47,14 +47,17 @@ def is_value_saturated(value: float) -> bool:
 
 def format_win_prob(win_prob: float, uncalibrated: bool = False,
                     calibrated: bool = False,
-                    calibration_n: int = None) -> str:
+                    calibration_n: int = None,
+                    calibration_games: int = None) -> str:
     """勝率顯示（Step 24/25C/32）。
 
     未校準（預設，向後相容）：<1% / >99% 必附未校準標記，
     不依賴呼叫端 uncalibrated 旗標；一般區間僅在
     uncalibrated=True 時附。
-    已校準（Step 32，calibrated=True）：附「校準 n=...」
-    （calibration_n 未知時僅「校準」），極端值仍顯示
+    已校準（Step 32，calibrated=True）：附校準來源標示；
+    Step33 S1 優先顯示「校準（自我對局 X 局）」（n_samples
+    為同局相關取樣點、易高估可信度），無局數退「校準
+    n=...」，皆未知僅「校準」。極端值仍顯示
     <1%/>99% 但不附未校準標記。calibrated 與
     uncalibrated 同時為 True 時以 calibrated 為準（呼叫端
     brain 套用校準後即清除未校準旗標，見 module_4_brain）。
@@ -72,8 +75,12 @@ def format_win_prob(win_prob: float, uncalibrated: bool = False,
     else:
         text = f"{prob:.1f}%"
     if calibrated:
-        text += (f"（校準 n={int(calibration_n)}）"
-                 if calibration_n else "（校準）")
+        if calibration_games:
+            text += f"（校準·自我對局{int(calibration_games)}局）"
+        elif calibration_n:
+            text += f"（校準 n={int(calibration_n)}）"
+        else:
+            text += "（校準）"
     elif uncalibrated or extreme:
         text += "（未校準）"
     return text
@@ -134,12 +141,13 @@ def format_reason(tags: list, win_prob: float,
                   win_prob_delta: float = None,
                   uncalibrated: bool = False,
                   calibrated: bool = False,
-                  calibration_n: int = None) -> str:
+                  calibration_n: int = None,
+                  calibration_games: int = None) -> str:
     """簡潔理由字串：標籤 + 勝率（+ 與上一步的變化）。"""
     parts = []
     if tags:
         parts.append("·".join(tags))
-    prob = (f"勝率{format_win_prob(win_prob, uncalibrated, calibrated, calibration_n)}")
+    prob = (f"勝率{format_win_prob(win_prob, uncalibrated, calibrated, calibration_n, calibration_games)}")
     if win_prob_delta is not None and abs(win_prob_delta) >= 0.05:
         prob += f"({win_prob_delta:+.1f})"
     parts.append(prob)
@@ -150,7 +158,8 @@ def annotate_action(info: dict, env_before, action: int, env_after,
                     win_prob: float, prev_win_prob: float = None,
                     uncalibrated: bool = False,
                     calibrated: bool = False,
-                    calibration_n: int = None) -> dict:
+                    calibration_n: int = None,
+                    calibration_games: int = None) -> dict:
     """把 tags/win_prob/reason 寫入 describe_action 的 info dict。"""
     tags = tag_action(env_before, action, env_after)
     delta = (round(win_prob - prev_win_prob, 1)
@@ -158,7 +167,8 @@ def annotate_action(info: dict, env_before, action: int, env_after,
     info["tags"] = tags
     info["win_prob"] = round(float(win_prob), 1)
     info["win_prob_display"] = format_win_prob(
-        win_prob, uncalibrated, calibrated, calibration_n)
+        win_prob, uncalibrated, calibrated, calibration_n,
+        calibration_games)
     # Step 32：已校準時極端值不再視為未校準
     info["win_prob_uncalibrated"] = bool(
         not calibrated and (uncalibrated
@@ -168,8 +178,12 @@ def annotate_action(info: dict, env_before, action: int, env_after,
     info["calibration_n"] = (int(calibration_n)
                              if calibrated and calibration_n
                              else None)
+    info["calibration_games"] = (
+        int(calibration_games)
+        if calibrated and calibration_games else None)
     info["win_prob_delta"] = delta
     info["reason"] = format_reason(
         tags, win_prob, delta, uncalibrated=uncalibrated,
-        calibrated=calibrated, calibration_n=calibration_n)
+        calibrated=calibrated, calibration_n=calibration_n,
+        calibration_games=calibration_games)
     return info

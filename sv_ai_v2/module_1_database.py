@@ -1273,13 +1273,16 @@ class CardDatabase:
         禮貌爬取：請求間延遲、失敗重試上限；API 資料覆寫既有
         dom_list stub（保留 phash/effects_v2），DOM 不降級既有資料。
         完全抓不到任何卡片時明確警告並退回種子卡池。
+        回傳 bool（Step33 S4）：True=實際抓到卡片並建庫；
+        False=playwright/Chromium 缺失或完全抓不到（保留既有
+        卡池/種子），呼叫端應以非零結束碼告知腳本鏈。
         """
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
             print("[Database] 未安裝 playwright，改用種子卡池。")
             self.create_starter_seed()
-            return
+            return False
 
         network_entries = []   # 診斷 log：所有 response
         captured = {}          # card_id -> raw（封包解析結果，欄位最完整）
@@ -1404,7 +1407,7 @@ class CardDatabase:
                 else:
                     print("[Database] 改用種子卡池。")
                     self.create_starter_seed()
-                return
+                return False
             locale = {"cht": "zh-TW", "en": "en-US",
                       "eng": "en-US"}.get(str(lang).lower())
             context = (browser.new_context(locale=locale) if locale
@@ -1621,10 +1624,11 @@ class CardDatabase:
                   "（見 network log），改用種子卡池。")
             if not self.cards:
                 self.create_starter_seed()
-            return
+            return False
         self.save()
         self.load()
         print(f"[Database] 全卡池建庫完成，共 {len(self.cards)} 張卡片。")
+        return True
 
     def rank_crop_candidates(self, bgr_crop: np.ndarray,
                              top_n: int = 5,

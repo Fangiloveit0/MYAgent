@@ -282,7 +282,11 @@ def fit_isotonic(samples):
     breakpoints = []
     for value_sum, p_count, count in blocks:
         x = value_sum / count
-        p = p_count / count
+        # Step33 S2：Laplace 平滑，3 筆全勝區塊不再給 p=1.0
+        # 顯示 >99%（校準）；平滑後以累計最大值保單調。
+        p = (p_count + 1.0) / (count + 2.0)
+        if breakpoints:
+            p = max(p, breakpoints[-1][1])
         if breakpoints and x <= breakpoints[-1][0]:
             # 理論上區塊平均嚴格遞增；浮點保險：合併同 x
             breakpoints[-1][1] = max(breakpoints[-1][1], p)
@@ -330,7 +334,8 @@ def _valid_calibration(calib, min_samples: int = None) -> bool:
             params = calib.get("params") or {}
             a, b = float(params["a"]), float(params["b"])
             return (math.isfinite(a) and math.isfinite(b)
-                    and a >= 0.0)
+                    and 0.0 <= a <= _PLATT_A_MAX
+                    and abs(b) <= 10.0)
         if method == "isotonic":
             bps = calib.get("breakpoints") or []
             if not bps:
@@ -387,8 +392,11 @@ def _fold_assignment(norm, folds: int = CV_FOLDS) -> list:
     game_ids = [g for _v, _y, g in norm]
     if any(g is not None for g in game_ids):
         counts = {}
-        for g in game_ids:
-            counts[g] = counts.get(g, 0) + 1
+        for idx, g in enumerate(game_ids):
+            # Step33 S6：game_id=None 逐筆視為獨立局，
+            # 不全擠同一 fold 偏 CV 估計。
+            key = g if g is not None else ("__none__", idx)
+            counts[key] = counts.get(key, 0) + 1
         # 局數少於 folds 時降 fold 數，免空 fold
         folds = min(folds, len(counts))
         sizes = [0] * folds
@@ -398,7 +406,9 @@ def _fold_assignment(norm, folds: int = CV_FOLDS) -> list:
             target = min(range(folds), key=lambda i: sizes[i])
             fold_of_game[g] = target
             sizes[target] += count
-        return [fold_of_game[g] for g in game_ids]
+        return [fold_of_game[g if g is not None
+                              else ("__none__", idx)]
+                for idx, g in enumerate(game_ids)]
     for label in (0, 1):
         idx = [i for i, (_v, y, _g) in enumerate(norm)
                if y == label]
@@ -446,6 +456,9 @@ def fit_calibration(samples, min_samples: int = MIN_SAMPLES,
     brier_after/logloss_after 為 CV out-of-fold 估計；
     另存 in-sample 值供對照（*_insample）。
     """
+    # Step33 S5：門檻下限固定 MIN_SAMPLES，fit/save/load 一致，
+    # 不允許以較低 min_samples 擬合出存不下/顯示門檻不一致的校準。
+    min_samples = max(MIN_SAMPLES, int(min_samples))
     norm = _normalize_samples(samples)
     if _sample_gate(norm, min_samples) is not None:
         return None
@@ -507,7 +520,8 @@ def fit_calibration(samples, min_samples: int = MIN_SAMPLES,
 def calibration_reject_reason(samples,
                               min_samples: int = MIN_SAMPLES):
     """擬合被拒原因（通過回 None），供 CLI 印中文提示。"""
-    return _sample_gate(_normalize_samples(samples), min_samples)
+    return _sample_gate(_normalize_samples(samples),
+                        max(MIN_SAMPLES, int(min_samples)))
 
 
 # ------------------------------------------------------------------
@@ -684,14 +698,16 @@ def _build_real_setup(db):
     構築來源與 train 一致（meta_archetypes + 使用者牌組，
     不足 2 套退回隨機牌組）。無權重檔時回傳錯誤訊息：
     校準隨機初始化模型無意義且重訓後即失效，不假裝。
-    回傳 (db, decks, evaluator, weights_path, error)。
+    回傳 (db, decks, evaluator, weights_path, error, digest)。
+    digest 在載入模型當下計算（Step33 S3），蒐集期間權重檔
+    被平行重訓覆寫也不會綁錯；digest 為 None 視失敗。
     """
     from config import MODEL_WEIGHTS_PATH
     if not os.path.exists(MODEL_WEIGHTS_PATH):
         return (db, None, None, MODEL_WEIGHTS_PATH,
                 f"找不到模型權重 {MODEL_WEIGHTS_PATH}，"
                 "請先訓練：python main.py --mode train "
-                "--episodes 500，再執行校準。")
+                "--episodes 500，再執行校準。", None)
     if db is None:
         from module_1_database import CardDatabase
         db = CardDatabase()
@@ -716,14 +732,22 @@ def _build_real_setup(db):
             decks = [user_deck] + decks
     if not decks:
         return (db, None, None, MODEL_WEIGHTS_PATH,
-                "卡池為空，無法蒐集校準樣本（請先 --mode crawl）。")
+                "卡池為空，無法蒐集校準樣本（請先 --mode crawl）。",
+                None)
     device = torch.device(
         "cuda" if torch.cuda.is_available() else "cpu")
+    # Step33 S3：載入前先算 sha（載入的即此檔內容）；
+    # 算不出（檔案競態消失）直接失敗，不產生無綁定校準。
+    digest = weights_sha256(MODEL_WEIGHTS_PATH)
+    if not digest:
+        return (db, None, None, MODEL_WEIGHTS_PATH,
+                "模型權重讀取失敗，無法綁定校準；請確認權重檔"
+                "存在且未被其他程序占用後重跑。", None)
     model = SVAlphaNetV2().to(device)
     _load_weights(model, MODEL_WEIGHTS_PATH, device)
     model.eval()
     return (db, decks, make_torch_evaluator(model, device),
-            MODEL_WEIGHTS_PATH, None)
+            MODEL_WEIGHTS_PATH, None, digest)
 
 
 def run_calibration(games: int = 60, sample_every: int = 10,
@@ -742,9 +766,13 @@ def run_calibration(games: int = 60, sample_every: int = 10,
     保留不動）。
     """
     real_weights = weights_path
+    # 注入模式：weights_path 有給就蒐集前先算 digest；
+    # 算不出則中止（不存無綁定校準，Step33 S3）。
+    pre_digest = weights_sha256(real_weights) \
+        if real_weights else None
     if evaluator is None:
-        db, real_decks, evaluator, real_weights, error = \
-            _build_real_setup(db)
+        db, real_decks, evaluator, real_weights, error, \
+            pre_digest = _build_real_setup(db)
         if error:
             print_fn(f"[Calibrate] {error}")
             return {"ok": False, "reason": error,
@@ -765,7 +793,7 @@ def run_calibration(games: int = 60, sample_every: int = 10,
         progress_fn=_progress)
     norm = _normalize_samples(samples)
     n_games = len({g for _v, _y, g in norm if g is not None})
-    reason = _sample_gate(norm, min_samples)
+    reason = _sample_gate(norm, max(MIN_SAMPLES, int(min_samples)))
     if reason is not None:
         print_fn(f"[Calibrate] 拒絕擬合：{reason}。"
                  "請增加 --games 後重跑；顯示維持未校準。")
@@ -780,10 +808,15 @@ def run_calibration(games: int = 60, sample_every: int = 10,
                 "n_samples": len(norm), "n_games": n_games,
                 "calib": None, "path": None}
     if real_weights:
-        digest = weights_sha256(real_weights)
-        if digest:
-            calib["weights_sha256"] = digest
-            calib["weights_path"] = os.path.basename(real_weights)
+        if not pre_digest:
+            reason = ("權重 sha256 計算失敗，校準不存檔"
+                      "（避免無綁定校準套用到任意權重）")
+            print_fn(f"[Calibrate] {reason}。")
+            return {"ok": False, "reason": reason,
+                    "n_samples": len(norm), "n_games": n_games,
+                    "calib": calib, "path": None}
+        calib["weights_sha256"] = pre_digest
+        calib["weights_path"] = os.path.basename(real_weights)
     saved = save_calibration(calib, path)
     if saved is None:
         reason = "校準存檔失敗（參數驗證未過）"
