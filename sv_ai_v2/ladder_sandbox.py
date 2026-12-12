@@ -39,6 +39,12 @@ CR 最高。每個職業固定 10 個 AI；CR 跌破 1500 者
 - 對局策略：預設一步前瞻貪婪（evolution 內建，雙方
   同策略，比較的是構築相對強弱）；可注入 policy/
   evaluator（brain 貪婪）或 play_fn（測試）。
+- 平行對局（Step66）：workers 選擇同時打幾局
+  （-1 自動偵測、1 單程序、2/4/8 指定，上限依 CPU
+  保留 1 核夾值）；預設貪婪策略以 multiprocessing
+  spawn 分批平行打局，結果依原賽程順序套用 CR，
+  與單程序同種子同結果。注入 play_fn/policy/evaluator
+  或 spawn 失敗時明示降級單程序，不假裝平行。
 - 對局展示（Step60/61）：推演中預設不錄製回放、不
   一直產生資料（record_replays=False）；想看對局時
   訓練/推演完按 UI「現場推演一局」，即時以目前
@@ -71,9 +77,9 @@ STATE_REL = os.path.join("data", "ladder_sandbox.json")
 LOG_REL = os.path.join("data", "ladder_sandbox_log.txt")
 
 AGENTS_PER_CLASS = 10
-# Step64：每職業 AI 數量可調整（UI/CLI）；上限避免整夜局數失控
+# Step64/66：每職業 AI 數量可調整（UI/CLI，上限 40）
 MIN_AGENTS_PER_CLASS = 1
-MAX_AGENTS_PER_CLASS = 30
+MAX_AGENTS_PER_CLASS = 40  # Step66 Nai 填 40，放寬上限
 # Step64：訓練/推演最終 CR>1800 職業分布圓餅圖門檻（嚴格大於）
 CR_PIE_THRESHOLD = 1800.0
 CLASS_IDS = (1, 2, 3, 4, 5, 6, 7)
@@ -115,6 +121,7 @@ SANDBOX_HINT = (
     "醒來看排行榜哪些變體最強與最終 CR>1800 職業分布。"
     "段位：Epic 1650、Ultimate 1750、Legend 1850，"
     "CR>=1850 且全體前 5% 為 Beyond。"
+    "同時打牌 worker 數可選自動/1/2/4/8（平行打局）。"
     "啟動前請把 Windows 電源改為「永不睡眠」。"
     "CR/勝率為自我對局相對指標，非實戰。")
 
@@ -144,6 +151,61 @@ def parse_agents_per_class(value, default=AGENTS_PER_CLASS) -> int:
             f"每職業 AI 數量須介於 {MIN_AGENTS_PER_CLASS} 與 "
             f"{MAX_AGENTS_PER_CLASS} 之間（目前 {number}）")
     return number
+
+
+DEFAULT_SANDBOX_WORKERS = -1  # -1 = 自動偵測同時打牌數
+MAX_SANDBOX_WORKERS = 8
+
+
+def parse_sandbox_workers(value, default=DEFAULT_SANDBOX_WORKERS) -> int:
+    """同時打牌 worker 數正規化：自動/auto/None/-1 -> -1；
+    正整數原樣；其餘拋 ValueError 明示不亂猜。"""
+    if value is None or (isinstance(value, str)
+                         and value.strip() in ("", "自動", "auto",
+                                               "Auto", "AUTO")):
+        return int(default)
+    if isinstance(value, bool):
+        raise ValueError("同時打牌 worker 數須為自動或正整數")
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(
+            "同時打牌 worker 數須為自動/1/2/4/8") from None
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError("同時打牌 worker 數須為自動或正整數")
+    if number == -1 or number >= 1:
+        return number
+    raise ValueError("同時打牌 worker 數須為自動（-1）或正整數")
+
+
+def resolve_sandbox_workers(workers, cpu_count=None) -> dict:
+    """有效同時打牌數：沿用 parallel_training 解析
+    （保留 1 核、上限 8）；模組缺席時本地同規則夾值。"""
+    requested = parse_sandbox_workers(workers)
+    try:
+        from parallel_training import resolve_worker_count_detailed
+        info = resolve_worker_count_detailed(
+            requested, cpu_count=cpu_count)
+        return {"requested": requested,
+                "effective": int(info["effective"]),
+                "cpu_count": info.get("cpu_count"),
+                "reason": info.get("reason", "")}
+    except Exception:
+        cpu = cpu_count or os.cpu_count() or 1
+        cap = max(1, min(MAX_SANDBOX_WORKERS, int(cpu) - 1))
+        effective = cap if requested == -1 else min(requested, cap)
+        return {"requested": requested, "effective": int(effective),
+                "cpu_count": int(cpu),
+                "reason": f"CPU {cpu} 核保留 1 核、上限 "
+                          f"{MAX_SANDBOX_WORKERS}"}
+
+
+def format_sandbox_workers(workers) -> str:
+    try:
+        value = parse_sandbox_workers(workers)
+    except ValueError:
+        return str(workers)
+    return "自動" if value == -1 else str(value)
 
 
 def deck_fingerprint(deck_ids) -> str:
@@ -899,6 +961,45 @@ def _default_play(agent_a, agent_b, db, policy, seed, a_is_first):
                           seed=seed)
 
 
+# Step66 平行打局 worker（模組層級，spawn 可 pickle）：
+# 卡池經 initializer 傳入一次；policy 在 worker 內重建
+# 貪婪策略（callable 不跨程序傳）。任務只帶牌組/種子，
+# 回傳 outcome（+精選回放），主程序依賽程順序套用 CR。
+_WORKER_CARDS = None
+_WORKER_POLICY = None
+
+
+def _init_sandbox_worker(cards):
+    global _WORKER_CARDS, _WORKER_POLICY
+    _WORKER_CARDS = cards
+    from evolution import make_heuristic_greedy_policy
+    _WORKER_POLICY = make_heuristic_greedy_policy()
+    try:  # 避免 worker x BLAS 執行緒過度訂閱
+        from parallel_training import limit_worker_threads
+        limit_worker_threads()
+    except Exception:
+        pass
+
+
+def _sandbox_game_task(task):
+    """平行打一局：task 為純資料 dict，回傳 (outcome, replay)。"""
+    cards = _WORKER_CARDS
+    policy = _WORKER_POLICY
+    if cards is None or policy is None:
+        raise RuntimeError("沙盒 worker 未初始化卡池")
+    if task.get("record"):
+        from sandbox_replay import record_game
+        return record_game(
+            task["deck_ids_a"], task["deck_ids_b"], cards, policy,
+            a_is_first=task["a_is_first"], seed=task["seed"],
+            meta={"player_names": task.get("player_names")})
+    from evolution import _play_one_game
+    outcome = _play_one_game(
+        task["deck_ids_a"], task["deck_ids_b"], cards, policy,
+        a_is_first=task["a_is_first"], seed=task["seed"])
+    return outcome, None
+
+
 def _record_result(agent_a, agent_b, outcome):
     """更新雙方 CR（零和）與統計。outcome: 1=A勝/0=和/-1=A敗。"""
     from ladder_cr import update_cr
@@ -985,7 +1086,8 @@ def run_round(state, db, meta_pool=None,
               log_callback=None, should_stop=None,
               base_dir=None, record_replays=False,
               replay_limit_per_round=5,
-              replay_store_limit=30) -> dict:
+              replay_store_limit=30,
+              workers=DEFAULT_SANDBOX_WORKERS) -> dict:
     """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
 
     play_fn(agent_a, agent_b, a_is_first, seed) -> 1/0/-1
@@ -997,6 +1099,12 @@ def run_round(state, db, meta_pool=None,
     上限 replay_store_limit）。想看對局請用
     run_showcase_game 現場推演一局。
     should_stop 在局間生效：半輪停止不淘汰（已錄回放照存）。
+    workers（Step66）：同時打牌數，-1 自動/1 單程序/
+    2/4/8 指定。僅預設貪婪策略走 spawn 平行分批打局，
+    結果依賽程順序套用 CR（同種子與單程序等價）；
+    注入 play_fn/policy/evaluator 或 spawn 失敗明示
+    降級單程序，summary 含 workers_requested/effective/
+    parallel_mode/parallel_fallback。
     """
     rng = rng or random.Random()
     round_no = int(state.get("round") or 0) + 1
@@ -1038,83 +1146,184 @@ def run_round(state, db, meta_pool=None,
     schedule = schedule_round(state["agents"], games_per_agent,
                               rng=rng)
     by_id = {a["id"]: a for a in state["agents"]}
-    games_played, stopped = 0, False
+    # Step66：先固定每局種子（順序同舊版逐局抽種子），
+    # 平行分批打局後依賽程順序套用結果，CR 與單程序等價
     for match in schedule:
-        if should_stop is not None and should_stop():
-            stopped = True
-            break
-        agent_a, agent_b = by_id[match["a_id"]], by_id[match["b_id"]]
-        seed = rng.randrange(2 ** 31)
-        cr_before = (float(agent_a.get("cr") or 0),
-                     float(agent_b.get("cr") or 0))
-        featured = bool(record_replays and (
-            agent_a["id"] in champion_ids
-            or agent_b["id"] in champion_ids))
-        replay = None
-        if featured and using_default_play:
-            from sandbox_replay import record_game
+        match["seed"] = rng.randrange(2 ** 31)
+        match["featured"] = bool(record_replays and (
+            match["a_id"] in champion_ids
+            or match["b_id"] in champion_ids))
+    worker_info = resolve_sandbox_workers(workers)
+    workers_requested = worker_info["requested"]
+    workers_effective = int(worker_info["effective"])
+    parallel_mode = "sequential"
+    parallel_fallback = None
+    can_parallel = bool(
+        workers_effective > 1 and using_default_play
+        and policy is None and evaluator is None)
+    if workers_effective > 1 and not can_parallel:
+        parallel_fallback = (
+            "注入 play_fn/policy/evaluator 時不跨程序平行，"
+            "降級單程序")
+        workers_effective = 1
+    pool = None
+    if can_parallel:
+        try:
+            import multiprocessing
             cards = getattr(db, "cards", db)
-            player_names = (
-                [agent_a["name"], agent_b["name"]]
-                if match["a_is_first"]
-                else [agent_b["name"], agent_a["name"]])
-            outcome, replay = record_game(
-                agent_a["deck_ids"], agent_b["deck_ids"], cards,
-                pol, a_is_first=match["a_is_first"], seed=seed,
-                meta={"player_names": player_names})
-        else:
-            played = play_fn(agent_a, agent_b,
-                             match["a_is_first"], seed)
-            if isinstance(played, tuple) and len(played) == 2:
-                outcome, replay = played
-            else:
-                outcome = played
-        outcome = 1 if outcome > 0 else -1 if outcome < 0 else 0
-        first_agent = agent_a if match["a_is_first"] else agent_b
-        first_agent["first_games"] = int(
-            first_agent.get("first_games") or 0) + 1
-        if (match["a_is_first"] and outcome > 0) or \
-                (not match["a_is_first"] and outcome < 0):
-            first_agent["first_wins"] = int(
-                first_agent.get("first_wins") or 0) + 1
-        delta = _record_result(agent_a, agent_b, outcome)
-        if featured and isinstance(replay, dict) \
-                and replay.get("steps") is not None:
-            from sandbox_replay import replay_id, score_replay
-            champions_in = [a["name"] for a in (agent_a, agent_b)
-                            if a["id"] in champion_ids]
-            replay = dict(replay)
-            meta = dict(replay.get("meta") or {})
-            meta.update({
-                "round": round_no,
-                "agent_a_id": agent_a["id"],
-                "agent_b_id": agent_b["id"],
-                "agent_a_name": agent_a["name"],
-                "agent_b_name": agent_b["name"],
-                "class_a_name": agent_a.get("class_name"),
-                "class_b_name": agent_b.get("class_name"),
-                "cr_a": round(cr_before[0], 1),
-                "cr_b": round(cr_before[1], 1),
-                "cr_a_after": round(float(agent_a["cr"]), 1),
-                "cr_b_after": round(float(agent_b["cr"]), 1),
-                "cr_delta_a": round(float(delta), 1),
-                "featured": True,
-                "overall_champion": overall_top_id in (
-                    agent_a["id"], agent_b["id"]),
-                "featured_reason": (
-                    "冠軍對局（" + "、".join(champions_in)
-                    + " 為職業第1名）"),
-            })
-            replay["meta"] = meta
-            replay.setdefault("player_names", (
-                [agent_a["name"], agent_b["name"]]
-                if match["a_is_first"]
-                else [agent_b["name"], agent_a["name"]]))
-            replay["id"] = replay_id(replay)
-            replay["score"] = score_replay(replay)
-            replay_candidates.append(replay)
-        games_played += 1
-        state["total_games"] = int(state.get("total_games") or 0) + 1
+            ctx = multiprocessing.get_context("spawn")
+            pool = ctx.Pool(
+                processes=workers_effective,
+                initializer=_init_sandbox_worker, initargs=(cards,))
+            parallel_mode = "spawn"
+        except Exception as e:  # spawn 失敗明示降級，不假裝平行
+            parallel_fallback = f"平行 worker 建立失敗（{e}），降級單程序"
+            workers_effective = 1
+            pool = None
+    if parallel_fallback:
+        log(f"[天梯沙盒] 警告：{parallel_fallback}")
+    games_played, stopped = 0, False
+    try:
+        index = 0
+        while index < len(schedule):
+            if should_stop is not None and should_stop():
+                stopped = True
+                break
+            batch = schedule[index:index + max(1, workers_effective)]
+            results = None
+            if pool is not None:
+                tasks = []
+                for match in batch:
+                    agent_a = by_id[match["a_id"]]
+                    agent_b = by_id[match["b_id"]]
+                    tasks.append({
+                        "deck_ids_a": list(agent_a["deck_ids"]),
+                        "deck_ids_b": list(agent_b["deck_ids"]),
+                        "a_is_first": match["a_is_first"],
+                        "seed": match["seed"],
+                        "record": bool(match["featured"]),
+                        "player_names": (
+                            [agent_a["name"], agent_b["name"]]
+                            if match["a_is_first"]
+                            else [agent_b["name"], agent_a["name"]]),
+                    })
+                try:
+                    results = pool.map(_sandbox_game_task, tasks)
+                except Exception as e:
+                    # 本批改單程序重打（同種子結果不變），
+                    # 之後整輪降級，不假裝平行成功
+                    parallel_fallback = (
+                        f"平行打局失敗（{e}），降級單程序")
+                    log(f"[天梯沙盒] 警告：{parallel_fallback}")
+                    try:
+                        pool.terminate()
+                        pool.join()
+                    except Exception:
+                        pass
+                    pool = None
+                    parallel_mode = "sequential"
+                    workers_effective = 1
+                    results = None
+            if results is None:
+                results = []
+                for match in batch:
+                    if should_stop is not None and should_stop():
+                        stopped = True
+                        break
+                    agent_a = by_id[match["a_id"]]
+                    agent_b = by_id[match["b_id"]]
+                    replay = None
+                    if match["featured"] and using_default_play:
+                        from sandbox_replay import record_game
+                        cards = getattr(db, "cards", db)
+                        player_names = (
+                            [agent_a["name"], agent_b["name"]]
+                            if match["a_is_first"]
+                            else [agent_b["name"], agent_a["name"]])
+                        outcome, replay = record_game(
+                            agent_a["deck_ids"], agent_b["deck_ids"],
+                            cards, pol,
+                            a_is_first=match["a_is_first"],
+                            seed=match["seed"],
+                            meta={"player_names": player_names})
+                    else:
+                        played = play_fn(
+                            agent_a, agent_b, match["a_is_first"],
+                            match["seed"])
+                        if isinstance(played, tuple) \
+                                and len(played) == 2:
+                            outcome, replay = played
+                        else:
+                            outcome = played
+                    results.append((outcome, replay))
+                batch = batch[:len(results)]
+            for match, (outcome, replay) in zip(batch, results):
+                agent_a = by_id[match["a_id"]]
+                agent_b = by_id[match["b_id"]]
+                featured = bool(match["featured"])
+                cr_before = (float(agent_a.get("cr") or 0),
+                             float(agent_b.get("cr") or 0))
+                outcome = 1 if outcome > 0 else -1 if outcome < 0 else 0
+                first_agent = agent_a if match["a_is_first"] else agent_b
+                first_agent["first_games"] = int(
+                    first_agent.get("first_games") or 0) + 1
+                if (match["a_is_first"] and outcome > 0) or \
+                        (not match["a_is_first"] and outcome < 0):
+                    first_agent["first_wins"] = int(
+                        first_agent.get("first_wins") or 0) + 1
+                delta = _record_result(agent_a, agent_b, outcome)
+                if featured and isinstance(replay, dict) \
+                        and replay.get("steps") is not None:
+                    from sandbox_replay import replay_id, score_replay
+                    champions_in = [a["name"] for a in (agent_a, agent_b)
+                                    if a["id"] in champion_ids]
+                    replay = dict(replay)
+                    meta = dict(replay.get("meta") or {})
+                    meta.update({
+                        "round": round_no,
+                        "agent_a_id": agent_a["id"],
+                        "agent_b_id": agent_b["id"],
+                        "agent_a_name": agent_a["name"],
+                        "agent_b_name": agent_b["name"],
+                        "class_a_name": agent_a.get("class_name"),
+                        "class_b_name": agent_b.get("class_name"),
+                        "cr_a": round(cr_before[0], 1),
+                        "cr_b": round(cr_before[1], 1),
+                        "cr_a_after": round(float(agent_a["cr"]), 1),
+                        "cr_b_after": round(float(agent_b["cr"]), 1),
+                        "cr_delta_a": round(float(delta), 1),
+                        "featured": True,
+                        "overall_champion": overall_top_id in (
+                            agent_a["id"], agent_b["id"]),
+                        "featured_reason": (
+                            "冠軍對局（" + "、".join(champions_in)
+                            + " 為職業第1名）"),
+                    })
+                    replay["meta"] = meta
+                    replay.setdefault("player_names", (
+                        [agent_a["name"], agent_b["name"]]
+                        if match["a_is_first"]
+                        else [agent_b["name"], agent_a["name"]]))
+                    replay["id"] = replay_id(replay)
+                    replay["score"] = score_replay(replay)
+                    replay_candidates.append(replay)
+                games_played += 1
+                state["total_games"] = int(
+                    state.get("total_games") or 0) + 1
+            index += len(batch)
+            if stopped:
+                break
+    finally:
+        if pool is not None:
+            try:
+                pool.close()
+                pool.join()
+            except Exception:
+                try:
+                    pool.terminate()
+                    pool.join()
+                except Exception:
+                    pass
     # Step60：精選回放每輪保留前幾局並存檔（半輪停止照存）
     replay_candidates.sort(
         key=lambda r: float(r.get("score") or 0), reverse=True)
@@ -1146,6 +1355,10 @@ def run_round(state, db, meta_pool=None,
                "replays_recorded": len(kept_replays),
                "replay_store_path": replay_store_path,
                "warnings": list(pre_refill["warnings"]),
+               "workers_requested": workers_requested,
+               "workers_effective": workers_effective,
+               "parallel_mode": parallel_mode,
+               "parallel_fallback": parallel_fallback,
                "roster_counts": roster_counts(state)}
     if stopped:
         log(f"[天梯沙盒] 第 {round_no} 輪中途停止"
@@ -1479,6 +1692,14 @@ def format_sandbox_summary(result) -> str:
         f"淘汰 {result.get('eliminated_total', 0)} 名、"
         f"填補 {result.get('refilled_total', 0)} 名新 AI、"
         f"耗時 {result.get('elapsed_hours', 0):.2f} 小時"]
+    if result.get("workers_effective") is not None:
+        lines.append(
+            "同時打牌 worker："
+            f"{format_sandbox_workers(result.get('workers_requested'))}"
+            f"（實際 {result['workers_effective']} 局同時，"
+            f"{result.get('parallel_mode') or 'sequential'}）"
+            + (f"；{result['parallel_fallback']}"
+               if result.get("parallel_fallback") else ""))
     for warning in result.get("warnings") or []:
         lines.append(f"警告：{warning}")
     state = result.get("state") or {}
@@ -1668,7 +1889,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 base_dir=None, seed=None, log_callback=None,
                 should_stop=None, play_fn=None, policy=None,
                 evaluator=None, clock=None, reset=False,
-                record_replays=False) -> dict:
+                record_replays=False,
+                workers=DEFAULT_SANDBOX_WORKERS) -> dict:
     """天梯沙盒整夜推演（同步，UI 放背景執行緒）。
 
     hours 為時長上限（預設 8 小時，睡覺運行）；max_rounds
@@ -1684,12 +1906,15 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
               "elapsed_hours": 0.0,
               "state": None, "leaderboard": [], "champions": [],
               "cr_distribution": None, "agents_per_class": None,
+              "workers_requested": None, "workers_effective": None,
+              "parallel_mode": None, "parallel_fallback": None,
               "roster_adjustment": None,
               "warnings": [],
               "error": None, "guidance": None}
     try:
         games_per_agent = max(1, int(games_per_agent))
         agents_per_class = parse_agents_per_class(agents_per_class)
+        workers = parse_sandbox_workers(workers)
         if max_rounds is not None:
             max_rounds = max(1, int(max_rounds))
         hours_value = None if hours is None else float(hours)
@@ -1781,6 +2006,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         + (f"上限 {hours_value} 小時" if deadline else "依輪數")
         + (f"/{max_rounds} 輪" if max_rounds else "")
         + f"，每輪每名 {games_per_agent} 局，"
+        f"同時打牌 worker {format_sandbox_workers(workers)}，"
         f"CR<{float(elimination_cr):.0f} 且打滿 {min_games} 局淘汰"
         "並自動填補新 AI")
     while True:
@@ -1803,8 +2029,13 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             rng=rng, play_fn=play_fn, policy=policy,
             evaluator=evaluator, log_callback=log,
             should_stop=should_stop, base_dir=base_dir,
-            record_replays=record_replays)
+            record_replays=record_replays, workers=workers)
         result["warnings"].extend(summary.get("warnings") or [])
+        result["workers_requested"] = summary.get("workers_requested")
+        result["workers_effective"] = summary.get("workers_effective")
+        result["parallel_mode"] = summary.get("parallel_mode")
+        if summary.get("parallel_fallback"):
+            result["parallel_fallback"] = summary["parallel_fallback"]
         if not summary.get("ok"):
             result["error"] = summary.get("error")
             result["guidance"] = summary.get("guidance")

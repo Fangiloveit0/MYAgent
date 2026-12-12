@@ -96,8 +96,10 @@ class TestDeckDiffPresentation(unittest.TestCase):
 
 class TestLadderCR(unittest.TestCase):
     def test_tiers(self):
-        self.assertEqual(lc.tier_of(500), "青銅")
-        self.assertEqual(lc.tier_of(1500), "黃金")
+        self.assertEqual(lc.tier_of(500), "-")
+        self.assertEqual(lc.tier_of(1500), "-")
+        self.assertEqual(lc.tier_of(1600), "-")
+        self.assertEqual(lc.tier_of(1649), "-")
         # Step65 段位改名：Epic/Ultimate/Legend/Beyond
         self.assertEqual(lc.tier_of(1650), "Epic")
         self.assertEqual(lc.tier_of(1750), "Ultimate")
@@ -212,7 +214,7 @@ class TestOvernight(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = self._run(
                 tmp, lambda r: {"ok": True, "episodes": 200,
-                                "cr": 1510.0, "tier": "黃金"},
+                                "cr": 1510.0, "tier": "-"},
                 max_rounds=3)
             self.assertTrue(result["ok"])
             self.assertEqual(result["rounds_run"], 3)

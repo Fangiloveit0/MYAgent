@@ -28,11 +28,14 @@ def _agents(crs):
 
 class TestTierNames(unittest.TestCase):
     def test_thresholds(self):
-        self.assertEqual(lc.tier_of(1299), "青銅")
-        self.assertEqual(lc.tier_of(1300), "白銀")
-        self.assertEqual(lc.tier_of(1499), "白銀")
-        self.assertEqual(lc.tier_of(1500), "黃金")
-        self.assertEqual(lc.tier_of(1649), "黃金")
+        self.assertEqual(lc.tier_of(1299), "-")
+        self.assertEqual(lc.tier_of(1300), "-")
+        self.assertEqual(lc.tier_of(1499), "-")
+        self.assertEqual(lc.tier_of(1500), "-")
+        self.assertEqual(lc.tier_of(1599), "-")
+        self.assertEqual(lc.tier_of(1600), "-")
+        self.assertEqual(lc.tier_of(1649), "-")
+        self.assertEqual(lc.tier_of(1649), "-")
         self.assertEqual(lc.tier_of(1650), "Epic")
         self.assertEqual(lc.tier_of(1749), "Epic")
         self.assertEqual(lc.tier_of(1750), "Ultimate")
@@ -112,7 +115,7 @@ class TestLadderSummaryBeyond(unittest.TestCase):
         self.assertIn("Beyond", text)
         self.assertIn("已達最高段位", text)
         rows = lc.ranked_opponents(state)
-        self.assertTrue(all(r["tier"] == "黃金" for r in rows))
+        self.assertTrue(all(r["tier"] == "-" for r in rows))
         change = lc.record_matches(state, {"opp0": {"wins": 1}})
         self.assertEqual(change["tier_after"], "Beyond")
 

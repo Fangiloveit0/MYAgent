@@ -26,9 +26,11 @@ class TestInitialCR1500(unittest.TestCase):
         self.assertEqual(ls.INITIAL_CR, 1500.0)
         self.assertEqual(ls.ELIMINATION_CR, 1500.0)
         # 起始仍落在黃金，段位整體上移 500
-        self.assertEqual(lc.tier_of(1500), "黃金")
-        self.assertEqual(lc.tier_of(1299), "青銅")
-        self.assertEqual(lc.tier_of(1300), "白銀")
+        self.assertEqual(lc.tier_of(1500), "-")
+        self.assertEqual(lc.tier_of(1299), "-")
+        self.assertEqual(lc.tier_of(1599), "-")
+        self.assertEqual(lc.tier_of(1600), "-")
+        self.assertEqual(lc.tier_of(1649), "-")
         # Step65 高段改名 Epic/Ultimate/Legend
         self.assertEqual(lc.tier_of(1650), "Epic")
         self.assertEqual(lc.tier_of(1750), "Ultimate")
@@ -58,7 +60,7 @@ class TestInitialCR1500(unittest.TestCase):
                       "history": [{"cr_before": 1000.0,
                                    "cr_after": 1050.0,
                                    "delta": 50.0, "games": 10,
-                                   "tier": "黃金"}]}
+                                   "tier": "-"}]}
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(legacy, f)
             loaded = lc.load_state(tmp)
