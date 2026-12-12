@@ -124,8 +124,11 @@ class AtomicAction(BaseModel):
         default="", description="檢索/費用修正/加入手牌的類型過濾")
     filter_cost: int = Field(default=-1, description="費用等於此值過濾；-1=不過濾")
     filter_cost_max: int = Field(default=-1, description="費用至多此值過濾；-1=不過濾")
-    duration: Literal["", "until_end_of_turn"] = Field(
-        default="", description="持續時間；空=永久（舊行為）")
+    # --- Step25B 附加欄位 ---
+    filter_cost_min: int = Field(default=-1, description="費用至少此值過濾（檢索）；-1=不過濾")
+    duration: Literal["", "until_end_of_turn", "next_turn", "permanent"] = Field(
+        default="", description="持續時間；空/permanent=永久（舊行為）、"
+        "until_end_of_turn=本回合、next_turn=下個自己的回合（費用修正）")
 
 
 class ConditionalBranch(BaseModel):
@@ -136,7 +139,10 @@ class ConditionalBranch(BaseModel):
     # --- Step 22 附加欄位 ---
     condition_metric: str = Field(default="", description="threshold 條件的量測名（my_hp/my_board/my_hand/my_graveyard/earth_sigils/opp_ward 等）")
     condition_op: Literal[">=", "<=", ">", "<", "=="] = Field(default=">=", description="threshold 比較運算子")
-    choose_group: int = Field(default=0, description="choose-one 群組 id；0=非選擇，>0 同群組只執行第一個 branch（近似）")
+    choose_group: int = Field(default=0, description="choose-one 群組 id；0=非選擇，>0 同群組由 sim 依局面價值選最佳 branch（Step25B）")
+    # --- Step25B 策動附加欄位（預設 0/False=舊行為：免費、一次性）---
+    act_cost: int = Field(default=0, description="策動費用（PP）；trigger=act 時 sim 觸發前檢查並扣除，PP 不足不觸發")
+    act_repeatable: bool = Field(default=False, description="可重複策動；sim 於回合開始依局面價值重複觸發（近似，見 module_2）")
 
 
 class CardCompiledSchema(BaseModel):
@@ -172,13 +178,18 @@ SYSTEM_PROMPT = """你是一個《闇影詩章：凌越世界（Shadowverse: Wor
 7. 無能力白板卡請回傳空的 keywords 與 branches 陣列。
 8. Step22 目標語意：隨機/全體/雙方目標填 action.target（如 random_opp_follower、
    all_followers、both_leaders），隨機個數填 target_count；指定單體填 chosen_*。
-9. 策動 trigger="act"、回合開始 trigger="start_of_turn"；證據/連携/融合填
-   condition_type=evidence/rally/fusion 與門檻；生命/場面/手牌/墓地門檻填
-   condition_type="threshold" + condition_metric + condition_op。
+9. 策動 trigger="act"，策動費用填 branch.act_cost（PP），卡面寫可重複/
+   多次策動時 act_repeatable=true；回合開始 trigger="start_of_turn"；
+   證據/連携/融合填 condition_type=evidence/rally/fusion 與門檻；
+   生命/場面/手牌/墓地門檻填 condition_type="threshold" +
+   condition_metric + condition_op。
 10. 召喚 HP 填 hp_value、衍生物名填 token_name、敵方場上召喚 side="opp"；
-    加入手牌/檢索/複製/返回/放逐/變身用對應 action_type；
-    choose-one 拆成多個 branch 並給相同 choose_group（>0）；
-    X 依數量變化填 value_source（value 為倍率）；減費填 cost_reduce_*。"""
+    加入手牌/檢索/複製/返回/放逐/變身用對應 action_type，檢索費用範圍
+    填 filter_cost（等於）/filter_cost_max（以下）/filter_cost_min（以上）；
+    choose-one 拆成多個 branch 並給相同 choose_group（>0，sim 依局面選最佳）；
+    X 依數量變化填 value_source（value 為倍率）；減費填 cost_reduce_*，
+    本回合填 duration="until_end_of_turn"、下個自己的回合填
+    duration="next_turn"、永久填 duration="permanent"（或留空）。"""
 
 
 def compile_with_gemini(card_payload: str, model_name: str) -> dict:
@@ -262,9 +273,32 @@ def _act(action_type, value=0, secondary=0, keyword="", **extra):
     for k, v in extra.items():
         if v not in ("", 0, 1 if k == "target_count" else None, -1):
             d[k] = v
-        elif k in ("filter_cost", "filter_cost_max") and v >= 0:
+        elif k in ("filter_cost", "filter_cost_max", "filter_cost_min") \
+                and v >= 0:
             d[k] = v
     return d
+
+
+def _cost_duration_of(segment: str) -> str:
+    """費用修正的持續時間（Step25B）：本回合/下回合/永久。
+
+    只認與「費用」鄰近的期間詞，避免「本回合中已使用2張，
+    手牌費用-1」（連擊條件）誤判為本回合限定。無期間詞回 ""
+    （永久，舊行為）。
+    """
+    seg = segment
+    if re.search(r"(?:下個自己的回合中|自己的下個回合中|下一次自己的回合中"
+                 r"|下個回合中|下回合中)[^。；;]{0,16}費用", seg) or \
+            re.search(r"費用[^。；;]{0,12}(?:下個自己的回合|自己的下個回合)", seg):
+        return "next_turn"
+    if re.search(r"(?:本回合中|本回合內|直到回合結束為止|回合結束為止"
+                 r"|本回合結束前)[^。；;]{0,16}費用", seg) or \
+            re.search(r"費用(?:減少|-|變為)[^。；;]{0,10}"
+                      r"(?:直到回合結束|本回合)", seg):
+        return "until_end_of_turn"
+    if re.search(r"永久[^。；;]{0,12}費用|費用[^。；;]{0,10}永久", seg):
+        return "permanent"
+    return ""
 
 
 _ZH_NUM = {"一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5,
@@ -570,12 +604,19 @@ def _extract_actions(segment: str):
 
     # --- 檢索 / 加入手牌 ---
     tutored = False
-    if m := re.search(r"檢索" + _NUM + r"張(?:費用為(\d+)的)?(從者|法術|護符)?", seg):
+    if m := re.search(r"檢索" + _NUM
+                      + r"張(?:費用(?:為)?(\d+)(以下|以上)?的)?(從者|法術|護符)?",
+                      seg):
+        # Step25B：費用範圍過濾（以下→filter_cost_max、以上→
+        # filter_cost_min、無後綴→filter_cost 等於，舊行為）。
         ftype = {"從者": "follower", "法術": "spell", "護符": "amulet"}.get(
-            m.group(3) or "", "")
-        acts.append(_act("tutor", _n(m.group(1)), source="deck",
-                         filter_type=ftype,
-                         filter_cost=int(m.group(2)) if m.group(2) else -1))
+            m.group(4) or "", "")
+        fcost = int(m.group(2)) if m.group(2) else -1
+        acts.append(_act(
+            "tutor", _n(m.group(1)), source="deck", filter_type=ftype,
+            filter_cost=fcost if not m.group(3) else -1,
+            filter_cost_max=fcost if m.group(3) == "以下" else -1,
+            filter_cost_min=fcost if m.group(3) == "以上" else -1))
         tutored = True
     if not tutored:
         if m := re.search(r"將隨機" + _NUM + r"張自己的(從者|法術)從墓地加入手牌", seg):
@@ -627,17 +668,23 @@ def _extract_actions(segment: str):
     if re.search(r"奪取1個敵方從者的操控權|獲得1個敵方從者的操控權", seg):
         acts.append(_act("steal_follower", target="chosen_opp_follower"))
 
-    # --- 費用修正 ---
+    # --- 費用修正（Step25B duration：本回合/下回合/永久）---
+    cost_duration = _cost_duration_of(seg)
     if m := re.search(r"手牌中所有(法術|從者|護符)的費用-" + _NUM, seg) or \
             re.search(r"自己的手牌[^。；;]*?(法術|從者)的費用(?:-|減少)" + _NUM, seg):
         ftype = {"法術": "spell", "從者": "follower", "護符": "amulet"}[m.group(1)]
-        acts.append(_act("cost_reduce_hand", _n(m.group(2)), filter_type=ftype))
-    elif m := re.search(r"手牌中所有卡片的費用-" + _NUM, seg):
-        acts.append(_act("cost_reduce_hand", _n(m.group(1))))
+        acts.append(_act("cost_reduce_hand", _n(m.group(2)), filter_type=ftype,
+                         duration=cost_duration))
+    elif m := re.search(r"手牌中所有卡片的費用-" + _NUM, seg) or \
+            re.search(r"手牌中卡片的費用(?:-|減少)" + _NUM, seg):
+        acts.append(_act("cost_reduce_hand", _n(m.group(1)),
+                         duration=cost_duration))
     if m := re.search(r"此卡(?:的)?費用(?:減少|-)" + _NUM, seg):
-        acts.append(_act("cost_reduce_self", _n(m.group(1))))
+        acts.append(_act("cost_reduce_self", _n(m.group(1)),
+                         duration=cost_duration))
     if m := re.search(r"此卡(?:的)?費用變為" + _NUM, seg):
-        acts.append(_act("set_cost_self", _n(m.group(1))))
+        acts.append(_act("set_cost_self", _n(m.group(1)),
+                         duration=cost_duration))
 
     # --- 棄牌/洗回/生命上限/證據/融合 ---
     if m := re.search(r"(?:捨棄|棄置|隨機棄)" + _NUM + r"張手牌", seg):
@@ -742,6 +789,17 @@ def _split_segments(raw_text: str):
     """
     # Step21 P1: 「若自己已超進化，則額外…」切成獨立段（條件只套額外效果）
     raw_text = re.sub(r"。(?=若自己已超進化)", "。入場曲 ", raw_text)
+    # Step25B 策動費用句式正規化：策動_2：/策動（2費）：/策動2點PP：
+    # /支付2點PP策動： → 策動：\x00ACTCOST2\x00，費用由呼叫端
+    # 自段落取出填 branch.act_cost（無費用句式維持舊行為 act_cost=0）。
+    raw_text = re.sub(r"(?:支付|消耗)(\d+)點PP(?:來)?策動\s*[：:]?",
+                      lambda m: "策動：\x00ACTCOST" + m.group(1) + "\x00", raw_text)
+    raw_text = re.sub(r"策動[_\s]*(\d+)\s*[：:]", lambda m: "策動：\x00ACTCOST" + m.group(1) + "\x00",
+                      raw_text)
+    raw_text = re.sub(r"策動[（(](\d+)(?:費|點PP)?[）)]\s*[：:]?",
+                      lambda m: "策動：\x00ACTCOST" + m.group(1) + "\x00", raw_text)
+    raw_text = re.sub(r"策動\s*(\d+)\s*(?:費|點PP)\s*[：:]",
+                      lambda m: "策動：\x00ACTCOST" + m.group(1) + "\x00", raw_text)
     pattern = "(" + "|".join(re.escape(m) for m, _ in _TRIGGER_MARKERS) + ")"
     parts = re.split(pattern, raw_text)
     marker_trigger = dict(_TRIGGER_MARKERS)
@@ -825,6 +883,28 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
     pending_cond = None  # 觸發標記前的條件前綴（連擊_2 入場曲…）
     choose_counter = 0
     for trigger, segment in _split_segments(raw_text):
+        # Step25B 策動費用/可重複：費用 token（_split_segments 正規化）
+        # 或段內「支付X點PP」；可重複句式自段落移除避免殘渣誤標。
+        act_cost, act_repeatable = 0, False
+        if m := re.search(r"\x00ACTCOST(\d+)\x00", segment):
+            act_cost = int(m.group(1))
+            segment = segment.replace(m.group(0), "")
+        if trigger == "act":
+            if not act_cost and (m := re.search(
+                    r"(?:支付|消耗)(\d+)點PP", segment)):
+                act_cost = int(m.group(1))
+                segment = segment.replace(m.group(0), "", 1)
+            if re.search(r"可重複策動|可多次策動|策動次數不限"
+                         r"|每回合可策動多次|重複策動", segment):
+                act_repeatable = True
+                segment = re.sub(
+                    r"[（(]?(?:可重複策動|可多次策動|策動次數不限"
+                    r"|每回合可策動多次|重複策動)[）)]?", "", segment)
+        act_fields = {}
+        if act_cost:
+            act_fields["act_cost"] = act_cost
+        if act_repeatable:
+            act_fields["act_repeatable"] = True
         cond_type, cond_val, cond_metric, cond_op = _segment_condition(segment)
         if cond_type != "none" and re.fullmatch(
                 r"[\s。；;，,、]*(?:連擊|土之秘術|死靈術|證據|連携|融合)[_\s]*\d+"
@@ -836,7 +916,7 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         pending_cond = None
 
         # Step22 choose-one：拆選項為同 choose_group 的多個 branch，
-        # sim 只執行第一選項（近似，見報告）；選項解析不全仍標記。
+        # sim 依局面價值選最佳選項（Step25B）；選項解析不全仍標記。
         option_texts = None
         if "選擇" in segment:
             body = re.sub(r"^[^：:]*選擇[^：:]*[：:]", "", segment.strip())
@@ -862,7 +942,8 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                     "trigger": trigger, "condition_type": cond_type,
                     "condition_threshold": cond_val,
                     "condition_metric": cond_metric, "condition_op": cond_op,
-                    "choose_group": choose_counter, "actions": acts})
+                    "choose_group": choose_counter, "actions": acts,
+                    **act_fields})
                 seg_llm = seg_llm or opt_llm
             if seg_llm:
                 needs_llm = True
@@ -890,7 +971,7 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                              "condition_metric": cond_metric,
                              "condition_op": cond_op,
                              "choose_group": 0,
-                             "actions": acts})
+                             "actions": acts, **act_fields})
             if seg_llm:
                 needs_llm = True
                 unparsed.append(segment.strip())
@@ -985,7 +1066,7 @@ def sync_legacy_effects(card: dict, compiled: dict):
         group = int(br.get("choose_group", 0))
         if group > 0:
             if group in seen_choose:
-                continue  # choose-one 只計第一選項（同 sim 近似）
+                continue  # legacy 欄位只計第一選項（sim 依局面選最佳）
             seen_choose.add(group)
         if br["trigger"] == "fanfare" and br["condition_type"] == "none":
             for act in br["actions"]:

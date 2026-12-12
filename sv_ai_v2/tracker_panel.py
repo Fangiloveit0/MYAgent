@@ -88,6 +88,8 @@ def detect_special_mode(obs: dict | None) -> dict:
             note = "單人/特殊模式：記牌以40張牌組計，不誤扣"
     return {
         "special": special,
+        # Step 25C: latch 狀態由感知層填入（純函式恆 False）
+        "latched": False,
         "reasons": reasons,
         "label": "單人/特殊模式" if special else None,
         "note": note,

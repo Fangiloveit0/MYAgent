@@ -27,6 +27,13 @@ MAX_EARTH_SIGILS = 5
 MAX_GRAVEYARD = 40
 # Step 24: 單人/特殊模式血量上限（實機 25；一般對戰 20）
 MAX_LEADER_HP = LEADER_HP_MAX
+# Step 25C（Gemini 審查採納 9+10、補充 A/B）：特殊模式 latch
+# 只接受確認訊號——血量 >20 連續 SPECIAL_HP_CONFIRM_TICKS tick
+# 或牌庫兩 tick 確認值 >40；確認後一局內保持至離開對局重置，
+# 不因血量/牌庫降回門檻消失。牌庫確認值在連續未再確認
+# DECK_CONFIRMED_MAX_AGE tick 後過期（顯示不再用陳舊張數）。
+SPECIAL_HP_CONFIRM_TICKS = 2
+DECK_CONFIRMED_MAX_AGE = 3
 
 
 def parse_deck_count_text(text) -> tuple[int | None, bool]:
@@ -355,11 +362,114 @@ def count_earth_sigils(board_cards: list[dict]) -> int:
     return clamp_int(count, 0, MAX_EARTH_SIGILS)
 
 
+# Step 25A: live 計數器（證據/連携/融合）合理上限，防推估灌水。
+# 證據基線約等於自己回合數（<=15）加 gain_evidence 額外增益；
+# 連携為累計進場從者數（衍生物可超過牌組張數）；融合為累計
+# 素材數（sim 語意：fuse value，非融合事件次數）。
+MAX_EVIDENCE = 30
+MAX_RALLY = 60
+MAX_FUSION = 40
+
+
+def card_counter_effects(card) -> dict:
+    """由卡片 effects_v2 取入場計數器效果（Step 25A，純函式）。
+
+    只計 fanfare 分支的 gain_evidence / fuse（與 sim 出牌時
+    execute_compiled_branches(trigger="fanfare") 一致）；choose
+    群組只計第一選項（sim 近似）。evolve/start_of_turn 等其他
+    trigger 的增益在曝光當下尚未發生，不計（已知低估來源）。
+    回傳 {gain_evidence, fuse_materials, conditional}；分支帶
+    condition 時 conditional=True，呼叫端標低信心（條件未必成立，
+    實機融合亦可選擇不融合，曝光不等於已融合）。
+    """
+    result = {"gain_evidence": 0, "fuse_materials": 0,
+              "conditional": False}
+    if not isinstance(card, dict):
+        return result
+    v2 = card.get("effects_v2") or {}
+    seen_groups = set()
+    for br in v2.get("branches", []) or []:
+        if not isinstance(br, dict) or br.get("trigger") != "fanfare":
+            continue
+        try:
+            group = int(br.get("choose_group", 0) or 0)
+        except (TypeError, ValueError):
+            group = 0
+        if group > 0:
+            if group in seen_groups:
+                continue
+            seen_groups.add(group)
+        acts = [a for a in br.get("actions", []) or []
+                if isinstance(a, dict)
+                and a.get("action_type") in ("gain_evidence", "fuse")]
+        if not acts:
+            continue
+        if br.get("condition_type", "none") not in (None, "none"):
+            result["conditional"] = True
+        for act in acts:
+            value = clamp_int(act.get("value", 1), 0, 9, 1)
+            if act["action_type"] == "gain_evidence":
+                result["gain_evidence"] += value
+            else:
+                result["fuse_materials"] += value
+    return result
+
+
+def evidence_baselines(turn, is_my_turn: bool,
+                       is_first_player) -> tuple[int, int]:
+    """證據回合基線（Step 25A，純函式，與 sim 對稱規則一致）。
+
+    sim（Step 23 定版）：先手開局 evidence=1，之後每位玩家在
+    自己回合開始 +1，雙方皆依「自己已開始的回合數」累積。
+    turn 為我方目前/最近回合數：
+    - 我方回合 T：我=T；對手先手時已開始 T 回合、後手 T-1。
+    - 對手回合（我方最近回合 T）：我=T（後手且尚未輪到我方
+      第一回合時呼叫端另行處理為 0）；對手=T（我先手）或
+      T+1（我後手，對手正進行下一回合）。
+    is_first_player=None（先後手未知）以我方先手假設，對手
+    基線取較低值保守估計（可能低估 1，信心標 medium）。
+    gain_evidence 額外增益由 FSM 另加，不在此函式內。
+    """
+    t = clamp_int(turn, 1, MAX_TURN, 1)
+    if is_my_turn:
+        return t, (t if is_first_player is False else t - 1)
+    return t, (t + 1 if is_first_player is False else t)
+
+
+def format_counter_state(state: dict | None) -> str:
+    """計數器狀態列片段（Step 25A，純函式）。
+
+    格式「計數 證據 我a/敵b 連携 我c/敵d(本回合e/f) 融合
+    我g/敵h（推估）」；來源/信心明細見 FSM.counter_state()，
+    狀態列僅標推估避免誤認為實測值。state 為 counter_state()
+    或 resource_state() 形狀皆可（缺欄位以 0 顯示）。
+    """
+    s = state or {}
+
+    def _v(*keys):
+        for key in keys:
+            if s.get(key) is not None:
+                return clamp_int(s[key], 0, MAX_RALLY)
+        return 0
+
+    return (f"計數 證據 我{_v('evidence_count')}"
+            f"/敵{_v('opp_evidence_count')}"
+            f" 連携 我{_v('rally_count')}/敵{_v('opp_rally_count')}"
+            f"(本回合{_v('rally_this_turn')}"
+            f"/{_v('opp_rally_this_turn')})"
+            f" 融合 我{_v('fusion_count')}"
+            f"/敵{_v('opp_fusion_count')}（推估）")
+
+
 def apply_snapshot_state(env: SVHeadlessEnv, state: dict) -> SVHeadlessEnv:
     """把感知到的職業資源/進化點狀態填入 env（純函式，可測試）。
 
     state 可含 ep/sep/opp_ep/opp_sep/combo_count/earth_sigils/
     graveyard/opp_graveyard/has_super_evolved/opp_has_super_evolved，
+    以及 Step 25A 計數器 evidence_count/opp_evidence_count/
+    rally_count/opp_rally_count/rally_this_turn/
+    opp_rally_this_turn/fusion_count/opp_fusion_count，供
+    ISMCTS 搜尋以 live 累積值為起點（不再恆為預設 0）。
     缺漏欄位保留 env 現值；所有計數器一律 clamp。
     """
     if "ep" in state:
@@ -382,6 +492,47 @@ def apply_snapshot_state(env: SVHeadlessEnv, state: dict) -> SVHeadlessEnv:
         env.has_super_evolved[0] = bool(state["has_super_evolved"])
     if "opp_has_super_evolved" in state:
         env.has_super_evolved[1] = bool(state["opp_has_super_evolved"])
+    # Step 25A: 證據/連携/融合計數器寫入 env（雙方）。
+    # 手刻 env 可能缺 Step22 欄位，先補預設再寫入。
+    _counter_keys = ("evidence_count", "opp_evidence_count",
+                     "rally_count", "opp_rally_count",
+                     "fusion_count", "opp_fusion_count",
+                     "rally_this_turn", "opp_rally_this_turn")
+    ensure = getattr(env, "_ensure_state", None)
+    if callable(ensure) and any(k in state for k in _counter_keys):
+        ensure()
+    for key, attr, idx, cap in (
+            ("evidence_count", "evidence_count", 0, MAX_EVIDENCE),
+            ("opp_evidence_count", "evidence_count", 1, MAX_EVIDENCE),
+            ("rally_count", "rally_count", 0, MAX_RALLY),
+            ("opp_rally_count", "rally_count", 1, MAX_RALLY),
+            ("fusion_count", "fusion_count", 0, MAX_FUSION),
+            ("opp_fusion_count", "fusion_count", 1, MAX_FUSION)):
+        if key in state and state[key] is not None:
+            values = getattr(env, attr, None)
+            if values is None:
+                values = [0, 0]
+                try:
+                    setattr(env, attr, values)
+                except AttributeError:
+                    continue
+            values[idx] = clamp_int(state[key], 0, cap, values[idx])
+    # rally_this_turn 為 Step23 sim 欄位；舊版 sim __slots__ 無此
+    # 欄位時 setattr 會 AttributeError，容錯跳過（合併 Step23
+    # sim 後自動生效），不讓快照組裝崩潰。
+    if ("rally_this_turn" in state
+            or "opp_rally_this_turn" in state):
+        current = list(getattr(env, "rally_this_turn", [0, 0]))
+        if state.get("rally_this_turn") is not None:
+            current[0] = clamp_int(
+                state["rally_this_turn"], 0, MAX_RALLY, current[0])
+        if state.get("opp_rally_this_turn") is not None:
+            current[1] = clamp_int(
+                state["opp_rally_this_turn"], 0, MAX_RALLY, current[1])
+        try:
+            env.rally_this_turn = current
+        except AttributeError:
+            pass
     return env
 
 
@@ -655,6 +806,352 @@ class MatchLifecycleTracker:
         # Step 2: 上次觀測手牌計數（None=尚無基準），供 seen_self_cards
         # 以「離手差分」追蹤已打出/已離開手牌的卡。
         self._prev_hand_counter = None
+        # Step 25A: live 計數器累積（[我方, 對手]）。新對局重置；
+        # 等待對局（in_match=False）不累積也不重置，誤退出寬限
+        # 續接保留（見 update）。證據=回合基線+gain_evidence 額外
+        # 增益；連携=進場從者推估；融合=fuse 素材推估。皆為推估
+        # 值，來源/信心見 counter_state()，不冒充實測。
+        self.evidence_count = [0, 0]
+        self.rally_count = [0, 0]
+        self.rally_this_turn = [0, 0]
+        self.fusion_count = [0, 0]
+        self._evidence_extra = [0, 0]
+        self._evidence_baseline = [0, 0]
+        # 我方離手從者訊號，待與場上進場差分對帳（取 max 不重複
+        # 計）；resource_state 有效值含 pending。
+        self._pending_rally = [0, 0]
+        self.is_first_player = None
+        self.first_player_source = None
+        self._had_my_turn = False
+        self._had_opp_turn = False
+        self._prev_board_counter = [None, None]
+        self._prev_board_count = [None, None]
+        self._board_baseline_stale = [False, False]
+        self._card_cache: dict = {}
+        self._last_graveyard_delta = [0, 0]
+        self._last_max_pp_obs = 0
+        self.counter_confidence = {
+            "evidence": "medium", "rally": "low", "fusion": "low"}
+        self._counter_events: list[dict] = []
+
+    def _ensure_counters(self):
+        """__new__ 舊物件缺 Step25A 欄位時補齊（不覆寫既有值）。"""
+        defaults = {
+            "evidence_count": [0, 0], "rally_count": [0, 0],
+            "rally_this_turn": [0, 0], "fusion_count": [0, 0],
+            "_evidence_extra": [0, 0], "_evidence_baseline": [0, 0],
+            "_pending_rally": [0, 0], "is_first_player": None,
+            "first_player_source": None, "_had_my_turn": False,
+            "_had_opp_turn": False,
+            "_prev_board_counter": [None, None],
+            "_prev_board_count": [None, None],
+            "_board_baseline_stale": [False, False],
+            "_card_cache": {}, "_last_graveyard_delta": [0, 0],
+            "_last_max_pp_obs": 0,
+            "counter_confidence": {"evidence": "medium",
+                                   "rally": "low", "fusion": "low"},
+            "_counter_events": [],
+        }
+        for name, value in defaults.items():
+            if getattr(self, name, None) is None:
+                setattr(self, name, value)
+
+    def _counter_event(self, kind: str, side: int, delta: int,
+                       source: str):
+        self._ensure_counters()
+        if delta:
+            self._counter_events.append({
+                "kind": kind, "side": side, "delta": int(delta),
+                "source": source, "turn": getattr(self, "turn", 1)})
+            del self._counter_events[:-50]
+
+    def register_cards(self, cards) -> None:
+        """登記已辨識卡片 dict，供離手/曝光 id 查卡型與效果。
+
+        FSM 本身無 db；卡片查詢順序為此快取 -> belief.db.cards。
+        未知 id 不猜卡型（連携/融合不計、標低信心）。
+        """
+        self._ensure_counters()
+        for card in cards or []:
+            if isinstance(card, dict) and card.get("id"):
+                self._card_cache[str(card["id"])] = card
+
+    def _lookup_card(self, cid):
+        self._ensure_counters()
+        card = self._card_cache.get(str(cid))
+        if card is not None:
+            return card
+        db = getattr(getattr(self, "belief", None), "db", None)
+        cards = getattr(db, "cards", None) or {}
+        return cards.get(str(cid))
+
+    def _record_counter_card(self, cid, side: int, source: str):
+        """一張卡打出/曝光時的融合與證據額外增益推估。
+
+        僅計 fanfare gain_evidence/fuse（card_counter_effects）；
+        條件分支標低信心。未知卡不計。回傳效果 dict。
+        """
+        self._ensure_counters()
+        card = self._lookup_card(cid)
+        effects = card_counter_effects(card)
+        if card is None:
+            self.counter_confidence["fusion"] = "low"
+            return effects
+        if effects["fuse_materials"]:
+            self.fusion_count[side] = clamp_int(
+                self.fusion_count[side] + effects["fuse_materials"],
+                0, MAX_FUSION)
+            self._counter_event("fusion", side,
+                                effects["fuse_materials"], source)
+            self.counter_confidence["fusion"] = (
+                "low" if effects["conditional"] else "medium")
+        if effects["gain_evidence"]:
+            self._evidence_extra[side] = clamp_int(
+                self._evidence_extra[side]
+                + effects["gain_evidence"], 0, MAX_EVIDENCE)
+            self._counter_event("evidence_extra", side,
+                                effects["gain_evidence"], source)
+            self.refresh_evidence()
+        return effects
+
+    def refresh_evidence(self, is_my_turn: bool | None = None,
+                         turn_hint=None):
+        """依回合/先後手重算證據基線（只升不降）。
+
+        is_my_turn=None 時依目前 phase；IDLE/MULLIGAN/GAME_OVER
+        不推導（等待對局不累積、換牌階段尚未開始回合）。
+        Alt+S 快照可傳 True（分析必在我方回合）強制推導。
+        turn_hint 為當下 max_pp：fsm.turn 可能因回合切換邊緣與
+        max_pp 校正同 tick 重複 +1，以 min(turn, max_pp) 封頂
+        防證據高估（跳費 max_pp>turn 時取 turn；PP 鎖定/誤讀
+        低值時可能低估 1，基線只升不降為下限）。
+        """
+        self._ensure_counters()
+        if is_my_turn is None:
+            if self.phase == MatchPhase.MY_TURN:
+                is_my_turn = True
+            elif self.phase == MatchPhase.OPP_TURN:
+                is_my_turn = False
+            else:
+                return list(self.evidence_count)
+        if (not is_my_turn and self.is_first_player is False
+                and not self._had_my_turn):
+            # 我後手且對手正進行第一回合：我尚未開始任何回合。
+            baseline = (0, 1)
+        else:
+            hint = turn_hint
+            if hint is None:
+                hint = getattr(self, "_last_max_pp_obs", 0)
+            effective_turn = clamp_int(self.turn, 1, MAX_TURN, 1)
+            if isinstance(hint, (int, float)) and hint >= 1:
+                effective_turn = min(effective_turn, int(hint))
+            baseline = evidence_baselines(
+                effective_turn, is_my_turn, self.is_first_player)
+        for side in (0, 1):
+            self._evidence_baseline[side] = max(
+                self._evidence_baseline[side], baseline[side])
+            self.evidence_count[side] = clamp_int(
+                max(self.evidence_count[side],
+                    self._evidence_baseline[side]
+                    + self._evidence_extra[side]),
+                0, MAX_EVIDENCE)
+        self.counter_confidence["evidence"] = (
+            "high" if self.is_first_player is not None
+            and not any(self._evidence_extra) else "medium")
+        return list(self.evidence_count)
+
+    def _infer_first_player(self, obs: dict, entered: bool = False):
+        """先後手推斷（Step 25A，保守：證據不足維持 unknown）。
+
+        優先序：obs 明確值 > 換牌手牌 4/5 > 開局對手先行動
+        （進入對局即對手回合且 max_pp<=1、或我方 T1 對手已有
+        場上/墓地）> 開局雙方牌庫張數（36/35，OCR 未校準僅
+        輔助）。中盤加入不推斷，證據對手基線保守低估 1。
+        """
+        self._ensure_counters()
+        explicit = obs.get("is_first_player")
+        if isinstance(explicit, bool):
+            self.is_first_player = explicit
+            self.first_player_source = "explicit"
+            return
+        if self.is_first_player is not None:
+            return
+        hand_count = obs.get("hand_count")
+        if hand_count is None and obs.get("hand_ids") is not None:
+            hand_count = len(obs["hand_ids"])
+        if obs.get("is_mulligan") and hand_count in (4, 5):
+            self.is_first_player = hand_count == 4
+            self.first_player_source = "mulligan_hand"
+            return
+        max_pp = obs.get("my_max_pp") or 0
+        if self.turn <= 1 and max_pp <= 1:
+            opp_active = bool(
+                obs.get("opp_board_ids")
+                or (obs.get("opp_board_count") or 0) > 0
+                or (obs.get("opp_graveyard") or 0) > 0)
+            if opp_active and obs.get("is_my_turn"):
+                self.is_first_player = False
+                self.first_player_source = "opp_board_turn1"
+                return
+            if (entered and not obs.get("is_my_turn")
+                    and not self._had_my_turn):
+                self.is_first_player = False
+                self.first_player_source = "opp_turn_first"
+                return
+            my_deck, opp_deck = (obs.get("my_deck_count"),
+                                 obs.get("opp_deck_count"))
+            if (obs.get("my_deck_count_ok")
+                    and obs.get("opp_deck_count_ok")
+                    and isinstance(my_deck, (int, float))
+                    and isinstance(opp_deck, (int, float))
+                    and {int(my_deck), int(opp_deck)} == {35, 36}):
+                self.is_first_player = int(my_deck) == 36
+                self.first_player_source = "deck_count"
+                return
+
+    def observe_board_state(self, my_count=None, opp_count=None,
+                            my_ids=None, opp_ids=None,
+                            opp_newly_exposed=None) -> dict:
+        """場上進場差分 -> 連携推估（Step 25A）。
+
+        每方訊號取 max 對帳不重複計：場上從者 id 正差分（替換
+        進場亦計、已知護符/法術排除、未知 id 計入標低信心）、
+        僅張數時的淨增（護符混入可能高估）、我方離手從者
+        pending（進場後同回合死亡、場上差分看不到者靠此補）。
+        首次觀測以場上從者數為累計下限（中盤加入保底，不計入
+        本回合連携，時機未知）。進化本身不計連携（與 sim 一致：
+        進化不進場；進化觸發召喚會以場上差分計入）。
+        opp_newly_exposed 為 belief 去重後新曝光 id，僅與本次
+        場上正差分（或首次觀測）交集者計融合/證據增益，避免
+        重複 tick 灌水。回傳本次各方連携增量 {0: n, 1: n}。
+        """
+        from collections import Counter
+        self._ensure_counters()
+        deltas = {0: 0, 1: 0}
+        for side, count, ids in ((0, my_count, my_ids),
+                                 (1, opp_count, opp_ids)):
+            if count is None and ids is None:
+                continue
+            follower_counter = None
+            unknown_ids = 0
+            if ids is not None:
+                follower_counter = Counter()
+                for cid in ids:
+                    if not cid:
+                        continue
+                    card = self._lookup_card(cid)
+                    if card is None:
+                        unknown_ids += 1
+                        follower_counter[str(cid)] += 1
+                    elif card.get("type", "follower") == "follower":
+                        follower_counter[str(cid)] += 1
+                if count is None:
+                    count = len([c for c in ids if c])
+            prev_counter = self._prev_board_counter[side]
+            prev_count = self._prev_board_count[side]
+            first_obs = prev_counter is None and prev_count is None
+            entries = 0
+            id_delta = Counter()
+            source = "board_count"
+            if first_obs:
+                floor = (sum(follower_counter.values())
+                         if follower_counter is not None
+                         else clamp_int(count, 0, 5))
+                effective = self.rally_count[side] \
+                    + self._pending_rally[side]
+                if floor > effective:
+                    self.rally_count[side] = clamp_int(
+                        floor - self._pending_rally[side],
+                        0, MAX_RALLY)
+                    deltas[side] = floor - effective
+                    self._counter_event("rally", side,
+                                        deltas[side], "board_floor")
+                self.counter_confidence["rally"] = "low"
+                if side == 1 and opp_newly_exposed:
+                    for cid in opp_newly_exposed:
+                        self._record_counter_card(
+                            cid, 1, "opp_exposed")
+            elif self._board_baseline_stale[side]:
+                # 回合切換時 pending 已結算，舊基準差分含已計
+                # 進場，僅重建基準不重複計（代價：切換期間對方
+                # 效果召喚我方從者可能漏計）。
+                source = "board_rebaseline"
+            else:
+                if (follower_counter is not None
+                        and prev_counter is not None):
+                    for cid, qty in follower_counter.items():
+                        diff = qty - prev_counter.get(cid, 0)
+                        if diff > 0:
+                            id_delta[cid] = diff
+                    entries = sum(id_delta.values())
+                    source = "board_ids"
+                elif count is not None and prev_count is not None:
+                    entries = max(0, clamp_int(count, 0, 5)
+                                  - prev_count)
+                pending = self._pending_rally[side]
+                delta = max(entries, pending)
+                if delta:
+                    self.rally_count[side] = clamp_int(
+                        self.rally_count[side] + delta, 0, MAX_RALLY)
+                    # 本回合連携歸屬：該方回合中進場計入；我方
+                    # 從者在對手回合進場依 sim 保留至我方回合；
+                    # 對手進場遲至我方回合才觀測到者僅計累計
+                    # （sim 已於對手回合結束歸零，不污染下回合）。
+                    if (side == 0
+                            or self.phase == MatchPhase.OPP_TURN):
+                        self.rally_this_turn[side] = clamp_int(
+                            self.rally_this_turn[side] + delta,
+                            0, MAX_RALLY)
+                    deltas[side] = delta
+                    self._counter_event(
+                        "rally", side, delta,
+                        source if entries >= pending
+                        else "hand_left_follower")
+                self._pending_rally[side] = 0
+                if unknown_ids or source == "board_count":
+                    self.counter_confidence["rally"] = "low"
+                elif entries or delta:
+                    self.counter_confidence["rally"] = "medium"
+                if side == 1 and opp_newly_exposed:
+                    # 僅本次實際新進場者計融合/證據，防重複曝光
+                    # 清單（stub/遲到）灌水。
+                    remaining = Counter(id_delta)
+                    for cid in opp_newly_exposed:
+                        if remaining.get(str(cid), 0) > 0:
+                            remaining[str(cid)] -= 1
+                            self._record_counter_card(
+                                cid, 1, "opp_exposed")
+            self._prev_board_counter[side] = follower_counter
+            self._prev_board_count[side] = (
+                clamp_int(count, 0, 5) if count is not None else None)
+            self._board_baseline_stale[side] = False
+        return deltas
+
+    def counter_state(self) -> dict:
+        """計數器值 + 來源/信心（diag/狀態列/快照 meta 用）。"""
+        self._ensure_counters()
+        self.refresh_evidence()
+        state = self.resource_state()
+        return {
+            **{k: state[k] for k in (
+                "evidence_count", "opp_evidence_count",
+                "rally_count", "opp_rally_count",
+                "rally_this_turn", "opp_rally_this_turn",
+                "fusion_count", "opp_fusion_count")},
+            "is_first_player": self.is_first_player,
+            "first_player_source": self.first_player_source,
+            "sources": {
+                "evidence": "回合推導"
+                            + (f"+出牌/曝光增益{self._evidence_extra}"
+                               if any(self._evidence_extra) else ""),
+                "rally": "場上差分/離手從者推估",
+                "fusion": "曝光/出牌融合卡推估",
+            },
+            "confidence": dict(self.counter_confidence),
+            "pending_rally": list(self._pending_rally),
+            "events": list(self._counter_events[-10:]),
+            "label": format_counter_state(state),
+        }
 
     def reset_match(self, reason: str):
         self._match_active = True
@@ -705,9 +1202,14 @@ class MatchLifecycleTracker:
         - unknown_hand 等未辨識 id 不記錄，避免污染扣除。
         - combo 同步更新：我方回合離手總張數計入 combo_count
           （與 observe_hand_count 語意一致，二者擇一呼叫勿重複）。
+        - Step 25A 計數器：我方回合離手卡逐張推估——已知從者
+          記連携 pending（待場上差分對帳）、fanfare 融合/證據
+          增益計入；非我方回合離手（棄牌效果）不計。離手追蹤
+          不受 seen 上限 3 影響（回手再打仍計連携）。
         回傳本次新加入 seen 的 id 清單。
         """
         from collections import Counter
+        self._ensure_counters()
         current = Counter(
             str(cid) for cid in (hand_ids or [])
             if cid and str(cid) != "unknown_hand"
@@ -718,9 +1220,11 @@ class MatchLifecycleTracker:
                 and self.phase != MatchPhase.MULLIGAN):
             # 先前僅以張數觀測（observe_hand_count）：只能推估 combo，
             # 不知離手的是哪些 id，故不填 seen，僅建立 id 基準。
+            # 計數器亦不知卡型，不猜連携/融合（場上差分可補連携）。
             left = self.last_hand_count - sum(current.values())
             if is_my_turn and left > 0:
                 self.record_card_played(left)
+                self.counter_confidence["rally"] = "low"
             self._prev_hand_counter = current
             self.last_hand_count = sum(current.values())
             return newly_seen
@@ -731,21 +1235,34 @@ class MatchLifecycleTracker:
             return newly_seen
         if self._prev_hand_counter is not None:
             left_total = 0
+            left_ids: list[str] = []
             for cid, prev_qty in self._prev_hand_counter.items():
                 left = prev_qty - current.get(cid, 0)
                 for _ in range(max(0, left)):
                     left_total += 1
+                    left_ids.append(cid)
                     if self.seen_self_cards.count(cid) < 3:
                         self.seen_self_cards.append(cid)
                         newly_seen.append(cid)
             if is_my_turn and left_total:
                 self.record_card_played(left_total)
+                for cid in left_ids:
+                    card = self._lookup_card(cid)
+                    if card is None:
+                        self.counter_confidence["rally"] = "low"
+                    elif card.get("type", "follower") == "follower":
+                        self._pending_rally[0] += 1
+                    self._record_counter_card(cid, 0, "my_played")
         self._prev_hand_counter = current
         self.last_hand_count = sum(current.values())
         return newly_seen
 
     def record_super_evolve(self, side: int = 0) -> None:
-        """記錄某方已發動超進化（side 0=我方、1=對手）。"""
+        """記錄某方已發動超進化（side 0=我方、1=對手）。
+
+        進化/超進化本身不計連携（與 sim 一致，從者未重新進場）；
+        進化觸發召喚由場上差分計入。
+        """
         # 僅在 False->True 轉換時扣 SEP，避免重複快照重複扣除
         if side == 0:
             if not self.has_super_evolved:
@@ -762,7 +1279,14 @@ class MatchLifecycleTracker:
 
     def update_resources(self, obs: dict) -> None:
         """以觀測值更新資源狀態；obs 中 <欄位>_ok 為 False 時標記低信心，
-        且不覆寫 last-known 值（由呼叫端保證傳入的是 fallback 值）。"""
+        且不覆寫 last-known 值（由呼叫端保證傳入的是 fallback 值）。
+
+        Step 25A：墓地變化量記錄於 _last_graveyard_delta（連携
+        推估佐證：離手從者+墓地增加≈進場後死亡或棄置，僅供
+        信心判斷不直接計連携，法術進墓地會高估）；obs 明確提供
+        計數器欄位時視為實測覆寫推估值。
+        """
+        self._ensure_counters()
         fields = {
             "ep": (0, MAX_EP), "sep": (0, MAX_SEP),
             "opp_ep": (0, MAX_EP), "opp_sep": (0, MAX_SEP),
@@ -773,11 +1297,38 @@ class MatchLifecycleTracker:
         }
         for name, (lo, hi) in fields.items():
             if name in obs and obs[name] is not None:
-                setattr(self, name, clamp_int(obs[name], lo, hi, getattr(self, name)))
+                old = getattr(self, name)
+                new = clamp_int(obs[name], lo, hi, old)
+                setattr(self, name, new)
+                if name in ("graveyard", "opp_graveyard") \
+                        and obs.get(f"{name}_ok", True):
+                    side = 0 if name == "graveyard" else 1
+                    self._last_graveyard_delta[side] = max(
+                        0, new - old)
                 if obs.get(f"{name}_ok", True):
                     self.low_confidence_fields.discard(name)
                 else:
                     self.low_confidence_fields.add(name)
+        for key, attr, idx, cap in (
+                ("evidence_count", "evidence_count", 0, MAX_EVIDENCE),
+                ("opp_evidence_count", "evidence_count", 1,
+                 MAX_EVIDENCE),
+                ("rally_count", "rally_count", 0, MAX_RALLY),
+                ("opp_rally_count", "rally_count", 1, MAX_RALLY),
+                ("rally_this_turn", "rally_this_turn", 0, MAX_RALLY),
+                ("opp_rally_this_turn", "rally_this_turn", 1,
+                 MAX_RALLY),
+                ("fusion_count", "fusion_count", 0, MAX_FUSION),
+                ("opp_fusion_count", "fusion_count", 1, MAX_FUSION)):
+            if obs.get(key) is not None:
+                values = getattr(self, attr)
+                values[idx] = clamp_int(
+                    obs[key], 0, cap, values[idx])
+                kind = attr.replace("_count", "").replace(
+                    "_this_turn", "")
+                if obs.get(f"{key}_ok", True) \
+                        and kind in self.counter_confidence:
+                    self.counter_confidence[kind] = "high"
         if obs.get("has_super_evolved"):
             self.has_super_evolved = True
         if obs.get("opp_has_super_evolved"):
@@ -788,7 +1339,13 @@ class MatchLifecycleTracker:
             self.opp_class_id = str(opp_class)
 
     def resource_state(self) -> dict:
-        """回傳可直接餵給 apply_snapshot_state 的狀態 dict。"""
+        """回傳可直接餵給 apply_snapshot_state 的狀態 dict。
+
+        Step 25A 計數器為有效值：連携含尚未與場上差分對帳的
+        離手從者 pending；證據先依回合基線刷新。
+        """
+        self._ensure_counters()
+        self.refresh_evidence()
         return {
             "ep": self.ep, "sep": self.sep,
             "opp_ep": self.opp_ep, "opp_sep": self.opp_sep,
@@ -798,6 +1355,22 @@ class MatchLifecycleTracker:
             "opp_graveyard": self.opp_graveyard,
             "has_super_evolved": self.has_super_evolved,
             "opp_has_super_evolved": self.opp_has_super_evolved,
+            "evidence_count": self.evidence_count[0],
+            "opp_evidence_count": self.evidence_count[1],
+            "rally_count": clamp_int(
+                self.rally_count[0] + self._pending_rally[0],
+                0, MAX_RALLY),
+            "opp_rally_count": clamp_int(
+                self.rally_count[1] + self._pending_rally[1],
+                0, MAX_RALLY),
+            "rally_this_turn": clamp_int(
+                self.rally_this_turn[0] + self._pending_rally[0],
+                0, MAX_RALLY),
+            "opp_rally_this_turn": clamp_int(
+                self.rally_this_turn[1] + self._pending_rally[1],
+                0, MAX_RALLY),
+            "fusion_count": self.fusion_count[0],
+            "opp_fusion_count": self.fusion_count[1],
         }
 
     @staticmethod
@@ -837,6 +1410,9 @@ class MatchLifecycleTracker:
             self._match_active = False
             self.last_hand_count = None
             self._prev_hand_counter = None
+            # Step 25A: 等待對局不累積計數器，亦不重置——誤退出
+            # 寬限續接保留累積；真正新對局由 reset_match 清除。
+            # 場上差分基準保留，重入可計缺席期間進場。
             return
         # 對局中 tick 更新最近快照（欄位齊全才覆寫，避免
         # 部分 OCR 失敗把完整快照洗成殘缺）。
@@ -878,6 +1454,9 @@ class MatchLifecycleTracker:
             if self.phase != MatchPhase.MULLIGAN:
                 self.reset_match("開局換牌介面")
                 self.phase = MatchPhase.MULLIGAN
+            # Step 25A: 換牌手牌 4=先手/5=後手，計數器維持 0
+            # （回合尚未開始，證據基線不啟動）。
+            self._infer_first_player(obs, entered=True)
             return
 
         if entered_match:
@@ -892,12 +1471,44 @@ class MatchLifecycleTracker:
         # turn 永久落後（實機 Turn 2 / PP 0/6）。只升不降。
         self.turn = estimate_turn(self.turn, cur_max_pp)
         new_phase = MatchPhase.MY_TURN if obs.get("is_my_turn") else MatchPhase.OPP_TURN
+        self._ensure_counters()
         if self.phase == MatchPhase.OPP_TURN and new_phase == MatchPhase.MY_TURN:
             self.turn += 1
             # 新的我方回合：combo 強制歸零，手牌基準重置待重新觀測
             self.combo_count = 0
             self.last_hand_count = None
+            # Step 25A: 對手回合結束，本回合連携歸零（與 sim 一致）
+            self.rally_this_turn[1] = 0
+        elif self.phase == MatchPhase.MY_TURN \
+                and new_phase == MatchPhase.OPP_TURN:
+            # Step 25A: 我方回合結束，結算離手從者 pending 連携
+            # 後本回合連携歸零；場上舊基準標 stale 防重複計。
+            if self._pending_rally[0]:
+                self.rally_count[0] = clamp_int(
+                    self.rally_count[0] + self._pending_rally[0],
+                    0, MAX_RALLY)
+                self._counter_event(
+                    "rally", 0, self._pending_rally[0],
+                    "hand_left_flush")
+                self._pending_rally[0] = 0
+                if self._prev_board_counter[0] is not None \
+                        or self._prev_board_count[0] is not None:
+                    self._board_baseline_stale[0] = True
+            self.rally_this_turn[0] = 0
         self.phase = new_phase
+        if new_phase == MatchPhase.MY_TURN:
+            self._had_my_turn = True
+        else:
+            self._had_opp_turn = True
+        if isinstance(cur_max_pp, (int, float)) and cur_max_pp >= 1:
+            self._last_max_pp_obs = int(cur_max_pp)
+        # Step 25A: 先後手推斷 + 證據基線刷新（回合推導只升不降，
+        # 漏接切換邊緣亦可由 turn/max_pp 校正，不永久落後）。
+        self._infer_first_player(obs, entered=entered_match)
+        self.refresh_evidence()
+        for key in ("hand_cards", "my_board_cards", "opp_board_cards"):
+            if obs.get(key):
+                self.register_cards(obs[key])
 
         self.update_resources(obs)
         if obs.get("hand_ids") is not None:
@@ -918,13 +1529,26 @@ class MatchLifecycleTracker:
                 setter(str(opp_class), source="icon")
         # Step 2: 對手場上卡以差分去重記錄，避免每 tick 灌水。
         # obs 未含 opp_board_ids 代表未觀測，不呼叫（勿與空場混淆）。
+        opp_newly_exposed = None
         if "opp_board_ids" in obs and obs["opp_board_ids"] is not None:
             observe = getattr(self.belief, "observe_opponent_board", None)
             if observe is not None:
-                observe(obs["opp_board_ids"])
+                opp_newly_exposed = observe(obs["opp_board_ids"])
             else:
                 for cid in obs["opp_board_ids"]:
                     self.belief.record_opponent_card(cid)
+        # Step 25A: 場上進場差分對帳連携 + 新曝光融合/證據。
+        # obs 未含場上欄位代表未觀測，不呼叫（pending 保留待
+        # 下次觀測或回合結束結算，resource_state 有效值含之）。
+        if any(obs.get(k) is not None for k in (
+                "my_board_count", "opp_board_count",
+                "my_board_ids", "opp_board_ids")):
+            self.observe_board_state(
+                my_count=obs.get("my_board_count"),
+                opp_count=obs.get("opp_board_count"),
+                my_ids=obs.get("my_board_ids"),
+                opp_ids=obs.get("opp_board_ids"),
+                opp_newly_exposed=opp_newly_exposed)
         # Step 24: 曝光推斷職業回同步 FSM 供狀態/diag 顯示
         inferred = getattr(self.belief, "active_class_id", None)
         if inferred and inferred != "unknown":
@@ -972,6 +1596,10 @@ class ScreenPerception:
         self.last_deck_counts = {"my": None, "opp": None,
                                  "my_ok": False, "opp_ok": False}
         self._deck_count_candidate = None
+        self._deck_confirmed_value = None
+        self._deck_confirmed_age = 0
+        self._special_mode_latch = None
+        self._special_hp_streak = {"my": 0, "opp": 0}
         self.last_special_mode = detect_special_mode({})
         self.last_opp_class_crop = None
         self.last_my_class_crop = None
@@ -1108,24 +1736,117 @@ class ScreenPerception:
             self._ocr_text(self._crop(frame, box)))
 
     def _confirm_deck_count(self, value, ok: bool):
-        """牌庫數確認（Step 24）：連續兩 tick 讀值相差 <=1
+        """牌庫數確認（Step 24/25C）：連續兩 tick 讀值相差 <=1
         才確認供特殊模式標示，避免單 tick OCR 誤讀（如把
         其他數字讀成 45）誤標；對局訊號加權可用未確認值，
         因仍須血量核心訊號把關。回傳確認值或 None。
+
+        Step 25C（補充 A）：OCR 失敗清除 candidate——「45、
+        失敗、44」不再被當連續兩 tick 確認；確認值有齡期，
+        連續 DECK_CONFIRMED_MAX_AGE tick 未再確認後過期回
+        None，顯示 note 不再長期用陳舊張數（latch 本身不受
+        過期影響，見 _update_special_mode）。
         """
+        confirmed = getattr(self, "_deck_confirmed_value", None)
+        age = getattr(self, "_deck_confirmed_age", 0)
         if not ok or value is None:
-            return getattr(self, "last_deck_counts", {}).get("my")
+            self._deck_count_candidate = None
+            age += 1
+            if age > DECK_CONFIRMED_MAX_AGE:
+                confirmed = None
+            self._deck_confirmed_value = confirmed
+            self._deck_confirmed_age = age
+            return confirmed
         candidate = getattr(self, "_deck_count_candidate", None)
         self._deck_count_candidate = value
         if candidate is not None and abs(value - candidate) <= 1:
+            self._deck_confirmed_value = value
+            self._deck_confirmed_age = 0
             return value
-        return getattr(self, "last_deck_counts", {}).get("my")
+        # 未確認的新讀值：舊確認值齡期推進，過期即清除
+        age += 1
+        if age > DECK_CONFIRMED_MAX_AGE:
+            confirmed = None
+        self._deck_confirmed_value = confirmed
+        self._deck_confirmed_age = age
+        return confirmed
+
+    def _reset_special_mode_state(self):
+        """離開對局/新局重置（Step 25C）：清 latch、血量確認
+        streak 與牌庫 candidate/確認值，上一局特殊模式不
+        殘留至選單或下一局。"""
+        self._special_mode_latch = None
+        self._special_hp_streak = {"my": 0, "opp": 0}
+        self._deck_count_candidate = None
+        self._deck_confirmed_value = None
+        self._deck_confirmed_age = 0
+        self.last_special_mode = detect_special_mode({})
+
+    def _update_special_mode(self, my_hp, my_hp_ok, opp_hp,
+                             opp_hp_ok, deck_confirmed) -> dict:
+        """特殊模式確認+latch（Step 25C，僅確認對局中呼叫）。
+
+        觸發只接受確認訊號：任一血量 >20（且 <=30、ok）連續
+        SPECIAL_HP_CONFIRM_TICKS tick，或牌庫兩 tick 確認值
+        >40（deck_confirmed 來自 _confirm_deck_count）。
+        一旦確認 latch 至離開對局（_reset_special_mode_state）：
+        之後血量/牌庫降回門檻、OCR 失敗或確認值過期皆不消失；
+        note 僅在當下確認牌庫 >40 時顯示張數，否則用通用
+        note，不顯示陳舊張數。回傳並更新 last_special_mode。
+        """
+        streak = getattr(self, "_special_hp_streak", None)
+        if not isinstance(streak, dict):
+            streak = self._special_hp_streak = {"my": 0, "opp": 0}
+        for key, hp, ok in (("my", my_hp, my_hp_ok),
+                            ("opp", opp_hp, opp_hp_ok)):
+            if (ok and isinstance(hp, (int, float))
+                    and 20 < hp <= MAX_LEADER_HP):
+                streak[key] = streak.get(key, 0) + 1
+            else:
+                streak[key] = 0
+        obs = {
+            "my_hp": my_hp, "opp_hp": opp_hp,
+            "my_hp_ok": streak["my"] >= SPECIAL_HP_CONFIRM_TICKS,
+            "opp_hp_ok": streak["opp"] >= SPECIAL_HP_CONFIRM_TICKS,
+            "my_deck_count": deck_confirmed,
+            "my_deck_count_ok": deck_confirmed is not None,
+        }
+        instant = detect_special_mode(obs)
+        latch = getattr(self, "_special_mode_latch", None)
+        if instant["special"] and latch is None:
+            latch = self._special_mode_latch = dict(instant)
+        if latch is not None:
+            result = dict(latch)
+            result["special"] = True
+            result["latched"] = True
+            result["label"] = "單人/特殊模式"
+            # 當下觀測欄位用最新確認值，不沿用 latch 時陳舊值
+            result["my_hp"] = my_hp if my_hp_ok else None
+            result["opp_hp"] = opp_hp if opp_hp_ok else None
+            result["my_deck_count"] = deck_confirmed
+            if (deck_confirmed is not None
+                    and 40 < deck_confirmed <= DECK_COUNT_MAX):
+                result["note"] = (
+                    f"牌庫顯示{int(deck_confirmed)}，記牌以40張"
+                    "牌組計（單人/特殊模式，不誤扣）")
+            else:
+                result["note"] = ("單人/特殊模式：記牌以40張牌組"
+                                  "計，不誤扣")
+            self.last_special_mode = result
+            return result
+        self.last_special_mode = instant
+        return instant
 
     def special_mode_snapshot(self) -> dict:
         """特殊模式狀態複本（記牌器標示用，Step 24）。"""
         with self._perception_lock():
             return dict(getattr(self, "last_special_mode", None)
                         or detect_special_mode({}))
+
+    def counter_state_snapshot(self) -> dict:
+        """計數器狀態複本（Step 25A，狀態列/diag 用）。"""
+        with self._perception_lock():
+            return self.fsm.counter_state()
 
     def _color_ratio(self, img: np.ndarray, hsv_range: tuple) -> float:
         if img.size == 0:
@@ -1615,11 +2336,9 @@ class ScreenPerception:
             "my": deck_confirmed, "opp": None,
             "my_ok": deck_confirmed is not None, "opp_ok": False,
             "my_raw": deck_raw, "my_raw_ok": deck_raw_ok}
-        self.last_special_mode = detect_special_mode({
-            "my_hp": my_hp, "opp_hp": opp_hp,
-            "my_hp_ok": my_hp_ok, "opp_hp_ok": opp_hp_ok,
-            "my_deck_count": deck_confirmed,
-            "my_deck_count_ok": deck_confirmed is not None})
+        # Step 25C: 特殊模式改於確認 in_match 後以確認訊號
+        # 更新 latch（見下方 _update_special_mode），選單/
+        # 未確認 tick 不觸發、不殘留。
         try:
             hc = self.hand_count_strategies(frame)
             hand_count = hc.get("count")
@@ -1664,7 +2383,6 @@ class ScreenPerception:
             "my_deck_count_ok": deck_raw_ok,
             "is_mulligan": is_mulligan,
         })
-        self.last_in_match_detail = detail
         debouncer = getattr(self, "_in_match_debouncer", None)
         if debouncer is None:
             debouncer = self._in_match_debouncer = InMatchDebouncer()
@@ -1673,9 +2391,11 @@ class ScreenPerception:
             detail["in_match"], strong=detail.get("strong", False))
         if not self.in_match:
             # 非對局：FSM 回 IDLE、不更新 belief/seen/記牌，
-            # 清除手牌觀測，overlay 顯示等待對局。
-            self.last_special_mode = detect_special_mode({})
-            self._deck_count_candidate = None
+            # 清除手牌觀測，overlay 顯示等待對局。Step 25C：
+            # 一併清特殊模式 latch/確認狀態（新局重置）。
+            self._reset_special_mode_state()
+            detail["special_mode"] = dict(self.last_special_mode)
+            self.last_in_match_detail = detail
             self.hand_observed = False
             self.last_hand_ids = []
             self.last_hand_cards = []
@@ -1683,13 +2403,22 @@ class ScreenPerception:
             return "等待對局（進入對局後自動開始記牌與推斷）"
         if not was_in_match:
             self.hand_observed = False
+        # Step 25C: 確認對局中才以確認訊號更新特殊模式
+        # latch；detail 的 special_mode 改為確認/latch 值，
+        # 不暴露 detect_in_match 的 raw 未確認判定。
+        self.last_special_mode = self._update_special_mode(
+            my_hp, my_hp_ok, opp_hp, opp_hp_ok, deck_confirmed)
+        detail["special_mode"] = dict(self.last_special_mode)
+        self.last_in_match_detail = detail
 
         if change_ratio < 0.012 and was_in_match:
             return (f"對局 #{self.fsm.match_id} | Turn {self.fsm.turn} "
+                    f"| {format_counter_state(self.fsm.counter_state())} "
                     f"| 對手: {self.belief.get_top_prediction_label()}")
 
         # 對局中且畫面有變化：完整觀測（手牌/場上/資源）
         hand_ids = None
+        hand_cards = []
         try:
             hand_cards, _ = self.extract_all_hand_cards(frame, my_cur_pp)
             hand_ids = [c["id"] for c in hand_cards]
@@ -1701,11 +2430,30 @@ class ScreenPerception:
         if opp_board_boxes is None:
             opp_board_boxes = self.detect_board_boxes(frame, "opp")
         opp_board_ids = []
+        opp_board_cards = []
         for box in opp_board_boxes:
             card, _atk, _hp = self.identify_board_slot(
                 self._crop(frame, box))
             if card:
                 opp_board_ids.append(card["id"])
+                opp_board_cards.append(card)
+        # Step 25A: 我方場上辨識供連携差分（須辨識卡型排除
+        # 護符進場誤計連携；未辨識格不計 id 差分，離手 pending
+        # 可補打出從者）。
+        my_board_ids = []
+        my_board_cards = []
+        try:
+            my_board_boxes = self.detect_board_boxes(frame, "my")
+            my_board_count = len(my_board_boxes)
+            for box in my_board_boxes:
+                card, _atk, _hp = self.identify_board_slot(
+                    self._crop(frame, box))
+                if card:
+                    my_board_ids.append(card["id"])
+                    my_board_cards.append(card)
+        except Exception:
+            my_board_count = None
+            my_board_ids = None
 
         ep, ep_ok = self._read_orb_count(frame, "ep_orbs", HSV_EP_ORB, "ep")
         sep, sep_ok = self._read_orb_count(frame, "sep_orbs", HSV_SEP_ORB, "sep")
@@ -1741,7 +2489,16 @@ class ScreenPerception:
             "my_max_pp": my_max_pp,
             "is_my_turn": is_my_turn,
             "hand_ids": hand_ids,
+            "hand_count": hand_count,
+            "hand_cards": hand_cards,
             "opp_board_ids": opp_board_ids,
+            "opp_board_cards": opp_board_cards,
+            "opp_board_count": len(opp_board_boxes),
+            "my_board_count": my_board_count,
+            "my_board_ids": my_board_ids,
+            "my_board_cards": my_board_cards,
+            "my_deck_count": deck_confirmed,
+            "my_deck_count_ok": deck_confirmed is not None,
             "ep": ep if ep_ok else self.fsm.ep, "ep_ok": ep_ok,
             "sep": sep if sep_ok else self.fsm.sep, "sep_ok": sep_ok,
             "opp_ep": opp_ep if opp_ep_ok else self.fsm.opp_ep,
@@ -1754,7 +2511,7 @@ class ScreenPerception:
         mode_suffix = (" | 單人/特殊模式"
                        if self.last_special_mode.get("special")
                        else "")
-        return f"對局 #{self.fsm.match_id} | Turn {self.fsm.turn} | 牌組: {self.deck_mgr.active_deck_name or '自動'} | 對手: {self.belief.get_top_prediction_label()}{mode_suffix}"
+        return f"對局 #{self.fsm.match_id} | Turn {self.fsm.turn} | {format_counter_state(self.fsm.counter_state())} | 牌組: {self.deck_mgr.active_deck_name or '自動'} | 對手: {self.belief.get_top_prediction_label()}{mode_suffix}"
 
     def _capture_full_snapshot_locked(self) -> tuple[SVHeadlessEnv | None, list[tuple]]:
         """按下 Alt+S 時執行完整盤面解析並組裝可推演的 SVHeadlessEnv。
@@ -1783,14 +2540,14 @@ class ScreenPerception:
         env.active = 0
         # Step 24: 血量上限 30（單人 25 不再夾成 20），
         # max_hp_leader 同步供回復上限/條件判定。
-        env.hp[1], ok = self._read_int_safe(
+        env.hp[1], opp_hp_ok = self._read_int_safe(
             self._crop(frame, ROI_MAP["opp_hp"]), "opp_hp", 20,
             0, MAX_LEADER_HP)
-        note("opp_hp", ok, env.hp[1])
-        env.hp[0], ok = self._read_int_safe(
+        note("opp_hp", opp_hp_ok, env.hp[1])
+        env.hp[0], my_hp_ok = self._read_int_safe(
             self._crop(frame, ROI_MAP["my_hp"]), "my_hp", 20,
             0, MAX_LEADER_HP)
-        note("my_hp", ok, env.hp[0])
+        note("my_hp", my_hp_ok, env.hp[0])
         env.max_hp_leader = [max(20, env.hp[0]), max(20, env.hp[1])]
 
         cur_pp, max_pp, pp_ok = parse_pp_text(
@@ -1823,9 +2580,12 @@ class ScreenPerception:
         # Step 2: 以手牌 id 差分推估 combo 並填入 seen_self_cards
         self.last_hand_ids = [c["id"] for c in hand_cards]
         self.hand_observed = True
+        # Step 25A: 登記手牌卡型供離手連携/融合推估查表
+        self.fsm.register_cards(hand_cards)
         self.fsm.observe_hand_cards(self.last_hand_ids, is_my_turn=True)
 
         my_board_cards: list[dict] = []
+        opp_board_cards: list[dict] = []
         # 場上依數量置中排版：先偵測雙方數量取得實際格子，
         # 偵測到的每格皆為佔據狀態，不再以 hp OCR >0 作為存在門檻
         # （護符無攻擊徽章、部分血量徽章 OCR 會漏讀，如實機圖2
@@ -1854,7 +2614,23 @@ class ScreenPerception:
                     f.can_attack = self._color_ratio(slot_img, HSV_GREEN_GLOW) > 0.04
                     f.can_face = f.can_attack
                     my_board_cards.append(c_info)
+                else:
+                    opp_board_cards.append(c_info)
                 env.boards[side_idx].append(f)
+
+        # Step 25A: 快照場上差分對帳連携（與離手 pending 取 max
+        # 不重複計）、證據基線以當下 max_pp 刷新，計數器經
+        # resource_state -> apply_snapshot_state 寫入 env 供搜尋。
+        # 對手曝光融合不在快照重複計（belief 未於此更新，背景
+        # tick 去重後計入），避免 Alt+S 連按灌水。
+        self.fsm.register_cards(my_board_cards + opp_board_cards)
+        self.fsm.observe_board_state(
+            my_count=len(self.last_board_boxes["my"]),
+            opp_count=len(self.last_board_boxes["opp"]),
+            my_ids=[c.get("id") for c in my_board_cards],
+            opp_ids=[c.get("id") for c in opp_board_cards])
+        self.fsm.refresh_evidence(
+            is_my_turn=True, turn_hint=env.max_pp[0] or None)
 
         # 土印：場地掃描為主；辨識失敗時 FSM 保存值可能較可信，取較大者
         scanned_sigils = count_earth_sigils(my_board_cards)
@@ -1921,14 +2697,21 @@ class ScreenPerception:
         meta["deck_counts"] = {
             "my": my_deck, "my_ok": my_deck_ok,
             "opp": opp_deck, "opp_ok": opp_deck_ok}
-        meta["special_mode"] = detect_special_mode({
+        # Step 25C（Gemini 審查採納 10）：快照不得以 raw OCR
+        # 繞過兩 tick 確認覆寫特殊模式——meta 用背景 tick 的
+        # 確認/latch 現值；raw 判定（傳 hp_ok，OCR 失敗的
+        # last-known 血量不採信）僅作診斷，不觸發 latch。
+        meta["special_mode_raw"] = detect_special_mode({
             "my_hp": env.hp[0], "opp_hp": env.hp[1],
+            "my_hp_ok": my_hp_ok, "opp_hp_ok": opp_hp_ok,
             "my_deck_count": my_deck,
             "my_deck_count_ok": my_deck_ok,
             "opp_deck_count": opp_deck,
             "opp_deck_count_ok": opp_deck_ok})
-        if meta["special_mode"]["special"]:
-            self.last_special_mode = meta["special_mode"]
+        meta["special_mode"] = dict(
+            getattr(self, "last_special_mode", None)
+            or detect_special_mode({}))
+        meta["special_mode_source"] = "confirmed_latch"
         meta["hand"] = [
             {"id": c.get("id"), "name": c.get("name"),
              "cost": c.get("cost"),
@@ -1938,6 +2721,7 @@ class ScreenPerception:
             int(a) for a in range(117)
             if env.get_legal_mask()[a] > 0]
         meta["state"] = self.fsm.resource_state()
+        meta["counters"] = self.fsm.counter_state()
         self.last_snapshot_meta = meta
         if meta["low_confidence"]:
             print(f"[Perception] 快照低信心欄位（已回退 last-known）: "

@@ -145,6 +145,8 @@ class SVHeadlessEnv:
         # 策動待觸發佇列、主戰者生命上限。預設值皆為舊行為。
         "rng", "max_hp_leader", "evidence_count", "rally_count",
         "fusion_count", "pending_act", "_trigger_depth",
+        # Step23 Gemini 修正欄位（Step25E 自 step23 移植）
+        "pp_lock_next", "rally_this_turn",
     )
 
     def __init__(self, deck0: list = None, deck1: list = None,
@@ -168,9 +170,13 @@ class SVHeadlessEnv:
         self.rng = random.Random(
             seed if seed is not None else random.getrandbits(64))
         self.max_hp_leader = [20, 20]
-        self.evidence_count = [0, 0]
+        # Step23: 先手開局即計證據 1，後手於其第一回合開始 +1，
+        # 雙方依自己回合數對稱累積（原版後手永遠早一回合達成）。
+        self.evidence_count = [1, 0]
         self.rally_count = [0, 0]
+        self.rally_this_turn = [0, 0]
         self.fusion_count = [0, 0]
+        self.pp_lock_next = [0, 0]
         self.pending_act = [[], []]
         self._trigger_depth = 0
         self.decks = [list(deck0 or []), list(deck1 or [])]
@@ -217,18 +223,30 @@ class SVHeadlessEnv:
         env.pending_act = [list(x) for x in
                            getattr(self, "pending_act", [[], []])]
         env._trigger_depth = getattr(self, "_trigger_depth", 0)
+        env.pp_lock_next = list(getattr(self, "pp_lock_next", [0, 0]))
+        env.rally_this_turn = list(getattr(self, "rally_this_turn", [0, 0]))
         return env
 
     def _ensure_state(self):
-        """手刻 env（__new__ 後逐欄位賦值）補 Step22 欄位預設。"""
+        """手刻 env（__new__ 後逐欄位賦值）補 Step22/23 欄位預設。
+
+        逐欄位補缺（Step25E）：已有值（含感知層先寫入的計數器）
+        不覆寫；evidence 預設 [0, 0] 為中局未知近似，開局對稱
+        [1, 0] 僅由 __init__ 設定。
+        """
         if getattr(self, "rng", None) is None:
             self.rng = random.Random(random.getrandbits(64))
-            self.max_hp_leader = [20, 20]
-            self.evidence_count = [0, 0]
-            self.rally_count = [0, 0]
-            self.fusion_count = [0, 0]
-            self.pending_act = [[], []]
-            self._trigger_depth = 0
+        for attr, default in (
+                ("max_hp_leader", [20, 20]),
+                ("evidence_count", [0, 0]),
+                ("rally_count", [0, 0]),
+                ("rally_this_turn", [0, 0]),
+                ("fusion_count", [0, 0]),
+                ("pp_lock_next", [0, 0]),
+                ("pending_act", [[], []]),
+                ("_trigger_depth", 0)):
+            if getattr(self, attr, None) is None:
+                setattr(self, attr, default)
 
     def _metric(self, name: str, p: int, card: dict = None) -> int:
         """通用門檻/變量數值的量測值（Step22）。未知名稱回 0。"""
@@ -249,6 +267,7 @@ class SVHeadlessEnv:
             "combo_count": self.combo_count[p],
             "evidence_count": self.evidence_count[p],
             "rally_count": self.rally_count[p],
+            "rally_this_turn": getattr(self, "rally_this_turn", [0, 0])[p],
             "fusion_count": self.fusion_count[p],
             "max_pp": self.max_pp[p], "turn": self.turn,
             "opp_ward": int(any(f.ward for f in self.boards[opp])),
@@ -278,6 +297,8 @@ class SVHeadlessEnv:
             return self.graveyard[p] >= thresh
         if ctype == "burial_rite":
             return any(c.get("type") == "follower" for c in self.hands[p])
+        if ctype == "rally_this_turn":
+            return getattr(self, "rally_this_turn", [0, 0])[p] >= max(1, thresh)
         if ctype in ("evidence", "rally", "fusion"):
             # WB 計數器近似：證據每回合開始 +1（另可 gain_evidence）、
             # 連携=累計進場從者數、融合=fuse 消耗素材數；皆不消耗。
@@ -288,7 +309,8 @@ class SVHeadlessEnv:
             return {">=": val >= thresh, "<=": val <= thresh,
                     ">": val > thresh, "<": val < thresh,
                     "==": val == thresh}.get(op, val >= thresh)
-        return True
+        # Step23: 未知條件不臆測發動（原回 True 系統性高估）
+        return False
 
     def _cost_static_actions(self, card: dict) -> list:
         hit = _COST_STATIC_CACHE.get(id(card))
@@ -311,16 +333,22 @@ class SVHeadlessEnv:
         手牌）；舊卡無新欄位時與 Step21 完全相同。
         """
         cost = int(card.get("cost", 0))
+        # Step23: set_cost 先行，再扣增幅/減費（原覆寫使減費失效）
+        for br, act in self._cost_static_actions(card):
+            if act["action_type"] == "set_cost_self" and \
+                    self._condition_met(br, self.active, card):
+                cost = int(act.get("value", 0))
         sb_count = int(card.get("spellboost_count", 0))
         if sb_count > 0 and self._has_spellboost_mechanic(card):
             cost -= sb_count
         cost -= int(card.get("cost_reduction", 0))
+        # Step25B 本回合減費（cost_reduction_temp，回合結束到期還原；
+        # next_turn 減費在持有者回合開始轉入 temp，見 step 158）。
+        cost -= int(card.get("cost_reduction_temp", 0))
         for br, act in self._cost_static_actions(card):
-            if self._condition_met(br, self.active, card):
-                if act["action_type"] == "set_cost_self":
-                    cost = int(act.get("value", 0))
-                else:
-                    cost -= int(act.get("value", 0))
+            if act["action_type"] != "set_cost_self" and \
+                    self._condition_met(br, self.active, card):
+                cost -= int(act.get("value", 0))
         return max(0, cost)
 
     def _has_spellboost_mechanic(self, card: dict) -> bool:
@@ -365,8 +393,11 @@ class SVHeadlessEnv:
                     # 時以無目標打出（法術則仍不可打）。
                     mask[i * 13 + 0] = 1.0
             elif tgt_mode == "my_follower":
-                if board:
-                    for j in range(len(board)):
+                # Step23: 不能被指定者排除於指定目標外（同 opp 分支）
+                targetable = [j for j, f in enumerate(board)
+                              if not getattr(f, "untargetable", False)]
+                if targetable:
+                    for j in targetable:
                         mask[i * 13 + (8 + j)] = 1.0
                 elif card.get("type") in ("follower", "amulet"):
                     mask[i * 13 + 0] = 1.0
@@ -489,22 +520,28 @@ class SVHeadlessEnv:
                 idx = t_idx - 2 if 2 <= t_idx <= 6 else -1
             if 0 <= idx < len(self.boards[opp]):
                 f = self.boards[opp][idx]
-                return [(opp, f)] if eligible(f) else []
+                ok = eligible(f) and not getattr(f, "untargetable", False)
+                return [(opp, f)] if ok else []
             return [] if strict else best(self.boards[opp], opp)
         if target == "chosen_my_follower":
             idx = chosen_my
             if idx is None or idx < 0:
                 idx = t_idx - 8 if 8 <= t_idx <= 12 else -1
             if 0 <= idx < len(self.boards[p]):
-                return [(p, self.boards[p][idx])]
+                f = self.boards[p][idx]
+                if getattr(f, "untargetable", False):
+                    return []
+                return [(p, f)]
             return [] if strict else best(self.boards[p], p)
         if target == "chosen_any_follower":
             # 無動作編碼可指定任一從者：最佳敵方、次弱我方近似
             got = best(self.boards[opp], opp)
             if got:
                 return got
-            if self.boards[p]:
-                return [(p, min(self.boards[p], key=lambda f: f.atk + f.hp))]
+            cand = [f for f in self.boards[p]
+                    if not getattr(f, "untargetable", False)]
+            if cand:
+                return [(p, min(cand, key=lambda f: f.atk + f.hp))]
             return []
         if target in ("random_opp_follower", "random_my_follower",
                       "random_follower"):
@@ -544,6 +581,278 @@ class SVHeadlessEnv:
                 "effects": {}, "effects_v2": {"target_mode": "none",
                 "keywords": [], "is_earth_sigil": False, "branches": []}}
 
+    # --- Step25B 局面價值評估（choose-one / 策動閘門共用）---
+    def _evaluate_state(self, p: int) -> float:
+        """啟發式局面分數（p 視角，越高越好）。
+
+        用途僅為 sim 內部選擇（choose-one 取 max、策動是否值得
+        付 PP），非勝率模型。權重取向：斬殺絕對優先；主戰者
+        血量邊際價值隨血量降低上升（低血傷害/回復更值錢）；
+        手牌張數約 1.5 分/張（滿血時抽2 > 打臉3，符合前期
+        卡差取向）；場面以攻防與關鍵字計；當回合 PP 0.5/點
+        作為策動/回復 PP 的機會成本。
+        """
+        self._ensure_state()
+        opp = 1 - p
+        if self.hp[opp] <= 0 and self.hp[p] > 0:
+            return 1000.0 + self.hp[p]
+        if self.hp[p] <= 0:
+            return -1000.0
+
+        def leader(hp):
+            return 0.35 * hp - 8.0 / (hp + 1.0)
+
+        score = leader(self.hp[p]) - leader(self.hp[opp])
+        for side, sign in ((p, 1.0), (opp, -1.0)):
+            face_atk = 0
+            for f in self.boards[side]:
+                score += sign * (0.55 * f.atk + 0.45 * f.hp
+                                 + (0.6 if f.ward else 0.0)
+                                 + (0.5 if f.bane else 0.0)
+                                 + (0.4 if f.drain else 0.0)
+                                 + (0.3 if f.can_attack and f.can_face
+                                    else 0.0))
+                if f.can_attack and f.can_face:
+                    face_atk += f.atk
+            # 場攻可斬殺威脅（守護存在時打臉受阻，不計）
+            foe = 1 - side
+            if face_atk >= self.hp[foe] > 0 and not any(
+                    f.ward for f in self.boards[foe]):
+                score += sign * 6.0
+        for c in self.hands[p]:
+            cost = int(c.get("cost", 0))
+            score += 1.35 + 0.12 * min(cost, 8)
+            score += 0.2 * min(3, int(c.get("cost_reduction", 0))
+                               + int(c.get("cost_reduction_temp", 0)))
+            score += 0.1 * min(3, int(c.get("spellboost_count", 0)))
+            if p == self.active and self._effective_cost(c) <= self.cur_pp[p]:
+                score += 0.35  # 本回合可打出的牌節奏價值較高
+        score += 1.2 * len(self.hands[opp]) * -1.0
+        score += 0.5 * self.cur_pp[p] if p == self.active else 0.0
+        score += 0.9 * (self.max_pp[p] - self.max_pp[opp])
+        score += 0.4 * ((self.ep[p] + self.sep[p])
+                        - (self.ep[opp] + self.sep[opp]))
+        score += 0.35 * self.earth_sigils[p]
+        score += 0.04 * min(20, self.graveyard[p])
+        score += 0.15 * min(5, self.evidence_count[p] + self.rally_count[p]
+                            + self.fusion_count[p])
+        score += 0.03 * (len(self.decks[p]) - len(self.decks[opp]))
+        return score
+
+    def _pick_choose_branch(self, candidates, card, p, trigger, t_idx,
+                            owner, self_follower, chosen_opp, chosen_my,
+                            context_follower):
+        """choose-one 分支評估取 max（Step25B，取代固定第一選項）。
+
+        每個選項在 clone 上實際執行後以 _evaluate_state 評分；
+        條件不滿足/素材不足/策動 PP 不足的選項不列入；同分取
+        先出現者（舊行為）。clone 的 rng 與本體相同，隨機選項
+        的評估結果與實際執行一致（determinized）。
+        回傳選中 branch 的 id()，無可執行選項回 None。
+        """
+        if len(candidates) == 1:
+            return id(candidates[0])
+        if self._trigger_depth >= 6:
+            return id(candidates[0])  # 連鎖觸發深度守衛：退回第一選項
+        best_id, best_score = None, None
+        self._trigger_depth += 1
+        try:
+            for br in candidates:
+                clone = self.clone()
+                clone_follower = None
+                if self_follower is not None:
+                    for i, f in enumerate(self.boards[p]):
+                        if f is self_follower and i < len(clone.boards[p]):
+                            clone_follower = clone.boards[p][i]
+                            break
+                fake = dict(card)
+                fake["effects_v2"] = {
+                    **(card.get("effects_v2") or {}),
+                    "branches": [{**br, "choose_group": 0}]}
+                executed = clone.execute_compiled_branches(
+                    fake, trigger=trigger, t_idx=t_idx, owner=owner,
+                    self_follower=clone_follower, chosen_opp=chosen_opp,
+                    chosen_my=chosen_my, context_follower=context_follower)
+                if not executed:
+                    continue
+                score = clone._evaluate_state(p)
+                if best_score is None or score > best_score + 1e-9:
+                    best_id, best_score = id(br), score
+        finally:
+            self._trigger_depth -= 1
+        return best_id
+
+    def _tutor_score(self, card: dict, p: int) -> float:
+        """檢索目標評分（Step25B）：費用曲線/手牌需求優先。
+
+        考量身材/效果價值、費用效率、本回合或下回合可否打出、
+        與手牌同費用重疊（曲線缺口）、手牌無可打牌時的補曲線、
+        斬殺（疾馳/打臉效果）、解場與回復需求。同分由呼叫端
+        以牌庫位置（近牌頂優先）決勝，保留舊行為。
+        """
+        opp = 1 - p
+        cost = int(card.get("cost", 0))
+        score = -0.28 * cost
+        kw = card.get("keywords", []) or []
+        if card.get("type") == "follower":
+            score += 0.55 * int(card.get("atk", 0)) \
+                + 0.45 * int(card.get("hp", 0))
+            score += {"storm": 0.7, "rush": 0.35, "ward": 0.6,
+                      "bane": 0.5, "drain": 0.4, "ambush": 0.3,
+                      "intimidate": 0.4}.get(kw[0], 0.0) if kw else 0.0
+            score += sum({"storm": 0.7, "rush": 0.35, "ward": 0.6,
+                          "bane": 0.5, "drain": 0.4, "ambush": 0.3,
+                          "intimidate": 0.4}.get(k, 0.0) for k in kw[1:])
+            if "storm" in kw and int(card.get("atk", 0)) >= self.hp[opp]:
+                score += 8.0  # 疾馳斬殺
+            if "ward" in kw and sum(f.atk for f in self.boards[opp]) \
+                    >= self.hp[p]:
+                score += 1.0  # 擋斬殺守護
+        # 效果價值：branches 優先，舊卡用 legacy effects
+        v2 = card.get("effects_v2") or {}
+        effect_score, face_dmg, has_removal, has_heal = 0.0, 0, False, False
+        if v2.get("branches"):
+            for br in v2["branches"]:
+                if br.get("trigger") not in ("fanfare", "act"):
+                    continue
+                for a in br.get("actions", []):
+                    at, val = a.get("action_type", ""), int(a.get("value", 0))
+                    if at == "draw":
+                        effect_score += 1.5 * val
+                    elif at == "dmg_face":
+                        face_dmg += val
+                        effect_score += 0.4 * val
+                    elif at in ("destroy_opp_follower", "destroy_follower",
+                                "banish_follower", "bounce_follower"):
+                        has_removal = True
+                        effect_score += 2.2
+                    elif at in ("dmg_follower", "dmg_all_opp"):
+                        has_removal = True
+                        effect_score += 0.45 * val
+                    elif at == "heal":
+                        has_heal = True
+                        effect_score += 0.35 * val
+                    elif at == "ramp":
+                        effect_score += 0.9 * val
+                    elif at == "summon_follower":
+                        effect_score += (0.55 * val + 0.45 * (
+                            int(a.get("hp_value", 0)) or val)) \
+                            * max(1, int(a.get("secondary_value", 1)))
+                    elif at == "tutor":
+                        effect_score += 1.2
+                    elif at in ("buff_self", "buff_ally", "buff_all_ally"):
+                        effect_score += 0.55 * val + 0.45 * int(
+                            a.get("secondary_value", 0))
+            effect_score = min(effect_score, 4.5)
+        else:
+            eff = card.get("effects", {}) or {}
+            face_dmg = int(eff.get("dmg_face", 0))
+            has_heal = int(eff.get("heal", 0)) > 0
+            has_removal = int(eff.get("dmg_follower", 0)) > 0
+            effect_score = (1.5 * int(eff.get("draw", 0))
+                            + 0.4 * face_dmg + 0.35 * int(eff.get("heal", 0))
+                            + 0.9 * int(eff.get("ramp", 0))
+                            + 0.45 * int(eff.get("dmg_follower", 0)))
+        score += effect_score
+        if face_dmg >= self.hp[opp] > 0:
+            score += 8.0  # 效果斬殺
+        if has_removal and self.boards[opp] and (
+                max(f.atk + f.hp for f in self.boards[opp]) >= 6
+                or any(f.ward for f in self.boards[opp])):
+            score += 1.2  # 對方有大怪/守護，解場需求高
+        if has_heal and self.hp[p] <= 8:
+            score += 0.8
+        # 費用曲線：本回合可打 > 下回合可打 > 超曲線懲罰
+        if cost <= self.cur_pp[p]:
+            score += 0.9
+        elif cost <= self.max_pp[p] + 1:
+            score += 0.55
+        else:
+            score -= 0.45 * (cost - (self.max_pp[p] + 1))
+        hand_costs = [self._effective_cost(c) for c in self.hands[p]]
+        score -= 0.35 * sum(1 for c in hand_costs if c == cost)
+        if cost <= self.cur_pp[p] and not any(
+                c <= self.cur_pp[p] for c in hand_costs):
+            score += 0.7  # 手牌無可打牌，補本回合曲線
+        return score
+
+    def _expire_cost_temp(self, side: int):
+        """本回合減費到期還原（Step25B）：清持有者手牌 temp 減費。
+        以 dict 複製修改，避免污染 clone 共用的卡片 dict。"""
+        if any(int(c.get("cost_reduction_temp", 0))
+               for c in self.hands[side]):
+            new_hand = []
+            for c in self.hands[side]:
+                if int(c.get("cost_reduction_temp", 0)):
+                    c = dict(c)
+                    c.pop("cost_reduction_temp", None)
+                new_hand.append(c)
+            self.hands[side] = new_hand
+
+    def _activate_next_cost(self, side: int):
+        """下回合減費生效（Step25B）：持有者回合開始時 pending
+        轉入 temp（該回合結束到期）。"""
+        if any(int(c.get("cost_reduction_next_pending", 0))
+               for c in self.hands[side]):
+            new_hand = []
+            for c in self.hands[side]:
+                pending = int(c.get("cost_reduction_next_pending", 0))
+                if pending:
+                    c = dict(c)
+                    c["cost_reduction_temp"] = int(
+                        c.get("cost_reduction_temp", 0)) + pending
+                    c.pop("cost_reduction_next_pending", None)
+                new_hand.append(c)
+            self.hands[side] = new_hand
+
+    def _try_act(self, card: dict, owner: int,
+                 self_follower: Follower | None = None) -> int:
+        """策動觸發（Step25B）：扣 PP、PP 不足不觸發、價值閘門。
+
+        回合開始自動觸發近似（無動作編碼可主動策動）：先在
+        clone 上試執行，實際增益（_evaluate_state 差，含 PP
+        機會成本）為正才真正觸發；免費策動首次維持舊行為
+        直接觸發。可重複策動在增益為正且 PP 足夠時重複，
+        上限 10 次防呆。回傳實際觸發次數（0=未觸發，呼叫端
+        保留待下回合再試）。
+        """
+        v2 = card.get("effects_v2") or {}
+        act_branches = [br for br in v2.get("branches", [])
+                        if br.get("trigger") == "act"]
+        if not act_branches:
+            return 0
+        repeatable = any(br.get("act_repeatable") for br in act_branches)
+        act_cost = max(int(br.get("act_cost", 0)) for br in act_branches)
+        executed = 0
+        while executed < 10:
+            if self_follower is not None and (
+                    self_follower.hp <= 0
+                    or self_follower not in self.boards[owner]):
+                break
+            if act_cost > 0 or executed > 0:
+                clone = self.clone()
+                clone_follower = None
+                if self_follower is not None:
+                    idx = self.boards[owner].index(self_follower)
+                    if idx < len(clone.boards[owner]):
+                        clone_follower = clone.boards[owner][idx]
+                base = self._evaluate_state(owner)
+                done = clone.execute_compiled_branches(
+                    card, trigger="act", owner=owner,
+                    self_follower=clone_follower)
+                if not done:
+                    break  # PP 不足/條件不滿足：不觸發、不消耗資源
+                if clone._evaluate_state(owner) <= base + 1e-9:
+                    break  # 增益不抵 PP 機會成本：保留待下回合
+            if not self.execute_compiled_branches(
+                    card, trigger="act", owner=owner,
+                    self_follower=self_follower):
+                break
+            executed += 1
+            if not repeatable:
+                break
+        return executed
+
     def execute_compiled_branches(
         self,
         card: dict,
@@ -557,27 +866,46 @@ class SVHeadlessEnv:
     ):
         """執行 effects_v2 branches（Step22 擴充，舊資料行為不變）。
 
-        近似語意（報告詳列）：choose-one 只執行第一選項；策動由
-        step() 於下回合開始一次性觸發；證據/連携/融合為計數器；
-        非 fanfare 的 chosen_* 以最佳目標近似；生成卡 1/1 佔位。
+        近似語意（報告詳列）：choose-one 依局面價值選最佳選項
+        （Step25B 分支 clone 評估取 max）；策動扣 act_cost PP、
+        PP 不足不觸發（_try_act 於回合開始價值閘門觸發）；
+        證據/連携/融合為計數器；非 fanfare 的 chosen_* 以最佳
+        目標近似；生成卡 1/1 佔位。回傳實際執行 branch 數
+        （舊呼叫端忽略回傳值，相容）。
         """
         self._ensure_state()
         p = self.active if owner is None else owner
         opp = 1 - p
         v2 = card.get("effects_v2")
         if not v2:
-            return
+            return 0
 
         if trigger == "fanfare" and v2.get("is_earth_sigil"):
             self.earth_sigils[p] += 1
 
-        executed_choose_groups = set()
+        chosen_choose = {}  # group -> 選中 branch id（Step25B）
+        executed_count = 0
         for br in v2.get("branches", []):
             if br.get("trigger") != trigger:
                 continue
             group = int(br.get("choose_group", 0))
-            if group > 0 and group in executed_choose_groups:
-                continue  # choose-one：第一選項近似
+            if group > 0:
+                if group not in chosen_choose:
+                    candidates = [
+                        b for b in v2.get("branches", [])
+                        if b.get("trigger") == trigger
+                        and int(b.get("choose_group", 0)) == group]
+                    chosen_choose[group] = self._pick_choose_branch(
+                        candidates, card, p, trigger, t_idx, owner,
+                        self_follower, chosen_opp, chosen_my,
+                        context_follower)
+                if id(br) != chosen_choose[group]:
+                    continue  # choose-one：只執行評估最佳選項
+            # Step25B 策動費用：PP 不足不觸發，且在消耗型條件
+            # （土印/墓地/葬送素材）檢查前先擋，避免白消耗資源。
+            act_cost = int(br.get("act_cost", 0)) if trigger == "act" else 0
+            if act_cost > self.cur_pp[p]:
+                continue
 
             ctype = br.get("condition_type", "none")
             thresh = int(br.get("condition_threshold", 0))
@@ -608,8 +936,9 @@ class SVHeadlessEnv:
                 if have < need:
                     continue
 
-            if group > 0:
-                executed_choose_groups.add(group)
+            if act_cost:
+                self.cur_pp[p] -= act_cost  # 策動扣費（條件通過後）
+            executed_count += 1
 
             for act in br.get("actions", []):
                 atype = act.get("action_type", "")
@@ -678,9 +1007,9 @@ class SVHeadlessEnv:
                 elif atype == "restore_pp":
                     self.cur_pp[p] = min(self.max_pp[p], self.cur_pp[p] + val)
                 elif atype == "reduce_opp_pp":
-                    # 時機近似：立即扣最大值（原文多為下回合）
-                    self.max_pp[opp] = max(1, self.max_pp[opp] - val)
-                    self.cur_pp[opp] = min(self.cur_pp[opp], self.max_pp[opp])
+                    # Step23: 下回合 PP 鎖定（原永久扣 max_pp 嚴重高估）
+                    self._ensure_state()
+                    self.pp_lock_next[opp] += val
                 elif atype in ("buff_self", "buff_ally", "buff_all_ally",
                                "buff_follower"):
                     default = {"buff_self": "self",
@@ -749,6 +1078,7 @@ class SVHeadlessEnv:
                             self.boards[side].append(
                                 Follower(tpl, summon_sick=True))
                             self.rally_count[side] += 1
+                            self._ensure_state(); self.rally_this_turn[side] += 1
                 elif atype == "copy_follower":
                     for _side, f in targets("chosen_my_follower"):
                         for _ in range(max(1, val)):
@@ -761,6 +1091,7 @@ class SVHeadlessEnv:
                             clone.extra_attack_used = False
                             self.boards[p].append(clone)
                             self.rally_count[p] += 1
+                            self._ensure_state(); self.rally_this_turn[p] += 1
                 elif atype == "copy_to_hand":
                     src_card = card
                     if target:
@@ -780,20 +1111,31 @@ class SVHeadlessEnv:
                             self.graveyard[p] -= 1
                         self.hands[p].append(self._generated_card(act))
                 elif atype == "tutor":
+                    # Step25B：依費用曲線/手牌需求評分選檢索目標
+                    # （_tutor_score），取代牌頂第一張符合者；多張
+                    # 檢索逐張重評（手牌曲線隨之更新）。同分取近
+                    # 牌頂者（index 大），保留舊行為決勝。
                     ftype = act.get("filter_type", "")
                     fcost = int(act.get("filter_cost", -1))
+                    fcost_max = int(act.get("filter_cost_max", -1))
+                    fcost_min = int(act.get("filter_cost_min", -1))
                     for _ in range(max(1, val)):
                         if len(self.hands[p]) >= MAX_HAND:
                             break
-                        hit = None
-                        for i in range(len(self.decks[p]) - 1, -1, -1):
-                            c = self.decks[p][i]
+                        hit, hit_key = None, None
+                        for i, c in enumerate(self.decks[p]):
                             if ftype and c.get("type") != ftype:
                                 continue
-                            if fcost >= 0 and int(c.get("cost", 0)) != fcost:
+                            ccost = int(c.get("cost", 0))
+                            if fcost >= 0 and ccost != fcost:
                                 continue
-                            hit = i
-                            break
+                            if fcost_max >= 0 and ccost > fcost_max:
+                                continue
+                            if fcost_min >= 0 and ccost < fcost_min:
+                                continue
+                            key = (self._tutor_score(c, p), i)
+                            if hit_key is None or key > hit_key:
+                                hit, hit_key = i, key
                         if hit is None:
                             break
                         self.hands[p].append(self.decks[p].pop(hit))
@@ -813,13 +1155,19 @@ class SVHeadlessEnv:
                 elif atype == "spellboost_hand":
                     self._apply_spellboost_to_hand(p, val)
                 elif atype == "cost_reduce_hand":
+                    # Step25B duration：until_end_of_turn→temp
+                    # （持有者回合結束到期）、next_turn→pending
+                    # （下個持有者回合開始生效、該回合結束到期）、
+                    # 空/permanent→cost_reduction（舊行為永久）。
                     ftype = act.get("filter_type", "")
+                    key = {"until_end_of_turn": "cost_reduction_temp",
+                           "next_turn": "cost_reduction_next_pending"}.get(
+                               act.get("duration", ""), "cost_reduction")
                     new_hand = []
                     for c in self.hands[p]:
                         if not ftype or c.get("type") == ftype:
                             c = dict(c)
-                            c["cost_reduction"] = int(
-                                c.get("cost_reduction", 0)) + val
+                            c[key] = int(c.get(key, 0)) + val
                         new_hand.append(c)
                     self.hands[p] = new_hand
                 elif atype in ("cost_reduce_self", "set_cost_self"):
@@ -837,6 +1185,7 @@ class SVHeadlessEnv:
                         self.hands[p].pop(idx)
                         self.graveyard[p] += 1
                     self.fusion_count[p] += val
+        return executed_count
 
     def _execute_legacy_effects(self, card: dict, t_idx: int):
         p, opp = self.active, 1 - self.active
@@ -917,9 +1266,11 @@ class SVHeadlessEnv:
                 summoned_follower = Follower(card, summon_sick=True)
                 self.boards[p].append(summoned_follower)
                 self.rally_count[p] += 1
-            # 策動近似：護符/法術的 act 能力於下個自己回合開始
-            # 一次性自動觸發（忽略策動費用、不可重複，見報告）；
-            # 從者卡的 act 則在場上每回合開始觸發。
+                self._ensure_state(); self.rally_this_turn[p] += 1
+            # 策動近似（Step25B）：護符/法術的 act 能力於下個自己
+            # 回合開始自動觸發，扣 act_cost PP 且經價值閘門；
+            # 未觸發/可重複者保留佇列。從者 act 在場每回合開始
+            # 同樣經 _try_act 觸發。無主動策動動作編碼為近似。
             v2 = card.get("effects_v2") or {}
             if c_type != "follower" and any(
                     br.get("trigger") == "act"
@@ -979,18 +1330,34 @@ class SVHeadlessEnv:
                     defender.card_data, trigger="attacked", owner=opp,
                     self_follower=defender, context_follower=attacker)
 
-            if attacker.hp > 0 and attacker.drain:
-                self.hp[p] = min(self.max_hp_leader[p],
-                                 self.hp[p] + attacker.atk)
-
             defender_died = False
             if attacker.hp <= 0:
                 self._cleanup_dead_followers(p)
+                if defender is not None and defender.hp <= 0:
+                    self._cleanup_dead_followers(opp)
             elif tgt_idx == 0:
                 self.hp[opp] -= attacker.atk
+                if attacker.drain:
+                    self.hp[p] = min(self.max_hp_leader[p],
+                                     self.hp[p] + attacker.atk)
+            elif defender is None or defender.hp <= 0:
+                # Step23: strike/attacked 已擊殺 defender，不幽靈反擊，
+                # 補 strike_destroy；drain 依實際傷害（0）不回復。
+                defender_died = defender is not None
+                self._cleanup_dead_followers(p)
+                self._cleanup_dead_followers(opp)
+                if defender_died and attacker.hp > 0:
+                    self.execute_compiled_branches(
+                        attacker.card_data, trigger="strike_destroy",
+                        owner=p, self_follower=attacker)
             else:
+                dealt = 0
                 if not getattr(defender, "immune_damage", False):
-                    defender.hp -= attacker.atk
+                    dealt = attacker.atk
+                    defender.hp -= dealt
+                if attacker.drain and dealt > 0:
+                    self.hp[p] = min(self.max_hp_leader[p],
+                                     self.hp[p] + dealt)
                 if not attacker.immune_turn:
                     if not getattr(attacker, "immune_damage", False):
                         attacker.hp -= defender.atk
@@ -1028,14 +1395,24 @@ class SVHeadlessEnv:
                 for f in self.boards[side]:
                     f.remove_temp_effects()
                 self._cleanup_dead_followers(side)
+            # Step25B 本回合減費到期：清結束回合玩家手牌 temp
+            # （持有者回合語意；對手回合觸發的 temp 保留至
+            # 持有者回合結束，見報告近似說明）。
+            self._expire_cost_temp(p)
 
             self.combo_count[p] = 0
+            self._ensure_state()
+            self.rally_this_turn[p] = 0
             self.active = opp
             if self.active == 0:
                 self.turn += 1
             if self.max_pp[self.active] < 10:
                 self.max_pp[self.active] += 1
-            self.cur_pp[self.active] = self.max_pp[self.active]
+            # Step23: reduce_opp_pp 的下回合鎖定在此生效並清除
+            self.cur_pp[self.active] = max(
+                0, self.max_pp[self.active]
+                - self.pp_lock_next[self.active])
+            self.pp_lock_next[self.active] = 0
 
             for f in self.boards[self.active]:
                 f.can_attack = True
@@ -1047,21 +1424,31 @@ class SVHeadlessEnv:
             elif not self.decks[self.active]:
                 self.hp[self.active] = 0
 
-            # 回合開始（近似順序：PP 回復+抽牌後）：證據累積、
-            # 策動待觸發、場上 start_of_turn/act、敵方 opp_start。
+            # 回合開始（近似順序：PP 回復+抽牌後）：下回合減費
+            # 生效、證據累積、策動待觸發、場上 start_of_turn/act、
+            # 敵方 opp_start。
             a, o = self.active, 1 - self.active
+            self._activate_next_cost(a)
             self.evidence_count[a] += 1
             pending, self.pending_act[a] = self.pending_act[a], []
             for act_card in pending:
-                self.execute_compiled_branches(
-                    act_card, trigger="act", owner=a)
+                # Step25B 策動：扣 act_cost PP、價值閘門；未觸發
+                # （PP 不足/不划算）或可重複者保留待下回合再試，
+                # 非重複且已觸發者消耗（護符本體未建模，近似）。
+                done = self._try_act(act_card, owner=a)
+                v2 = act_card.get("effects_v2") or {}
+                repeatable = any(
+                    br.get("act_repeatable")
+                    for br in v2.get("branches", [])
+                    if br.get("trigger") == "act")
+                if done == 0 or repeatable:
+                    self.pending_act[a].append(act_card)
             for f in list(self.boards[a]):
                 if f.hp > 0:
                     self.execute_compiled_branches(
                         f.card_data, trigger="start_of_turn",
                         owner=a, self_follower=f)
-                    self.execute_compiled_branches(
-                        f.card_data, trigger="act", owner=a, self_follower=f)
+                    self._try_act(f.card_data, owner=a, self_follower=f)
             for f in list(self.boards[o]):
                 if f.hp > 0:
                     self.execute_compiled_branches(

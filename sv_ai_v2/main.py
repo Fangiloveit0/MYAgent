@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import QApplication
 from module_1_database import CardDatabase
 from module_3_belief_tracker import PlayerDeckManager, OpponentBeliefTracker
 from module_4_brain import train_offline_v2, TacticalBrainV2
-from module_5_perception import ScreenPerception
+from module_5_perception import ScreenPerception, format_counter_state
 from module_6_overlay import TacticalOverlay
 from tracker_panel import build_from_managers
 
@@ -136,7 +136,7 @@ def run_live_suite(db: CardDatabase, sims: int = None):
                 match_log.record_analysis(win_prob, ms, len(actions))
                 # Step 24: 勝率顯示下限/未校準標記，不顯示 0.0%
                 from explain import format_win_prob
-                summary = f"預估勝率: {format_win_prob(win_prob, getattr(brain, 'last_win_prob_uncalibrated', False))} | 建議步驟: {len(actions)} | 耗時: {ms}ms | sims: {brain.sims} | 對手: {belief.get_top_prediction_label()}"
+                summary = f"預估勝率: {format_win_prob(win_prob, getattr(brain, 'last_win_prob_uncalibrated', False))} | 建議步驟: {len(actions)} | 耗時: {ms}ms | sims: {brain.sims} | {format_counter_state(perception.counter_state_snapshot())} | 對手: {belief.get_top_prediction_label()}"
                 bridge.sig_full_hud.emit(actions, summary)
             time.sleep(0.05)
 

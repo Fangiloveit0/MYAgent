@@ -231,8 +231,6 @@ class TestUserDeck(unittest.TestCase):
         self.assertIsNone(deck); self.assertTrue(warns)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestGeminiFixes(unittest.TestCase):
@@ -268,3 +266,6 @@ class TestGeminiFixes(unittest.TestCase):
         e = SVHeadlessEnv([dict(card) for _ in range(10)],
                           [dict(card) for _ in range(10)], seed=1)
         self.assertEqual(e.evidence_count, [1, 0])
+
+if __name__ == "__main__":
+    unittest.main()
