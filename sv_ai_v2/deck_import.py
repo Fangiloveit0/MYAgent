@@ -275,26 +275,80 @@ def classify_qr_content(content) -> dict:
 # QR 圖片解碼（opencv 既有依賴優先，pyzbar 選用備援）
 # ---------------------------------------------------------------------------
 
-def _decode_with_opencv(cv2, source):
-    """回傳 (contents, error)；error 為 None 代表已成功讀圖。"""
+def _read_image_opencv(cv2, source):
+    """讀圖，回傳 (img, error_kind, detail)。
+
+    路徑一律以 np.fromfile + cv2.imdecode 讀取：cv2.imread 在
+    Windows 不支援含中文等非 ASCII 字元的路徑（Nai 實機 OneDrive
+    中文路徑即因此讀圖失敗），fromfile 走 Python 檔案 API 無此問題。
+    error_kind: None（成功）/ "path"（路徑讀不到）/
+    "format"（讀到 bytes 但解不出影像）。
+    """
+    import numpy as np
     if isinstance(source, (bytes, bytearray)):
-        try:
-            import numpy as np
-            img = cv2.imdecode(
-                np.frombuffer(bytes(source), dtype=np.uint8),
-                cv2.IMREAD_COLOR)
-        except Exception as e:
-            return [], f"QR 圖片讀取失敗：{e}"
+        data = np.frombuffer(bytes(source), dtype=np.uint8)
     else:
-        img = cv2.imread(str(source))
+        try:
+            data = np.fromfile(str(source), dtype=np.uint8)
+        except OSError as e:
+            return None, "path", f"無法讀取檔案（路徑問題）：{e}"
+        if data.size == 0:
+            return None, "path", "檔案為空或無法讀取（路徑問題）"
+    try:
+        if hasattr(cv2, "imdecode"):
+            img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        elif not isinstance(source, (bytes, bytearray)):
+            img = cv2.imread(str(source))  # 舊版 opencv 備援
+        else:
+            return None, "format", "opencv 版本無 imdecode"
+    except Exception as e:
+        return None, "format", f"圖片格式解碼失敗：{e}"
     if img is None:
-        return [], "QR 圖片讀取失敗（檔案損壞或格式不支援）"
-    detector = cv2.QRCodeDetector()
+        return None, "format", "圖片格式不支援或檔案損壞（非有效影像）"
+    return img, None, None
+
+
+def _qr_variants(cv2, img):
+    """多尺度/預處理 variant：原圖、灰階、放大、縮小、二值化。"""
     variants = [img]
-    try:  # 灰階 variant 提高辨識率；失敗不影響原圖嘗試
-        variants.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    gray = None
+    try:
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        variants.append(gray)
     except Exception:
         pass
+    base = gray if gray is not None else img
+    for scale in (2.0, 0.5, 3.0):
+        try:
+            variants.append(cv2.resize(
+                base, None, fx=scale, fy=scale,
+                interpolation=cv2.INTER_CUBIC if scale > 1
+                else cv2.INTER_AREA))
+        except Exception:
+            pass
+    if gray is not None:
+        try:
+            variants.append(cv2.adaptiveThreshold(
+                gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                cv2.THRESH_BINARY, 51, 10))
+        except Exception:
+            pass
+        try:
+            variants.append(cv2.threshold(
+                gray, 0, 255,
+                cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1])
+        except Exception:
+            pass
+    return variants
+
+
+def _decode_with_opencv(cv2, source):
+    """回傳 (contents, error)；error 為 None 代表已成功讀圖。"""
+    img, error_kind, detail = _read_image_opencv(cv2, source)
+    if img is None:
+        return [], detail
+    detector = cv2.QRCodeDetector()
+    variants = _qr_variants(cv2, img)
     contents = []
     for variant in variants:
         try:
@@ -330,7 +384,9 @@ def _decode_with_pyzbar(source):
         if isinstance(source, (bytes, bytearray)):
             image = Image.open(io.BytesIO(bytes(source)))
         else:
-            image = Image.open(str(source))
+            # 先讀 bytes 再開圖，避免中文路徑在部分環境的編碼問題
+            with open(str(source), "rb") as fh:
+                image = Image.open(io.BytesIO(fh.read()))
         contents = []
         try:
             decoded_items = zbar_decode(image)
