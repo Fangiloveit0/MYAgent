@@ -51,6 +51,7 @@ python main.py --mode train --episodes 500
 | `python main.py --mode build-meta [--offline]` | 主流構築日文卡名→card_id 對應 |
 | `python main.py --mode bench [--bench-iters N] [--sims N]` | ISMCTS 延遲量測（合成狀態）；推薦 sims 寫入 `data/ismcts_config.json` |
 | `python main.py --mode match-report` | 對局紀錄統計（勝率/對手構築分布/辨識信心） |
+| `python main.py --mode calibrate [--games 60] [--sample-every 10] [--seed N]` | 勝率校準：自我對局蒐集 value/勝負擬合 Platt/isotonic，存 `data/calibration.json`（需先 train 有權重；樣本 n<200 或 <20 局拒絕擬合）；live 勝率改顯示校準值並標示「校準 n=...」，重訓更換權重後校準自動失效需重跑 |
 | `python main.py --mode live [--sims N]` | sims 手動覆寫（預設讀 ismcts_config 並依實測微調，目標 Alt+S < 1 秒） |
 
 ## 快捷鍵（live 模式）

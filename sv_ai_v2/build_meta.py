@@ -46,6 +46,19 @@ from module_1_database import (
 # 的解析基準不一致。
 META_DECKS_DIR = resource_path("meta_decks")
 DRAFT_PATH = os.path.join(META_DECKS_DIR, "meta_archetypes_draft.json")
+
+
+def default_draft_path(base=None, meipass=None) -> str:
+    """draft 檔案級路徑（Step 32 S1，呼叫時求值）。
+
+    目錄級 META_DECKS_DIR 的盲點：exe 旁 meta_decks 目錄存在
+    但缺 draft 檔（部分複製/使用者刪檔）時不會退回 _MEIPASS。
+    檔案級 resource_path 則逐檔判定：exe 旁缺檔、_MEIPASS
+    有檔時取後者；皆缺回 exe 旁預設路徑供錯誤訊息指向。
+    base/meipass 可注入供測試。
+    """
+    return resource_path("meta_decks", "meta_archetypes_draft.json",
+                         base=base, meipass=meipass)
 NAME_JA_CACHE_PATH = os.path.join(DATA_DIR, "card_name_ja.json")
 # 日文版 cardslist：官網預設語言為日文、無語言前綴（未實機
 # 驗證此 URL；若 404/轉址，API 直接請求預設仍回日文，見
@@ -287,7 +300,19 @@ def fetch_api_names(lang="ja", max_pages=40,
         "https://shadowverse-wb.com/cht/deck/cardslist/?page=1"
     items_by_id = {}
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        # Step 32 G6：Chromium 未安裝時 launch 拋例外；友善
+        # 失敗回 {}（呼叫端以本機對照續行並列缺漏），不 traceback。
+        try:
+            browser = p.chromium.launch(headless=True)
+        except Exception as exc:
+            print(f"[BuildMeta] 無法啟動 Chromium"
+                  f"（{type(exc).__name__}: {exc}）。")
+            print("[BuildMeta] Chromium 可能尚未安裝：原始碼版"
+                  "請執行 python -m playwright install chromium；"
+                  "打包 exe 版需先在該機安裝 Chromium（exe 本身"
+                  "不含瀏覽器），或改用已備好的 data 資料。"
+                  "本次改以本機對照續行。")
+            return {}
         context = browser.new_context(locale=locale) if locale \
             else browser.new_context()
         page = context.new_page()
@@ -337,12 +362,30 @@ def fetch_api_names(lang="ja", max_pages=40,
     return items_by_id
 
 
-def build_meta(offline: bool = False, draft_path: str = DRAFT_PATH,
+def build_meta(offline: bool = False, draft_path: str = None,
                out_path: str = META_ARCHETYPES_PATH,
                cache_path: str = NAME_JA_CACHE_PATH) -> dict:
-    """執行對應並寫入 data/meta_archetypes.json，回傳摘要 dict。"""
-    with open(draft_path, "r", encoding="utf-8") as f:
-        draft = json.load(f)
+    """執行對應並寫入 data/meta_archetypes.json，回傳摘要 dict。
+
+    draft_path=None 時於呼叫時以檔案級 resource_path 解析
+    （Step 32 S1：exe 旁缺檔退回 _MEIPASS）；draft 缺失/損壞
+    印中文提示回 {"ok": False, ...}，不 traceback。
+    """
+    if draft_path is None:
+        draft_path = default_draft_path()
+    try:
+        with open(draft_path, "r", encoding="utf-8") as f:
+            draft = json.load(f)
+    except (OSError, ValueError) as exc:
+        print(f"[BuildMeta] 找不到或無法讀取主流構築草稿 "
+              f"{draft_path}（{type(exc).__name__}: {exc}）。")
+        print("[BuildMeta] 請確認 meta_decks\\"
+              "meta_archetypes_draft.json 存在於程式目錄旁"
+              "（打包版請整包複製 dist\\sv_ai_v2\\，不要只複製 "
+              "exe）；補齊後重跑 build-meta。")
+        return {"ok": False, "report": [],
+                "problems": [f"draft 缺失或損壞：{draft_path}"],
+                "out_path": out_path, "cache_path": cache_path}
     db = CardDatabase()
     cards = dict(db.cards or {})
 

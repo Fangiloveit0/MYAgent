@@ -1385,7 +1385,26 @@ class CardDatabase:
 
         interrupted = False
         with sync_playwright() as p, httpx.Client(timeout=15.0) as http_client:
-            browser = p.chromium.launch(headless=True)
+            # Step 32 G6：Chromium 本體不隨 exe 打包（見
+            # PACKAGING.md），未安裝時 launch 會拋例外；友善
+            # 失敗印中文修復提示並退種子/保留既有卡池，
+            # 不 traceback、不覆寫既有 cards.json。
+            try:
+                browser = p.chromium.launch(headless=True)
+            except Exception as exc:
+                print(f"[Database] 無法啟動 Chromium"
+                      f"（{type(exc).__name__}: {exc}）。")
+                print("[Database] Chromium 可能尚未安裝：原始碼版"
+                      "請執行 python -m playwright install "
+                      "chromium 後重跑 crawl；打包 exe 版需先在"
+                      "該機安裝 Chromium（exe 本身不含瀏覽器），"
+                      "或改用已備好的 data/cards.json。")
+                if self.cards:
+                    print("[Database] 保留既有卡片庫，不覆寫。")
+                else:
+                    print("[Database] 改用種子卡池。")
+                    self.create_starter_seed()
+                return
             locale = {"cht": "zh-TW", "en": "en-US",
                       "eng": "en-US"}.get(str(lang).lower())
             context = (browser.new_context(locale=locale) if locale

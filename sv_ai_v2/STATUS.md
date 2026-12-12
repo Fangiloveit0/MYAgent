@@ -1,4 +1,4 @@
-# sv_ai_v2 狀態總覽（Step 31）
+# sv_ai_v2 狀態總覽（Step 32）
 ## 功能
 感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
@@ -25,7 +25,11 @@ board/hand特徵通道全利用（舊權重語意改變需重訓）、TOKEN_STAT
 ## Step31
 打包完善：PyInstaller onedir spec（datas/hiddenimports 依實際 import 盤點、collect_all rapidocr/playwright、data 不打包）、build_exe.bat 一鍵流程（依賴/PyInstaller 未安裝才自動 pip install、資源複製到 exe 旁、首次四步提示）、首次執行引導（ensure_data_dirs 自動建 data/decks/class_icons、exe/python 指令前綴切換、crawl→compile→build-meta→import-deck 依缺漏列步驟）、main 新增 --mode compile（打包版 exe 內可完成編譯）、config.resource_path 統一資源路徑。詳見 STEP31_PACKAGING_REPORT.md 與 PACKAGING.md（未實機驗證）。
 Gemini 審查 Step29-30 採納修正（詳見 GEMINI_STEP29_30_REVIEW.md、STEP31_REPORT.md）：#1 記牌器 unknown_deduction 只計手牌未辨識佔位，已知 id 衍生卡在 hand/seen 不再誤扣剩餘總數；#3 choose_planned_action 直接排除 untrusted 選最佳，未辨識手牌不再蓋掉合法攻擊/已知手牌變結束回合（全 untrusted 才 158 並標辨識不足）；#2+自發現A opp_unidentified_count 與 _token_exposed 初始化並跨局歸零（token 職業證據第二局恢復）；#5 resolve_user_path docstring 明載僅供輸入檔案；#6 Step30 壓縮單行觸及處展開；#7 test_step30 改直接呼叫 format_counter_state；自發現B 計數器 docstring 更新為精簡格式。#4 auto_match 門檻僅文件化不放寬：已知限制——兩套同職業高重疊構築手牌命中差常 <2，auto_match 可能永遠不切換（刻意取捨，防對局中誤切；不切沿用手動 active deck），高重疊牌組請手動切換，門檻放寬待實機誤辨識率/重疊度資料再議。776 項 unittest + step19 腳本全過（41 檔逐檔）。核心契約未變。
+## Step32
+勝率校準：calibration.py Platt/isotonic(PAVA) 純Python離線擬合、5-fold CV Brier選模型（game_id分組防洩漏）、存data/calibration.json（權重sha256綁定，換權重失效）；main --mode calibrate 自我對局蒐集value/勝負配對（門檻n≥200、勝敗各≥30、≥20局，未過不寫檔、無權重拒絕）；brain僅顯示層套校準（搜尋不變）、mtime熱重載，overlay顯示「校準 n=...」，無校準維持未校準標示。分布落差誠實標示（貪婪自我對局 vs ISMCTS root平均）。
+Gemini審查Step31採納修正（GEMINI_STEP31_REVIEW.md）：build_exe.bat重打包備份/合併dist data不刪累積資料、startup_check抽檢compiled_v2未編譯引導compile、compile參數clamp與全失敗回False、chromium.launch友善失敗、spec collect_dynamic_libs(onnxruntime)、build_meta draft缺失不traceback。836項unittest+step19腳本全過（43檔）。詳見STEP32_REPORT.md。
 ## 待實機驗證
+Step32：calibrate 60局耗時/Brier、live校準顯示與刪檔/換權重退回、exe calibrate、重打包保留dist data。
 Step31 打包：Windows 雙擊 build_exe.bat 實際打包、dist 整包搬移後 exe --mode live/bench/compile、無 data 首次四步、SmartScreen/防毒、Playwright Chromium 既有安裝下 crawl/build-meta；Step31 修正：衍生多對局記牌器剩餘總數、未辨識手牌時 Alt+S 仍建議攻擊/已知手牌、新局換牌階段對手未辨識數不殘留。
 Step25 計數器推估準確度/特殊模式latch/防呆擴大建議；
 Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防呆與勝率顯示、職業圖示與牌庫數字diag裁切（ROI推估待確認）；Step20 對局偵測（選單等待/進對局切換/剩餘牌庫扣手牌/對手推斷 prior）、Step21 overlay 版面、Step22 重編譯後 live 建議品質、live完整對局截圖、bench含forward耗時、換牌diag裁切與分數/藍色比例/空位門檻、live換牌標記截圖、先攻換牌、職業徽章模板、場上辨識門檻、13套build-meta、打包exe。

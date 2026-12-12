@@ -1344,8 +1344,33 @@ def resolve_provider(provider: str, environ=None) -> str:
     return provider
 
 
+def _clamp_positive(value, default: int) -> int:
+    """把 workers/save_interval 夾到 >=1（Step 32 G4）。
+
+    非整數/None 退回 default，避免 ThreadPoolExecutor
+    max_workers<=0 拋 ValueError、completed % 0 拋
+    ZeroDivisionError。main 與直接執行共用此函式層防護。
+    """
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return max(1, int(default))
+
+
 def batch_compile_database(provider: str, model_name: str, workers: int, force: bool, save_interval: int) -> bool:
-    """批次編譯；回 True 成功（含無待編譯），False 缺 cards.json。"""
+    """批次編譯；回 True 成功（含無待編譯、部分成功）。
+
+    回 False：缺 cards.json，或待編譯卡全數失敗（Step 32 G4，
+    使 main/direct 執行 exit 非 0，不假成功）。
+    workers/save_interval <=0 自動夾為 1 並印中文提示。
+    """
+    clamped_workers = _clamp_positive(workers, 6)
+    clamped_interval = _clamp_positive(save_interval, 25)
+    if clamped_workers != workers or clamped_interval != save_interval:
+        print(f"[Compiler] --workers/--save-interval 須為 >=1 的整數，"
+              f"已自動調整為 workers={clamped_workers}、"
+              f"save-interval={clamped_interval}。")
+    workers, save_interval = clamped_workers, clamped_interval
     if not os.path.exists(CARDS_DB_PATH):
         print(f"[Compiler] 找不到 {CARDS_DB_PATH}，請先執行 --mode crawl 抓取卡片資料庫"
               "（原始碼版：python main.py --mode crawl；打包版：sv_ai_v2.exe --mode crawl）")
@@ -1400,16 +1425,29 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
     # Step 7: 覆蓋率統計印在最後（以編譯後卡表重算），避免捲走
     for line in format_coverage_summary(effects_coverage(cards_db)):
         print(line)
+    # Step 32 G4：待編譯全數失敗回 False（exit 非 0），
+    # 部分成功仍回 True（已存檔部分可供使用，重跑續編）。
+    if targets and errors == len(targets):
+        print("[Compiler] 錯誤：待編譯卡片全數失敗，效果未編譯；"
+              "請依上方 [ERROR] 原因修復後重跑 compile。")
+        return False
     return True
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="《闇影詩章：凌越世界》卡片能力結構化 JSON 編譯器")
-    parser.add_argument("--provider", choices=["gemini", "openai", "local"], default="gemini")
+    # Step 32 G4 文件化：直接執行本檔預設 gemini（開發者路徑，
+    # 無金鑰自動退 local）；main.py --mode compile 預設 local
+    # （exe 首次引導不需金鑰）。兩者刻意不同，勿擅自統一。
+    parser.add_argument("--provider", choices=["gemini", "openai", "local"], default="gemini",
+                        help="編譯引擎（直接執行本檔預設 gemini、無金鑰退 local；"
+                             "main.py --mode compile 預設 local）")
     parser.add_argument("--model", type=str, default="gemini-2.5-flash")
-    parser.add_argument("--workers", type=int, default=6)
+    parser.add_argument("--workers", type=int, default=6,
+                        help="平行編譯執行緒數（預設 6；<=0 自動調整為 1）")
     parser.add_argument("--force", action="store_true")
-    parser.add_argument("--save-interval", type=int, default=25)
+    parser.add_argument("--save-interval", type=int, default=25,
+                        help="每編譯 N 張存檔一次（預設 25；<=0 自動調整為 1）")
     args = parser.parse_args()
 
     args.provider = resolve_provider(args.provider)

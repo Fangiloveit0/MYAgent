@@ -6,6 +6,7 @@ echo  sv_ai_v2 一鍵打包 (PyInstaller onedir)
 echo ============================================
 echo 注意：打包規格尚未實機驗證，詳見 PACKAGING.md
 echo 產出：dist\sv_ai_v2\sv_ai_v2.exe（連同同目錄 _internal\ 一起使用）
+echo 注意：重打包會先備份 dist 版累積的 data（卡片庫/牌組/權重/對局紀錄），打包後合併回，不會刪除。
 echo.
 where python >nul 2>nul
 if errorlevel 1 (
@@ -34,6 +35,18 @@ if errorlevel 1 (
   echo       PyInstaller 已安裝，略過安裝。
 )
 echo [3/5] 執行 PyInstaller 打包（可能需數分鐘，請勿關閉視窗）...
+rem Step32 G1：--noconfirm 會整包取代 dist\sv_ai_v2\，使用者在 dist 版
+rem 累積的 data（cards/牌組/權重/對局紀錄）若未同步回原始碼會遺失；
+rem 打包前先備份到 dist_data_backup\，[5/5] 再合併回（較新者勝）。
+rem 用 robocopy：空目錄/無檔案可複製時不誤判失敗（exit 8 以上才失敗）。
+rem 備份不先刪舊 dist_data_backup：上次打包中途失敗時舊備份可能是
+rem 使用者資料唯一副本，故以 /XO 聯集合併（較新者勝）保留兩邊檔案。
+if exist "dist\sv_ai_v2\data\" (
+  echo       偵測到既有 dist data，先備份到 dist_data_backup\data（打包後合併回）...
+  robocopy "dist\sv_ai_v2\data" "dist_data_backup\data" /E /XO /NFL /NDL /NJH /NJS /NP >nul
+  if errorlevel 8 goto :fail
+  echo       dist data 已備份。
+)
 python -m PyInstaller --noconfirm --clean sv_ai_v2.spec
 if errorlevel 1 goto :fail
 if not exist "dist\sv_ai_v2\sv_ai_v2.exe" (
@@ -46,14 +59,27 @@ if errorlevel 1 goto :fail
 xcopy /E /I /Y "examples" "dist\sv_ai_v2\examples" >nul
 if errorlevel 1 goto :fail
 copy /Y "README.md" "dist\sv_ai_v2\README.md" >nul
+if errorlevel 1 goto :fail
 copy /Y "PACKAGING.md" "dist\sv_ai_v2\PACKAGING.md" >nul
+if errorlevel 1 goto :fail
 echo [5/5] 準備 data 目錄（卡片庫/權重/牌組寫在 exe 旁）...
 if not exist "dist\sv_ai_v2\data\decks" mkdir "dist\sv_ai_v2\data\decks"
 if not exist "dist\sv_ai_v2\data\class_icons" mkdir "dist\sv_ai_v2\data\class_icons"
 if exist "data\cards.json" (
   echo       偵測到既有 data\，複製卡片庫/權重/牌組到 dist（不覆蓋較新檔）...
   xcopy /E /I /Y /D "data" "dist\sv_ai_v2\data" >nul
-) else (
+)
+rem Step32 G1：把打包前備份的 dist data 合併回（/XO 較新者勝，
+rem 原始碼 data 與 dist 累積資料何者較新就保留何者）；成功後清備份，
+rem 失敗 goto :fail 時保留 dist_data_backup\ 供手動還原。
+if exist "dist_data_backup\data\" (
+  echo       合併回打包前備份的 dist data（較新者勝）...
+  robocopy "dist_data_backup\data" "dist\sv_ai_v2\data" /E /XO /NFL /NDL /NJH /NJS /NP >nul
+  if errorlevel 8 goto :fail
+  rmdir /s /q "dist_data_backup"
+  echo       dist data 已合併回，備份已清除。
+)
+if not exist "dist\sv_ai_v2\data\cards.json" (
   echo       未偵測到既有 data\cards.json，首次使用請依序執行：
   echo         dist\sv_ai_v2\sv_ai_v2.exe --mode crawl
   echo         dist\sv_ai_v2\sv_ai_v2.exe --mode compile --provider local
