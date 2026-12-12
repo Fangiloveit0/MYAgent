@@ -699,7 +699,7 @@ def _segment_condition(segment: str):
         return "rally", int(m.group(1)), "", ">="
     if re.search(r"本回合已進行連携|已進行連携", segment):
         # 近似：以累計連携>=1 代替「本回合已連携」（見報告）
-        return "rally", 1, "", ">="
+        return "rally_this_turn", 1, "", ">="
     if m := re.search(r"融合[_\s]*(\d+)", segment):
         return "fusion", int(m.group(1)), "", ">="
     if "葬送" in segment:

@@ -4,7 +4,7 @@ main=(root/'sv_ai_v2/main.py').read_text()
 readme=(root/'sv_ai_v2/README.md').read_text()
 assert '找不到牌表檔案' in main and 'FileNotFoundError' in main
 assert '13 套主流構築' in readme and 'compile_effects_llm.py --provider local' in readme
-for mode in ['crawl','train','live','diag','import-deck','build-meta','bench']:
+for mode in ['crawl','train','live','diag','import-deck','build-meta','bench','match-report']:
     assert mode in main and mode in readme, mode
 upd=(root/'sv_ai_v2/update.bat').read_bytes().decode()
 assert 'compile_effects_llm.py' in upd and 'build-meta' in upd

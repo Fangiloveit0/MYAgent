@@ -1,6 +1,6 @@
 """Step 18：ISMCTS sims 自適應設定。
 
-目標：Alt+S 單次分析 < 1 秒（target_ms 預設 1000）。
+目標：Alt+S 單次分析 < 500ms（Step23，實機 bench 真實模型中位數 44ms@sims20）。
 - bench 量測後依實測耗時推薦 sims，寫入 data/ismcts_config.json。
 - live 啟動讀取設定；--sims 手動覆寫優先於設定檔。
 - live 分析後依實測耗時微調下一次 sims（adapt_sims），
@@ -15,10 +15,10 @@ from config import DATA_DIR
 
 ISMCTS_CONFIG_PATH = os.path.join(DATA_DIR, "ismcts_config.json")
 
-DEFAULT_SIMS = 20
+DEFAULT_SIMS = 48
 MIN_SIMS = 4
 MAX_SIMS = 64
-DEFAULT_TARGET_MS = 1000.0
+DEFAULT_TARGET_MS = 500.0
 
 
 def clamp_sims(sims) -> int:

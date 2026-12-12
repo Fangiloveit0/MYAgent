@@ -310,7 +310,7 @@ def run_bench(iters: int = 10, sims: int = None,
               f"權重{'已載入' if real['weights_loaded'] else '隨機初始化'}）"
               f"x{real['n']}: 中位數 {real['median_ms']}ms | "
               f"p95 {real['p95_ms']}ms | 平均規劃 {real['avg_steps']} 步")
-    print("[Bench] 目標：實機單次分析中位數 < 1000ms、p95 < 1500ms"
+    print("[Bench] 目標：實機單次分析中位數 < 500ms、p95 < 750ms"
           "（回合時限內可多次 Alt+S 重算）。")
     # Step 21 S2: sims 推薦以 p95 計算；stub 不寫設定。
     rec = bench_recommendation(real, stub, bench_sims, cfg["target_ms"])

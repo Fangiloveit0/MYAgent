@@ -178,6 +178,10 @@ class _DeterminizedTree:
         """回傳待評估的葉狀態 tuple；全部 sim 完成回 None。"""
         while self._pending is None and self.sims_done < self.sims:
             sim = self.base_sim.clone()
+            # Step23 (Gemini): 逐 sim 重播種 rng，避免所有 sim 共用
+            # 同一隨機序列造成搜尋透視隨機結果（chance 應逐 sim 重抽樣）。
+            if getattr(sim, "rng", None) is not None:
+                sim.rng.seed(random.getrandbits(64))
             node = self.root
             path = [(node, sim.active)]
             while node.children and not sim.done:
@@ -394,6 +398,45 @@ def load_archetype_decks(db: CardDatabase, path: str = None):
     return decks, warnings
 
 
+USER_DECK_NAME = "Nai 證據連携皇家"
+USER_DECK_PATH = None  # 預設 examples/nai_deck.txt（見 load_user_deck）
+
+
+def load_user_deck(db: CardDatabase, path: str = None):
+    """Step 23：載入 Nai 使用牌組（examples/nai_deck.txt，日文卡名）。
+
+    經 parse_deck_text + build-meta 日文名對照解析；檔案不存在/
+    解析不完整回 (None, [警告])，訓練照常以主流構築進行，
+    不臆測補卡。成功回 (cards, [])，cards 為卡片 dict 清單。
+    """
+    import os as _os
+    if path is None:
+        from config import BASE_DIR
+        path = _os.path.join(BASE_DIR, "examples", "nai_deck.txt")
+    if not _os.path.exists(path):
+        return None, [f"找不到使用者牌組 {path}，訓練僅用主流構築"]
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except Exception as e:
+        return None, [f"使用者牌組讀取失敗（{e}），訓練僅用主流構築"]
+    try:
+        from build_meta import load_name_ja_cache
+        alias = load_name_ja_cache()
+    except Exception:
+        alias = {}
+    from module_3_belief_tracker import parse_deck_text
+    result = parse_deck_text(text, db.cards, alias_index=alias)
+    if not result["ok"]:
+        return None, [f"使用者牌組解析未完整（{result['error']}），"
+                      "訓練僅用主流構築；請先跑 build-meta"]
+    cards = [db.cards[cid] for cid in result["deck_ids"]
+             if cid in db.cards]
+    if len(cards) < 20:
+        return None, ["使用者牌組合法卡不足，訓練僅用主流構築"]
+    return cards, []
+
+
 def build_random_decks(db: CardDatabase, num_decks: int = 10,
                        rng: random.Random = None) -> list:
     """隨機組牌（fallback），遵守同名上限 3 張。"""
@@ -606,7 +649,8 @@ def handle_regression_weights(model, old_state=None,
 def run_train_evaluation(db: CardDatabase, decks: list, model, device,
                          old_state=None, eval_games: int = 20,
                          seed: int = None, weights_path: str = None,
-                         episodes: int = 0) -> dict:
+                         episodes: int = 0,
+                         deck_names: list = None) -> dict:
     """訓練後評估（Step 18/21 B2）：新 vs 舊（若有）+ 新 vs 隨機。
 
     退步採兩階段檢定：第一階段 eval_games（預設 20）局勝率
@@ -675,6 +719,8 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
         "regression": bool(regression),
         "regression_decision": regression_decision(vs_old),
         "weights": weights_path,
+        "deck_count": len(decks),
+        "deck_names": deck_names or [],
         "backup": prev_weights_path(weights_path)
         if os.path.exists(prev_weights_path(weights_path)) else None,
     }
@@ -746,9 +792,20 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     for w in warnings:
         print(f"[Brain V2] 構築警告：{w}")
     source = "meta_archetypes 真實構築"
+    # Step 23：Nai 使用牌組固定加入配對輪替（置首，評估輪替
+    # 必含該牌組對局）；解析失敗僅警告，不阻斷訓練。
+    user_deck, user_warns = load_user_deck(db)
+    for w in user_warns:
+        print(f"[Brain V2] 構築警告：{w}")
+    if user_deck:
+        decks = [user_deck] + decks
+        source += f" + {USER_DECK_NAME}"
     if len(decks) < 2:
         decks = build_random_decks(db, num_decks=10)
         source = "隨機牌組（fallback）"
+        if user_deck:  # fallback 仍保留使用者牌組配對
+            decks = [user_deck] + decks
+            source += f" + {USER_DECK_NAME}"
     if not decks:
         print("[Brain V2] 卡池為空，無法訓練。")
         return model
@@ -824,7 +881,10 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             run_train_evaluation(
                 db, decks, model, device, old_state=old_state,
                 eval_games=int(eval_games), seed=seed,
-                episodes=start_episode + episodes)
+                episodes=start_episode + episodes,
+                deck_names=([USER_DECK_NAME] if user_deck else [])
+                + [f"meta#{i}" for i in range(
+                    len(decks) - (1 if user_deck else 0))])
         except Exception as e:
             print(f"[Brain V2] 警告：訓練評估失敗（{e}），"
                   "權重與備份不受影響。")

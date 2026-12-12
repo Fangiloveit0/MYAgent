@@ -143,7 +143,7 @@ def run_live_suite(db: CardDatabase, sims: int = None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "train", "live", "diag", "import-deck", "build-meta", "bench"],
+    parser.add_argument("--mode", choices=["crawl", "train", "live", "diag", "import-deck", "build-meta", "bench", "match-report"],
                         default="live",
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
                              "並印出 pHash 候選距離；"
@@ -185,6 +185,10 @@ if __name__ == "__main__":
                              "對應日文卡名，不連網")
     args = parser.parse_args()
 
+    if args.mode == "match-report":
+        from match_report import run_match_report
+        run_match_report()
+        sys.exit(0)
     if args.mode == "bench":
         # Step 17/18: 合成狀態量測，不需卡片庫；推薦 sims
         # 寫入 ismcts_config.json（--no-write-config 略過）
