@@ -77,8 +77,8 @@ class TestAgentsPerClass(unittest.TestCase):
         self.assertEqual(ls.parse_agents_per_class(None), 10)
         self.assertEqual(ls.parse_agents_per_class("20"), 20)
         self.assertEqual(ls.parse_agents_per_class(1), 1)
-        self.assertEqual(ls.parse_agents_per_class(30), 30)
-        for bad in (0, 31, "abc", 2.5, True):
+        self.assertEqual(ls.parse_agents_per_class(40), 40)
+        for bad in (0, 41, "abc", 2.5, True):
             with self.assertRaises(ValueError):
                 ls.parse_agents_per_class(bad)
 
@@ -341,7 +341,7 @@ class TestSandboxDisplayUI(unittest.TestCase):
     def test_invalid_agents_count_rejected(self):
         self.panel.sandbox_agents_edit.setText("99")
         self.panel._on_start_sandbox(max_rounds=1)
-        self.assertIn("1-30",
+        self.assertIn("1-40",
                       self.panel.sandbox_log_box.toPlainText())
         self.assertIsNone(self.panel._sandbox_thread)
 

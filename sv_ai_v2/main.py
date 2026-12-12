@@ -288,8 +288,11 @@ if __name__ == "__main__":
                         help="sandbox: 每輪每名 AI 局數（預設 6）")
     parser.add_argument("--sandbox-agents", type=int, default=10,
                         help="sandbox: 每職業 AI 數量（預設 10，"
-                             "範圍 1-30；既有沙盒調大補新 AI、"
+                             "範圍 1-40；既有沙盒調大補新 AI、"
                              "調小保留高 CR）")
+    parser.add_argument("--sandbox-workers", type=int, default=-1,
+                        help="sandbox: 同時打牌 worker 數"
+                             "（-1 自動偵測、1 單程序、2/4/8 平行）")
     parser.add_argument("--sandbox-reset", action="store_true",
                         help="sandbox: 封存舊沙盒狀態（不刪除）"
                              "並重新建立族群")
@@ -525,6 +528,7 @@ if __name__ == "__main__":
             max_rounds=args.sandbox_rounds,
             games_per_agent=max(1, args.sandbox_games),
             agents_per_class=args.sandbox_agents,
+            workers=args.sandbox_workers,
             reset=args.sandbox_reset, log_callback=print,
             record_replays=args.sandbox_record_replays)
         print(format_sandbox_summary(result))
