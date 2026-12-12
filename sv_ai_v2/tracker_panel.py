@@ -148,9 +148,12 @@ def _build_self_section(remaining_cards, card_lookup, max_rows,
                         opp_unidentified=0):
     """remaining_cards: 剩餘牌庫的卡片 dict 清單（每張一筆）或 id 清單。"""
     cards = list(remaining_cards or [])
-    # Step30: 未辨識/牌組外手牌仍佔張數，總數須扣除（明細為推估）
-    unknown_deduction=max(0,int(unknown_deduction or 0))
-    total = max(0, len(cards)-unknown_deduction)
+    # Step30/31: 只有手牌未辨識佔位（unknown_hand/unit/空字串）
+    # 推估佔牌庫張數，總數須扣除（明細為推估）。已知 id 的
+    # 衍生卡（token/生成卡）不在牌組內、remaining 本就不扣，
+    # 不得再以 unknown_deduction 誤扣（Gemini 審查 Step29-30 #1）。
+    unknown_deduction = max(0, int(unknown_deduction or 0))
+    total = max(0, len(cards) - unknown_deduction)
     counts = Counter()
     representative = {}
     for card in cards:
@@ -184,7 +187,7 @@ def _build_self_section(remaining_cards, card_lookup, max_rows,
         "truncated_cards": sum(r["count"] for r in truncated),
         # Step 7: 未匯入牌組時 remaining 為組牌池推估，面板須標示
         "deck_imported": bool(deck_imported),
-        "estimated": (not deck_imported) or unknown_deduction>0,
+        "estimated": (not deck_imported) or unknown_deduction > 0,
         "unknown_deduction": unknown_deduction,
         "opp_unidentified": int(opp_unidentified or 0),
         # Step 20: 手牌尚未辨識時剩餘未扣手牌，面板須標示
@@ -379,21 +382,20 @@ def build_from_managers(deck_mgr, belief, hand_ids=None, seen_ids=None,
     任一來源缺漏或例外時以空資料降級顯示，不讓背景執行緒崩潰。
     """
     remaining = []
-    # Step30: 手牌品質與未命中扣減
-    _hand=list(hand_ids or []); _seen=list(seen_ids or [])
-    _unknown=sum(1 for c in _hand if str(c) in ('unknown_hand','unit',''))
-    hand_observed = hand_ids is not None and not (_hand and _unknown>len(_hand)/2)
-    unknown_deduction=_unknown
-    try:
-        _deck=list(getattr(deck_mgr,'active_deck_ids',[]) or [])
-        if _deck:
-            from collections import Counter as _C
-            _avail=_C(_deck); _unmatched=0
-            for _cid in _hand+_seen:
-                if _avail[str(_cid)]>0: _avail[str(_cid)]-=1
-                else: _unmatched+=1
-            unknown_deduction=_unmatched
-    except Exception: pass
+    # Step30: 手牌品質判定；Step31（Gemini 審查 #1）修正扣減
+    # 語意：unknown_deduction 只計手牌未辨識佔位。已知 id 無論
+    # 在 hand 或 seen、是否命中牌組，一律不扣——衍生卡不在
+    # 牌組內，get_remaining_self_deck 本就不扣，再扣即誤扣
+    # （衍生多的對局剩餘總數會系統性偏低）。邊界：unknown_hand
+    # 也可能是未辨識的衍生卡，此時仍會多扣，屬推估範圍
+    # （estimated=True 已標示）。
+    hand_list = list(hand_ids or [])
+    unknown_in_hand = sum(
+        1 for c in hand_list
+        if str(c) in ("unknown_hand", "unit", ""))
+    hand_observed = hand_ids is not None and not (
+        hand_list and unknown_in_hand > len(hand_list) / 2)
+    unknown_deduction = unknown_in_hand
     try:
         if deck_mgr is not None:
             remaining = deck_mgr.get_remaining_self_deck(
@@ -435,5 +437,6 @@ def build_from_managers(deck_mgr, belief, hand_ids=None, seen_ids=None,
         class_source=getattr(belief, "class_source", None),
         class_uncertain=bool(getattr(belief, "class_uncertain", False)),
         unknown_deduction=unknown_deduction,
-        opp_unidentified=int(getattr(belief,'opp_unidentified_count',0) or 0),
+        opp_unidentified=int(
+            getattr(belief, "opp_unidentified_count", 0) or 0),
     )

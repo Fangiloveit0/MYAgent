@@ -31,7 +31,7 @@ import os
 import time
 from collections import Counter
 
-from config import DATA_DIR, META_ARCHETYPES_PATH
+from config import BASE_DIR, DATA_DIR, META_ARCHETYPES_PATH, resource_path
 from module_1_database import (
     CARD_LIST_API_PAGE_SIZE, CRAWL_MAX_RETRIES, CRAWL_PAGE_DELAY_SEC,
     CardDatabase, _edit_distance, api_page_offsets,
@@ -40,8 +40,11 @@ from module_1_database import (
     try_parse_card_payload,
 )
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-META_DECKS_DIR = os.path.join(BASE_DIR, "meta_decks")
+# Step 31：BASE_DIR 來自 config（frozen 時為 exe 目錄，與
+# data/ 同基準）；meta_decks 優先 exe 旁、退回 _MEIPASS datas。
+# 舊版以 __file__ 推導，frozen 後指向 _internal，與 examples/
+# 的解析基準不一致。
+META_DECKS_DIR = resource_path("meta_decks")
 DRAFT_PATH = os.path.join(META_DECKS_DIR, "meta_archetypes_draft.json")
 NAME_JA_CACHE_PATH = os.path.join(DATA_DIR, "card_name_ja.json")
 # 日文版 cardslist：官網預設語言為日文、無語言前綴（未實機

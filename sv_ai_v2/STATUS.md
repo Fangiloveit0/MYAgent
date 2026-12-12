@@ -1,6 +1,6 @@
-# sv_ai_v2 狀態總覽（Step 30）
+# sv_ai_v2 狀態總覽（Step 31）
 ## 功能
-感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、打包準備、overlay視覺設定（Step21）。
+感知（血量/PP/EP/SEP/墓地/場上動態格子）、手牌卡名OCR辨識+費用消歧、場上攻防消歧、記牌器Alt+H、ISMCTS建議Alt+S（含理由標籤）、13套主流構築belief推斷、換牌畫面多訊號偵測+8格辨識+卡位標記建議（Step27）、對局紀錄、訓練續訓+評估退步還原、bench自適應sims、一鍵bat、PyInstaller打包exe+首次執行引導（Step31，未實機驗證）、overlay視覺設定（Step21）。
 ## effects（Step22 P2 擴充）
 effects_v2 附加欄位向後相容（舊 cards.json 可讀、sim 預設行為不變）：action target（隨機/全體/雙方，rng determinized）、新 trigger（回合開始/敵方回合/策動/被攻擊/擊殺/我方死亡）、證據/連携/融合計數器與通用門檻、召喚 HP/token 身分/陣營、加入手牌/檢索/複製/返回/放逐/變身/奪取、choose-one 第一選項、變量數值、費用修正、常駐限制（不能被指定/免傷/不能攻擊/雙重攻擊）。
 合成語料 119 例盤點：exact 95 + approx 21 + needs_llm 3，覆蓋率 97.5%（Step21 為 39.5%），靜默誤解析 0。近似與未覆蓋清單見 STEP22_REPORT.md。重編譯後 needs_llm 比例應大幅下降；approx 語意為文件化近似，非完整規則。
@@ -22,7 +22,11 @@ board/hand特徵通道全利用（舊權重語意改變需重訓）、TOKEN_STAT
 補回 test_step26d.py（step27/28 缺失）並修復 8 項回歸：choose 計數遮蔽、計數器 format 依上限 clamp、bool 非數值訊號排除、證據信心來源分級、佔位 board id 不重複計連携、explicit counter override 同步（module_5_perception.py 逐段移植 step26 行為，未覆蓋 step27/28 新功能）。Gemini 審查 Step28（無高嚴重度）採納 4 條：手牌特徵快取指紋補齊、--sims 明示 None 檢查且下限 1、換牌 advice is_second 未知回 None、lookup_token 正規化鍵直查；1 條查證不採納。啟動器：install_shortcut.bat 在桌面建即時輔助/更新/訓練三捷徑（WorkingDirectory=腳本目錄）；main.py 啟動自動 chdir 至腳本目錄（launcher.py，frozen 時 exe 目錄），從任意目錄執行皆可，import-deck 相對路徑先回原 cwd 解析。721 項 unittest + step19 腳本全過。詳見 STEP29_REPORT.md。
 ## Step30
 實機截圖修正：記牌器未辨識/牌組外手牌扣總數並標推估、手牌品質判定、品質差靜止重觀測、auto_match門檻；護符場上辨識放寬、token職業證據、對手未辨識格警告；Alt+S快照以背景已辨識手牌補齊；計數器狀態列精簡。全部測試全過。詳見STEP30_REPORT.md。
+## Step31
+打包完善：PyInstaller onedir spec（datas/hiddenimports 依實際 import 盤點、collect_all rapidocr/playwright、data 不打包）、build_exe.bat 一鍵流程（依賴/PyInstaller 未安裝才自動 pip install、資源複製到 exe 旁、首次四步提示）、首次執行引導（ensure_data_dirs 自動建 data/decks/class_icons、exe/python 指令前綴切換、crawl→compile→build-meta→import-deck 依缺漏列步驟）、main 新增 --mode compile（打包版 exe 內可完成編譯）、config.resource_path 統一資源路徑。詳見 STEP31_PACKAGING_REPORT.md 與 PACKAGING.md（未實機驗證）。
+Gemini 審查 Step29-30 採納修正（詳見 GEMINI_STEP29_30_REVIEW.md、STEP31_REPORT.md）：#1 記牌器 unknown_deduction 只計手牌未辨識佔位，已知 id 衍生卡在 hand/seen 不再誤扣剩餘總數；#3 choose_planned_action 直接排除 untrusted 選最佳，未辨識手牌不再蓋掉合法攻擊/已知手牌變結束回合（全 untrusted 才 158 並標辨識不足）；#2+自發現A opp_unidentified_count 與 _token_exposed 初始化並跨局歸零（token 職業證據第二局恢復）；#5 resolve_user_path docstring 明載僅供輸入檔案；#6 Step30 壓縮單行觸及處展開；#7 test_step30 改直接呼叫 format_counter_state；自發現B 計數器 docstring 更新為精簡格式。#4 auto_match 門檻僅文件化不放寬：已知限制——兩套同職業高重疊構築手牌命中差常 <2，auto_match 可能永遠不切換（刻意取捨，防對局中誤切；不切沿用手動 active deck），高重疊牌組請手動切換，門檻放寬待實機誤辨識率/重疊度資料再議。776 項 unittest + step19 腳本全過（41 檔逐檔）。核心契約未變。
 ## 待實機驗證
+Step31 打包：Windows 雙擊 build_exe.bat 實際打包、dist 整包搬移後 exe --mode live/bench/compile、無 data 首次四步、SmartScreen/防毒、Playwright Chromium 既有安裝下 crawl/build-meta；Step31 修正：衍生多對局記牌器剩餘總數、未辨識手牌時 Alt+S 仍建議攻擊/已知手牌、新局換牌階段對手未辨識數不殘留。
 Step25 計數器推估準確度/特殊模式latch/防呆擴大建議；
 Step24 單人模式即時進入/特殊模式標示/主教曝光收斂/Alt+S防呆與勝率顯示、職業圖示與牌庫數字diag裁切（ROI推估待確認）；Step20 對局偵測（選單等待/進對局切換/剩餘牌庫扣手牌/對手推斷 prior）、Step21 overlay 版面、Step22 重編譯後 live 建議品質、live完整對局截圖、bench含forward耗時、換牌diag裁切與分數/藍色比例/空位門檻、live換牌標記截圖、先攻換牌、職業徽章模板、場上辨識門檻、13套build-meta、打包exe。
 ## 後續路線

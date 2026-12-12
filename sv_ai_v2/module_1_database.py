@@ -1688,19 +1688,25 @@ class CardDatabase:
         if not scored:
             return None
         best = scored[0]
-        # Step30: 護符無攻防證據，type=amulet 且 margin 足夠時放寬
-        _is_amulet=str((best.get("card") or {}).get("type","")).lower() in ("amulet","3")
-        _second0=next((r["adj_dist"] for r in scored[1:] if r["id"]!=best["id"]),64.0)
-        _margin0=_second0-best["adj_dist"]
-        _limit=18 if (_is_amulet and _margin0>=4) else max_dist
-        if best["dist"] > _limit:
-            return None
-        if best["dist"] > 10 and best["stat_bonus"] >= 0 and not (_is_amulet and _margin0>=4):
-            return None
         second_adj = next(
-            (r["adj_dist"] for r in scored[1:] if r["id"] != best["id"]),
+            (r["adj_dist"] for r in scored[1:]
+             if r["id"] != best["id"]),
             64.0)
         margin = second_adj - best["adj_dist"]
+        # Step30: 護符無攻防證據，type=amulet（舊資料 "3"）
+        # 且 margin>=4 時，dist 上限由 max_dist 放寬至 18，
+        # 並免除 dist>10 須攻防證據的限制。門檻待實機 diag
+        # 定版（Step31 測試先鎖現行行為）。
+        is_amulet = str(
+            (best.get("card") or {}).get("type", "")).lower() \
+            in ("amulet", "3")
+        amulet_relaxed = is_amulet and margin >= 4
+        dist_limit = 18 if amulet_relaxed else max_dist
+        if best["dist"] > dist_limit:
+            return None
+        if (best["dist"] > 10 and best["stat_bonus"] >= 0
+                and not amulet_relaxed):
+            return None
         if margin < min_margin and not (best["dist"] == 0 and margin >= 1):
             return None
         return {"card": best["card"], "dist": int(best["dist"]),

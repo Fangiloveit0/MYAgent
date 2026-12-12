@@ -91,6 +91,8 @@ def resolve_user_path(path, original_cwd, exists=os.path.exists):
     打的路徑：原 cwd 下找得到就用那個（尊重輸入當下的語意）；
     找不到才回原字串，讓它以程式目錄解析（例如從別處打
     --file examples\\nai_deck.txt）。絕對路徑原樣回傳。
+    Step31 #5：僅供已存在之輸入檔案；輸出路徑勿用（尚不
+    存在時會落到程式目錄，而非使用者原 cwd）。
     """
     if not path or os.path.isabs(path):
         return path

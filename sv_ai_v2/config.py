@@ -25,8 +25,37 @@ def base_dir() -> str:
 BASE_DIR = base_dir()
 DATA_DIR = os.path.join(BASE_DIR, "data")
 DECKS_DIR = os.path.join(DATA_DIR, "decks")
-os.makedirs(DATA_DIR, exist_ok=True)
-os.makedirs(DECKS_DIR, exist_ok=True)
+# Step 31：import 時建立 data 目錄失敗（exe 放在唯讀位置等）
+# 不可讓整個程式崩潰；startup_check.ensure_data_dirs 會在
+# 啟動時重試並印中文修復提示。
+try:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    os.makedirs(DECKS_DIR, exist_ok=True)
+except OSError:
+    pass
+
+
+def resource_path(*parts, base=None, meipass=None,
+                  exists=os.path.exists) -> str:
+    """唯讀資源路徑（meta_decks/、examples/ 等，Step 31）。
+
+    優先序：程式目錄旁（原始碼版即 sv_ai_v2/；打包版由
+    build_exe.bat 把資源複製到 exe 旁）-> PyInstaller
+    _MEIPASS/_internal 內的 datas 備份 -> 程式目錄旁預設路徑
+    （不存在時回此，讓錯誤訊息指向使用者可自行補放的位置）。
+    base/meipass/exists 可注入供測試。
+    """
+    base = BASE_DIR if base is None else base
+    candidate = os.path.join(base, *parts)
+    if exists(candidate):
+        return candidate
+    if meipass is None:
+        meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = os.path.join(meipass, *parts)
+        if exists(bundled):
+            return bundled
+    return candidate
 
 CARDS_DB_PATH = os.path.join(DATA_DIR, "cards.json")
 META_ARCHETYPES_PATH = os.path.join(DATA_DIR, "meta_archetypes.json")
