@@ -258,7 +258,13 @@ if __name__ == "__main__":
     parser.add_argument("--targeted", action="store_true",
                         help="train: 針對性訓練（使用中牌組為主方，"
                              "對手輪替全部主流+變體，訓練前/後"
-                             "評估各對手勝率與整體精準度變化）")
+                             "評估各對手勝率與整體精準度變化；"
+                             "反方 self-play 同步變強 + league "
+                             "歷史快照池，見 --no-opponent-league）")
+    parser.add_argument("--no-opponent-league", action="store_true",
+                        help="train --targeted: 停用 league 歷史"
+                             "快照池（對手全程用最新權重，仍是"
+                             "self-play 同步變強）")
     parser.add_argument("--episodes", type=int, default=400)
     parser.add_argument("--resume", action="store_true",
                         help="train: 自 checkpoint 續訓（含 optimizer 狀態）")
@@ -414,12 +420,14 @@ if __name__ == "__main__":
                         targeted_main_deck_ids=main_ids,
                         targeted_main_name=main_name,
                         progress_callback=progress_cb,
-                        workers=_train_workers)
+                        workers=_train_workers,
+                        opponent_league=not args.no_opponent_league)
                     return getattr(_model, "_targeted_stats", None)
             result = run_targeted_training(
                 list(mgr.active_deck_ids or []),
                 main_name=mgr.active_deck_name or "使用中牌組",
                 db=db, episodes=args.episodes,
+                opponent_league=not args.no_opponent_league,
                 log_callback=print, train_fn=_targeted_train_fn,
                 progress_callback=lambda info: print(
                     f"[Targeted] {info.get('episode')}/"

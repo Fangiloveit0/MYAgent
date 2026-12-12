@@ -428,7 +428,11 @@ class TestTrainProgressAndBuffers(unittest.TestCase):
 
     def test_train_loop_reuses_evaluator(self):
         src = inspect.getsource(brain_mod.train_offline_v2)
-        self.assertIn("evaluator=train_evaluator", src)
+        # Step54：主方仍重用 train_evaluator，league 歷史局
+        # 對手改用凍結快照 opponent_evaluator（同樣重用物件）
+        self.assertIn("train_evaluator = make_torch_evaluator", src)
+        self.assertIn("else train_evaluator", src)
+        self.assertIn("opponent_evaluator if _is_opponent_turn", src)
         self.assertIn("del buffer[:len(buffer) - 25000]", src)
         self.assertIn("episodes/sec", src)
 

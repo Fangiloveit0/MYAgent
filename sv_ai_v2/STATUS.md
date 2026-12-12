@@ -101,3 +101,6 @@ UI流程重整+平行訓練：分頁改「1匯入牌組→2針對性訓練→3�
 
 ## Step53
 匯入牌組內容顯示驗證（Nai 問匯入是否正確）：control_panel 新增 deck_content_rows/format_deck_content（同卡合併張數、依費用排序、中文卡名優先、卡池查無 id 明示不捏造）、parse_reference_deck_text、compare_deck_with_reference/format_reference_comparison（參考牌表 examples/nai_deck.txt 證據連携皇家日文卡名以卡池 name/card_name/name_ja 正規化對照逐卡比對；完全相同/逐卡差異明示，卡名對不到（未 build-meta）或同名多版本無法消歧時 comparable=False 不判定相同或不同）。匯入三入口（代碼/連結/QR）、import_active_deck、訓練池官方/QR 加入成功後皆附 40 張清單與比對結果顯示；顯示失敗不推翻匯入。69檔1231項全過（新增test_step53 12項）。詳見STEP53_REPORT.md。未推送。待實機：重貼 detail 連結匯入，截圖確認清單與比對結果。
+
+## Step54
+針對性訓練對手同步變強+league快照池（Nai問反方是否同時變強）：原本即self-play共用模型逐episode/逐輪更新、雙方樣本都訓練，反方同步變強；補league防只跟現在的自己打造成策略循環/遺忘。新league_training.py（純邏輯LeaguePool：初始權重錨點永遠保留+最近快照上限8、Bresenham低差異分配比例精確且50%時每位對手先/後攻兩局恰一最新一歷史、快照間隔預設episodes/8）。train_offline_v2(opponent_league=True預設,league_size=8,league_current_ratio=0.5,league_snapshot_every=None，僅targeted)：約半數對局對手最新權重雙方樣本都訓練、半數輪替歷史快照且只訓練主方樣本（凍結對手pi為舊策略不學回）；單程序獨立對手模型載入快照、平行worker同理（assignment主程序決定隨任務傳遞、fallback不重抽、歷史局才傳快照）；統計_targeted_stats["league"]分源局數/勝負/樣本與model._league_info、jsonl紀錄。UI針對性訓練分頁明示機制（TARGETED_MECHANISM_HINT）、結果顯示最新/歷史局數與「評估雙方皆最新、勝率相對指標持平不代表沒進步」；CLI --no-opponent-league可停用（仍self-play同步變強）；spec hiddenimports補league_training。70檔1249項test method全過（新增test_step54 18項、test_step28c同步evaluator期望）。詳見STEP54_REPORT.md。未推送。待實機：訓練log對手機制/快照新增列、結果分源局數、episodes/sec變化。

@@ -1313,6 +1313,15 @@ def extract_episodes_per_sec(result):
     return None
 
 
+# Step54：對手機制明示（反方同步變強 + league 快照池）
+TARGETED_MECHANISM_HINT = (
+    "對手機制：反方會同步變強（self-play 共用模型，約半數"
+    "對局對手用最新權重、雙方樣本都訓練）+ league 歷史"
+    "快照池（其餘對局輪替初始/歷史快照，防策略循環與"
+    "遺忘舊策略；歷史局只訓練主方樣本）。訓練前/後勝率"
+    "為相對指標（對手也變強，持平不代表沒進步）。")
+
+
 def start_targeted_training(manager=None, episodes=200,
                             games_per_opponent=2, base_dir=None,
                             log_callback=None,
@@ -1322,6 +1331,9 @@ def start_targeted_training(manager=None, episodes=200,
 
     manager 未注入時自行建立（載入已存牌組並設使用中）；
     無使用中牌組明示先以官方代碼/連結/QR 匯入。
+    Step54：opponent_league 預設啟用（反方同步變強 +
+    league 歷史快照池，見 TARGETED_MECHANISM_HINT）；
+    後端不支援時不傳入、結果明示。
     workers：平行訓練 worker 數（-1 自動偵測，Step49C）；
     targeted_training.run_targeted_training 接受 workers 才傳入，
     不接受時明示降級警告（workers_applied=False），不假裝平行。
@@ -1364,11 +1376,17 @@ def start_targeted_training(manager=None, episodes=200,
         for p in params.values()))
     if workers_applied:
         kwargs["workers"] = workers_value
+    league_applied = ("opponent_league" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD
+        for p in params.values()))
+    if league_applied:
+        kwargs["opponent_league"] = True
     result = run_targeted_training(main_ids, **kwargs)
     if isinstance(result, dict):
         result = dict(result)
         result.setdefault("workers_requested", workers_value)
         result["workers_applied"] = workers_applied
+        result["opponent_league_applied"] = league_applied
         if not workers_applied:
             warnings = list(result.get("warnings") or [])
             warnings.append(
@@ -1976,7 +1994,8 @@ class ControlPanel(QWidget):
         targeted_hint = QLabel(
             "步驟 2 針對性訓練：使用中牌組為主方，對手輪替全部"
             "主流+變體，顯示進度、各對手勝率（訓練前/後）與"
-            "整體精準度變化；平行 worker 數「自動」為自動偵測。")
+            "整體精準度變化；平行 worker 數「自動」為自動偵測。"
+            + TARGETED_MECHANISM_HINT)
         targeted_hint.setObjectName("hintLabel")
         layout.addWidget(targeted_hint)
         targeted_row = QHBoxLayout()
