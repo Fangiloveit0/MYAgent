@@ -104,6 +104,76 @@ def run_roi_diagnostic(perception: ScreenPerception):
     print(f"\n[Calibrator] 視覺化對位圖已儲存至：{DEBUG_IMG_PATH}")
 
 
+def format_identify_entry(entry: dict) -> list:
+    """把 diagnose_hand_cards 單筆結果格式化為印出列（純函式）。"""
+    idx = entry.get("index", 0)
+    box_px = entry.get("box_px", (0, 0, 0, 0))
+    lines = [f"  手牌 #{idx} | 裁切框像素: {box_px} | "
+             f"存檔: data/hand_crop_{idx}.png"]
+    candidates = entry.get("candidates") or []
+    if not candidates:
+        lines.append("    候選: （無，cards.json 無 phash 或裁切為空）")
+        return lines
+    for rank, cand in enumerate(candidates):
+        lines.append(
+            f"    候選{rank + 1}: {cand.get('name')} "
+            f"(id={cand.get('id')}) 距離={cand.get('dist')} "
+            f"假設窗={cand.get('fractions')}")
+    if len(candidates) >= 2:
+        margin = candidates[1]["dist"] - candidates[0]["dist"]
+        lines.append(f"    margin（次佳-最佳）: {margin}")
+    identified = entry.get("identified")
+    if identified:
+        card = identified.get("card") or {}
+        lines.append(
+            f"    辨識結果: {card.get('name')} "
+            f"距離={identified.get('dist')} "
+            f"margin={identified.get('margin')}")
+    else:
+        lines.append("    辨識結果: 未辨識（距離>門檻或 margin 不足）")
+    return lines
+
+
+def run_identify_diagnostic(perception: ScreenPerception,
+                            out_dir: str = DATA_DIR):
+    """擷取一幀，逐張手牌印出 pHash 候選並存裁切圖（Step 7）。
+
+    產出 data/hand_crop_<i>.png，請使用者連同終端機輸出回傳，
+    以校準裁切假設與門檻。
+    """
+    if perception.camera is None:
+        print("[Calibrator] 無法初始化 dxcam，請確認已開啟遊戲視窗。")
+        return []
+    frame = None
+    for _ in range(10):
+        frame = perception.camera.grab()
+        if frame is not None:
+            break
+        time.sleep(0.1)
+    if frame is None:
+        print("[Calibrator] 畫面擷取逾時，請確認遊戲處於「無邊框視窗模式」。")
+        return []
+    h, w, _ = frame.shape
+    entries = perception.diagnose_hand_cards(frame)
+    print(f"\n[Calibrator] 手牌辨識診斷 ({w}x{h})，共 {len(entries)} 格：")
+    if entries and not entries[0].get("hand_count_ok"):
+        print("  [警告] 手牌張數 OCR 失敗，改用滿額 9 格模板，"
+              "格位可能不準。")
+    os.makedirs(out_dir, exist_ok=True)
+    for entry in entries:
+        crop_path = os.path.join(
+            out_dir, f"hand_crop_{entry['index']}.png")
+        try:
+            cv2.imwrite(crop_path, entry["crop"])
+        except Exception as exc:
+            print(f"  [警告] 存檔失敗 {crop_path}: {exc}")
+        for line in format_identify_entry(entry):
+            print(line)
+    print("\n[Calibrator] 請把上方輸出與 data/hand_crop_*.png "
+          "一併回傳開發者校準辨識門檻。")
+    return entries
+
+
 def run_ingame_card_recorder(db: CardDatabase, perception: ScreenPerception):
     """實戰卡圖錄製模式：在練習模式中按 Alt+C 擷取第 1 格手牌或第 1 格從者插畫綁定至 card_id"""
     print("\n=== 遊戲內卡圖指紋錄製器 ===")
@@ -141,7 +211,8 @@ def run_ingame_card_recorder(db: CardDatabase, perception: ScreenPerception):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="SV AI 視覺座標校準與實戰卡圖錄製器")
-    parser.add_argument("--mode", choices=["check", "record"], default="check")
+    parser.add_argument("--mode", choices=["check", "record", "identify"],
+                        default="check")
     args = parser.parse_args()
 
     db = CardDatabase()
@@ -153,5 +224,7 @@ if __name__ == "__main__":
 
     if args.mode == "check":
         run_roi_diagnostic(perception)
+    elif args.mode == "identify":
+        run_identify_diagnostic(perception)
     else:
         run_ingame_card_recorder(db, perception)

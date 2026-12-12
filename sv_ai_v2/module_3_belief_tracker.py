@@ -91,6 +91,16 @@ class PlayerDeckManager:
             self.active_deck_name = name
             self.active_deck_ids = list(self.saved_decks[name])
 
+    @property
+    def has_imported_deck(self) -> bool:
+        """是否已匯入真實牌組（Step 7）。
+
+        False 時 get_remaining_self_deck 回傳的是組牌池推估，
+        記牌器面板必須標示「未匯入牌組（顯示為推估）」，
+        不可讓 fallback 看起來像真實剩餘牌庫。
+        """
+        return bool(self.active_deck_ids)
+
     def import_from_text(self, text: str) -> bool:
         url_match = re.search(r"https?://shadowverse-wb\.com/[^\s]+/deck/[^\s]+", text.strip())
         if url_match:

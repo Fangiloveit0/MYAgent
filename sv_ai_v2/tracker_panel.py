@@ -43,7 +43,8 @@ def _card_name_cost(cid, card, card_lookup):
     return f"卡片{cid}", 0
 
 
-def _build_self_section(remaining_cards, card_lookup, max_rows):
+def _build_self_section(remaining_cards, card_lookup, max_rows,
+                        deck_imported=True):
     """remaining_cards: 剩餘牌庫的卡片 dict 清單（每張一筆）或 id 清單。"""
     cards = list(remaining_cards or [])
     total = len(cards)
@@ -78,6 +79,9 @@ def _build_self_section(remaining_cards, card_lookup, max_rows):
         "rows": rows[:max_rows] if max_rows is not None else rows,
         "truncated_kinds": len(truncated),
         "truncated_cards": sum(r["count"] for r in truncated),
+        # Step 7: 未匯入牌組時 remaining 為組牌池推估，面板須標示
+        "deck_imported": bool(deck_imported),
+        "estimated": not deck_imported,
     }
 
 
@@ -131,7 +135,11 @@ def _build_opponent_section(posteriors, exposed_cards, card_lookup,
         }
 
     top_arch, confidence = max(posts, key=lambda x: x[1])
-    deck_counts = Counter(str(cid) for cid in top_arch.get("deck_ids", []))
+    # Step 7 防線：同名上限 3。belief 載入已 sanitize（Step 6），
+    # 但面板組裝不信任來源——舊種子構築曾顯示 28 張同名關鍵牌。
+    deck_counts = Counter(
+        {cid: min(qty, 3) for cid, qty in Counter(
+            str(cid) for cid in top_arch.get("deck_ids", [])).items()})
 
     # 關鍵牌：呼叫端有指定 key_card_ids 時只列那些；未指定時列出該構築
     # 全部尚有剩餘的卡種（依費用排序，過長截斷）。
@@ -174,7 +182,8 @@ def build_tracker_panel_data(remaining_cards=None, posteriors=None,
                              exposed_cards=None, card_lookup=None,
                              key_card_ids=None,
                              max_self_rows=DEFAULT_MAX_SELF_ROWS,
-                             max_opp_rows=DEFAULT_MAX_OPP_ROWS) -> dict:
+                             max_opp_rows=DEFAULT_MAX_OPP_ROWS,
+                             deck_imported=True) -> dict:
     """組裝記牌器面板資料（純函式）。
 
     remaining_cards: 我方剩餘牌庫（卡片 dict 或 id 清單，每張一筆）。
@@ -187,7 +196,8 @@ def build_tracker_panel_data(remaining_cards=None, posteriors=None,
     """
     return {
         "self": _build_self_section(remaining_cards, card_lookup,
-                                    max_self_rows),
+                                    max_self_rows,
+                                    deck_imported=deck_imported),
         "opponent": _build_opponent_section(posteriors, exposed_cards,
                                             card_lookup, key_card_ids,
                                             max_opp_rows),
@@ -221,10 +231,17 @@ def build_from_managers(deck_mgr, belief, hand_ids=None, seen_ids=None,
         db = getattr(deck_mgr, "db", None) or getattr(belief, "db", None)
         card_lookup = getattr(db, "cards", None)
 
+    # Step 7: 是否已匯入真實牌組（deck_mgr 無此屬性時以
+    # active_deck_ids 判斷；皆缺視為未匯入，保守標示推估）
+    deck_imported = getattr(deck_mgr, "has_imported_deck", None)
+    if deck_imported is None:
+        deck_imported = bool(getattr(deck_mgr, "active_deck_ids", None))
+
     return build_tracker_panel_data(
         remaining_cards=remaining,
         posteriors=posteriors,
         exposed_cards=exposed,
         card_lookup=card_lookup,
         key_card_ids=key_card_ids,
+        deck_imported=bool(deck_imported),
     )
