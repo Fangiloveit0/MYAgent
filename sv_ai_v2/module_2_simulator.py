@@ -1,6 +1,7 @@
 import random
 import numpy as np
-from config import ACTION_SIZE, ITEM_DIM, GLOBAL_DIM, MAX_HAND, MAX_BOARD, ROI_MAP
+from config import (ACTION_SIZE, ITEM_DIM, GLOBAL_DIM, MAX_HAND, MAX_BOARD,
+                    ROI_MAP, board_slot_boxes)
 from module_1_database import CardDatabase
 
 
@@ -503,8 +504,43 @@ class SVHeadlessEnv:
 
         return g_vec, hand_mat, my_b_mat, opp_b_mat
 
-    def describe_action(self, action: int, dynamic_hand_boxes: list[tuple] = None) -> dict:
+    def _board_box(self, side: str, idx: int,
+                   dynamic_board_boxes=None) -> tuple:
+        """取場上第 idx 格的 overlay 框（Step 3 動態格子串接）。
+
+        優先用感知層當下偵測到的實際格子（last_board_boxes，依數量
+        置中排版）；無動態資料或索引超出時，依目前場上數量以
+        board_slot_boxes 推算，仍超出才退回滿額模板。舊版一律用
+        滿額 5 格模板，場上非 5 隻時框位與實際從者錯位。
+        """
+        boxes = None
+        if isinstance(dynamic_board_boxes, dict):
+            boxes = dynamic_board_boxes.get(side)
+        elif isinstance(dynamic_board_boxes, (list, tuple)) \
+                and len(dynamic_board_boxes) == 2:
+            boxes = dynamic_board_boxes[0 if side == "my" else 1]
+        if boxes and 0 <= idx < len(boxes):
+            return tuple(boxes[idx])
+        count = len(self.boards[0 if side == "my" else 1])
+        inferred = board_slot_boxes(max(count, idx + 1), side)
+        if 0 <= idx < len(inferred):
+            return inferred[idx]
+        template = ROI_MAP["my_board_slots" if side == "my"
+                           else "opp_board_slots"]
+        return template[min(idx, len(template) - 1)]
+
+    def describe_action(self, action: int, dynamic_hand_boxes: list[tuple] = None,
+                        dynamic_board_boxes=None) -> dict:
+        """把動作編碼轉為 overlay 顯示資訊。
+
+        dynamic_board_boxes 為感知層 last_board_boxes
+        （{"my": [...], "opp": [...]} 或 (my_boxes, opp_boxes)），
+        使進化/攻擊/指定目標的框對準實際從者位置；未提供時依
+        目前場上數量推算置中格子。
+        """
         p = self.active
+        my_side = "my" if p == 0 else "opp"
+        opp_side = "opp" if p == 0 else "my"
         hand_boxes = dynamic_hand_boxes if dynamic_hand_boxes else ROI_MAP["my_hand_slots"]
 
         if action < 117:
@@ -514,27 +550,36 @@ class SVHeadlessEnv:
             res = {"type": "play_card", "label": f"打出：{card_name}", "box": src_box, "color": "#00e676"}
             if 2 <= t_idx <= 6:
                 res["label"] += f" → 敵第{t_idx-1}格"
-                res["target_box"] = ROI_MAP["opp_board_slots"][t_idx - 2]
+                res["target_box"] = self._board_box(
+                    opp_side, t_idx - 2, dynamic_board_boxes)
             elif 8 <= t_idx <= 12:
                 res["label"] += f" → 我第{t_idx-7}格"
-                res["target_box"] = ROI_MAP["my_board_slots"][t_idx - 8]
+                res["target_box"] = self._board_box(
+                    my_side, t_idx - 8, dynamic_board_boxes)
             return res
 
         if 117 <= action <= 121:
             idx = action - 117
-            return {"type": "evolve", "label": f"進化第 {idx+1} 格從者", "box": ROI_MAP["my_board_slots"][idx], "color": "#ffab00"}
+            return {"type": "evolve", "label": f"進化第 {idx+1} 格從者",
+                    "box": self._board_box(my_side, idx, dynamic_board_boxes),
+                    "color": "#ffab00"}
 
         if 122 <= action <= 126:
             idx = action - 122
-            return {"type": "super_evolve", "label": f"超進化第 {idx+1} 格 (+3/+3)", "box": ROI_MAP["my_board_slots"][idx], "color": "#d500f9"}
+            return {"type": "super_evolve", "label": f"超進化第 {idx+1} 格 (+3/+3)",
+                    "box": self._board_box(my_side, idx, dynamic_board_boxes),
+                    "color": "#d500f9"}
 
         if 127 <= action <= 156:
             rel = action - 127
             atk_idx, tgt_idx = rel // 6, rel % 6
-            src_box = ROI_MAP["my_board_slots"][atk_idx]
+            src_box = self._board_box(my_side, atk_idx, dynamic_board_boxes)
             if tgt_idx == 0:
                 return {"type": "attack", "label": "攻擊 → 敵方主戰者", "box": src_box, "target_box": ROI_MAP["opp_hp"], "color": "#ff1744"}
-            return {"type": "attack", "label": f"攻擊 → 敵第{tgt_idx}格", "box": src_box, "target_box": ROI_MAP["opp_board_slots"][tgt_idx - 1], "color": "#ff9100"}
+            return {"type": "attack", "label": f"攻擊 → 敵第{tgt_idx}格", "box": src_box,
+                    "target_box": self._board_box(opp_side, tgt_idx - 1,
+                                                  dynamic_board_boxes),
+                    "color": "#ff9100"}
 
         if action == 157:
             return {"type": "extra_pp", "label": "啟動額外 PP (+1)", "box": ROI_MAP["extra_pp_btn"], "color": "#ff9100"}

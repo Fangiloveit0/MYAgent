@@ -82,7 +82,10 @@ def run_live_suite(db: CardDatabase):
                     continue
                 # Step 2: 分析前以最新手牌/seen 立即刷新記牌器面板
                 emit_tracker(hand_ids=[c["id"] for c in live_env.hands[0]])
-                actions, win_prob = brain.plan_turn_safe(live_env, belief, hand_boxes, num_trees=8)
+                # Step 3: 傳入感知層偵測到的實際場上格子，overlay 框位對準從者
+                actions, win_prob = brain.plan_turn_safe(
+                    live_env, belief, hand_boxes, num_trees=8,
+                    dynamic_board_boxes=perception.last_board_boxes)
                 ms = round((time.perf_counter() - t0) * 1000, 1)
                 summary = f"預估勝率: {win_prob}% | 建議步驟: {len(actions)} | 耗時: {ms}ms | 對手: {belief.get_top_prediction_label()}"
                 bridge.sig_full_hud.emit(actions, summary)
