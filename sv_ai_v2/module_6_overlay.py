@@ -76,7 +76,10 @@ def tracker_panel_lines(panel: dict | None,
     if self_sec.get("estimated"):
         # Step 7: 未匯入牌組時剩餘為組牌池推估，必須明確標示
         lines.append((f"我方牌庫剩餘 {total} 張（推估）", "header"))
-        lines.append(("未匯入牌組（顯示為推估）", "muted"))
+        if self_sec.get("unknown_deduction"):
+            lines.append((f"含{self_sec['unknown_deduction']}張未辨識/牌組外已扣總數", "muted"))
+        else:
+            lines.append(("未匯入牌組（顯示為推估）", "muted"))
     else:
         lines.append((f"我方牌庫剩餘 {total} 張", "header"))
         if self_sec.get("hand_observed") is False:
@@ -105,6 +108,8 @@ def tracker_panel_lines(panel: dict | None,
 
     opp = panel.get("opponent") or {}
     lines.append(("對手構築推斷", "header"))
+    if self_sec.get("opp_unidentified"):
+        lines.append((f"對手場上{self_sec['opp_unidentified']}張未辨識，推斷未含", "muted"))
     # Step 24: 對手職業與來源（徽章/曝光卡推斷、不確定標記）
     if opp.get("class_label"):
         lines.append((str(opp["class_label"]), "muted"))
@@ -352,7 +357,7 @@ def compact_status_text(text: str, compact: bool = True) -> str:
     kept = []
     for segment in segments:
         if segment.startswith("對局") or segment.startswith("Turn") \
-                or segment.startswith("計數"):
+                or segment.startswith("計數") or segment.startswith("證"):
             kept.append(segment)
         elif segment.startswith("對手"):
             kept.append(_compact_opponent_segment(segment))

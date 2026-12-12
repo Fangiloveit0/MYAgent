@@ -470,14 +470,11 @@ def format_counter_state(state: dict | None) -> str:
                 return clamp_int(s[key], 0, cap)
         return 0
 
-    return (f"計數 證據 我{_v(MAX_EVIDENCE, 'evidence_count')}"
-            f"/敵{_v(MAX_EVIDENCE, 'opp_evidence_count')}"
-            f" 連携 我{_v(MAX_RALLY, 'rally_count')}"
-            f"/敵{_v(MAX_RALLY, 'opp_rally_count')}"
-            f"(本回合{_v(MAX_RALLY, 'rally_this_turn')}"
-            f"/{_v(MAX_RALLY, 'opp_rally_this_turn')})"
-            f" 融合 我{_v(MAX_FUSION, 'fusion_count')}"
-            f"/敵{_v(MAX_FUSION, 'opp_fusion_count')}（推估）")
+    # Step30: 狀態列精簡（證/連/融 我/敵）
+    return (f"證{_v(MAX_EVIDENCE,'evidence_count')}/{_v(MAX_EVIDENCE,'opp_evidence_count')}"
+            f" 連{_v(MAX_RALLY,'rally_count')}/{_v(MAX_RALLY,'opp_rally_count')}"
+            f"({_v(MAX_RALLY,'rally_this_turn')}/{_v(MAX_RALLY,'opp_rally_this_turn')})"
+            f" 融{_v(MAX_FUSION,'fusion_count')}/{_v(MAX_FUSION,'opp_fusion_count')}（推估）")
 
 
 def apply_snapshot_state(env: SVHeadlessEnv, state: dict) -> SVHeadlessEnv:
@@ -2582,8 +2579,12 @@ class ScreenPerception:
         # Step 27: 剛離開換牌（phase 仍 MULLIGAN）時即使畫面
         # 靜止也須走完整觀測讓 FSM 轉入回合，否則 phase 卡在
         # MULLIGAN、legacy 建議路徑可能以殘留手牌顯示。
+        _poor = getattr(self,'_obs_quality_poor',False)
+        _retry_tick = getattr(self,'_static_retry_tick',0)+1
+        self._static_retry_tick=_retry_tick
         if change_ratio < 0.012 and was_in_match \
-                and self.fsm.phase != MatchPhase.MULLIGAN:
+                and self.fsm.phase != MatchPhase.MULLIGAN \
+                and not (_poor and _retry_tick % 8 == 0):
             return (f"對局 #{self.fsm.match_id} | Turn {self.fsm.turn} "
                     f"| {format_counter_state(self.fsm.counter_state())} "
                     f"| 對手: {self.belief.get_top_prediction_label()}")
@@ -2609,6 +2610,13 @@ class ScreenPerception:
             if card:
                 opp_board_ids.append(card["id"])
                 opp_board_cards.append(card)
+        # Step30: 未辨識格顯性化與品質旗標（靜止重試）
+        _opp_unid=max(0,len(opp_board_boxes)-len(opp_board_ids))
+        try: self.belief.opp_unidentified_count=_opp_unid
+        except Exception: pass
+        _unknown_hand=sum(1 for c in hand_ids or [] if str(c)=='unknown_hand')
+        self._obs_quality_poor=bool(_opp_unid or (hand_ids and _unknown_hand>len(hand_ids)/2))
+        self.hand_observed=bool(hand_ids) and not (hand_ids and _unknown_hand>len(hand_ids)/2)
         # Step 25A: 我方場上辨識供連携差分（須辨識卡型排除
         # 護符進場誤計連携；未辨識格不計 id 差分，離手 pending
         # 可補打出從者）。
@@ -2748,6 +2756,11 @@ class ScreenPerception:
                       "ok": pp_ok}
 
         hand_cards, hand_boxes = self.extract_all_hand_cards(frame, env.cur_pp[0])
+        # Step30: 快照辨識失敗格以背景 tick 已辨識同位手牌補齊，
+        # 避免記牌器有卡名但 Alt+S 建議「未辨識手牌」。
+        _prev=list(getattr(self,'last_hand_cards',[]) or [])
+        if len(_prev)==len(hand_cards):
+            hand_cards=[(prev if (c.get('id')=='unknown_hand' and prev.get('id') not in (None,'unknown_hand')) else c) for c,prev in zip(hand_cards,_prev)]
         env.hands[0] = hand_cards
         # Step 2: 以手牌 id 差分推估 combo 並填入 seen_self_cards
         self.last_hand_ids = [c["id"] for c in hand_cards]

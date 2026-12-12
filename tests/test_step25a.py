@@ -543,19 +543,19 @@ class TestSnapshotAssembly(unittest.TestCase):
         fsm = MatchLifecycleTracker(make_belief())
         tick(fsm, my_turn=True, max_pp=4, is_first_player=True)
         state = fsm.counter_state()
-        self.assertIn("計數 證據 我4/敵3", state["label"])
+        self.assertIn("證4/3", state["label"])
         self.assertIn("推估", state["label"])
         self.assertEqual(format_counter_state(state), state["label"])
         # 狀態列精簡保留計數段
         text = (f"對局 #1 | Turn 4 | {state['label']} | 牌組: x | "
                 "對手: 構築A (50.0%)")
         compact = compact_status_text(text)
-        self.assertIn("計數", compact)
+        self.assertIn("證", compact)
         self.assertNotIn("牌組", compact)
         # diag 摘要含計數器來源/信心
         lines = "\n".join(format_diag_summary(
             None, None, counter_state=state))
-        self.assertIn("計數 證據", lines)
+        self.assertIn("證", lines)
         self.assertIn("信心", lines)
 
     def test_contract_shapes_with_counters(self):
@@ -788,7 +788,7 @@ class TestSnapshotIntegration(unittest.TestCase):
         perc._read_orb_count = lambda frame, k, rng, key: (2, True)
         status = perc.background_tick()
         self.assertIn("對局 #", status)
-        self.assertIn("計數 證據", status)
+        self.assertIn("證", status)
         self.assertNotIn("單人/特殊模式", status)
         self.assertIn("evidence_count",
                       perc.counter_state_snapshot())

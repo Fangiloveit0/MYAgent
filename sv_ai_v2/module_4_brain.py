@@ -342,7 +342,7 @@ def _action_kind(action: int) -> str:
 
 
 def choose_planned_action(votes, legal_mask, action_q=None,
-                          action_visits=None) -> tuple:
+                          action_visits=None, untrusted_actions=None) -> tuple:
     """規劃動作選擇 + 結束回合防呆（Step 24/25C 純函式）。
 
     回傳 (action, guard_info)。規則：
@@ -372,7 +372,8 @@ def choose_planned_action(votes, legal_mask, action_q=None,
                      "meaningful_actions": [],
                      "playable_actions": [],
                      "reason": "無合法動作，結束回合"}
-    meaningful = [a for a in legal if a != 158]
+    _untrusted=set(untrusted_actions or [])
+    meaningful = [a for a in legal if a != 158 and a not in _untrusted]
     playable = [a for a in legal if a < 117]
     best = max(legal, key=lambda a: (votes[a], -a))
     info = {"overridden": False, "allowed_end_turn": False,
@@ -1252,9 +1253,13 @@ class TacticalBrainV2:
 
             # Step 24: 合法動作內選票 + 結束回合防呆（有合法
             # 出牌時不得只建議結束回合，除非 Q/票數明確證明）
+            # Step30: 未辨識手牌假卡不得觸發防呆/被建議打出
+            _untrusted={i*13+t for i,c in enumerate(sim_env.hands[sim_env.active]) if str(c.get('id'))=='unknown_hand' for t in range(13)}
             best_act, guard = choose_planned_action(
                 votes, sim_env.get_legal_mask(), action_q=action_q,
-                action_visits=visit_sum)
+                action_visits=visit_sum, untrusted_actions=_untrusted)
+            if best_act in _untrusted:
+                best_act=158; guard=dict(guard, reason='手牌辨識不足，未辨識牌不建議打出，請重按 Alt+S')
             info = sim_env.describe_action(
                 best_act, hand_boxes or None,
                 dynamic_board_boxes=board_boxes)

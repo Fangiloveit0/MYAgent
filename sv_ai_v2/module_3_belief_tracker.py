@@ -352,7 +352,11 @@ class PlayerDeckManager:
                 score = sum(min(qty, deck_cnt[cid]) for cid, qty in obs.items())
                 if score > best_score:
                     best_score, best_name = score, name
-            if best_score > 0 and best_name != self.active_deck_name:
+            # Step30: 對局中手牌誤辨識不得切換牌組；需至少
+            # 命中3張且領先次名2張才 auto-match。
+            scores=sorted((sum(min(q,Counter(d)[c]) for c,q in obs.items()) for d in self.saved_decks.values()),reverse=True)
+            runner=scores[1] if len(scores)>1 else 0
+            if best_score >= 3 and best_score-runner>=2 and best_name != self.active_deck_name:
                 self._set_active_deck_locked(best_name)
         return [self.db.cards[cid] for cid in self.active_deck_ids if cid in self.db.cards]
 
@@ -553,6 +557,17 @@ class OpponentBeliefTracker:
         self._ensure_class_state()
         # 衍生物曝光不提供構築資訊（不在任何牌組內），不記錄，
         # 否則所有構築同等受罰、後驗被無資訊事件稀釋。
+        # Step30: 衍生物不進構築似然，但職業仍為證據。
+        if cid and cid in self.db.cards and not is_deck_card(self.db.cards[cid]):
+            try: cc=int(self.db.cards[cid].get("class_id",0) or 0)
+            except (TypeError,ValueError): cc=0
+            if str(cc) in CLASS_NAMES and getattr(self,'_token_exposed',Counter())[cid] < 3:
+                if not hasattr(self,'_token_exposed'): self._token_exposed=Counter()
+                self._token_exposed[cid]+=1
+                self.class_evidence[str(cc)]+=1
+                self._class_evidence_order.append(str(cc))
+                self._apply_class_evidence_locked()
+            return
         if (cid and cid in self.db.cards
                 and is_deck_card(self.db.cards[cid])
                 and self.exposed_cards[cid] < 3):
