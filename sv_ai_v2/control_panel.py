@@ -1,4 +1,4 @@
-"""Step 43A：sv_ai_v2 操作 UI（PyQt6，繁體中文）。
+"""Step 43A/44：sv_ai_v2 操作 UI（PyQt6，繁體中文，深色主題）。
 
 分頁：
   (a) 匯入現使用牌組：貼上文字牌表或選檔、填名稱、匯入並設為
@@ -51,12 +51,89 @@ try:
     )
     _QT_AVAILABLE = True
     _QT_ERROR = None
+    try:  # Step44 進階元件；舊 stub/環境缺席時降級不影響功能
+        from PyQt6.QtWidgets import QFrame, QHeaderView, QProgressBar
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QFont
+    except Exception:
+        QFrame = QHeaderView = QProgressBar = Qt = QFont = None
 except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     _QT_AVAILABLE = False
     _QT_ERROR = _e
     QWidget = object  # type: ignore
     QTimer = QApplication = QFileDialog = None  # type: ignore
+    QFrame = QHeaderView = QProgressBar = Qt = QFont = None
 
+
+
+# Step44：深色主題（QSS 純字串，可單測；不依賴外部檔案）
+DARK_THEME_QSS = """
+QWidget { background:#1e2128; color:#e6e9ef; font-size:14px;
+  font-family:"Microsoft JhengHei UI","Noto Sans TC",sans-serif; }
+QLabel#titleLabel { font-size:20px; font-weight:700; color:#ffffff; }
+QLabel#summaryLabel { color:#9fb3c8; font-size:13px; }
+QLabel#hintLabel { color:#9fb3c8; }
+QTabWidget::pane { border:1px solid #343a45; border-radius:8px; top:-1px; }
+QTabBar::tab { background:#262b34; color:#c7d0dc; padding:9px 18px;
+  border:1px solid #343a45; border-bottom:none;
+  border-top-left-radius:8px; border-top-right-radius:8px; margin-right:3px; }
+QTabBar::tab:selected { background:#2f6fed; color:#ffffff; font-weight:600; }
+QTabBar::tab:hover:!selected { background:#313845; }
+QLineEdit, QTextEdit { background:#171a20; color:#e6e9ef;
+  border:1px solid #3a4250; border-radius:6px; padding:7px; }
+QLineEdit:focus, QTextEdit:focus { border:1px solid #2f6fed; }
+QTextEdit#logBox { font-family:Consolas,"Cascadia Mono",monospace;
+  font-size:13px; }
+QPushButton { background:#313845; color:#e6e9ef; border:1px solid #454f5f;
+  border-radius:6px; padding:8px 16px; }
+QPushButton:hover { background:#3b4454; }
+QPushButton:pressed { background:#262c37; }
+QPushButton:disabled { background:#23272f; color:#6b7686; }
+QPushButton#primaryButton { background:#2f6fed; border-color:#2f6fed;
+  color:#ffffff; font-weight:600; }
+QPushButton#primaryButton:hover { background:#3d7bff; }
+QPushButton#primaryButton:disabled { background:#274069; color:#8fa8c8; }
+QTableWidget { background:#171a20; alternate-background-color:#1d2129;
+  gridline-color:#2c333f; border:1px solid #343a45; border-radius:6px;
+  selection-background-color:#2f6fed; selection-color:#ffffff; }
+QHeaderView::section { background:#262b34; color:#c7d0dc; padding:7px;
+  border:none; border-right:1px solid #343a45; font-weight:600; }
+QProgressBar { background:#171a20; border:1px solid #3a4250;
+  border-radius:6px; height:14px; text-align:center; color:#c7d0dc; }
+QProgressBar::chunk { background:#2f6fed; border-radius:5px; }
+QScrollBar:vertical { background:#1e2128; width:12px; }
+QScrollBar::handle:vertical { background:#3a4250; border-radius:6px; }
+QFrame#headerFrame { background:#262b34; border:1px solid #343a45;
+  border-radius:8px; }
+"""
+
+WINDOW_SIZE = (1100, 760)
+WINDOW_MIN_SIZE = (900, 600)
+TABLE_COLUMN_WIDTHS = (90, 260, 240, 80, 420)
+
+
+def format_status_summary(status, summary=None, active_deck_name=None):
+    """頂部狀態摘要（純函式）：使用中牌組/權重/校準/資料庫規模。"""
+    deck = active_deck_name or "未載入（匯入後顯示）"
+    w = (status or {}).get("weights") or {}
+    weights = (f"權重 {w['size_bytes']/(1024*1024):.1f} MB"
+               if w.get("exists") and w.get("size_bytes") is not None
+               else "權重 尚不存在")
+    c = (status or {}).get("calibration") or {}
+    if not c.get("exists"):
+        calib = "校準 未建立"
+    elif c.get("error"):
+        calib = "校準 檔案損壞"
+    elif c.get("weights_match") is False:
+        calib = "校準 已失效（權重更新）"
+    else:
+        calib = f"校準 {c.get('method') or '已建立'}"
+    parts = [f"使用中牌組：{deck}", weights, calib]
+    if summary:
+        parts.append(f"主流 {summary.get('meta_count', 0)} 套 · "
+                     f"變體 {summary.get('variant_count', 0)} 份 · "
+                     f"訓練池 {summary.get('training_count', 0)} 套")
+    return "　|　".join(parts)
 
 # ---------------------------------------------------------------------------
 # 後端純函式
@@ -654,7 +731,12 @@ class ControlPanel(QWidget):
         self._evaluate_thread = None
         self._last_training_deck = None  # {name, path, text}
         self.setWindowTitle("sv_ai_v2 操作面板")
-        self.resize(900, 640)
+        self.resize(*WINDOW_SIZE)
+        try:
+            self.setMinimumSize(*WINDOW_MIN_SIZE)
+        except Exception:
+            pass
+        self.setStyleSheet(DARK_THEME_QSS)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_import_tab(), "匯入現使用牌組")
@@ -663,6 +745,20 @@ class ControlPanel(QWidget):
         self.tabs.addTab(self._build_status_tab(), "訓練進度與準確度")
         self.tabs.addTab(self._build_evolution_tab(), "自我演進")
         layout = QVBoxLayout()
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+        header = QFrame() if QFrame is not None else QWidget()
+        header.setObjectName("headerFrame")
+        header_layout = QVBoxLayout()
+        header_layout.setContentsMargins(14, 10, 14, 10)
+        title = QLabel("sv_ai_v2 操作面板")
+        title.setObjectName("titleLabel")
+        header_layout.addWidget(title)
+        self.summary_label = QLabel("載入狀態中…")
+        self.summary_label.setObjectName("summaryLabel")
+        header_layout.addWidget(self.summary_label)
+        header.setLayout(header_layout)
+        layout.addWidget(header)
         layout.addWidget(self.tabs)
         self.setLayout(layout)
 
@@ -671,6 +767,7 @@ class ControlPanel(QWidget):
         self._timer.start(200)
         self.refresh_database()
         self.refresh_status()
+        self.refresh_summary()
 
     # -- 共用小工具 ---------------------------------------------------
     def _manager(self):
@@ -692,18 +789,64 @@ class ControlPanel(QWidget):
         return path
 
     @staticmethod
-    def _result_box():
+    def _result_box(placeholder="結果將顯示在這裡"):
         box = QTextEdit()
         box.setReadOnly(True)
-        box.setPlaceholderText("結果將顯示在這裡")
+        box.setObjectName("logBox")
+        box.setPlaceholderText(placeholder)
+        if QFont is not None:
+            try:
+                box.setFont(QFont("Consolas", 10))
+            except Exception:
+                pass
         return box
+
+    @staticmethod
+    def _primary(button):
+        button.setObjectName("primaryButton")
+        return button
+
+    @staticmethod
+    def _progress_bar():
+        if QProgressBar is None:
+            return None
+        bar = QProgressBar()
+        bar.setRange(0, 0)  # 不確定進度（背景工作無百分比）
+        bar.setTextVisible(False)
+        bar.hide()
+        return bar
+
+    @staticmethod
+    def _set_progress(bar, running):
+        if bar is None:
+            return
+        if running:
+            bar.show()
+        else:
+            bar.hide()
+
+    def _active_deck_name(self):
+        mgr = self._deck_manager
+        name = getattr(mgr, "active_deck_name", None) if mgr else None
+        return name or None
+
+    def refresh_summary(self):
+        try:
+            db = list_training_database(self.base_dir)
+            summary = db["summary"]
+        except Exception:
+            summary = None
+        self.summary_label.setText(format_status_summary(
+            training_status(self.base_dir), summary,
+            self._active_deck_name()))
 
     # -- (a) 匯入現使用牌組 -------------------------------------------
     def _build_import_tab(self):
         tab = QWidget()
         layout = QVBoxLayout()
-        layout.addWidget(QLabel(
-            "貼上文字牌表（每行：卡名 x數量，共 40 張），或選檔讀入。"))
+        hint = QLabel("貼上文字牌表（每行：卡名 x數量，共 40 張），或選檔讀入。")
+        hint.setObjectName("hintLabel")
+        layout.addWidget(hint)
         self.import_name_edit = QLineEdit()
         self.import_name_edit.setPlaceholderText("牌組名稱（可留空）")
         layout.addWidget(self.import_name_edit)
@@ -717,9 +860,9 @@ class ControlPanel(QWidget):
         row.addWidget(self.import_file_btn)
         self.import_btn = QPushButton("匯入並設為使用中")
         self.import_btn.clicked.connect(self._on_import_active)
-        row.addWidget(self.import_btn)
+        row.addWidget(self._primary(self.import_btn))
         layout.addLayout(row)
-        self.import_result_box = self._result_box()
+        self.import_result_box = self._result_box("匯入結果將顯示在這裡（成功張數 / 未知卡名 / 警告）")
         layout.addWidget(self.import_result_box)
         tab.setLayout(layout)
         return tab
@@ -739,13 +882,15 @@ class ControlPanel(QWidget):
         self.import_result_box.setPlainText(format_import_result(result))
         if result["ok"]:
             self.refresh_database()
+            self.refresh_summary()
 
     # -- (b) 新增訓練牌組 ---------------------------------------------
     def _build_training_tab(self):
         tab = QWidget()
         layout = QVBoxLayout()
-        layout.addWidget(QLabel(
-            "貼上文字牌表或選檔，加入訓練池 data/training_decks/。"))
+        hint = QLabel("貼上文字牌表或選檔，加入訓練池 data/training_decks/。")
+        hint.setObjectName("hintLabel")
+        layout.addWidget(hint)
         self.training_name_edit = QLineEdit()
         self.training_name_edit.setPlaceholderText("訓練牌組名稱（可留空）")
         layout.addWidget(self.training_name_edit)
@@ -759,12 +904,15 @@ class ControlPanel(QWidget):
         row.addWidget(self.training_file_btn)
         self.training_add_btn = QPushButton("加入訓練池")
         self.training_add_btn.clicked.connect(self._on_add_training)
-        row.addWidget(self.training_add_btn)
+        row.addWidget(self._primary(self.training_add_btn))
         self.training_eval_btn = QPushButton("與主流對弈評估")
         self.training_eval_btn.clicked.connect(self._on_evaluate)
-        row.addWidget(self.training_eval_btn)
+        row.addWidget(self._primary(self.training_eval_btn))
         layout.addLayout(row)
-        self.training_result_box = self._result_box()
+        self.training_progress = self._progress_bar()
+        if self.training_progress is not None:
+            layout.addWidget(self.training_progress)
+        self.training_result_box = self._result_box("加入訓練池與對弈評估結果將顯示在這裡")
         layout.addWidget(self.training_result_box)
         tab.setLayout(layout)
         return tab
@@ -788,6 +936,7 @@ class ControlPanel(QWidget):
                 "name": result["name"], "path": result["path"],
                 "text": text}
             self.refresh_database()
+            self.refresh_summary()
         return result
 
     def _on_evaluate(self):
@@ -799,6 +948,7 @@ class ControlPanel(QWidget):
             return
         self.training_result_box.setPlainText("評估進行中（背景執行）…")
         self.training_eval_btn.setEnabled(False)
+        self._set_progress(getattr(self, "training_progress", None), True)
 
         def work():
             mgr = self._deck_manager
@@ -827,6 +977,26 @@ class ControlPanel(QWidget):
         self.database_table.setColumnCount(5)
         self.database_table.setHorizontalHeaderLabels(
             ["類別", "名稱", "構築/原型", "張數", "路徑"])
+        self.database_table.setSortingEnabled(True)
+        try:
+            self.database_table.setAlternatingRowColors(True)
+            self.database_table.setSelectionBehavior(
+                self.database_table.SelectionBehavior.SelectRows)
+        except Exception:
+            pass
+        for col, width in enumerate(TABLE_COLUMN_WIDTHS):
+            try:
+                self.database_table.setColumnWidth(col, width)
+            except Exception:
+                pass
+        if QHeaderView is not None:
+            try:
+                header = self.database_table.horizontalHeader()
+                header.setStretchLastSection(True)
+                header.setSectionResizeMode(
+                    1, QHeaderView.ResizeMode.Stretch)
+            except Exception:
+                pass
         layout.addWidget(self.database_table)
         self.database_refresh_btn = QPushButton("重新整理")
         self.database_refresh_btn.clicked.connect(self.refresh_database)
@@ -852,6 +1022,13 @@ class ControlPanel(QWidget):
             rows.append(("使用者", e["name"], "", e))
         for e in db["training_decks"]:
             rows.append(("訓練池", e["name"], "", e))
+        try:
+            self.database_table.setSortingEnabled(False)
+        except Exception:
+            pass
+        if not rows:
+            rows = [("—", "尚無牌組資料（請先跑 build-meta / 匯入牌組）",
+                     "", {"count": None, "error": "", "path": ""})]
         self.database_table.setRowCount(len(rows))
         for i, (kind, name, arch, entry) in enumerate(rows):
             count = (str(entry["count"]) if entry["count"] is not None
@@ -861,7 +1038,7 @@ class ControlPanel(QWidget):
                 self.database_table.setItem(
                     i, j, QTableWidgetItem(str(value)))
         try:
-            self.database_table.resizeColumnsToContents()
+            self.database_table.setSortingEnabled(True)
         except Exception:
             pass
         return db
@@ -870,8 +1047,17 @@ class ControlPanel(QWidget):
     def _build_status_tab(self):
         tab = QWidget()
         layout = QVBoxLayout()
-        self.status_box = self._result_box()
+        self.status_box = self._result_box("尚無訓練狀態：請先跑 setup_all 訓練與 calibrate")
         layout.addWidget(self.status_box)
+        self.winrate_label = QLabel("對局勝率：尚無紀錄")
+        self.winrate_label.setObjectName("hintLabel")
+        layout.addWidget(self.winrate_label)
+        self.winrate_bar = None
+        if QProgressBar is not None:
+            self.winrate_bar = QProgressBar()
+            self.winrate_bar.setRange(0, 100)
+            self.winrate_bar.setValue(0)
+            layout.addWidget(self.winrate_bar)
         self.status_refresh_btn = QPushButton("重新整理")
         self.status_refresh_btn.clicked.connect(self.refresh_status)
         layout.addWidget(self.status_refresh_btn)
@@ -881,19 +1067,32 @@ class ControlPanel(QWidget):
     def refresh_status(self):
         status = training_status(self.base_dir)
         self.status_box.setPlainText(format_training_status(status))
+        winrate = (status.get("match_log") or {}).get("winrate")
+        if winrate is None:
+            self.winrate_label.setText("對局勝率：尚無已判定對局紀錄")
+            if self.winrate_bar is not None:
+                self.winrate_bar.setValue(0)
+        else:
+            self.winrate_label.setText(
+                f"對局勝率：{winrate * 100:.1f}%")
+            if self.winrate_bar is not None:
+                self.winrate_bar.setValue(round(winrate * 100))
         return status
 
     # -- (e) 自我演進 ---------------------------------------------------
     def _build_evolution_tab(self):
         tab = QWidget()
         layout = QVBoxLayout()
-        layout.addWidget(QLabel(
-            "啟動自我演進（evolution.run_evolution）在背景執行，"
-            "進度顯示於下方 log，不會卡住介面。"))
+        hint = QLabel("啟動自我演進（evolution.run_evolution）在背景執行，進度顯示於下方 log，不會卡住介面。")
+        hint.setObjectName("hintLabel")
+        layout.addWidget(hint)
         self.evolution_btn = QPushButton("啟動自我演進")
         self.evolution_btn.clicked.connect(self._on_start_evolution)
-        layout.addWidget(self.evolution_btn)
-        self.evolution_log_box = self._result_box()
+        layout.addWidget(self._primary(self.evolution_btn))
+        self.evolution_progress = self._progress_bar()
+        if self.evolution_progress is not None:
+            layout.addWidget(self.evolution_progress)
+        self.evolution_log_box = self._result_box("演進 log 將顯示在這裡（世代 / 勝率 / 寫入變體）")
         layout.addWidget(self.evolution_log_box)
         tab.setLayout(layout)
         return tab
@@ -904,6 +1103,7 @@ class ControlPanel(QWidget):
             self._append_evolution_log("自我演進已在執行中，請等它完成")
             return
         self.evolution_btn.setEnabled(False)
+        self._set_progress(getattr(self, "evolution_progress", None), True)
         self._append_evolution_log("啟動自我演進（背景執行）…")
 
         def work():
@@ -938,6 +1138,8 @@ class ControlPanel(QWidget):
                         text = text[:2000] + "…（截斷）"
                     self._append_evolution_log(f"結果：{text}")
                 self.evolution_btn.setEnabled(True)
+                self._set_progress(
+                    getattr(self, "evolution_progress", None), False)
                 self.refresh_database()
                 self.refresh_status()
             elif kind == "eval_log":
@@ -946,6 +1148,8 @@ class ControlPanel(QWidget):
                 self.training_result_box.setPlainText(
                     format_evaluation_result(payload))
                 self.training_eval_btn.setEnabled(True)
+                self._set_progress(
+                    getattr(self, "training_progress", None), False)
 
 
 def run_control_panel(argv=None, base_dir=None, deck_manager=None) -> int:
