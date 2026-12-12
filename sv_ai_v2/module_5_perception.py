@@ -54,8 +54,11 @@ def prepare_ocr_image(img: np.ndarray, min_height: int = 90,
     try:
         return cv2.resize(img, (w * scale, h * scale),
                           interpolation=cv2.INTER_CUBIC)
-    except (AttributeError, TypeError):
-        return cv2.resize(img, (w * scale, h * scale))
+    except Exception:
+        try:
+            return cv2.resize(img, (w * scale, h * scale))
+        except Exception:
+            return img
 
 
 def join_ocr_segments(res) -> str | None:
@@ -615,51 +618,167 @@ class ScreenPerception:
         count = choose_board_count(scores)
         return board_slot_boxes(count, side)
 
-    def extract_all_hand_cards(self, frame: np.ndarray, cur_pp: int) -> tuple[list[dict], list[tuple]]:
-        h, w, _ = frame.shape
-        y0, x0 = int(h * 0.80), int(w * 0.14)
-        band = frame[y0:h, x0:int(w * 0.86)]
+
+    # 卡名橫幅在手牌框內的相對位置（Step 8 量測）：框 y 825-1080，
+    # 橫幅文字約 y 845-885、x 自費用圓圈右側起。裁切避開費用圓圈
+    # （框左約 0-18%）與鄰卡，放大後 OCR。
+    HAND_NAME_BANNER = (0.16, 0.03, 0.99, 0.26)
+
+    def _ocr_hand_name(self, slot_img: np.ndarray) -> str | None:
+        if slot_img is None or getattr(slot_img, "size", 0) == 0:
+            return None
+        h, w = slot_img.shape[:2]
+        fx1, fy1, fx2, fy2 = self.HAND_NAME_BANNER
+        banner = slot_img[int(h * fy1):int(h * fy2),
+                          int(w * fx1):int(w * fx2)]
+        if banner.size == 0:
+            return None
+        try:
+            banner = cv2.resize(banner, (banner.shape[1] * 3,
+                                         banner.shape[0] * 3),
+                                interpolation=cv2.INTER_CUBIC)
+        except Exception:
+            pass
+        try:
+            res, _ = self.ocr(banner)
+        except Exception:
+            return None
+        return join_ocr_segments(res)
+
+    def identify_hand_slot(self, slot_img: np.ndarray) -> dict:
+        """單張手牌辨識（Step 8）：卡名 OCR 優先、pHash 輔助驗證。
+
+        回傳 {"card"(dict|None), "method", "confidence",
+        "ocr_name", "name_match", "phash"}。兩者指向不同卡時
+        採卡名結果但信心標 low；卡名失敗才用 pHash；皆失敗
+        card=None（呼叫端以 unknown_hand 佔位，不亂猜）。
+        """
+        ocr_name = self._ocr_hand_name(slot_img)
+        name_match = (self.db.match_card_name(ocr_name)
+                      if ocr_name else None)
+        phash = self.db.identify_crop_detailed(slot_img)
+        if name_match:
+            card = dict(name_match["card"])
+            conflict = bool(phash and str(phash["card"].get("id"))
+                            != name_match["id"])
+            confidence = ("low" if conflict else
+                          "high" if name_match["score"] >= 0.8
+                          and name_match["margin"] >= 0.1 else "medium")
+            card["id_confidence"] = confidence
+            card["id_method"] = "name_ocr"
+            return {"card": card, "method": "name_ocr",
+                    "confidence": confidence, "ocr_name": ocr_name,
+                    "name_match": name_match, "phash": phash,
+                    "conflict": conflict}
+        if phash:
+            card = dict(phash["card"])
+            card["id_confidence"] = "medium"
+            card["id_method"] = "phash"
+            return {"card": card, "method": "phash",
+                    "confidence": "medium", "ocr_name": ocr_name,
+                    "name_match": None, "phash": phash,
+                    "conflict": False}
+        return {"card": None, "method": "unknown",
+                "confidence": "low", "ocr_name": ocr_name,
+                "name_match": None, "phash": phash, "conflict": False}
+
+    def _count_cost_anchors(self, frame: np.ndarray) -> int:
+        """以費用圓圈錨點估計手牌張數（手牌數 OCR 失敗時備援）。
+
+        只看橫幅帶 y 820-920 的綠/紅圓圈輪廓，寬 30-60px，
+        x 間距 <80px 的重複輪廓合併。卡圖綠色干擾可能高估，
+        故僅作 OCR 失敗時的備援，不取代資訊列張數。
+        """
+        h, w = frame.shape[:2]
+        band = frame[int(h * 820 / 1080):int(h * 920 / 1080),
+                     int(w * 0.14):int(w * 0.86)]
+        if band.size == 0:
+            return 0
+        try:
+            return self._count_cost_anchors_inner(band)
+        except Exception:
+            return 0
+
+    def _count_cost_anchors_inner(self, band: np.ndarray) -> int:
         hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
+        mask = cv2.bitwise_or(
+            cv2.inRange(hsv, np.array(HSV_GREEN_GLOW[0]),
+                        np.array(HSV_GREEN_GLOW[1])),
+            cv2.inRange(hsv, np.array(HSV_RED_COST[0]),
+                        np.array(HSV_RED_COST[1])))
+        contours, _ = cv2.findContours(
+            mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        centers = []
+        for c in contours:
+            x, y, cw, ch = cv2.boundingRect(c)
+            if 30 <= cw <= 60 and 30 <= ch <= 60:
+                centers.append(x + cw / 2)
+        centers.sort()
+        deduped = []
+        for cx in centers:
+            if not deduped or cx - deduped[-1] >= 80:
+                deduped.append(cx)
+        return min(9, len(deduped))
 
-        mask_g = cv2.inRange(hsv, np.array(HSV_GREEN_GLOW[0]), np.array(HSV_GREEN_GLOW[1]))
-        mask_r = cv2.inRange(hsv, np.array(HSV_RED_COST[0]), np.array(HSV_RED_COST[1]))
-        cost_mask = cv2.bitwise_or(mask_g, mask_r)
+    def _hand_count(self, frame: np.ndarray) -> tuple[int, bool, str]:
+        """手牌張數：資訊列 OCR 優先，失敗以費用錨點備援。
 
-        contours, _ = cv2.findContours(cost_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        anchors = sorted(
-            [cv2.boundingRect(c) for c in contours if 16 <= cv2.boundingRect(c)[2] <= 46],
-            key=lambda b: b[0]
-        )
-
-        # 資訊列手牌張數校驗：費用圓圈錨點易受卡圖綠/紅色干擾
-        # （第二輪實機 6 張手牌偵測到 9-17 個假錨點），錨點數與
-        # 手牌數不符時改用依張數置中的 hand_slot_boxes 槽位。
-        hand_count, hc_ok = parse_ocr_int(
+        回傳 (count, ok, source)；source 為 "ocr"/"anchors"/"none"。
+        Step 8 前 OCR ROI 框錯位置恆失敗、退回 9 張模板導致
+        格子全偏移並對空格子辨識；現在張數不明時回 (0, False)
+        由呼叫端決定，不再假設滿額。
+        """
+        count, ok = parse_ocr_int(
             self._ocr_text(self._crop(frame, ROI_MAP["my_hand_count"])),
             0, 0, 9)
-        if hc_ok and hand_count > 0 and len(anchors) != hand_count:
+        if ok:
+            return count, True, "ocr"
+        anchors = self._count_cost_anchors(frame)
+        if anchors > 0:
+            return anchors, False, "anchors"
+        return 0, False, "none"
+
+    def extract_all_hand_cards(self, frame: np.ndarray, cur_pp: int) -> tuple[list[dict], list[tuple]]:
+        h, w, _ = frame.shape
+        # 手牌張數（資訊列 OCR，失敗以費用錨點備援）：張數已知時
+        # 一律走依張數置中的槽位 + 卡名 OCR 辨識（Step 8），
+        # 不對空格子辨識；張數完全不明才退回錨點裁切路徑。
+        hand_count, _hc_ok, _src = self._hand_count(frame)
+        if hand_count > 0:
             cards, boxes = [], []
             for box in hand_slot_boxes(hand_count):
                 slot_img = self._crop(frame, box)
-                info = self.db.identify_crop(slot_img) or {
+                result = self.identify_hand_slot(slot_img)
+                info = result["card"] or {
                     "id": "unknown_hand", "name": "未辨識手牌",
                     "cost": min(cur_pp, 2), "atk": 2, "hp": 2,
                     "type": "follower", "target": "none",
                     "keywords": [], "effects": {},
+                    "id_confidence": "low", "id_method": "unknown",
                 }
                 cards.append(info)
                 boxes.append(box)
             return cards, boxes
+        if hand_count == 0 and _src == "ocr":
+            return [], []
 
+        # 張數完全不明才退回費用錨點裁切路徑
+        y0, x0 = int(h * 0.80), int(w * 0.14)
+        band = frame[y0:h, x0:int(w * 0.86)]
+        try:
+            hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
+            mask_g = cv2.inRange(hsv, np.array(HSV_GREEN_GLOW[0]), np.array(HSV_GREEN_GLOW[1]))
+            mask_r = cv2.inRange(hsv, np.array(HSV_RED_COST[0]), np.array(HSV_RED_COST[1]))
+            cost_mask = cv2.bitwise_or(mask_g, mask_r)
+            contours, _ = cv2.findContours(cost_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            anchors = sorted(
+                [cv2.boundingRect(c) for c in contours if 16 <= cv2.boundingRect(c)[2] <= 46],
+                key=lambda b: b[0]
+            )
+        except Exception:
+            anchors = []
         if not anchors:
-            cards, boxes = [], []
-            for box in ROI_MAP["my_hand_slots"]:
-                slot_img = self._crop(frame, box)
-                info = self.db.identify_crop(slot_img)
-                if info:
-                    cards.append(info)
-                    boxes.append(box)
-            return cards, boxes
+            return [], []
 
         cards, boxes = [], []
         total = len(anchors)
@@ -699,17 +818,15 @@ class ScreenPerception:
         與印出最佳/次佳距離、margin。
         """
         h, w, _ = frame.shape
-        hand_count, hc_ok = parse_ocr_int(
-            self._ocr_text(self._crop(frame, ROI_MAP["my_hand_count"])),
-            0, 0, 9)
-        boxes = (hand_slot_boxes(hand_count)
-                 if hc_ok and hand_count > 0
-                 else list(ROI_MAP["my_hand_slots"]))
+        hand_count, hc_ok, source = self._hand_count(frame)
+        # 只對實際張數的格子診斷，不辨識空格子（Step 8 前退回
+        # 9 張模板，空格子也被辨識且格位全偏移）。
+        boxes = hand_slot_boxes(hand_count)
         entries = []
         for idx, box in enumerate(boxes):
             crop = self._crop(frame, box)
             candidates = self.db.rank_crop_candidates(crop, top_n=top_n)
-            identified = self.db.identify_crop_detailed(crop)
+            result = self.identify_hand_slot(crop)
             entries.append({
                 "index": idx,
                 "box": box,
@@ -717,7 +834,15 @@ class ScreenPerception:
                            int(box[2] * w), int(box[3] * h)),
                 "crop": crop,
                 "candidates": candidates,
-                "identified": identified,
+                "identified": result["phash"],
+                "ocr_name": result["ocr_name"],
+                "name_match": result["name_match"],
+                "method": result["method"],
+                "confidence": result["confidence"],
+                "conflict": result["conflict"],
+                "card": result["card"],
+                "hand_count": hand_count,
+                "hand_count_source": source,
                 "hand_count_ok": bool(hc_ok and hand_count > 0),
             })
         return entries

@@ -112,8 +112,7 @@ def format_identify_entry(entry: dict) -> list:
              f"存檔: data/hand_crop_{idx}.png"]
     candidates = entry.get("candidates") or []
     if not candidates:
-        lines.append("    候選: （無，cards.json 無 phash 或裁切為空）")
-        return lines
+        lines.append("    pHash 候選: （無，cards.json 無 phash 或裁切為空）")
     for rank, cand in enumerate(candidates):
         lines.append(
             f"    候選{rank + 1}: {cand.get('name')} "
@@ -122,15 +121,21 @@ def format_identify_entry(entry: dict) -> list:
     if len(candidates) >= 2:
         margin = candidates[1]["dist"] - candidates[0]["dist"]
         lines.append(f"    margin（次佳-最佳）: {margin}")
-    identified = entry.get("identified")
-    if identified:
-        card = identified.get("card") or {}
+    # Step 8：卡名 OCR 為主要辨識，pHash 候選為輔助對照
+    lines.append(f"    OCR 卡名: {entry.get('ocr_name')!r}")
+    nm = entry.get("name_match")
+    if nm:
+        lines.append(
+            f"    卡名比對: {nm.get('name')} (id={nm.get('id')}) "
+            f"score={nm.get('score')} margin={nm.get('margin')}")
+    card = entry.get("card")
+    if card:
         lines.append(
             f"    辨識結果: {card.get('name')} "
-            f"距離={identified.get('dist')} "
-            f"margin={identified.get('margin')}")
+            f"方法={entry.get('method')} 信心={entry.get('confidence')}"
+            + ("（卡名與 pHash 衝突）" if entry.get("conflict") else ""))
     else:
-        lines.append("    辨識結果: 未辨識（距離>門檻或 margin 不足）")
+        lines.append("    辨識結果: 未辨識（卡名比對與 pHash 皆未達門檻）")
     return lines
 
 
@@ -156,9 +161,15 @@ def run_identify_diagnostic(perception: ScreenPerception,
     h, w, _ = frame.shape
     entries = perception.diagnose_hand_cards(frame)
     print(f"\n[Calibrator] 手牌辨識診斷 ({w}x{h})，共 {len(entries)} 格：")
-    if entries and not entries[0].get("hand_count_ok"):
-        print("  [警告] 手牌張數 OCR 失敗，改用滿額 9 格模板，"
-              "格位可能不準。")
+    if entries:
+        print(f"  手牌張數: {entries[0].get('hand_count')} "
+              f"（來源: {entries[0].get('hand_count_source')}）")
+        if not entries[0].get("hand_count_ok"):
+            print("  [警告] 手牌張數 OCR 失敗，改以費用圓圈錨點"
+                  "估計，格位可能不準。")
+    else:
+        print("  [警告] 未偵測到手牌張數（OCR 與錨點皆失敗），"
+              "請確認遊戲在最前景且手牌有卡。")
     os.makedirs(out_dir, exist_ok=True)
     for entry in entries:
         crop_path = os.path.join(

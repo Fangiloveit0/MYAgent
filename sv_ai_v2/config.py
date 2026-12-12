@@ -66,10 +66,15 @@ def board_slot_boxes(count: int, side: str) -> list:
 def hand_slot_boxes(count: int) -> list:
     """依手牌張數回傳置中排版的手牌 ROI 清單（正規化座標）。
 
-    量測依據（1920x1080，6 張手牌）：卡片中心約 x=565..1500，
-    間距約 185px、整體中心約 x=1015，卡頂約 y=855。
+    量測依據（1920x1080，Step 8 以完整對局截圖費用圓圈偵測校準，
+    6 張手牌）：費用圓圈中心 x=471,655,839,1024,1210,1397，
+    間距 185px；卡片中心約為圓圈中心 +77px（548..1474），
+    整體中心約 x=1011，框寬 190px。卡頂（橫幅上緣）約 y=825
+    （中央卡），扇形兩端卡頂約 y=855；框 y1 取 825 以完整涵蓋
+    卡名橫幅（舊值 855 會切掉橫幅上半部）。
     張數少時間距上限 200px，張數多時依 925/(count-1) 壓縮重疊；
-    僅 5-6 張有實機圖驗證，其餘為外推。count 夾在 0..MAX_HAND。
+    僅 6 張有實機圖驗證，4-5 與 7-9 張為同公式外推（中心固定
+    1015、間距壓縮），待實機圖確認。count 夾在 0..MAX_HAND。
     """
     count = max(0, min(MAX_HAND, int(count)))
     if count == 0:
@@ -79,7 +84,7 @@ def hand_slot_boxes(count: int) -> list:
     boxes = []
     for i in range(count):
         cx = 1015 + (i - (count - 1) / 2) * spacing
-        boxes.append(((cx - width / 2) / 1920, 855 / 1080,
+        boxes.append(((cx - width / 2) / 1920, 825 / 1080,
                       (cx + width / 2) / 1920, 1.0))
     return boxes
 ROI_MAP = {
@@ -98,7 +103,11 @@ ROI_MAP = {
     "my_board_slots": board_slot_boxes(MAX_BOARD, "my"),
     "opp_board_slots": board_slot_boxes(MAX_BOARD, "opp"),
     # 雙方手牌張數數字（左下/右上資訊列第一個數字），供手牌偵測校驗
-    "my_hand_count": (0.029, 0.894, 0.060, 0.944),
+    # Step 8 修正：手牌數字實際約 x 90-107、y 980-1041；舊 ROI
+    # y 上限 0.944（1020px）切掉數字下半部，OCR 失敗後退回
+    # 9 張滿額模板導致格子全偏移。新 ROI 完整框住數字且避開
+    # 左側手牌圖示與右側牌庫圖示。
+    "my_hand_count": (0.042, 0.903, 0.061, 0.972),
     "opp_hand_count": (0.849, 0.065, 0.880, 0.116),
     # --- 2026-12-12 實機校準（見上方說明）---
     # 我方 EP/SEP：主戰者下方金色徽章(3) / 紫色徽章(5) 底部菱形點
