@@ -31,7 +31,25 @@ def _install_stubs():
                  "rapidocr_onnxruntime", "keyboard"):
         sys.modules.setdefault(name, types.ModuleType(name))
     sys.modules["cv2"].cvtColor = lambda img, code: img
-    sys.modules["httpx"].Client = object
+    # Step 107 A 組：不可寫成 Client = object——全 discover 執行時
+    # 此行會直接覆寫 test_step1.py 已安裝的共用 stub，後面
+    # test_step32_gemini 的 crawl_via_playwright 呼叫
+    # httpx.Client(timeout=15.0) 會 TypeError: object() takes
+    # no arguments。改用接受 kwargs、可作 context manager 的替身。
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, *a, **k):
+            return None
+
+    sys.modules["httpx"].Client = _Client
     qt_widgets = types.ModuleType("PyQt6.QtWidgets")
     qt_widgets.QApplication = object
     qt_widgets.QWidget = object
