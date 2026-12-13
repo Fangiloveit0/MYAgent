@@ -35,7 +35,9 @@ def make_db_and_pool():
             cid = f"{cls}{i:04d}"
             cards[cid] = {"name": f"卡{cls}-{i}", "cost": 1 + i % 3,
                           "class_id": cls, "type": 1,
-                          "atk": 3, "hp": 3}
+                          "atk": 3, "hp": 3,
+                          # Step116：假卡明示輪替合法
+                          "is_include_rotation": True}
     def card_to_feature_vector(card):
         vec = np.zeros(16, dtype=np.float32)
         vec[0] = float(card.get("cost") or 0) / 10.0

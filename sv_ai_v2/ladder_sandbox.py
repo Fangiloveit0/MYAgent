@@ -809,6 +809,12 @@ def ensure_roster(state, db, meta_pool=None,
             seq += 1
         return f"{base_name}#{seq}"
 
+    # Step116：沙盒限定官方輪替環境。候選進場前檢查牌組，
+    # 含非輪替卡者記警告並跳過該候選（不讓它進沙盒）；
+    # 交叉/突變新變體經 evolution 預設 rotation_only=True
+    # 已自動過濾，此處只防既有代表表/變體（舊版印刷）進場。
+    from evolution import deck_rotation_violations
+
     for class_id in CLASS_IDS:
         while True:
             roster = roster_by_class[class_id]
@@ -820,6 +826,14 @@ def ensure_roster(state, db, meta_pool=None,
                 fp = cand.get("fingerprint") or \
                     deck_fingerprint(cand["deck_ids"])
                 if fp in existing_fps or fp in eliminated_fps:
+                    continue
+                _bad = deck_rotation_violations(
+                    cand.get("deck_ids"), db)
+                if _bad:
+                    warnings.append(
+                        f"[{cand.get('name')}] 含 "
+                        f"{len(_bad)} 張非輪替卡，跳過"
+                        "（沙盒限定官方輪替環境）")
                     continue
                 origin = cand["origin"]
                 if state.get("round") or state.get("eliminated"):

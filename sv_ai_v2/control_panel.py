@@ -2326,6 +2326,46 @@ def format_sandbox_final_speed(result) -> str | None:
             f"（共 {games} 局，耗時 {float(hours):.2f} 小時）")
 
 
+# Step116：沙盒參數預設值與重設備份（純函式）。
+# 預設值與 _build_sandbox_tab 建構時一致：時長 8 小時、
+# 每輪每名 6 局、每職業 10 名、worker 自動、策略模型。
+SANDBOX_PARAMS_DEFAULTS = {
+    "hours": "8",
+    "games_per_agent": "6",
+    "agents_per_class": str(SANDBOX_AGENTS_PER_CLASS_DEFAULT),
+    "workers": "自動",
+    "policy": "模型（預設）",
+}
+
+
+def sandbox_params_backup_payload(hours, games, agents, workers,
+                                  policy, workers_value=None,
+                                  policy_value=None,
+                                  timestamp=None) -> dict:
+    """沙盒參數重設備份 payload（純函式）。
+
+    各欄位以原始字串原樣保存（非法值亦然，不解析、不報錯）；
+    workers/policy 另附正規化現值（workers_value：自動=-1；
+    policy_value：model/heuristic），方便日後手動還原。
+    timestamp 未給時取當地時間 YYYYMMDD_HHMMSS。
+    """
+    return {
+        "timestamp": timestamp or time.strftime("%Y%m%d_%H%M%S"),
+        "hours": "" if hours is None else str(hours),
+        "games_per_agent": "" if games is None else str(games),
+        "agents_per_class": "" if agents is None else str(agents),
+        "workers": "" if workers is None else str(workers),
+        "workers_value": workers_value,
+        "policy": "" if policy is None else str(policy),
+        "policy_value": policy_value,
+    }
+
+
+def sandbox_params_backup_filename(timestamp) -> str:
+    """沙盒參數備份檔名（純函式）。"""
+    return f"sandbox_params_backup_{timestamp}.json"
+
+
 # Step114E：診斷與報告（P2-3/4/5/6，live 分頁「診斷與報告」區用）
 # 牌效稽核報告檔名（compile_effects_llm.py 寫出的 data/*.txt）。
 AUDIT_REPORT_FILES = ("needs_llm_report.txt",
@@ -5176,6 +5216,10 @@ class ControlPanel(QWidget):
         self.sandbox_stop_btn.clicked.connect(self._on_stop_sandbox)
         self.sandbox_stop_btn.setEnabled(False)
         button_row.addWidget(self.sandbox_stop_btn)
+        self.sandbox_reset_params_btn = QPushButton("重設參數")
+        self.sandbox_reset_params_btn.clicked.connect(
+            self._on_reset_sandbox_params)
+        button_row.addWidget(self.sandbox_reset_params_btn)
         header_layout.addLayout(button_row)
         self.sandbox_summary_label = QLabel("尚無天梯沙盒紀錄")
         self.sandbox_summary_label.setObjectName("hintLabel")
@@ -6614,6 +6658,113 @@ class ControlPanel(QWidget):
             "已要求停止：將在本局結束後停止"
             "（半輪不淘汰，進度保存可續跑）…")
         self.sandbox_stop_btn.setEnabled(False)
+
+    def _on_reset_sandbox_params(self):
+        """Step116：沙盒參數重設（先備份、再重設）。
+
+        先把目前五個參數（時長、每輪每名局數、每職業 AI
+        數量、worker 數、推演策略）以原始字串存成
+        data/sandbox_params_backup_<YYYYMMDD_HHMMSS>.json，
+        再把各欄位重設回預設值（8／6／10／自動／模型）。
+        現值非法（非數字等）時仍備份原文、重設不報錯。
+        只改欄位，不動執行中的沙盒任務（進行中也可按；
+        執行中任務已在啟動時讀走參數，不受影響），
+        重設後在摘要列顯示備份檔路徑。
+        """
+        def _edit_text(widget):
+            try:
+                return str(widget.text())
+            except Exception:
+                return ""
+
+        def _selector_text(widget, default):
+            current_text = getattr(widget, "currentText", None)
+            if callable(current_text):
+                try:
+                    text = current_text()
+                    if text:
+                        return str(text)
+                except Exception:
+                    pass
+            try:
+                return str(widget.text())
+            except Exception:
+                return default
+
+        def _reset_selector(widget, default_text):
+            set_index = getattr(widget, "setCurrentIndex", None)
+            if callable(set_index):
+                try:
+                    set_index(0)
+                    return
+                except Exception:
+                    pass
+            try:
+                widget.setText(default_text)
+            except Exception:
+                pass
+
+        hours = _edit_text(getattr(self, "sandbox_hours_edit", None))
+        games = _edit_text(getattr(self, "sandbox_games_edit", None))
+        agents = _edit_text(getattr(self, "sandbox_agents_edit", None))
+        workers_text = _selector_text(
+            getattr(self, "sandbox_workers_widget", None), "自動")
+        policy_text = _selector_text(
+            getattr(self, "sandbox_policy_widget", None), "模型（預設）")
+        try:
+            workers_value = self._selected_sandbox_workers()
+        except Exception:
+            workers_value = None
+        try:
+            policy_value = self._selected_sandbox_policy()
+        except Exception:
+            policy_value = None
+        payload = sandbox_params_backup_payload(
+            hours, games, agents, workers_text, policy_text,
+            workers_value=workers_value, policy_value=policy_value)
+        backup_path = ""
+        try:
+            data_dir = os.path.join(self.base_dir, "data")
+            os.makedirs(data_dir, exist_ok=True)
+            backup_path = os.path.join(
+                data_dir,
+                sandbox_params_backup_filename(payload["timestamp"]))
+            with open(backup_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            backup_path = f"（備份寫入失敗：{e}，仍執行重設）"
+        defaults = SANDBOX_PARAMS_DEFAULTS
+        try:
+            self.sandbox_hours_edit.setText(defaults["hours"])
+        except Exception:
+            pass
+        try:
+            self.sandbox_games_edit.setText(defaults["games_per_agent"])
+        except Exception:
+            pass
+        try:
+            self.sandbox_agents_edit.setText(
+                defaults["agents_per_class"])
+        except Exception:
+            pass
+        _reset_selector(getattr(self, "sandbox_workers_widget", None),
+                        defaults["workers"])
+        _reset_selector(getattr(self, "sandbox_policy_widget", None),
+                        defaults["policy"])
+        message = (f"沙盒參數已重設為預設值（時長 {defaults['hours']} "
+                   f"小時、每輪每名 {defaults['games_per_agent']} 局、"
+                   f"每職業 {defaults['agents_per_class']} 名、"
+                   f"worker {defaults['workers']}、策略 "
+                   f"{defaults['policy']}），舊參數已備份：{backup_path}")
+        try:
+            self.sandbox_summary_label.setText(message)
+        except Exception:
+            pass
+        try:
+            self.sandbox_log_box.append(message)
+        except Exception:
+            pass
+        return backup_path
 
     def _on_reset_sandbox(self):
         if (getattr(self, "_sandbox_thread", None) is not None
