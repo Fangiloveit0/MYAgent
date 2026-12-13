@@ -181,7 +181,8 @@ class TestStep103DValidator(unittest.TestCase):
                             "effect_overrides.json")
         data = json.load(open(path, encoding="utf-8"))
         by_id = {tuple(e["card_ids"]): e for e in data["overrides"]}
-        self.assertEqual(len(data["overrides"]), 394)
+        # Step 103 補 10622310 威武行軍後由 394 筆增為 395 筆。
+        self.assertEqual(len(data["overrides"]), 395)
         for cid in _MODIFIED_IDS:
             entry = by_id[(cid,)]
             self.assertTrue(

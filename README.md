@@ -36,3 +36,17 @@ python module_7_calibrator.py --mode record   # 實戰卡圖指紋錄製（Alt+C
 `data/cards.json`、`data/meta_archetypes.json` 與模型權重為自動生成產物，
 不納入版控（見 `.gitignore`）。API 金鑰僅透過環境變數讀取
 （`GEMINI_API_KEY` / `OPENAI_API_KEY`），請勿寫入程式碼或提交至儲存庫。
+
+## 打包成 exe
+
+在 `sv_ai_v2/` 目錄雙擊 `build_exe.bat` 一鍵打包（PyInstaller onedir）；
+打包版執行檔為 `dist\sv_ai_v2\sv_ai_v2.exe`，首次執行前依序完成
+`--mode crawl` → `--mode compile --provider local` → `--mode build-meta` →
+`--mode import-deck` 四步建立資料：
+
+```powershell
+dist\sv_ai_v2\sv_ai_v2.exe --mode live     # 啟動即時輔助（Ctrl+C 停止）
+```
+
+詳細說明、已知限制（未簽章、體積、Playwright Chromium 不隨包等）見
+`sv_ai_v2/PACKAGING.md`；`sv_ai_v2/README.md` 另有完整的打包章節。

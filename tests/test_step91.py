@@ -116,7 +116,17 @@ class TestValidatorAcceptsStep91(unittest.TestCase):
             self.assertTrue(validate_override_effects(draft, label))
 
     def test_destroyed_token_stats(self):
-        # Step91 靜態表補破滅的創造物α/β/γ：身材與回合結束效果
+        # Step91 靜態表補破滅的創造物α/β/γ：身材與回合結束效果。
+        # Step99B／102：α 另有手牌融合分支（official_cht 90073110
+        # 官方原文：融合種類數為 2 時變身為卓絕的創造物Ω），故
+        # α 為 2 分支（hand_fusion＋end_of_turn），β/γ 仍為
+        # 1 分支（end_of_turn）；與 effect_overrides.json
+        # 90073110 覆寫及 token_stats.py 靜態表一致。
+        expected_triggers = {
+            "破滅的創造物α": ["hand_fusion", "end_of_turn"],
+            "破滅的創造物β": ["end_of_turn"],
+            "破滅的創造物γ": ["end_of_turn"],
+        }
         for name, atk, hp in (("破滅的創造物α", 3, 5),
                               ("破滅的創造物β", 4, 4),
                               ("破滅的創造物γ", 5, 3)):
@@ -125,9 +135,8 @@ class TestValidatorAcceptsStep91(unittest.TestCase):
             self.assertEqual((hit["atk"], hit["hp"], hit["cost"]),
                              (atk, hp, 5), name)
             branches = hit["effects_v2"]["branches"]
-            self.assertEqual(len(branches), 1, name)
-            self.assertEqual(branches[0]["trigger"], "end_of_turn",
-                             name)
+            self.assertEqual([b["trigger"] for b in branches],
+                             expected_triggers[name], name)
 
 
 class TestDoubleAttackGrant(unittest.TestCase):

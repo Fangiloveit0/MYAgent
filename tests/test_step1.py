@@ -22,7 +22,20 @@ def _install_stubs():
     cv2.RETR_EXTERNAL = 0
     cv2.CHAIN_APPROX_SIMPLE = 2
     cv2.FONT_HERSHEY_SIMPLEX = 0
-    cv2.resize = lambda img, size: np.zeros((size[1], size[0], 3), dtype=np.uint8)
+    cv2.INTER_LINEAR = 1
+    cv2.INTER_CUBIC = 2
+    cv2.INTER_AREA = 3
+
+    def _resize(img, size, interpolation=None):
+        # 最近鄰縮放（保留平均顏色；全 discover 執行時此 stub
+        # 最先安裝，test_step27/28b 的假 OCR 靠顏色辨識格位，
+        # 舊版回全黑圖會使卡名橫幅 OCR 永遠讀不到）。
+        h, w = img.shape[:2]
+        ys = (np.arange(size[1]) * h // size[1]).clip(0, h - 1)
+        xs = (np.arange(size[0]) * w // size[0]).clip(0, w - 1)
+        return img[ys][:, xs]
+
+    cv2.resize = _resize
     cv2.absdiff = lambda a, b: np.abs(a.astype(int) - b.astype(int)).astype(np.uint8)
     cv2.cvtColor = lambda img, code: img
     cv2.inRange = lambda img, lo, hi: np.zeros(img.shape[:2], dtype=np.uint8)
@@ -37,13 +50,67 @@ def _install_stubs():
     sys.modules.setdefault("cv2", cv2)
 
     httpx = types.ModuleType("httpx")
-    httpx.Client = object
+
+    class _Client:
+        """httpx.Client 最小替身：接受 kwargs、可作 context manager。
+
+        舊版 Client=object 時 crawl_via_playwright 的
+        httpx.Client(timeout=15.0) 直接 TypeError；全 discover
+        執行時此 stub 最先安裝，後面 test_step32_gemini 的
+        _Client 裝不上。
+        """
+
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, *a, **k):
+            return None
+
+    httpx.Client = _Client
     httpx.get = lambda *a, **k: None
     sys.modules.setdefault("httpx", httpx)
 
     imagehash = types.ModuleType("imagehash")
-    imagehash.phash = lambda img, hash_size=8: "0" * 16
-    imagehash.hex_to_hash = lambda h: h
+
+    class FakeHash:
+        """內容敏感的簡化 pHash（8x8 灰階門檻，與 test_step3
+        的 stub 同演算法；支援 - 運算與 str() 轉 hex）。
+
+        舊版 phash 回 "0"*16 字串、hex_to_hash 回原字串，
+        全 discover 執行時最先安裝，rank_crop_candidates 的
+        q_hash - db_hash 變成 str - str 而 TypeError。
+        """
+
+        def __init__(self, bits):
+            self.bits = tuple(bits)
+
+        def __sub__(self, other):
+            return sum(a != b for a, b in zip(self.bits, other.bits))
+
+        def __str__(self):
+            value = 0
+            for b in self.bits:
+                value = (value << 1) | int(b)
+            return format(value, "016x")
+
+    def phash(img, hash_size=8):
+        small = img.convert("L").resize((hash_size, hash_size))
+        pixels = list(small.getdata())
+        mean = sum(pixels) / len(pixels)
+        return FakeHash([p > mean for p in pixels])
+
+    def hex_to_hash(text):
+        value = int(text, 16)
+        return FakeHash([(value >> (63 - i)) & 1 for i in range(64)])
+
+    imagehash.phash = phash
+    imagehash.hex_to_hash = hex_to_hash
     sys.modules.setdefault("imagehash", imagehash)
 
     rapid = types.ModuleType("rapidocr_onnxruntime")
@@ -62,8 +129,27 @@ def _install_stubs():
         def clipboard():
             return None
 
+    class QWidget:
+        """QWidget 最小替身：TacticalOverlay.__init__ 會呼叫
+        setWindowFlags/setAttribute/setGeometry；舊版 QWidget=object
+        時全 discover 執行下 test_step2/test_step21 實例化
+        overlay 即 AttributeError（此 stub 最先安裝，後面的
+        setdefault 裝不上）。"""
+
+        def setWindowFlags(self, flags):
+            self._flags = flags
+
+        def setAttribute(self, attr):
+            pass
+
+        def setGeometry(self, *a):
+            pass
+
+        def update(self):
+            self._updated = getattr(self, "_updated", 0) + 1
+
     qt_widgets.QApplication = QApplication
-    qt_widgets.QWidget = object
+    qt_widgets.QWidget = QWidget
     pyqt6 = types.ModuleType("PyQt6")
     pyqt6.QtWidgets = qt_widgets
     sys.modules.setdefault("PyQt6", pyqt6)

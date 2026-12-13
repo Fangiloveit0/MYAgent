@@ -532,12 +532,19 @@ class ControlPanelUiTest(unittest.TestCase):
             "ok": False, "kind": "deck_code", "qr_contents": ["AB12"],
             "decoder": "opencv", "error": "WB API 端點未查證",
             "guidance": di.DECK_CODE_GUIDANCE, "token_count": 0}
+        # 全 discover 執行時 control_panel.QFileDialog 是
+        # test_step43a 先裝的 stub（getOpenFileName 回 ""），
+        # 本檔的 _FakeFileDialog.next_path 寫不到它；測試期間
+        # 直接把本檔 fake 指給 control_panel，測完還原。
+        orig_dialog = cp.QFileDialog
+        cp.QFileDialog = _FakeFileDialog
         _FakeFileDialog.next_path = "/tmp/qr.png"
         try:
             self.panel._on_import_qr_image()
             text = self._finish_import()
         finally:
             cp.import_qr_image_file = orig
+            cp.QFileDialog = orig_dialog
             _FakeFileDialog.next_path = ""
         self.assertEqual(self.panel.qr_path_label.text(), "/tmp/qr.png")
         self.assertIn("QR 解碼（opencv）：AB12", text)

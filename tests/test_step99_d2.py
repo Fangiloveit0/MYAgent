@@ -154,7 +154,10 @@ class TestStep99D2Validator(unittest.TestCase):
         hit = lookup_token("神聖獵鷹")
         self.assertIsNotNone(hit)
         self.assertEqual((hit["atk"], hit["hp"], hit["cost"]), (2, 2, 3))
-        self.assertIn("rush", hit["keywords"])
+        # Step106C：官方 90061110 skill_text【疾馳】，本庫約定
+        # 疾馳→"storm"（突進→"rush"）；Step102 已更正 token_stats
+        # 為 ["storm"]，原 "rush" 預期過期。
+        self.assertIn("storm", hit["keywords"])
 
 
 class TestStep99D2Sequential(unittest.TestCase):
@@ -195,7 +198,11 @@ class TestStep99D2Sequential(unittest.TestCase):
         self.assertEqual(falcon.name, "神聖獵鷹")
         self.assertEqual((falcon.atk, falcon.hp), (2, 2))
         self.assertTrue(falcon.can_attack)  # 疾馳
-        self.assertFalse(falcon.can_face)
+        # Step106C：官方 90061110【疾馳】；本庫約定疾馳→"storm"
+        # （module_1_database.py:19-20、compile_effects_llm
+        # _KEYWORD_ZH），Step102 已把 token_stats 更正為 storm，
+        # 故召喚體可打臉；原 assertFalse 是 rush 時代的過期預期。
+        self.assertTrue(falcon.can_face)
         # 第 4 次：循環回 (1)——官網 Q&A：(3)發動後下次仍發動(1)；
         # 兩怪 2 血吃 3 傷死亡清場，且不重複召喚獵鷹
         _add_amulet(env, 0)

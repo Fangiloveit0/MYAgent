@@ -2197,6 +2197,54 @@ def cards_to_write(merged: dict, existing_cards: dict,
     return todo
 
 
+# Step105-2：11 張 fallback/demo 種子卡的四欄預設值（與
+# create_starter_seed 的 seeds 字面量一致）。僅供
+# backfill_starter_seed_fields 修復已存在於 cards.json 的舊
+# 種子記錄使用；兩處取值若漂移，test_step105_2 會失敗。
+_STARTER_SEED_IDS = (
+    "101101", "101201", "101202", "101301", "101302", "101303",
+    "101401", "101501", "101601", "101701", "101702",
+)
+_STARTER_SEED_FALLBACK_FIELDS = {
+    "card_set_id": 0,
+    "is_token": False,
+    "deck_enabled_num": 3,
+    "card_image_hash": "",
+}
+
+
+def backfill_starter_seed_fields(cards: dict) -> int:
+    """補齊已在卡池內的 fallback 種子卡四欄（純函式，就地修改）。
+
+    背景（Step105-2）：Step 104 只在 create_starter_seed 的
+    seeds 字面量補了四欄，但該函式僅在卡池為空時執行；crawl
+    的 cards_to_write 只寫入爬到的官方卡 id——已存在於
+    cards.json 的 11 張舊種子記錄（Step 104 合併前寫入、無
+    四欄）永遠不會被重寫；parse_raw_card 只處理爬蟲 raw，
+    也不經過種子卡。因此本機重跑 crawl+compile 後驗證報告
+    仍顯示 44 個缺漏警告（各欄 11/993）。
+    本函式只補「缺鍵或值為 None」的欄位，絕不覆寫已有實值；
+    card_image_hash 補 ""（無真實 hash，不編造），validator
+    仍會將空字串計為缺漏，此 11 個警告為有意保留。
+    回傳實際補過欄位的卡片張數。
+    """
+    if not isinstance(cards, dict):
+        return 0
+    repaired = 0
+    for cid in _STARTER_SEED_IDS:
+        card = cards.get(cid)
+        if not isinstance(card, dict):
+            continue
+        changed = False
+        for field, value in _STARTER_SEED_FALLBACK_FIELDS.items():
+            if field not in card or card[field] is None:
+                card[field] = value
+                changed = True
+        if changed:
+            repaired += 1
+    return repaired
+
+
 def compile_card_effects(text: str, card_type: str) -> tuple[str, dict]:
     """基礎正則效果編譯（完整職業機制分支由 compile_effects_llm.py 覆寫寫入 effects_v2）"""
     effects = {
@@ -2801,6 +2849,16 @@ class CardDatabase:
             if not self.cards:
                 self.create_starter_seed()
             return False
+        # Step105-2：修復已在卡池內的舊 fallback 種子卡四欄
+        # （見 backfill_starter_seed_fields；create_starter_seed
+        #  只在空庫時執行、crawl 只寫爬到的官方卡 id，舊記錄
+        #  否則永遠不會被補欄）。置於最終 save 之前，修復隨
+        #  本次 crawl 落檔，下游 compile 驗證即見效。
+        repaired = backfill_starter_seed_fields(self.cards)
+        if repaired:
+            print(f"[Database] 已補齊 {repaired} 張 fallback 種子卡"
+                  "的四欄（card_set_id/is_token/deck_enabled_num/"
+                  "card_image_hash）。")
         self.save()
         self.load()
         if api_complete and not interrupted:
