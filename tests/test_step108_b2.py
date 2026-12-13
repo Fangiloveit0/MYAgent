@@ -72,29 +72,73 @@ class _FakeWidget:
         return lambda *a, **k: None
 
 
+class _FakePyQtSignal:
+    """pyqtSignal 最小替身：接受簽名參數、可 connect/emit。"""
+
+    def __init__(self, *args, **kwargs):
+        self.handlers = []
+
+    def connect(self, fn):
+        self.handlers.append(fn)
+
+    def emit(self, *args, **kwargs):
+        for fn in self.handlers:
+            fn(*args, **kwargs)
+
+
 def _install_qt_stubs():
     if "control_panel" in sys.modules:
         return sys.modules["control_panel"]
-    widgets = types.ModuleType("PyQt6.QtWidgets")
+    # 只補缺口、不覆寫：共用 stub（test_step1 完整版）已存在時
+    # setdefault 原樣保留，缺屬性才補；絕不以直接指派
+    # sys.modules[name] = mod 取代模組——舊寫法會蓋掉完整 stub，
+    # 使後面載入 module_6_overlay 的測試因缺 QRect 而 ImportError。
+    # 單獨執行時 test_step1 不載入，此處新建的 stub 須夠完整，
+    # 才能 import control_panel（須含 QFileDialog、QComboBox、
+    # QCheckBox、QScrollArea、QRectF、QColor、QPainter、QPen 等）。
+    pyqt6 = sys.modules.setdefault("PyQt6", types.ModuleType("PyQt6"))
+    core = sys.modules.setdefault("PyQt6.QtCore",
+                                  types.ModuleType("PyQt6.QtCore"))
+    gui = sys.modules.setdefault("PyQt6.QtGui",
+                                 types.ModuleType("PyQt6.QtGui"))
+    widgets = sys.modules.setdefault("PyQt6.QtWidgets",
+                                     types.ModuleType("PyQt6.QtWidgets"))
     for name in ("QWidget", "QTabWidget", "QVBoxLayout", "QHBoxLayout",
                  "QLabel", "QLineEdit", "QTextEdit", "QPushButton",
-                 "QTableWidget", "QFrame", "QHeaderView", "QProgressBar"):
-        setattr(widgets, name, type(name, (_FakeWidget,), {}))
-    widgets.QTableWidgetItem = type(
-        "QTableWidgetItem", (_FakeWidget,), {})
-    widgets.QApplication = type("QApplication", (_FakeWidget,), {
-        "instance": classmethod(lambda cls: None)})
-    core = types.ModuleType("PyQt6.QtCore")
-    core.QTimer = type("QTimer", (_FakeWidget,), {})
-    core.Qt = types.SimpleNamespace()
-    gui = types.ModuleType("PyQt6.QtGui")
-    gui.QFont = type("QFont", (_FakeWidget,), {})
-    pyqt6 = types.ModuleType("PyQt6")
-    pyqt6.QtCore, pyqt6.QtGui, pyqt6.QtWidgets = core, gui, widgets
-    for name, mod in (("PyQt6", pyqt6), ("PyQt6.QtCore", core),
-                      ("PyQt6.QtGui", gui),
-                      ("PyQt6.QtWidgets", widgets)):
-        sys.modules[name] = mod
+                 "QTableWidget", "QFrame", "QHeaderView", "QProgressBar",
+                 "QComboBox", "QCheckBox", "QScrollArea", "QFileDialog"):
+        if not hasattr(widgets, name):
+            setattr(widgets, name, type(name, (_FakeWidget,), {}))
+    if not hasattr(widgets, "QTableWidgetItem"):
+        widgets.QTableWidgetItem = type(
+            "QTableWidgetItem", (_FakeWidget,), {})
+    if not hasattr(widgets, "QApplication"):
+        widgets.QApplication = type("QApplication", (_FakeWidget,), {
+            "instance": classmethod(lambda cls: None)})
+    elif not hasattr(widgets.QApplication, "instance"):
+        # 共用 stub 的 QApplication 若無 instance（如 test_step1
+        # 版），只補該 classmethod，不換掉整個類別。
+        widgets.QApplication.instance = classmethod(lambda cls: None)
+    if not hasattr(core, "QTimer"):
+        core.QTimer = type("QTimer", (_FakeWidget,), {})
+    if not hasattr(core, "Qt"):
+        core.Qt = types.SimpleNamespace()
+    for name in ("QRect", "QRectF", "QObject"):
+        if not hasattr(core, name):
+            setattr(core, name, type(name, (_FakeWidget,), {}))
+    if not hasattr(core, "pyqtSignal"):
+        core.pyqtSignal = _FakePyQtSignal
+    for name in ("QFont", "QColor", "QPainter", "QPen"):
+        if not hasattr(gui, name):
+            setattr(gui, name, type(name, (_FakeWidget,), {}))
+    # 父套件屬性同樣只補不覆寫（from PyQt6.QtCore import … 走
+    # sys.modules，不靠它；但 import PyQt6 後取屬性時需要）。
+    if getattr(pyqt6, "QtCore", None) is None:
+        pyqt6.QtCore = core
+    if getattr(pyqt6, "QtGui", None) is None:
+        pyqt6.QtGui = gui
+    if getattr(pyqt6, "QtWidgets", None) is None:
+        pyqt6.QtWidgets = widgets
     import control_panel
     return control_panel
 
