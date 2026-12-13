@@ -133,6 +133,11 @@ def parse_deck_counts(text):
         if m:
             name = m.group(1).strip()
             continue
+        # Step 77：evolved 變體逐行尾註 card_id，不計入卡名
+        line = re.sub(r"\s*#\s*card_id\s*[:：]\s*\d+\s*$", "",
+                      line, flags=re.I)
+        if not line:
+            continue
         tokens = [t for t in re.split(r"[\s,，;；]+", line) if t]
         if tokens and all(t.isdigit() and len(t) >= 4
                            for t in tokens):

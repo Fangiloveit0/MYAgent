@@ -594,6 +594,10 @@ def format_evolved_deck_text(deck_ids, db, *, archetype_name: str,
     卡名優先 name_ja（與既有 variant 牌表一致，build-meta 可
     對應 card_id），缺漏退 name，再缺漏用 card_id 本身
     （parse_deck_text 支援 card_id 行，不捏造卡名）。
+    Step 77：每行尾註 card_id，build-meta 優先以 id 對應，
+    不受卡名語言影響（卡池缺 name_ja 時退中文名，舊版
+    build-meta 只索引日文名，evolved 變體只對應 30/40
+    致 setup_all 中斷）。
     排序：費用 -> 卡名，方便人工檢視 diff。
     """
     cards = _cards_of(db)
@@ -637,7 +641,7 @@ def format_evolved_deck_text(deck_ids, db, *, archetype_name: str,
     for cid in sorted(counts, key=sort_key):
         card = cards.get(cid) or {}
         name = card.get("name_ja") or card.get("name") or cid
-        lines.append(f"{name} x{counts[cid]}")
+        lines.append(f"{name} x{counts[cid]}  # card_id: {cid}")
     return "\n".join(lines) + "\n"
 
 
