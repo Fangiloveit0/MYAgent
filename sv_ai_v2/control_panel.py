@@ -1951,8 +1951,9 @@ def load_sandbox_leaderboard(base_dir=None) -> dict:
     """讀既有沙盒狀態供排行榜/圓餅圖/冠軍顯示（不建立新狀態）。"""
     from ladder_sandbox import (
         class_champions, cr_class_distribution,
-        format_cr_class_distribution, format_leaderboard,
-        leaderboard, load_state)
+        filter_user_decks, format_cr_class_distribution,
+        format_leaderboard, leaderboard, load_selected_user_decks,
+        load_state, load_user_decks, user_deck_rankings)
     state = load_state(base_dir)
     if state is None:
         distribution = cr_class_distribution(None)
@@ -1963,7 +1964,7 @@ def load_sandbox_leaderboard(base_dir=None) -> dict:
                 "cr_distribution_text":
                     format_cr_class_distribution(
                         distribution=distribution),
-                "champions": [],
+                "champions": [], "user_rows": [],
                 "text": "尚無天梯沙盒紀錄：按「啟動天梯沙盒」"
                         "建立族群（每職業 AI 數量可調整，"
                         "預設 10 名；需先 build-meta 填滿"
@@ -1979,6 +1980,9 @@ def load_sandbox_leaderboard(base_dir=None) -> dict:
                 format_cr_class_distribution(
                     distribution=distribution),
             "champions": class_champions(state),
+            "user_rows": user_deck_rankings(state, filter_user_decks(
+                load_user_decks(base_dir),
+                load_selected_user_decks(base_dir))),
             "text": format_leaderboard(state)}
 
 def reset_ladder_sandbox(base_dir=None) -> dict:
@@ -5707,6 +5711,23 @@ class ControlPanel(QWidget):
             except Exception:
                 pass
         layout.addWidget(self.sandbox_table)
+        user_title = QLabel("★ 匯入牌組排名（金色）")
+        user_title.setObjectName("sectionLabel")
+        layout.addWidget(user_title)
+        self.sandbox_user_table = QTableWidget()
+        self.sandbox_user_table.setColumnCount(8)
+        self.sandbox_user_table.setHorizontalHeaderLabels(
+            ["名次", "匯入牌組", "CR", "段位", "勝率",
+             "勝-敗-和", "局數", "狀態"])
+        try:
+            self.sandbox_user_table.setMinimumHeight(120)
+        except Exception:
+            pass
+        layout.addWidget(self.sandbox_user_table)
+        self.sandbox_user_empty = QLabel(
+            "尚無匯入牌組排名資料（勾選匯入牌組並跑一輪後顯示）")
+        self.sandbox_user_empty.setObjectName("hintLabel")
+        layout.addWidget(self.sandbox_user_empty)
         log_title = QLabel("推演紀錄（淘汰與填補）")
         log_title.setObjectName("sectionLabel")
         layout.addWidget(log_title)
@@ -7013,6 +7034,35 @@ class ControlPanel(QWidget):
         finally:
             try:
                 self.sandbox_table.setUpdatesEnabled(True)
+            except Exception:
+                pass
+        # Step131 匯入排名區塊
+        utable = getattr(self, "sandbox_user_table", None)
+        if utable is not None:
+            urows = info.get("user_rows") or []
+            try:
+                utable.setRowCount(len(urows))
+                for i, r in enumerate(urows):
+                    vals = [r.get("rank") or "-", "★" + str(r["name"]),
+                            r.get("cr") if r.get("cr") is not None else "-",
+                            r.get("tier") or "-",
+                            (f"{r['winrate']:.1%}" if r.get("winrate")
+                             is not None else "-"),
+                            f"{r.get('wins',0)}-{r.get('losses',0)}"
+                            f"-{r.get('draws',0)}",
+                            r.get("games", 0),
+                            "現役" if r.get("in_roster") else "未進名單"]
+                    for j, v in enumerate(vals):
+                        item = QTableWidgetItem(str(v))
+                        try:
+                            from PyQt6.QtGui import QBrush, QColor
+                            item.setBackground(QBrush(QColor("#ffd54d")))
+                        except Exception:
+                            pass
+                        utable.setItem(i, j, item)
+                empty = getattr(self, "sandbox_user_empty", None)
+                if empty is not None:
+                    empty.setVisible(not urows)
             except Exception:
                 pass
         if signature is not None:
