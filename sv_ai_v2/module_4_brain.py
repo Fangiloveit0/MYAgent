@@ -1312,7 +1312,8 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
                          episodes: int = 0,
                          deck_names: list = None,
                          user_deck_index: int = None,
-                         curriculum: dict = None) -> dict:
+                         curriculum: dict = None,
+                         loss: float = None) -> dict:
     """訓練後評估（Step 18/21 B2，Step 26C 校準）：新 vs 舊/隨機。
 
     退步採兩階段檢定：第一階段 eval_games（預設 30）局勝率
@@ -1325,6 +1326,11 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
     退步時還原正式權重與記憶體模型為舊權重（優先於
     candidate 存檔，見 handle_regression_weights）；未退步
     保留新權重（備份 .prev.pt 仍保留供手動還原）。
+    Step114 C：loss 為訓練迴圈傳入的 loss_ema（訓練診斷
+    印出的同一數值），寫入 record 的 "loss" 欄位落檔
+    train_eval.jsonl，供事後驗證 loss 下降；未傳入或
+    訓練全程無更新時為 None（舊紀錄無此欄位是正常的，
+    不回補假值）。
     結果 append data/train_eval.jsonl。回傳評估 record。
     """
     from curriculum import normalize_curriculum
@@ -1390,9 +1396,20 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
         make_random_policy(random.Random(seed)),
         games=eval_games, seed=seed, **pair_kwargs)
     regression = is_regression(vs_old)
+    # Step114 C：loss 落檔——只採信有限數字，否則記 None
+    #（訓練全程無更新、或呼叫端未傳入時皆如此，不編造）。
+    loss_value = None
+    if loss is not None and not isinstance(loss, bool):
+        try:
+            loss_value = float(loss)
+        except (TypeError, ValueError):
+            loss_value = None
+        if loss_value is not None and not math.isfinite(loss_value):
+            loss_value = None
     record = {
         "episodes": int(episodes),
         "eval_games": int(eval_games),
+        "loss": loss_value,
         "vs_old": vs_old,
         "vs_random": vs_random,
         "regression": bool(regression),
@@ -1468,7 +1485,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      sandbox_replay_buffer: bool = True,
                      sandbox_buffer_base_dir: str = None,
                      sandbox_buffer_max_samples: int = 8192,
-                     sandbox_buffer_fraction: float = 0.25):
+                     sandbox_buffer_fraction: float = 0.25,
+                     should_stop=None):
     """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
 
     value target 加入 reward shaping（血量差/場面價值，±0.15）。
@@ -1536,6 +1554,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     sandbox_buffer_fraction 比例（預設 25%），與 MCTS
     自我對局樣本共同更新同一權重。統計見
     model._sandbox_feedback_info。
+    Step114 使用者停止：should_stop() 回 True 時在
+    episode／平行輪邊界提前結束訓練（不還原最佳快照、
+    不跑結束自動評估，權重以最近一次 checkpoint 為準），
+    model._user_stopped 為 True；進度回報 payload 含
+    episodes_per_sec（自訓練開始的平均速率，供 UI
+    即時速度顯示）。
     """
     if seed is not None:
         random.seed(seed)
@@ -1691,6 +1715,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     _reward_stats = empty_reward_stats()
     _episodes_done = [0]
     _early_stop_flag = [False]
+    _user_stop_flag = [False]  # Step114：使用者停止（不還原最佳快照）
     _deck_pair_counts = [0] * len(decks)
     _initial_state = copy.deepcopy(model.state_dict())
     _best_state = [copy.deepcopy(_initial_state)]
@@ -2343,8 +2368,9 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 targeted_stats["league"]["pool_size"] = \
                     len(_league_pool)
         if ep % progress_every == 0 or ep == episodes:
+            _elapsed = time.monotonic() - train_start
             print(format_train_progress(
-                ep, episodes, time.monotonic() - train_start,
+                ep, episodes, _elapsed,
                 len(buffer), steps=result["steps"]), flush=True)
             if progress_callback is not None:
                 try:
@@ -2353,7 +2379,9 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                         "targeted": bool(targeted),
                         "loss": episode_loss,
                         "buffer": len(buffer),
-                        "elapsed_sec": time.monotonic() - train_start,
+                        "elapsed_sec": _elapsed,
+                        "episodes_per_sec": (
+                            ep / _elapsed if _elapsed > 0 else None),
                         "targeted_stats": targeted_stats,
                         "workers": _effective_workers})
                 except Exception:
@@ -2384,6 +2412,9 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             for ep in range(1, episodes + 1):
                 if _early_stop_flag[0]:
                     break
+                if should_stop is not None and should_stop():
+                    _user_stop_flag[0] = True
+                    break
                 for group in optimizer.param_groups:
                     group["lr"] = lr_for_episode(lr, ep, episodes)
                 _ingest_result(_collect_single(
@@ -2393,6 +2424,9 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             for _round_eps in plan_episode_rounds(
                     episodes, _effective_workers):
                 if _early_stop_flag[0]:
+                    break
+                if should_stop is not None and should_stop():
+                    _user_stop_flag[0] = True
                     break
                 _round_start = time.monotonic()
                 _snapshot = snapshot_state_dict(model.state_dict())
@@ -2455,8 +2489,11 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         if _collector is not None:
             _collector.close()
     # Step28C：完成列加 episodes/sec；Step49A 附 workers/
-    # 實際模式（量測值，非保證加速比）。
+    # 實際模式（量測值，非保證加速比）。Step114：使用者停止
+    # 時以實際完成局數計，不拿要求局數冒充。
     _train_elapsed = time.monotonic() - train_start
+    _done_episodes = (_episodes_done[0] if _user_stop_flag[0]
+                      else episodes)
     _mode = ("parallel" if _collector is not None
              and _collector.mode == "parallel"
              else "fallback_single" if _fallback_reason
@@ -2466,14 +2503,18 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         "effective_workers": _effective_workers,
         "cpu_count": _worker_info["cpu_count"],
         "mode": _mode, "fallback_reason": _fallback_reason,
-        "episodes": episodes, "elapsed_sec": _train_elapsed,
-        "episodes_per_sec": (episodes / _train_elapsed
+        "episodes": _done_episodes, "elapsed_sec": _train_elapsed,
+        "episodes_per_sec": (_done_episodes / _train_elapsed
                              if _train_elapsed > 0 else 0.0)}
-    print(f"[Brain V2] 訓練完成：{episodes} episodes，"
+    print(f"[Brain V2] 訓練"
+          f"{'已停止' if _user_stop_flag[0] else '完成'}："
+          f"{_done_episodes} episodes，"
           f"總耗時 {_train_elapsed:.0f}s"
-          f"（{format_throughput(episodes, _train_elapsed, _effective_workers)}"
-          f"，模式 {_mode}），"
-          f"權重已存至 {MODEL_WEIGHTS_PATH}", flush=True)
+          f"（{format_throughput(_done_episodes, _train_elapsed, _effective_workers)}"
+          f"，模式 {_mode}）"
+          + (f"，權重以最近一次 checkpoint 為準"
+             if _user_stop_flag[0] else
+             f"，權重已存至 {MODEL_WEIGHTS_PATH}"), flush=True)
     # Step55：獎勵/防過擬合統計彙總與顯示
     _set_model_mode(model, False)
     model._reward_stats = reward_stats_summary(_reward_stats)
@@ -2505,8 +2546,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         targeted_stats["sandbox_feedback"] = dict(
             _sandbox_feedback)
     model._targeted_stats = targeted_stats
+    # Step114：使用者停止時 model 帶旗標，供
+    # targeted_training 判定 stopped。
+    model._user_stopped = bool(_user_stop_flag[0])
     # Step 18: 結束自動評估；退步時還原舊權重（見 run_train_evaluation）
-    if eval_games and int(eval_games) > 0:
+    # Step114：使用者停止時不跑結束自動評估（已要求停就停到底）。
+    if eval_games and int(eval_games) > 0 and not _user_stop_flag[0]:
         try:
             run_train_evaluation(
                 db, decks, model, device, old_state=old_state,
@@ -2516,7 +2561,10 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 + [f"meta#{i}" for i in range(
                     len(decks) - (1 if user_deck else 0))],
                 user_deck_index=user_deck_index,
-                curriculum=curr_summary)
+                curriculum=curr_summary,
+                # Step114 C：把訓練迴圈的 loss_ema 傳入評估
+                # record 落檔（無更新時為 None，不編造）。
+                loss=_diag["loss_ema"])
         except Exception as e:
             print(f"[Brain V2] 警告：訓練評估失敗（{e}），"
                   "權重與備份不受影響。")

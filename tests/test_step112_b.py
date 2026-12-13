@@ -2,8 +2,12 @@
 回合數／日期）、快進／快退／跳至指定步數、事件時間線、單局摘要
 與回放統計（Qt stub，寫法同 test_step108_b2）。
 
-覆蓋：純函式 replay_matches_filter / filter_replay_summaries /
-filter_replays / format_replay_stats / replay_timeline_events /
+Step114 D 收斂：B 線內聯純函式已刪除，篩選／統計／時間線
+改由 replay_query.py 為單一來源；本檔純函式測試改測收斂後
+的 UI 入口（apply_replay_filter／format_replay_stats／
+format_replay_timeline），等價性斷言見 tests/test_step114_d.py。
+
+覆蓋：純函式 apply_replay_filter / format_replay_stats /
 format_replay_timeline / format_replay_match_summary /
 normalize_replay_outcome_filter；UI 接線（篩選列套用與清除、
 快進快退夾住、跳轉、摘要與時間線框隨步驟更新）。
@@ -251,22 +255,6 @@ def _install_qt_stubs():
 cp = _install_qt_stubs()
 
 
-def _summary(**overrides):
-    base = {"id": "replay_x", "round": 3,
-            "player_names": ["皇家冠軍", "巫師變體"],
-            "agent_a_name": "皇家冠軍AI",
-            "agent_b_name": "巫師變體AI",
-            "class_a_name": "皇家", "class_b_name": "巫師",
-            "cr_a": 1300, "cr_b": 1100, "a_is_first": True,
-            "outcome": 1, "winner_name": "皇家冠軍",
-            "turns": 12, "steps": 40, "score": 55.0,
-            "featured_reason": "冠軍對局", "recorded_at":
-            "2026-12-13T10:00:00",
-            "label": "第3輪 皇家冠軍 vs 巫師變體"}
-    base.update(overrides)
-    return base
-
-
 def _replay_dict(**overrides):
     base = {
         "id": "replay_x", "seed": 42, "a_is_first": True,
@@ -313,94 +301,121 @@ def _replay_dict(**overrides):
 
 class TestReplayFilterPure(unittest.TestCase):
     def test_outcome_filter(self):
-        summaries = [_summary(outcome=1), _summary(outcome=-1),
-                     _summary(outcome=0)]
+        replays = [_replay_dict(outcome=1),
+                   _replay_dict(id="replay_y", outcome=-1,
+                                winner_name="巫師變體"),
+                   _replay_dict(id="replay_z", outcome=0,
+                                winner_name=None)]
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"outcome": "a_win"})), 1)
+            len(cp.apply_replay_filter(
+                replays, {"outcome": "a_win"})), 1)
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"outcome": "b_win"})), 1)
+            len(cp.apply_replay_filter(
+                replays, {"outcome": "b_win"})), 1)
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"outcome": "draw"})), 1)
+            len(cp.apply_replay_filter(
+                replays, {"outcome": "draw"})), 1)
         self.assertEqual(
-            len(cp.filter_replay_summaries(summaries, {})), 3)
+            len(cp.apply_replay_filter(replays, {})), 3)
         # 勝負缺失視為和局（與 replay_summary 預設一致）
-        missing = _summary()
+        missing = _replay_dict()
         del missing["outcome"]
-        self.assertTrue(cp.replay_matches_filter(
-            missing, {"outcome": "draw"}))
-        self.assertFalse(cp.replay_matches_filter(
-            missing, {"outcome": "a_win"}))
+        self.assertEqual(
+            len(cp.apply_replay_filter(
+                [missing], {"outcome": "draw"})), 1)
+        self.assertEqual(
+            len(cp.apply_replay_filter(
+                [missing], {"outcome": "a_win"})), 0)
 
     def test_agent_filter_matches_agent_and_player_names(self):
-        summaries = [_summary(agent_a_name="皇家冠軍AI"),
-                     _summary(agent_a_name="妖精快攻AI",
-                              agent_b_name="死靈中速AI",
-                              player_names=["妖精快攻", "死靈中速"])]
+        replays = [_replay_dict(),
+                   _replay_dict(
+                       id="replay_y",
+                       player_names=["妖精快攻", "死靈中速"],
+                       meta={"round": 3,
+                             "agent_a_name": "妖精快攻AI",
+                             "agent_b_name": "死靈中速AI",
+                             "featured_reason": "冠軍對局"})]
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"agent": "妖精"})), 1)
+            len(cp.apply_replay_filter(
+                replays, {"agent": "妖精"})), 1)
         # 不分大小寫、對玩家名亦可
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"agent": "死靈中速"})), 1)
+            len(cp.apply_replay_filter(
+                replays, {"agent": "死靈中速"})), 1)
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"agent": "不存在"})), 0)
+            len(cp.apply_replay_filter(
+                replays, {"agent": "不存在"})), 0)
 
     def test_turns_range_filter(self):
-        summaries = [_summary(turns=8), _summary(turns=12),
-                     _summary(turns=20)]
+        replays = [_replay_dict(turns=8),
+                   _replay_dict(id="replay_y", turns=12),
+                   _replay_dict(id="replay_z", turns=20)]
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"min_turns": 12})), 2)
+            len(cp.apply_replay_filter(
+                replays, {"min_turns": 12})), 2)
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"max_turns": 12})), 2)
+            len(cp.apply_replay_filter(
+                replays, {"max_turns": 12})), 2)
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"min_turns": 10, "max_turns": 15})), 1)
-        # 回合數缺失不排除
-        missing = _summary()
-        del missing["turns"]
-        self.assertTrue(cp.replay_matches_filter(
-            missing, {"min_turns": 99}))
+            len(cp.apply_replay_filter(
+                replays, {"min_turns": 10, "max_turns": 15})), 1)
+        # 回合數缺失：真實路徑經 replay_summary 視為 0，
+        # 故 min_turns=99 時排除（與收斂前 filter_replays
+        # 行為一致；舊摘要層「缺失不排除」斷言測的是
+        # 摘要 dict 缺鍵的不可達路徑，收斂後不再保留）。
+        missing = _replay_dict()
+        missing["turns"] = None
+        self.assertEqual(
+            len(cp.apply_replay_filter(
+                [missing], {"min_turns": 99})), 0)
+        self.assertEqual(
+            len(cp.apply_replay_filter([missing], {})), 1)
 
     def test_date_filter_prefix(self):
-        summaries = [_summary(recorded_at="2026-12-13T10:00:00"),
-                     _summary(recorded_at="2026-12-12T09:00:00")]
+        replays = [_replay_dict(recorded_at="2026-12-13T10:00:00"),
+                   _replay_dict(id="replay_y",
+                                recorded_at="2026-12-12T09:00:00")]
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"date": "2026-12-12"})), 1)
+            len(cp.apply_replay_filter(
+                replays, {"date": "2026-12-12"})), 1)
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"date": "2026-12-13"})), 1)
+            len(cp.apply_replay_filter(
+                replays, {"date": "2026-12-13"})), 1)
         self.assertEqual(
-            len(cp.filter_replay_summaries(
-                summaries, {"date": "2026-12-11"})), 0)
+            len(cp.apply_replay_filter(
+                replays, {"date": "2026-12-11"})), 0)
 
     def test_filter_replays_uses_backend_summaries(self):
         replays = [_replay_dict(outcome=1),
                    _replay_dict(id="replay_y", outcome=-1,
                                 winner_name="巫師變體")]
-        kept = cp.filter_replays(replays, {"outcome": "b_win"})
+        kept = cp.apply_replay_filter(replays, {"outcome": "b_win"})
         self.assertEqual(len(kept), 1)
         self.assertEqual(kept[0]["id"], "replay_y")
-        self.assertEqual(len(cp.filter_replays(replays, {})), 2)
+        self.assertEqual(len(cp.apply_replay_filter(replays, {})), 2)
 
     def test_format_replay_stats_counts_and_averages(self):
-        summaries = [_summary(outcome=1, turns=10, steps=40,
-                              featured_reason="冠軍對局",
-                              recorded_at="2026-12-12T09:00:00"),
-                     _summary(outcome=-1, turns=20, steps=60,
-                              featured_reason=None,
-                              recorded_at="2026-12-13T10:00:00"),
-                     _summary(outcome=0, turns=30, steps=80,
-                              featured_reason=None,
-                              recorded_at="2026-12-13T11:00:00")]
-        text = cp.format_replay_stats(summaries)
+        replays = [
+            _replay_dict(outcome=1, turns=10,
+                         steps=[{}] * 40,
+                         recorded_at="2026-12-12T09:00:00"),
+            _replay_dict(id="replay_y", outcome=-1, turns=20,
+                         steps=[{}] * 60,
+                         recorded_at="2026-12-13T10:00:00",
+                         winner_name="巫師變體",
+                         meta={"round": 3,
+                               "agent_a_name": "皇家冠軍AI",
+                               "agent_b_name": "巫師變體AI"}),
+            _replay_dict(id="replay_z", outcome=0, turns=30,
+                         steps=[{}] * 80,
+                         recorded_at="2026-12-13T11:00:00",
+                         winner_name=None,
+                         meta={"round": 3,
+                               "agent_a_name": "皇家冠軍AI",
+                               "agent_b_name": "巫師變體AI"}),
+        ]
+        text = cp.format_replay_stats(replays)
         self.assertIn("共 3 局", text)
         self.assertIn("A 勝 1／B 勝 1／和局 1", text)
         self.assertIn("A 勝率 50.0%", text)
@@ -411,16 +426,11 @@ class TestReplayFilterPure(unittest.TestCase):
 
     def test_format_replay_stats_empty_and_no_decided(self):
         self.assertIn("無資料", cp.format_replay_stats([]))
-        text = cp.format_replay_stats([_summary(outcome=0)])
+        text = cp.format_replay_stats([_replay_dict(outcome=0)])
         self.assertIn("A 勝率 無資料", text)
 
-    def test_timeline_events_and_format_marks_current(self):
+    def test_timeline_format_marks_current(self):
         replay = _replay_dict()
-        events = cp.replay_timeline_events(replay)
-        self.assertEqual(len(events), 2)
-        self.assertEqual(events[0]["step_no"], 1)
-        self.assertEqual(events[1]["actor_name"], "巫師變體")
-        self.assertTrue(events[1]["illegal"])
         text = cp.format_replay_timeline(replay, current_index=1)
         self.assertIn("事件時間線（共 2 步）", text)
         self.assertIn("▶ 第 2/2 步", text)
@@ -543,6 +553,11 @@ class TestReplay112BUI(unittest.TestCase):
                      "sandbox_replay_ffwd_btn",
                      "sandbox_replay_jump_input",
                      "sandbox_replay_jump_btn",
+                     "sandbox_replay_jump_turn_input",
+                     "sandbox_replay_jump_turn_btn",
+                     "sandbox_replay_export_json_btn",
+                     "sandbox_replay_export_text_btn",
+                     "sandbox_showcase_box",
                      "sandbox_replay_summary_box",
                      "sandbox_replay_timeline_box"):
             self.assertTrue(hasattr(self.panel, attr), attr)
@@ -552,6 +567,15 @@ class TestReplay112BUI(unittest.TestCase):
             self.panel.sandbox_replay_rewind_btn.text(), "快退 10 步")
         self.assertEqual(
             self.panel.sandbox_replay_jump_btn.text(), "跳至該步")
+        self.assertEqual(
+            self.panel.sandbox_replay_jump_turn_btn.text(),
+            "跳至該回合")
+        self.assertEqual(
+            self.panel.sandbox_replay_export_json_btn.text(),
+            "匯出本局（JSON）")
+        self.assertEqual(
+            self.panel.sandbox_replay_export_text_btn.text(),
+            "匯出本局（文字）")
         # 尚無回放時摘要/時間線明示無資料，不編造
         self.assertIn("無資料", self.panel.sandbox_replay_summary_box
                       .toPlainText())

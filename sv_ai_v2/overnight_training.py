@@ -204,7 +204,7 @@ def run_overnight(main_deck_ids, main_name=None, db=None,
                 main_ids, main_name=main_name or "使用中牌組",
                 db=db, episodes=episodes_per_round,
                 base_dir=base_dir, workers=workers,
-                log_callback=log)
+                log_callback=log, should_stop=should_stop)
             ladder = outcome.get("ladder") or {}
             return {"ok": bool(outcome.get("ok")),
                     "episodes": episodes_per_round

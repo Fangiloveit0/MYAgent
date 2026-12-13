@@ -17,6 +17,9 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
       （evolution.evaluate_deck_vs_meta）、針對性訓練啟動
       （episodes + 平行 worker 數選擇，workers=-1 自動偵測；
       後端不支援 workers 時明示降級，不假裝平行）。
+      Step114 新增訓練流程一鍵入口：重訓全流程 setup_all、
+      crawl／compile／build-meta 單步、校準 calibrate、
+      一般訓練（非針對性）、重置模型（權重），皆背景執行。
   3 變體演進：以匯入的使用中牌組為母體呼叫
       evolution.run_evolution_from_deck（並行子任務介面；
       缺席時明示未就緒）；無使用中牌組明示先匯入。
@@ -27,6 +30,8 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
       match_log 統計、train_eval 最新結果。Step108B 新增
       訓練曲線（評估勝率趨勢 + 最近 20 局對局勝率）與
       效能量測 bench 入口（結果呈現、不寫入設定）。
+      Step114 新增 bench「套用建議 sims」確認按鈕（寫入
+      ismcts_config.json，run_bench_for_ui 本身仍唯讀）。
   6 天梯沙盒（Step59/60/64/66）：控制列固定可見
       （啟動/先跑一輪/停止不進捲動區，Step66 修正
       按鈕被輸入框擠出畫面），每職業 AI 數量與同時
@@ -39,7 +44,10 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
       上一步/下一步逐步看手牌/場面/血量/PP 變化），
       整合在同一 UI 不另開視窗。Step108B 新增即時推演
       速度（局/秒，排行榜刷新時由 total_games 推算）
-      與結束後本段平均速度顯示。Step78 沙盒預設以與
+      與結束後本段平均速度顯示。Step114 D 回放收斂：
+      篩選／統計／時間線改由 replay_query.py 為單一來源，
+      另加跳至指定回合、單局匯出（JSON／文字）、現場推演
+      結果專用框（不再覆寫推演紀錄）。Step78 沙盒預設以與
       針對性訓練相同模型批次推演（無權重降級貪婪明示），
       對局樣本回饋訓練、高 CR 構築入訓練對手池。
   7 打牌助手（Step80，最終用途）：一鍵開啟/停止 live
@@ -57,9 +65,11 @@ start_evolution 等），不需 Qt 顯示即可單測；PyQt6 import 失敗時
 import hashlib
 import inspect
 import json
+import math
 import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -115,6 +125,11 @@ try:
         from PyQt6.QtWidgets import QCheckBox
     except Exception:
         QCheckBox = None
+    try:  # Step114 破壞性操作確認對話框；缺席時（測試 stub）
+        # 改用兩段式按鈕確認，見 ControlPanel._confirm_step
+        from PyQt6.QtWidgets import QMessageBox
+    except Exception:
+        QMessageBox = None
     try:  # Step64 沙盒分頁捲動 + CR 圓餅圖；缺席時文字圖例備援
         from PyQt6.QtWidgets import QScrollArea
         from PyQt6.QtCore import QRectF
@@ -219,6 +234,15 @@ QLabel#handCard { color:#1c1c1e; font-size:12px;
 QLabel#handCardPlayable { color:#1c1c1e; font-size:12px;
   font-weight:600; background:#ffffff; border:2px solid #007aff;
   border-radius:8px; padding:4px 6px; }
+/* Step114E：護符／紋章 label（_add_player_rows 用 amuletCard／
+  emblemCard；先前 QSS 無對應規則，深色戰場上與其他卡片樣式
+  不一致。字級／圓角／留白比照 followerCard，底色區分種類） */
+QLabel#amuletCard { color:#1c1c1e; font-size:13px;
+  background:#e6f4e3; border:2px solid #7fb069; border-radius:10px;
+  padding:6px 8px; }
+QLabel#emblemCard { color:#1c1c1e; font-size:13px;
+  background:#f4e9f9; border:2px solid #a06fc0; border-radius:10px;
+  padding:6px 8px; }
 /* Step76 回放動畫：行動高亮/血量變化/進化特效 */
 QLabel#boardBanner { color:#ffffff; font-size:20px; font-weight:800;
   background:#7d3ff2; border:2px solid #ffd60a; border-radius:12px;
@@ -1821,7 +1845,8 @@ def extract_episodes_per_sec(result):
         "throughput_eps", "episodes_per_second"))
     if value is not None:
         return value
-    for nested_key in ("training_stats", "stats", "train_stats"):
+    for nested_key in ("training_stats", "stats", "train_stats",
+                       "targeted_stats"):
         nested = result.get(nested_key)
         if isinstance(nested, dict):
             value = extract_episodes_per_sec(nested)
@@ -1867,7 +1892,8 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
                              SANDBOX_AGENTS_PER_CLASS_DEFAULT),
                          workers=DEFAULT_WORKERS,
                          policy_mode="model",
-                         model_batch_size=None) -> dict:
+                         model_batch_size=None,
+                         progress_callback=None) -> dict:
     """天梯沙盒（Step59/64/66）：每職業 AI 數量與同時
     打牌 worker 數可調整、CR 配對。
 
@@ -1888,7 +1914,8 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
         log_callback=log_callback, should_stop=should_stop,
         reset=reset, record_replays=record_replays,
         workers=workers, policy_mode=policy_mode,
-        model_batch_size=model_batch_size)
+        model_batch_size=model_batch_size,
+        progress_callback=progress_callback)
 
 def run_sandbox_showcase(manager=None, base_dir=None,
                          seed=None, policy_mode="model") -> dict:
@@ -1993,7 +2020,8 @@ def start_targeted_training(manager=None, episodes=200,
                             games_per_opponent=2, base_dir=None,
                             log_callback=None,
                             progress_callback=None,
-                            workers=DEFAULT_WORKERS) -> dict:
+                            workers=DEFAULT_WORKERS,
+                            should_stop=None) -> dict:
     """針對性訓練：使用中牌組為主方 vs 全部主流+變體輪替。
 
     manager 未注入時自行建立（載入已存牌組並設使用中）；
@@ -2004,6 +2032,9 @@ def start_targeted_training(manager=None, episodes=200,
     workers：平行訓練 worker 數（-1 自動偵測，Step49C）；
     targeted_training.run_targeted_training 接受 workers 才傳入，
     不接受時明示降級警告（workers_applied=False），不假裝平行。
+    Step114：should_stop() 回 True 時在階段邊界提前結束
+    （前/後評估為對手邊界，訓練中為 episode 邊界）；
+    後端不接受時不傳入。
     """
     try:
         mgr = manager if manager is not None else _make_deck_manager()
@@ -2048,6 +2079,11 @@ def start_targeted_training(manager=None, episodes=200,
         for p in params.values()))
     if league_applied:
         kwargs["opponent_league"] = True
+    stop_applied = ("should_stop" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD
+        for p in params.values()))
+    if stop_applied:
+        kwargs["should_stop"] = should_stop
     result = run_targeted_training(main_ids, **kwargs)
     if isinstance(result, dict):
         result = dict(result)
@@ -2290,6 +2326,102 @@ def format_sandbox_final_speed(result) -> str | None:
             f"（共 {games} 局，耗時 {float(hours):.2f} 小時）")
 
 
+# Step114E：診斷與報告（P2-3/4/5/6，live 分頁「診斷與報告」區用）
+# 牌效稽核報告檔名（compile_effects_llm.py 寫出的 data/*.txt）。
+AUDIT_REPORT_FILES = ("needs_llm_report.txt",
+                      "effects_audit_report.txt")
+AUDIT_REPORT_LABELS = {
+    "needs_llm_report.txt": "未解析牌效清單（needs_llm）",
+    "effects_audit_report.txt": "牌效稽核覆蓋報告（人工覆寫覆蓋）",
+}
+
+
+def format_audit_reports_text(base_dir=None) -> str:
+    """讀 data/ 下牌效稽核報告檔並組顯示文字（純函式，只讀檔）。
+
+    兩檔皆不存在時明示「尚無稽核報告」，不報錯、不捏造；
+    單檔缺失只顯示該檔的缺失提示，另一檔仍照常顯示；
+    讀取失敗顯示錯誤原因，不拋例外。
+    """
+    base = _base(base_dir)
+    parts = []
+    found = 0
+    for name in AUDIT_REPORT_FILES:
+        path = os.path.join(base, "data", name)
+        label = AUDIT_REPORT_LABELS.get(name, name)
+        if not os.path.exists(path):
+            parts.append(f"【{label}】\n尚無報告檔：{name}\n"
+                         "（請先跑 compile 或 setup_all 產生）")
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+        except OSError as e:
+            parts.append(f"【{label}】\n讀取失敗：{e}")
+            continue
+        found += 1
+        parts.append(f"【{label}】（{name}）\n{text.rstrip()}")
+    if found == 0:
+        return ("尚無稽核報告：data/needs_llm_report.txt 與 "
+                "data/effects_audit_report.txt 皆不存在，"
+                "請先跑 compile（或 setup_all）產生後再檢視。")
+    return "\n\n".join(parts)
+
+
+def run_match_report_text(base_dir=None) -> str:
+    """實戰勝率報告文字（lazy import match_report，只讀檔）。
+
+    無對局紀錄時 match_report 側明示「尚無對局紀錄」，
+    不捏造勝率。供背景執行緒呼叫。
+    """
+    from match_report import (format_match_report, load_match_records,
+                              summarize_matches)
+    path = os.path.join(_base(base_dir), MATCH_LOG_REL)
+    records, bad = load_match_records(path)
+    return format_match_report(summarize_matches(records), bad)
+
+
+def run_check_meta_text() -> str:
+    """主流構築過期檢查文字（lazy import check_meta，純本地檢查）。
+
+    不連網、不寫檔。供背景執行緒呼叫。
+    """
+    from check_meta import check_meta, format_check_meta_report
+    return format_check_meta_report(check_meta())
+
+
+def run_diag_capture() -> str:
+    """感知診斷輸出文字：照 main.py --mode diag 建 perception 並
+    擷取一幀診斷，stdout 攔截成字串回傳（供背景執行緒呼叫）。
+
+    相機/遊戲視窗缺席時後端印中文提示即回傳，不拋例外；
+    其餘例外轉成一行錯誤文字，不讓背景執行緒靜默消失。
+    """
+    import io
+    from contextlib import redirect_stdout
+    try:
+        from module_1_database import CardDatabase
+        from module_3_belief_tracker import (
+            OpponentBeliefTracker, PlayerDeckManager)
+        from module_5_perception import ScreenPerception
+        from module_7_calibrator import run_identify_diagnostic
+        db = CardDatabase()
+        if not db.cards:
+            db.create_starter_seed()
+        deck_mgr = PlayerDeckManager(db)
+        belief = OpponentBeliefTracker(db)
+        perception = ScreenPerception(db, deck_mgr, belief)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            run_identify_diagnostic(perception)
+        text = buf.getvalue().strip()
+        return text or "[感知診斷] 診斷完成，但無輸出文字。"
+    except Exception as e:
+        return (f"[感知診斷] 執行失敗：{type(e).__name__}: {e}\n"
+                "請確認遊戲視窗已開啟（1920×1080 無邊框、前景），"
+                "或改打 python main.py --mode diag 看完整訊息。")
+
+
 def run_bench_for_ui(iters=10, sims=None, runner=None) -> dict:
     """UI 用 bench 執行（背景執行緒呼叫；lazy import bench）。
 
@@ -2363,34 +2495,509 @@ def format_bench_result(result: dict) -> str:
         f"{result.get('source', '—')}）→ 建議 "
         f"{result.get('recommended_sims', '—')}；"
         "未寫入 ismcts_config.json（UI 量測僅供參考，"
-        "要套用請跑 python main.py --mode bench）")
+        "要套用請按「套用建議 sims」）")
     return "\n".join(lines)
 
 
-def load_training_curve(base_dir=None, recent=12) -> dict:
+# -- Step114：訓練流程一鍵入口（P0-1/2/3/6/7/8） ------------------
+# 後端純函式與 UI 分離：不需 Qt 顯示即可單測；runner 可注入
+# （測試用假執行器，不真的啟動 bat 或訓練）。setup_all 步驟
+# 與 setup_all.bat 等價（同順序、同致命／警告政策），但不跑
+# bat 本身：bat 內有 pause 等待按鍵，背景執行會卡住。
+SETUP_ALL_EPISODES = 1000
+GENERAL_TRAIN_DEFAULT_EPISODES = 500  # start_train.bat 預設
+CALIBRATE_DEFAULT_GAMES = 90  # calibration.DEFAULT_GAMES
+_PIPELINE_CWD = os.path.dirname(os.path.abspath(__file__))
+
+
+def _default_command_runner(cmd, cwd=None):
+    """預設指令執行器：subprocess.run 並合併 stdout/stderr。"""
+    completed = subprocess.run(
+        cmd, cwd=cwd, capture_output=True, text=True,
+        encoding="utf-8", errors="replace")
+    output = (completed.stdout or "") + (completed.stderr or "")
+    return {"returncode": completed.returncode, "output": output}
+
+
+def run_command(cmd, cwd=None, runner=None) -> dict:
+    """跑一條外部指令（setup_all／crawl 等共用；runner 可注入測試用）。
+
+    runner(cmd, cwd=None) 回傳 {returncode, output} 或
+    CompletedProcess；任何失敗回 {ok: False, error}，不拋例外；
+    輸出只留尾段 2000 字，避免 log 框被長輸出塞爆。
+    """
+    run = runner or _default_command_runner
+    try:
+        result = run(cmd, cwd=cwd)
+    except Exception as e:
+        return {"ok": False, "cmd": list(cmd),
+                "error": f"指令執行失敗：{e}"}
+    if isinstance(result, dict):
+        rc = result.get("returncode")
+        output = result.get("output") or ""
+    else:  # 相容 subprocess.CompletedProcess
+        rc = getattr(result, "returncode", None)
+        output = ((getattr(result, "stdout", None) or "")
+                  + (getattr(result, "stderr", None) or ""))
+    output = str(output)
+    tail = output[-2000:] if len(output) > 2000 else output
+    if rc != 0:
+        return {"ok": False, "cmd": list(cmd), "returncode": rc,
+                "error": f"指令結束碼 {rc}", "output": tail}
+    return {"ok": True, "cmd": list(cmd), "returncode": rc,
+            "output": tail}
+
+
+def _setup_all_step_commands():
+    """setup_all 步驟表（與 setup_all.bat 同順序、同政策）。
+
+    fatal=True 的步驟失敗即停；bench／calibrate 失敗只警告、
+    繼續（與 bat 的 WARN_BENCH／WARN_CALIBRATE 一致）。
+    """
+    python = sys.executable or "python"
+    return [
+        {"label": "[1/7] git 更新",
+         "cmd": ["git", "checkout", "main"], "fatal": True},
+        {"label": "[1/7] git 更新",
+         "cmd": ["git", "pull"], "fatal": True},
+        {"label": "[2/7] 爬蟲 crawl",
+         "cmd": [python, "main.py", "--mode", "crawl",
+                 "--max-pages", "60"], "fatal": True},
+        {"label": "[3/7] 重編譯 compile",
+         "cmd": [python, "compile_effects_llm.py",
+                 "--provider", "local", "--force"], "fatal": True},
+        {"label": "[4/7] build-meta",
+         "cmd": [python, "main.py", "--mode", "build-meta"],
+         "fatal": True},
+        {"label": "[5/7] bench",
+         "cmd": [python, "main.py", "--mode", "bench"],
+         "fatal": False},
+        {"label": "[6/7] 重置模型",
+         "cmd": [python, "reset_model_state.py"], "fatal": True},
+        {"label": "[6/7] 訓練 1000 局",
+         "cmd": [python, "main.py", "--mode", "train",
+                 "--episodes", str(SETUP_ALL_EPISODES),
+                 "--workers", "-1"], "fatal": True},
+        {"label": "[7/7] 校準 calibrate",
+         "cmd": [python, "main.py", "--mode", "calibrate",
+                 "--games", str(CALIBRATE_DEFAULT_GAMES)],
+         "fatal": False},
+    ]
+
+
+def run_setup_all(runner=None, log_callback=None) -> dict:
+    """重訓全流程（setup_all 等價步驟；背景執行緒呼叫）。
+
+    依序跑 _setup_all_step_commands（git 更新 → crawl →
+    compile → build-meta → bench → 重置模型＋訓練 1000 局
+    → 校準）；致命步失敗即停，bench／calibrate 失敗只警告。
+    回傳 {ok, steps: [{label, ok, fatal, error}], warnings,
+    error}；不拋例外。
+    """
+    steps = []
+    warnings = []
+    for spec in _setup_all_step_commands():
+        label = spec["label"]
+        if log_callback is not None:
+            log_callback(f"{label} 執行中…")
+        outcome = run_command(spec["cmd"], cwd=_PIPELINE_CWD,
+                              runner=runner)
+        steps.append({"label": label,
+                      "ok": outcome.get("ok", False),
+                      "fatal": spec["fatal"],
+                      "error": outcome.get("error"),
+                      "output": outcome.get("output") or ""})
+        if log_callback is not None:
+            if outcome.get("ok"):
+                log_callback(f"{label} 完成")
+            else:
+                log_callback(
+                    f"{label} 失敗：{outcome.get('error')}")
+        if not outcome.get("ok"):
+            if spec["fatal"]:
+                return {"ok": False, "steps": steps,
+                        "warnings": warnings,
+                        "error": f"{label} 失敗，已停止："
+                                f"{outcome.get('error')}"}
+            warnings.append(
+                f"{label} 失敗（僅警告，已繼續）："
+                f"{outcome.get('error')}")
+    return {"ok": True, "steps": steps, "warnings": warnings,
+            "error": None}
+
+
+def format_setup_all_result(result: dict) -> str:
+    """重訓全流程結果顯示文字（純函式）。"""
+    result = result or {}
+    lines = ["重訓全流程（setup_all）結果："]
+    for step in result.get("steps") or []:
+        if step.get("ok"):
+            lines.append(f"✓ {step.get('label')}")
+        elif step.get("fatal"):
+            lines.append(f"✗ {step.get('label')}（致命）："
+                         f"{step.get('error') or '原因未明'}")
+        else:
+            lines.append(f"△ {step.get('label')}（警告）："
+                         f"{step.get('error') or '原因未明'}")
+    for warning in result.get("warnings") or []:
+        lines.append(f"警告：{warning}")
+    if result.get("ok"):
+        if result.get("warnings"):
+            lines.append("全流程結束（有警告）：訓練已完成，"
+                         "警告步驟可單獨重跑，不需重跑全流程。")
+        else:
+            lines.append("全流程成功：更新、爬蟲、重編譯、"
+                         "build-meta、bench、重置＋訓練 1000 局、"
+                         "校準皆完成。下一步：開啟打牌助手。")
+    else:
+        lines.append(f"全流程未完成："
+                     f"{result.get('error') or '原因未明'}；"
+                     "後續步驟未執行。")
+    return "\n".join(lines)
+
+
+def _data_refresh_spec(step):
+    """crawl／compile／build-meta 單步指令（與 setup_all.bat
+    第 2–4 步相同參數）；未知步驟回 None。"""
+    python = sys.executable or "python"
+    specs = {
+        "crawl": {"label": "爬蟲 crawl",
+                  "cmd": [python, "main.py", "--mode", "crawl",
+                          "--max-pages", "60"]},
+        "compile": {"label": "重編譯 compile",
+                    "cmd": [python, "compile_effects_llm.py",
+                            "--provider", "local", "--force"]},
+        "build-meta": {"label": "更新主流 build-meta",
+                       "cmd": [python, "main.py",
+                               "--mode", "build-meta"]},
+    }
+    return specs.get(step)
+
+
+def run_data_refresh_step(step, runner=None,
+                          log_callback=None) -> dict:
+    """跑 crawl／compile／build-meta 其中一步（背景執行緒呼叫）。
+
+    回傳 {ok, step, label, error, output}；不拋例外。
+    """
+    spec = _data_refresh_spec(step)
+    if spec is None:
+        return {"ok": False, "step": step, "label": step,
+                "error": f"未知步驟：{step}", "output": ""}
+    if log_callback is not None:
+        log_callback(f"{spec['label']} 執行中…")
+    outcome = run_command(spec["cmd"], cwd=_PIPELINE_CWD,
+                          runner=runner)
+    if log_callback is not None:
+        if outcome.get("ok"):
+            log_callback(f"{spec['label']} 完成")
+        else:
+            log_callback(f"{spec['label']} 失敗："
+                         f"{outcome.get('error')}")
+    return {"ok": outcome.get("ok", False), "step": step,
+            "label": spec["label"],
+            "error": outcome.get("error"),
+            "output": outcome.get("output") or ""}
+
+
+def format_data_refresh_result(result: dict) -> str:
+    """單步資料更新結果顯示文字（純函式）。"""
+    result = result or {}
+    label = result.get("label") or result.get("step") or "資料更新"
+    if not result.get("ok"):
+        text = (f"{label}未完成："
+                f"{result.get('error') or '原因未明'}")
+        output = (result.get("output") or "").strip()
+        if output:
+            text += f"\n輸出尾段：\n{output}"
+        return text
+    text = f"{label}完成。"
+    output = (result.get("output") or "").strip()
+    if output:
+        text += f"\n輸出尾段：\n{output}"
+    return text
+
+
+def start_calibration(manager=None, games=90, base_dir=None,
+                      log_callback=None) -> dict:
+    """執行校準 calibrate（背景執行緒呼叫；包裝
+    calibration.run_calibration，games 預設 90）。
+
+    manager 未注入時自行建立；任何失敗回 {ok: False, error}，
+    不拋例外。run_calibration 的 print_fn 接 log_callback，
+    進度逐行回 UI。
+    """
+    try:
+        games_value = max(1, int(games))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "校準局數須為正整數"}
+    try:
+        mgr = manager if manager is not None else _make_deck_manager()
+    except Exception as e:
+        return {"ok": False, "error": f"卡片資料庫載入失敗：{e}",
+                "guidance": "請先跑 crawl / build-meta"}
+    try:
+        from calibration import run_calibration
+    except Exception as e:
+        return {"ok": False, "error": f"校準模組未就緒：{e}"}
+
+    def _print(msg):
+        if log_callback is not None:
+            log_callback(str(msg))
+
+    try:
+        result = run_calibration(
+            games=games_value, db=getattr(mgr, "db", None),
+            print_fn=_print)
+    except Exception as e:
+        return {"ok": False, "error": f"校準執行失敗：{e}"}
+    if not isinstance(result, dict):
+        return {"ok": False, "error": f"校準回傳格式異常：{result!r}"}
+    return dict(result)
+
+
+def format_calibration_result(result: dict) -> str:
+    """校準結果顯示文字（純函式）。"""
+    result = result or {}
+    if not result.get("ok"):
+        reason = (result.get("reason") or result.get("error")
+                  or "原因未明")
+        return (f"校準未完成：{reason}"
+                "（既有校準檔保留不動，可重跑校準）")
+    calib = result.get("calib") or {}
+    lines = ["校準完成：",
+             f"自我對局 {result.get('n_games')} 局、"
+             f"樣本 n={result.get('n_samples')}"
+             f"（勝 {calib.get('n_pos', '—')} / "
+             f"敗 {calib.get('n_neg', '—')}），"
+             f"方法 {calib.get('method', '—')}"]
+    brier_before = calib.get("brier_before")
+    brier_after = calib.get("brier_after")
+    if brier_before is not None and brier_after is not None:
+        lines.append(f"Brier {brier_before:.4f} -> "
+                     f"{brier_after:.4f}（CV）")
+    path = result.get("path")
+    if path:
+        lines.append(f"已存 {path}；live 顯示將標示校準狀態。")
+    return "\n".join(lines)
+
+
+def start_general_training(
+        manager=None, episodes=GENERAL_TRAIN_DEFAULT_EPISODES,
+        workers=DEFAULT_WORKERS, base_dir=None, log_callback=None,
+        progress_callback=None) -> dict:
+    """一般訓練（非針對性；背景執行緒呼叫；包裝
+    module_4_brain.train_offline_v2）。
+
+    等價於 start_train.bat：resume 續訓、episodes 預設 500、
+    workers 沿用訓練分頁選擇（-1 自動偵測）。與針對性訓練
+    不同：不綁使用中牌組、不走 targeted 流程。任何失敗回
+    {ok: False, error}，不拋例外。
+    """
+    try:
+        episodes_value = max(1, int(episodes))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "episodes 須為正整數"}
+    try:
+        mgr = manager if manager is not None else _make_deck_manager()
+    except Exception as e:
+        return {"ok": False, "error": f"卡片資料庫載入失敗：{e}",
+                "guidance": "請先跑 crawl / build-meta"}
+    try:
+        from module_4_brain import train_offline_v2
+    except Exception as e:
+        return {"ok": False, "error": f"訓練模組未就緒：{e}"}
+    try:
+        workers_value = parse_workers(workers)
+    except ValueError as e:
+        return {"ok": False, "error": str(e),
+                "guidance": "worker 數請選自動/1/2/4/8"}
+    kwargs = {"episodes": episodes_value, "resume": True}
+    try:
+        params = inspect.signature(train_offline_v2).parameters
+    except (TypeError, ValueError):
+        params = {}
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD
+                     for p in params.values())
+    workers_applied = ("workers" in params or has_var_kw)
+    if workers_applied:
+        kwargs["workers"] = workers_value
+    if "progress_callback" in params or has_var_kw:
+        kwargs["progress_callback"] = progress_callback
+    try:
+        train_offline_v2(getattr(mgr, "db", None), **kwargs)
+    except Exception as e:
+        return {"ok": False, "error": f"一般訓練失敗：{e}"}
+    result = {"ok": True, "episodes": episodes_value,
+              "workers_requested": workers_value,
+              "workers_applied": workers_applied}
+    if not workers_applied:
+        result["warnings"] = [
+            f"平行訓練未就緒：train_offline_v2 尚不支援 "
+            f"workers={format_workers(workers_value)}，"
+            "本次以既有單程序方式執行"]
+    return result
+
+
+def format_general_training_result(result: dict) -> str:
+    """一般訓練結果顯示文字（純函式）。"""
+    result = result or {}
+    if not result.get("ok"):
+        return (f"一般訓練未完成："
+                f"{result.get('error') or '原因未明'}")
+    lines = [f"一般訓練完成：{result.get('episodes')} episodes"
+             f"（非針對性，resume 續訓，worker 數 "
+             f"{format_workers(result.get('workers_requested'))}）；"
+             "權重已更新，校準已失效，請重跑校準。"]
+    for warning in result.get("warnings") or []:
+        lines.append(f"警告：{warning}")
+    return "\n".join(lines)
+
+
+def start_reset_model(base_dir=None) -> dict:
+    """重置模型權重（背景執行緒呼叫；包裝
+    reset_model_state.reset_model_state）。
+
+    備份舊權重／checkpoint／校準檔（日期後綴保留）後清空現役
+    位置，並把沙盒／天梯 CR 重置為 1500。與「重置沙盒」
+    （reset_ladder_sandbox，只動沙盒狀態）不同。任何失敗回
+    {ok: False, error}，不拋例外；失敗時已產生的日期備份保留。
+    """
+    try:
+        from reset_model_state import (
+            format_reset_summary, reset_model_state)
+    except Exception as e:
+        return {"ok": False, "error": f"模型重置模組未就緒：{e}"}
+    try:
+        result = reset_model_state(base_dir=base_dir)
+    except Exception as e:
+        return {"ok": False,
+                "error": f"模型重置失敗：{e}"
+                         "（已產生的日期備份保留不刪除）"}
+    if not isinstance(result, dict):
+        return {"ok": False, "error": f"模型重置回傳格式異常：{result!r}"}
+    outcome = {"ok": True, "message": format_reset_summary(result)}
+    outcome.update(result)
+    return outcome
+
+
+def apply_bench_sims(bench_result, config_path=None,
+                     saver=None, loader=None) -> dict:
+    """把 bench 推薦 sims 寫入 ismcts_config.json（Step114 P0-8）。
+
+    只在使用者按下「套用建議 sims」確認後呼叫；
+    run_bench_for_ui 本身仍一律 write_config=False（唯讀預設
+    不動）。bench_result 無 recommended_sims 時回
+    {ok: False}，不寫檔。寫入時保留現有 target_ms，只改
+    sims／source／measured_ms（與 bench.py 寫入路徑一致）。
+    saver／loader 可注入（測試用）；預設用
+    ismcts_config.save/load。
+    """
+    bench_result = bench_result or {}
+    try:
+        recommended = int(bench_result.get("recommended_sims"))
+    except (TypeError, ValueError):
+        return {"ok": False,
+                "error": "尚無可套用的 sims 建議，"
+                         "請先執行效能量測（bench）"}
+    if recommended <= 0:
+        return {"ok": False,
+                "error": f"sims 建議值異常：{recommended}"}
+    try:
+        from ismcts_config import (
+            clamp_sims, load_ismcts_config, save_ismcts_config)
+    except Exception as e:
+        return {"ok": False, "error": f"設定寫入模組未就緒：{e}"}
+    load = loader or load_ismcts_config
+    save = saver or save_ismcts_config
+    try:
+        current = load(config_path) or {}
+        target_ms = current.get("target_ms")
+        if not isinstance(target_ms, (int, float)):
+            target_ms = 500.0
+    except Exception:
+        target_ms = 500.0
+    sims_value = clamp_sims(recommended)
+    source = str(bench_result.get("source") or "ui-bench")
+    measured_ms = bench_result.get("measured_ms")
+    payload = {"sims": sims_value, "target_ms": float(target_ms),
+               "source": source}
+    if isinstance(measured_ms, (int, float)):
+        payload["measured_ms"] = float(measured_ms)
+    try:
+        written_path = save(payload, path=config_path)
+    except Exception as e:
+        return {"ok": False, "error": f"寫入設定失敗：{e}"}
+    return {"ok": True, "sims": sims_value, "source": source,
+            "measured_ms": measured_ms, "path": written_path}
+
+
+def format_apply_bench_sims_result(result: dict) -> str:
+    """套用 sims 結果顯示文字（純函式）。"""
+    result = result or {}
+    if not result.get("ok"):
+        return (f"套用 sims 失敗："
+                f"{result.get('error') or '原因未明'}"
+                "（設定未改動）")
+    return (f"已套用 sims 建議：sims={result.get('sims')}"
+            f"（來源 {result.get('source')}，p95 "
+            f"{result.get('measured_ms', '—')}ms）→ 已寫入 "
+            f"{result.get('path')}，live 下次啟動自動採用。")
+
+
+def load_training_curve(base_dir=None, recent=50) -> dict:
     """訓練曲線資料（純函式，只讀 data/train_eval.jsonl 與
     data/match_log.jsonl；缺檔回空序列，不捏造數值）。
 
+    Step114 C：recent 預設由 12 放寬為 50（取最近 50 筆
+    評估，setup_all 驗收「勝率不再恆定 50%」需看更長趨勢；
+    50 筆上限避免上千筆舊紀錄一次全進曲線框）。
+
     回傳 {eval_points, eval_total, eval_bad, match_recent,
-    match_total, match_bad}；eval_points 每筆 {time,
-    episodes, vs_old, vs_random, games}，vs_old/vs_random
-    為勝率（0-1）或 None；match_recent 為最近 20 筆已判定
-    對局 {games, wins, losses, winrate}。
+    match_total, match_bad, flat_winrate}；eval_points 每筆
+    {time, episodes, vs_old, vs_random, games, loss}，
+    vs_old/vs_random 為勝率（0-1）或 None，loss 為評估時
+    記下的訓練 loss_ema 或 None（Step114 前的舊紀錄無此
+    欄位是正常的）；flat_winrate 為 replay_query
+    .detect_flat_winrate 對顯示窗格的檢測結果（模組缺席
+    時為 None，不影響曲線本身）；match_recent 為最近 20 筆
+    已判定對局 {games, wins, losses, winrate}。
     """
     base = _base(base_dir)
     eval_records, eval_bad = _read_jsonl(
         os.path.join(base, TRAIN_EVAL_REL))
+    window = eval_records[-max(1, int(recent)):]
     points = []
-    for rec in eval_records[-max(1, int(recent)):]:
+    for rec in window:
         vs_old = rec.get("vs_old") or {}
         vs_random = rec.get("vs_random") or {}
+        loss = rec.get("loss")
+        if loss is None or isinstance(loss, bool):
+            loss = None
+        else:
+            try:
+                loss = float(loss)
+                if not math.isfinite(loss):
+                    loss = None
+            except (TypeError, ValueError):
+                loss = None
         points.append({
             "time": rec.get("time"),
             "episodes": rec.get("episodes"),
             "vs_old": vs_old.get("winrate"),
             "vs_random": vs_random.get("winrate"),
             "games": vs_old.get("games"),
+            "loss": loss,
         })
+    # Step114 C：勝率釘住檢測（A 線 replay_query 已有，
+    # UI 此前未接）；只對顯示窗格檢測，與曲線顯示一致。
+    # 模組缺席時 flat 為 None，曲線照常顯示、不崩潰。
+    flat = None
+    try:
+        from replay_query import detect_flat_winrate
+        flat = detect_flat_winrate(window, key="vs_old")
+    except Exception:
+        flat = None
     match_records, match_bad = _read_jsonl(
         os.path.join(base, MATCH_LOG_REL))
     decided = [r for r in match_records
@@ -2402,6 +3009,7 @@ def load_training_curve(base_dir=None, recent=12) -> dict:
         "eval_points": points,
         "eval_total": len(eval_records),
         "eval_bad": eval_bad,
+        "flat_winrate": flat,
         "match_recent": {
             "games": len(recent_decided), "wins": wins,
             "losses": losses,
@@ -2415,7 +3023,10 @@ def load_training_curve(base_dir=None, recent=12) -> dict:
 
 def format_training_curve(curve: dict) -> str:
     """訓練曲線顯示文字（純函式）：評估勝率趨勢 + 迷你趨勢
-    字串 + 最近 20 局對局勝率；無資料時明示。"""
+    字串 + 最近 20 局對局勝率；無資料時明示。Step114 C：
+    加 loss 趨勢（有 loss 欄位的紀錄才顯示，舊紀錄顯示
+    「無資料」）與勝率釘住警告（勝率完全平坦／釘住 50%
+    時明確寫出警告文字，不只改顏色）。"""
     curve = curve or {}
     points = curve.get("eval_points") or []
     match_recent = curve.get("match_recent") or {}
@@ -2441,6 +3052,47 @@ def format_training_curve(curve: dict) -> str:
                 "—" if v is None else f"{v * 100:.1f}%"
                 for v in random_rates)
             lines.append(f"  新 vs 隨機：{shown_random}")
+        # Step114 C：勝率釘住警告——flat 檢測來自
+        # load_training_curve（A 線 detect_flat_winrate）。
+        flat = curve.get("flat_winrate") or {}
+        if flat.get("flat"):
+            count = flat.get("points")
+            value = flat.get("value")
+            value_text = ("—" if value is None
+                          else f"{value * 100:.1f}%")
+            if flat.get("pinned_at_half"):
+                lines.append(
+                    "⚠ 警告：評估勝率釘住 50%"
+                    f"（共 {count} 筆完全相同），疑似未學到／"
+                    "驗證飽和，請檢查訓練。")
+            else:
+                lines.append(
+                    "⚠ 警告：評估勝率完全平坦"
+                    f"（釘在 {value_text}，共 {count} 筆），"
+                    "疑似未學到，請檢查訓練。")
+        # Step114 C：loss 趨勢——只顯示有 loss 欄位的筆數；
+        # 舊紀錄全無 loss 時明示「無資料」，不回補、不臆測。
+        losses = [p.get("loss") for p in points
+                  if p.get("loss") is not None]
+        if losses:
+            if len(losses) >= 2:
+                delta = losses[-1] - losses[0]
+                trend = ("下降" if delta < 0 else
+                         "上升" if delta > 0 else "持平")
+                lines.append(
+                    "訓練 loss 趨勢（評估時 loss_ema）："
+                    f"{losses[0]:.4f} → {losses[-1]:.4f}"
+                    f"（{trend} {abs(delta):.4f}，"
+                    f"共 {len(losses)} 筆有 loss）")
+            else:
+                lines.append(
+                    "訓練 loss 趨勢（評估時 loss_ema）："
+                    f"{losses[0]:.4f}（僅 1 筆有 loss）")
+        else:
+            lines.append(
+                "訓練 loss 趨勢：無資料"
+                "（此批評估紀錄無 loss 欄位，"
+                "Step114 前的舊紀錄皆如此）")
     games = match_recent.get("games") or 0
     if not games:
         lines.append("最近 20 局對局勝率：尚無已判定對局紀錄")
@@ -2455,10 +3107,27 @@ def format_training_curve(curve: dict) -> str:
 
 
 # ------------------------------------------------------------------
-# Step112B：回放檢核——篩選 / 統計 / 時間線 / 單局摘要（純函式）
-# ------------------------------------------------------------------
-# 摘要欄位對照 A 線 sandbox_replay.replay_summary()；
-# 缺欄位顯示「無資料」，不編造。篩選條件 dict：
+# Step112B／Step114 D：回放檢核——篩選 / 統計 / 時間線 / 單局摘要
+# Step114 D 收斂（P1-2）：篩選／統計／時間線的聚合改由
+# replay_query.py（A 線）為單一來源，本檔只留 UI 呈現層
+# （篩選條件翻譯、統計文字排版、時間線逐行格式）。B 線舊
+# 內聯實作（replay_matches_filter／filter_replay_summaries／
+# 內聯 filter_replays／replay_timeline_events）已刪除。
+# 語義選擇（與 A 線有差異處，擇 B 線 UI 行為，見 REPORT_D）：
+#   - 智能體篩選：UI 輸入框為子字串搜尋（不分大小寫），A 線
+#     agent_name 為精確比對；收斂後仍用子字串（UI 後處理）。
+#   - 回合數缺失：B 線經 replay_summary 視為 0；A 線會排除，
+#     故翻譯時先把 turns=None 補 0，行為與收斂前一致。
+#   - 日期：B 線為 recorded_at 前綴，譯為 A 線區間
+#     [date, date+"\uffff"]，與前綴等價。
+#   - 統計文字：A 線 summarize_replays 無 A/B 分邊勝負、
+#     精選原因計數與日期範圍，此三欄取 replay_summary
+#     欄位直讀（非第二套聚合），文字與收斂前一致。
+#   - 時間線：A 線事件含快照差分推導（leader_damage 等）與
+#     已錄製事件；UI 框沿用 B 線格式（每步一行、目前步 ▶、
+#     超 300 行截斷），差分事件不另列行（明細框已有血量變化），
+#     已錄製事件以子行顯示。
+# 篩選條件 dict：
 #   outcome: None | "a_win" | "b_win" | "draw"
 #   agent: 子字串（不分大小寫，對 agent_a/b 名與玩家名）
 #   min_turns / max_turns: int 或 None
@@ -2491,155 +3160,156 @@ def normalize_replay_outcome_filter(value):
     return mapping.get(str(value).strip())
 
 
-def replay_matches_filter(summary, filters) -> bool:
-    """單局摘要是否符合篩選條件（純函式）。
+def apply_replay_filter(replays, filters) -> list:
+    """回放清單套用篩選（純函式；Step114 D 收斂至 replay_query）。
 
-    缺欄位處理與後端預設一致：勝負缺失視為和局
-    （replay_summary 預設 outcome=0）；回合數缺失不排除；
-    日期缺失無法比對故排除；智能體缺名視為不符。
+    UI 篩選 dict 轉譯為 replay_query.filter_replays 的 kwargs
+    後委派；空條件回原清單副本。轉譯細節見本節檔頭註解。
     """
-    summary = summary or {}
-    filters = filters or {}
-    outcome = normalize_replay_outcome_filter(
-        filters.get("outcome"))
-    if outcome is not None:
-        want = {"a_win": 1, "b_win": -1, "draw": 0}[outcome]
-        raw = summary.get("outcome")
-        if raw is None:
-            raw = 0
-        if raw != want:
-            return False
-    agent = str(filters.get("agent") or "").strip().lower()
-    if agent:
-        names = []
-        for key in ("agent_a_name", "agent_b_name"):
-            if summary.get(key):
-                names.append(str(summary[key]))
-        names.extend(str(n) for n in
-                     (summary.get("player_names") or []))
-        if not any(agent in n.lower() for n in names):
-            return False
-    turns = _filter_int(summary.get("turns"))
-    min_turns = _filter_int(filters.get("min_turns"))
-    max_turns = _filter_int(filters.get("max_turns"))
-    if turns is not None:
-        if min_turns is not None and turns < min_turns:
-            return False
-        if max_turns is not None and turns > max_turns:
-            return False
-    date = str(filters.get("date") or "").strip()
-    if date:
-        recorded = str(summary.get("recorded_at") or "")
-        if not recorded.startswith(date):
-            return False
-    return True
-
-
-def filter_replay_summaries(summaries, filters) -> list:
-    """摘要清單套用篩選（純函式）；空條件回原清單副本。"""
-    summaries = list(summaries or [])
-    if not filters:
-        return summaries
-    return [s for s in summaries
-            if replay_matches_filter(s, filters)]
-
-
-def filter_replays(replays, filters) -> list:
-    """回放清單套用篩選（純函式；摘要由 replay_summary 產生）。
-
-    摘要建不出來的異常回放略過不列入（不假裝它符合）。
-    """
-    from sandbox_replay import replay_summary
+    from replay_query import filter_replays as _rq_filter_replays
     replays = list(replays or [])
+    filters = filters or {}
     if not filters:
         return replays
-    kept = []
+    outcome = normalize_replay_outcome_filter(filters.get("outcome"))
+    kwargs = {}
+    if outcome is not None:
+        kwargs["outcome"] = {"a_win": 1, "b_win": -1, "draw": 0}[outcome]
+    min_turns = _filter_int(filters.get("min_turns"))
+    max_turns = _filter_int(filters.get("max_turns"))
+    if min_turns is not None:
+        kwargs["min_turns"] = min_turns
+    if max_turns is not None:
+        kwargs["max_turns"] = max_turns
+    date = str(filters.get("date") or "").strip()
+    if date:
+        kwargs["date_from"] = date
+        kwargs["date_to"] = date + "\uffff"
+    normalized = []
     for replay in replays:
-        try:
-            summary = replay_summary(replay)
-        except Exception:
-            continue
-        if replay_matches_filter(summary, filters):
-            kept.append(replay)
+        if isinstance(replay, dict) and replay.get("turns") is None:
+            replay = dict(replay)
+            replay["turns"] = 0
+        normalized.append(replay)
+    kept = _rq_filter_replays(normalized, **kwargs)
+    agent = str(filters.get("agent") or "").strip().lower()
+    if agent:
+        out = []
+        for replay in kept:
+            meta = (replay or {}).get("meta") or {}
+            names = [str(meta[k]) for k in
+                     ("agent_a_name", "agent_b_name") if meta.get(k)]
+            names.extend(str(n) for n in
+                         (replay.get("player_names") or []))
+            if any(agent in n.lower() for n in names):
+                out.append(replay)
+        kept = out
     return kept
 
 
-def format_replay_stats(summaries) -> str:
+def format_replay_stats(replays) -> str:
     """回放清單統計摘要（純函式）：局數/勝負/A 勝率/
-    平均回合數/平均步數/精選局數/日期範圍；無資料明示。"""
-    summaries = list(summaries or [])
-    if not summaries:
+    平均回合數/平均步數/精選局數/日期範圍；無資料明示。
+
+    Step114 D 收斂（P1-2）：總局數／和局／平均回合／平均
+    步數取 replay_query.summarize_replays 的聚合；A/B 分邊
+    勝負、精選原因計數、日期範圍為 A 線未建模的 UI 呈現欄
+    位，取 replay_summary 欄位直讀。文字格式與收斂前一致。
+    """
+    from replay_query import summarize_replays
+    from sandbox_replay import replay_summary
+    replays = [r for r in list(replays or []) if isinstance(r, dict)]
+    if not replays:
         return "回放統計：尚無回放（無資料）"
-    a_wins = sum(1 for s in summaries if s.get("outcome") == 1)
-    b_wins = sum(1 for s in summaries if s.get("outcome") == -1)
-    draws = sum(1 for s in summaries if s.get("outcome") == 0)
+    agg = summarize_replays(replays)
+    a_wins = sum(1 for r in replays
+                 if int(r.get("outcome", 0) or 0) == 1)
+    b_wins = sum(1 for r in replays
+                 if int(r.get("outcome", 0) or 0) == -1)
+    draws = int(agg.get("draws") or 0)
     decided = a_wins + b_wins
     winrate = (f"{a_wins / decided * 100:.1f}%"
                if decided else "無資料")
-    turns = [_filter_int(s.get("turns")) for s in summaries]
-    turns = [t for t in turns if t is not None]
-    avg_turns = (f"{sum(turns) / len(turns):.1f}"
-                 if turns else "無資料")
-    steps = [_filter_int(s.get("steps")) for s in summaries]
-    steps = [t for t in steps if t is not None]
-    avg_steps = (f"{sum(steps) / len(steps):.1f}"
-                 if steps else "無資料")
+    avg_turns = agg.get("avg_turns")
+    avg_turns_text = (f"{avg_turns:.1f}"
+                      if avg_turns is not None else "無資料")
+    avg_steps = agg.get("avg_steps")
+    avg_steps_text = (f"{avg_steps:.1f}"
+                      if avg_steps is not None else "無資料")
+    summaries = [replay_summary(r) for r in replays]
     featured = sum(1 for s in summaries if s.get("featured_reason"))
     dates = sorted(str(s["recorded_at"])[:10]
                    for s in summaries if s.get("recorded_at"))
     date_text = (f"{dates[0]} ~ {dates[-1]}" if dates
                  else "無資料")
     lines = [
-        f"回放統計（共 {len(summaries)} 局）：",
+        f"回放統計（共 {len(replays)} 局）：",
         f"  勝負：A 勝 {a_wins}／B 勝 {b_wins}／和局 {draws}"
         f"（A 勝率 {winrate}，已判定 {decided} 局）",
-        f"  平均回合數 {avg_turns}／平均步數 {avg_steps}",
+        f"  平均回合數 {avg_turns_text}／平均步數 {avg_steps_text}",
         f"  精選對局 {featured} 局／日期範圍 {date_text}",
     ]
     return "\n".join(lines)
-
-
-def replay_timeline_events(replay) -> list:
-    """回放事件時間線（純函式）：每步 {step_no, index, turn,
-    actor_name, label, illegal}；無步驟回 []。"""
-    replay = replay or {}
-    events = []
-    for step in replay.get("steps") or []:
-        if not isinstance(step, dict):
-            continue
-        events.append({
-            "step_no": len(events) + 1,
-            "index": len(events),
-            "turn": step.get("turn"),
-            "actor_name": step.get("actor_name") or "未知玩家",
-            "label": step.get("label") or "（無動作描述）",
-            "illegal": bool(step.get("illegal")),
-        })
-    return events
 
 
 def format_replay_timeline(replay, current_index=-1,
                            max_lines=300) -> str:
     """回放事件時間線顯示文字（純函式）：每步一行
     「第 n/m 步・回合 T・玩家：動作」；目前步前綴 ▶；
-    超過 max_lines 截斷並註明省略步數。"""
+    超過 max_lines 截斷並註明省略步數。
+
+    Step114 D 收斂（P1-2）：步驟事件取
+    replay_query.replay_event_timeline 的 base 事件（每步
+    一則，extra 含 action）；快照差分推導事件不另列行
+    （明細框已有血量／場面變化）；格式 v2 已錄製的逐筆
+    事件（extra["recorded"]）以子行顯示。無步驟回
+    「尚無步驟（無資料）」，與收斂前一致。
+    """
+    from replay_query import replay_event_timeline
     replay = replay or {}
-    events = replay_timeline_events(replay)
-    total = len(events)
+    steps = replay.get("steps") or []
+    total = len(steps)
     if not total:
         return "事件時間線：尚無步驟（無資料）"
+    timeline = replay_event_timeline(replay)
+    events = timeline.get("events") or []
+    base = [e for e in events
+            if (e.get("extra") or {}).get("action") is not None]
+    recorded = {}
+    for e in events:
+        if (e.get("extra") or {}).get("recorded"):
+            recorded.setdefault(int(e.get("step_index", 0)), []).append(e)
     lines = [f"事件時間線（共 {total} 步）："]
-    shown = events[:max(0, int(max_lines))]
+    shown = base[:max(0, int(max_lines))]
     for ev in shown:
-        marker = "▶ " if ev["index"] == current_index else "  "
-        illegal = "（非法，未執行）" if ev["illegal"] else ""
+        index = int(ev.get("step_index", 0))
+        marker = "▶ " if index == current_index else "  "
+        illegal = ("（非法，未執行）"
+                   if (ev.get("extra") or {}).get("illegal") else "")
         lines.append(
-            f"{marker}第 {ev['step_no']}/{total} 步・"
-            f"回合 {ev['turn']}・{ev['actor_name']}："
-            f"{ev['label']}{illegal}")
+            f"{marker}第 {index + 1}/{total} 步・"
+            f"回合 {ev.get('turn')}・{ev.get('actor_name')}："
+            f"{ev.get('label') or '（無動作描述）'}{illegal}")
+        for rec in recorded.get(index, []):
+            lines.append(f"    └ {rec.get('text')}")
     if total > len(shown):
         lines.append(f"  …以下省略 {total - len(shown)} 步")
     return "\n".join(lines)
+
+
+def export_replay_to_path(replay, path, fmt="json"):
+    """匯出單局回放（Step114 D，P1-3）：委派
+    replay_query.write_replay_export；回傳 (ok, message)，
+    失敗不拋錯、訊息明示原因。"""
+    if not isinstance(replay, dict) or not replay:
+        return False, "尚無對局可匯出：請先選取或現場推演一局。"
+    from replay_query import write_replay_export
+    try:
+        written = write_replay_export(replay, path, fmt=fmt)
+    except Exception as e:
+        return False, f"匯出失敗：{e}"
+    label = "文字版" if fmt == "text" else "JSON"
+    return True, f"已匯出{label}：{written}"
 
 
 def format_replay_match_summary(replay) -> str:
@@ -2789,6 +3459,9 @@ class ControlPanel(QWidget):
         self._targeted_thread = None
         self._overnight_thread = None
         self._overnight_stop = False
+        self._targeted_stop = False  # Step114：針對性訓練停止旗標
+        self._variant_evolution_stop = False  # Step114：變體演進停止旗標
+        self._evolution_stop = False  # Step114：全主流演進停止旗標
         self._sandbox_thread = None
         self._sandbox_last_auto_refresh = 0.0
         self._sandbox_showcase_thread = None
@@ -2798,6 +3471,19 @@ class ControlPanel(QWidget):
         self._sandbox_last_auto_refresh = 0.0
         self._sandbox_reset_armed = False
         self._bench_thread = None  # Step108B bench 背景執行緒
+        self._last_bench_result = None  # Step114 套用 sims 用
+        self._setup_all_thread = None  # Step114 重訓全流程
+        self._data_refresh_thread = None  # Step114 crawl/compile等
+        self._calibrate_thread = None  # Step114 校準
+        self._general_train_thread = None  # Step114 一般訓練
+        self._reset_model_thread = None  # Step114 模型重置
+        self._bench_apply_thread = None  # Step114 套用 sims
+        self._setup_all_armed = False  # Step114 兩段式確認
+        self._reset_model_armed = False  # Step114 兩段式確認
+        self._bench_apply_armed = False  # Step114 兩段式確認
+        self._diag_thread = None  # Step114E 感知診斷背景執行緒
+        self._match_report_thread = None  # Step114E 勝率報告背景執行緒
+        self._check_meta_thread = None  # Step114E 主流檢查背景執行緒
         self._sandbox_replays = []  # Step60 冠軍/精選對局回放
         self._sandbox_replays_all = []  # Step112B 篩選前完整清單
         self._replay_filter = {}  # Step112B 回放篩選條件
@@ -3446,6 +4132,10 @@ class ControlPanel(QWidget):
         self.targeted_btn = QPushButton("啟動針對性訓練")
         self.targeted_btn.clicked.connect(self._on_start_targeted)
         targeted_row.addWidget(self._primary(self.targeted_btn))
+        self.targeted_stop_btn = QPushButton("停止針對性訓練")
+        self.targeted_stop_btn.clicked.connect(self._on_stop_targeted)
+        self.targeted_stop_btn.setEnabled(False)
+        targeted_row.addWidget(self.targeted_stop_btn)
         layout.addLayout(targeted_row)
         overnight_hint = QLabel(
             "睡眠持續訓練：整夜自動循環「針對性訓練 -> 變體"
@@ -3473,15 +4163,93 @@ class ControlPanel(QWidget):
         self.overnight_stop_btn.setEnabled(False)
         overnight_row.addWidget(self.overnight_stop_btn)
         layout.addLayout(overnight_row)
-        self.training_eval_btn = QPushButton("與主流對弈評估")
+        self.training_eval_btn = QPushButton(
+            "與主流對弈評估（使用中牌組優先）")
         self.training_eval_btn.clicked.connect(self._on_evaluate)
         layout.addWidget(self._primary(self.training_eval_btn))
+        eval_hint = QLabel(
+            "評估對象：使用中牌組優先；尚無使用中牌組時，改評"
+            "本 session 最後一次加入訓練池的牌組。")
+        eval_hint.setObjectName("hintLabel")
+        layout.addWidget(eval_hint)
         self.training_progress = self._progress_bar()
         if self.training_progress is not None:
             layout.addWidget(self.training_progress)
         self.training_result_box = self._result_box(
             "加入訓練池與對弈評估結果將顯示在這裡")
         layout.addWidget(self.training_result_box)
+        # Step114：訓練流程一鍵入口（P0-1/2/3/6/7）
+        layout.addWidget(self._section_label("訓練流程一鍵入口"))
+        setup_hint = QLabel(
+            "重訓全流程（setup_all）：依序執行 git 更新 → 爬蟲 → "
+            "重編譯 → build-meta → bench → 重置模型＋訓練 1000 局 "
+            "→ 校準。從零重訓，舊權重會備份保留，約 15–40 分鐘，"
+            "執行中不要關閉 UI。")
+        setup_hint.setObjectName("hintLabel")
+        layout.addWidget(setup_hint)
+        self.setup_all_btn = QPushButton("重訓全流程（setup_all）")
+        self.setup_all_btn.clicked.connect(self._on_run_setup_all)
+        layout.addWidget(self._primary(self.setup_all_btn))
+        refresh_row = QHBoxLayout()
+        self.crawl_btn = QPushButton("爬蟲 crawl")
+        self.crawl_btn.clicked.connect(
+            lambda checked=False: self._on_run_data_refresh("crawl"))
+        refresh_row.addWidget(self.crawl_btn)
+        self.compile_btn = QPushButton("重編譯 compile")
+        self.compile_btn.clicked.connect(
+            lambda checked=False: self._on_run_data_refresh("compile"))
+        refresh_row.addWidget(self.compile_btn)
+        self.build_meta_btn = QPushButton("更新主流 build-meta")
+        self.build_meta_btn.clicked.connect(
+            lambda checked=False: self._on_run_data_refresh("build-meta"))
+        refresh_row.addWidget(self.build_meta_btn)
+        layout.addLayout(refresh_row)
+        calibrate_row = QHBoxLayout()
+        calibrate_label = QLabel("校準局數")
+        calibrate_label.setObjectName("hintLabel")
+        calibrate_row.addWidget(calibrate_label)
+        self.calibrate_games_edit = QLineEdit()
+        self.calibrate_games_edit.setText(
+            str(CALIBRATE_DEFAULT_GAMES))
+        self.calibrate_games_edit.setPlaceholderText(
+            f"校準局數（預設 {CALIBRATE_DEFAULT_GAMES}）")
+        calibrate_row.addWidget(self.calibrate_games_edit)
+        self.calibrate_btn = QPushButton("執行校準（calibrate）")
+        self.calibrate_btn.clicked.connect(self._on_run_calibrate)
+        calibrate_row.addWidget(self._primary(self.calibrate_btn))
+        layout.addLayout(calibrate_row)
+        general_hint = QLabel(
+            "一般訓練：非針對性訓練（train_offline_v2，resume 續訓，"
+            "episodes 預設 500；與上方「針對性訓練」不同，不綁使用中"
+            "牌組）。訓練後權重更新、校準失效，請重跑校準。")
+        general_hint.setObjectName("hintLabel")
+        layout.addWidget(general_hint)
+        general_row = QHBoxLayout()
+        general_label = QLabel("episodes")
+        general_label.setObjectName("hintLabel")
+        general_row.addWidget(general_label)
+        self.general_episodes_edit = QLineEdit()
+        self.general_episodes_edit.setText(
+            str(GENERAL_TRAIN_DEFAULT_EPISODES))
+        self.general_episodes_edit.setPlaceholderText(
+            f"一般訓練 episodes（預設 "
+            f"{GENERAL_TRAIN_DEFAULT_EPISODES}）")
+        general_row.addWidget(self.general_episodes_edit)
+        self.general_train_btn = QPushButton("啟動一般訓練（非針對性）")
+        self.general_train_btn.clicked.connect(
+            self._on_start_general_training)
+        general_row.addWidget(self._primary(self.general_train_btn))
+        layout.addLayout(general_row)
+        reset_hint = QLabel(
+            "重置模型（權重）：備份舊權重／checkpoint／校準檔後清空"
+            "現役位置，下次訓練從零開始；沙盒／天梯 CR 也重置為 "
+            "1500。與「重置沙盒」不同：沙盒重置只重置天梯狀態，"
+            "不動模型權重。")
+        reset_hint.setObjectName("hintLabel")
+        layout.addWidget(reset_hint)
+        self.reset_model_btn = QPushButton("重置模型（權重）")
+        self.reset_model_btn.clicked.connect(self._on_reset_model)
+        layout.addWidget(self.reset_model_btn)
         tab.setLayout(layout)
         return tab
 
@@ -3539,10 +4307,23 @@ class ControlPanel(QWidget):
             "QR 圖片加入訓練池")
 
     def _on_evaluate(self):
+        # Step114 P0-10：評估對象改為使用中牌組優先（後端
+        # evaluate_deck_vs_meta 接受 deck_ids，可直接評估
+        # manager 的使用中牌組）；尚無使用中牌組時才退回本
+        # session 最後一次加入訓練池的牌組（舊行為保留）。
         deck = self._last_training_deck or {}
-        if not deck:
+        active_name, active_ids = None, []
+        mgr = self._deck_manager
+        if mgr is not None:
+            try:
+                active_name, active_ids = _active_deck_from_manager(mgr)
+            except Exception:
+                active_name, active_ids = None, []
+        use_active = len(active_ids or []) == 40
+        if not deck and not use_active:
             self.training_result_box.setPlainText(
-                "請先以分享連結/QR 加入訓練池，再進行評估")
+                "尚無可評估的牌組：請先在「1 匯入牌組」匯入使用中牌組，"
+                "或以分享連結/QR 加入訓練池，再進行評估")
             return
         self.training_result_box.setPlainText("評估進行中（背景執行）…")
         self.training_eval_btn.setEnabled(False)
@@ -3550,15 +4331,25 @@ class ControlPanel(QWidget):
 
         def work():
             mgr = self._deck_manager
-            outcome = evaluate_deck_vs_meta(
-                deck_path=deck.get("path"),
-                deck_text=deck.get("text"),
-                name=deck.get("name")
-                     or self.training_name_edit.text().strip() or None,
-                base_dir=self.base_dir,
-                db=getattr(mgr, "db", None),
-                    log_callback=lambda msg: self._msg_queue.put(
-                    ("eval_log", str(msg))))
+            log_cb = lambda msg: self._msg_queue.put(
+                ("eval_log", str(msg)))
+            if use_active:
+                outcome = evaluate_deck_vs_meta(
+                    deck_ids=list(active_ids),
+                    name=active_name,
+                    base_dir=self.base_dir,
+                    db=getattr(mgr, "db", None),
+                    log_callback=log_cb)
+            else:
+                outcome = evaluate_deck_vs_meta(
+                    deck_path=deck.get("path"),
+                    deck_text=deck.get("text"),
+                    name=deck.get("name")
+                         or self.training_name_edit.text().strip()
+                         or None,
+                    base_dir=self.base_dir,
+                    db=getattr(mgr, "db", None),
+                    log_callback=log_cb)
             self._msg_queue.put(("eval_done", outcome))
 
         self._evaluate_thread = threading.Thread(
@@ -3580,11 +4371,13 @@ class ControlPanel(QWidget):
             self.training_result_box.setPlainText(
                 "episodes 須為正整數，worker 數須為自動/1/2/4/8")
             return
+        self._targeted_stop = False
         self.training_result_box.setPlainText(
             f"針對性訓練進行中（{episodes} episodes，"
             f"worker 數 {format_workers(workers)}；"
             "訓練前評估 -> 訓練 -> 訓練後評估）…")
         self.targeted_btn.setEnabled(False)
+        self.targeted_stop_btn.setEnabled(True)
         self._set_progress(getattr(self, "training_progress", None), True)
 
         def work():
@@ -3598,12 +4391,20 @@ class ControlPanel(QWidget):
                 log_callback=lambda msg: self._msg_queue.put(
                     ("targeted_log", str(msg))),
                 progress_callback=lambda info: self._msg_queue.put(
-                    ("targeted_progress", info)))
+                    ("targeted_progress", info)),
+                should_stop=lambda: self._targeted_stop)
             self._msg_queue.put(("targeted_done", outcome))
 
         self._targeted_thread = threading.Thread(
             target=work, daemon=True, name="targeted-training")
         self._targeted_thread.start()
+
+    def _on_stop_targeted(self):
+        self._targeted_stop = True
+        self.training_result_box.append(
+            "已要求停止：將在目前 episode／對手邊界停止"
+            "（訓練後評估不執行）…")
+        self.targeted_stop_btn.setEnabled(False)
 
     def _on_start_overnight(self):
         if (getattr(self, "_overnight_thread", None) is not None
@@ -3860,7 +4661,8 @@ class ControlPanel(QWidget):
             "量測 Alt+S 分析延遲（中位數/p95）與 stub 訓練速度"
             "（episodes/sec，不含 NN）：合成中盤狀態，背景執行"
             "約數十秒；結果僅供參考、不寫入設定，要套用 sims"
-            "建議請跑 python main.py --mode bench。")
+            "建議請按下方「套用建議 sims」（寫入 "
+            "ismcts_config.json，live 下次啟動自動採用）。")
         bench_hint.setObjectName("hintLabel")
         layout.addWidget(bench_hint)
         self.bench_btn = QPushButton("執行效能量測（bench）")
@@ -3869,6 +4671,11 @@ class ControlPanel(QWidget):
         self.bench_result_box = self._result_box(
             "尚未量測：按「執行效能量測」後，結果將顯示在這裡")
         layout.addWidget(self.bench_result_box)
+        # Step114 P0-8：套用 bench 推薦 sims（確認後才寫入）
+        self.bench_apply_btn = QPushButton("套用建議 sims")
+        self.bench_apply_btn.clicked.connect(
+            self._on_apply_bench_sims)
+        layout.addWidget(self.bench_apply_btn)
         tab.setLayout(layout)
         return tab
 
@@ -3911,6 +4718,337 @@ class ControlPanel(QWidget):
         self._bench_thread = threading.Thread(
             target=work, daemon=True, name="bench")
         self._bench_thread.start()
+
+    # -- Step114：訓練流程一鍵入口 handlers（P0-1/2/3/6/7/8） ------
+    def _confirm_step(self, title, text, arm_attr, button,
+                      armed_text, idle_text):
+        """破壞性操作的確認：QMessageBox 可用時彈確認對話框；
+        無對話框環境（如測試 stub）改用兩段式按鈕確認（與
+        _on_reset_sandbox 的「再按一次確認」同模式）。
+
+        回傳 True=已確認、False=已取消（對話框按否）、
+        None=剛進入待確認（兩段式第一按）。
+        """
+        if QMessageBox is not None:
+            try:
+                answer = QMessageBox.question(
+                    self, title, text,
+                    QMessageBox.StandardButton.Yes
+                    | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No)
+                return answer == QMessageBox.StandardButton.Yes
+            except Exception:
+                return False
+        if not getattr(self, arm_attr, False):
+            setattr(self, arm_attr, True)
+            button.setText(armed_text)
+            return None
+        setattr(self, arm_attr, False)
+        button.setText(idle_text)
+        return True
+
+    def _ismcts_config_path(self):
+        """UI 要寫入的 ismcts_config.json 路徑（base_dir 下）。"""
+        return os.path.join(self.base_dir, "data",
+                            "ismcts_config.json")
+
+    def _set_data_refresh_buttons_enabled(self, enabled):
+        for btn in (getattr(self, "crawl_btn", None),
+                    getattr(self, "compile_btn", None),
+                    getattr(self, "build_meta_btn", None)):
+            if btn is not None:
+                btn.setEnabled(enabled)
+
+    def _on_run_setup_all(self):
+        """P0-1：重訓全流程（setup_all 等價步驟），背景執行。"""
+        if (getattr(self, "_setup_all_thread", None) is not None
+                and self._setup_all_thread.is_alive()):
+            self.training_result_box.setPlainText(
+                "重訓全流程進行中，請等目前這次完成")
+            return
+        confirmed = self._confirm_step(
+            "重訓全流程（setup_all）",
+            "將從零重訓：舊權重會備份保留，約需 15–40 分鐘，"
+            "執行中不要關閉 UI。確定執行？",
+            "_setup_all_armed", self.setup_all_btn,
+            "再按一次確認重訓全流程", "重訓全流程（setup_all）")
+        if confirmed is False:
+            self.training_result_box.setPlainText(
+                "已取消：重訓全流程未執行。")
+            return
+        if confirmed is None:
+            self.training_result_box.setPlainText(
+                "重訓全流程待確認：將從零重訓，舊權重備份保留，"
+                "約 15–40 分鐘；請再按一次按鈕確認。")
+            return
+        self.training_result_box.setPlainText(
+            "重訓全流程執行中（背景執行，約 15–40 分鐘；"
+            "執行中不要關閉 UI）…")
+        self.setup_all_btn.setEnabled(False)
+        self._set_progress(getattr(self, "training_progress", None),
+                           True)
+
+        def work():
+            result = run_setup_all(
+                log_callback=lambda msg: self._msg_queue.put(
+                    ("setup_all_log", str(msg))))
+            self._msg_queue.put(("setup_all_done", result))
+
+        self._setup_all_thread = threading.Thread(
+            target=work, daemon=True, name="setup-all")
+        self._setup_all_thread.start()
+
+    def _on_run_data_refresh(self, step):
+        """P0-2：crawl／compile／build-meta 單步，背景執行。"""
+        if (getattr(self, "_data_refresh_thread", None) is not None
+                and self._data_refresh_thread.is_alive()):
+            self.training_result_box.setPlainText(
+                "資料更新進行中，請等目前這次完成")
+            return
+        label = (_data_refresh_spec(step) or {}).get(
+            "label", step)
+        self.training_result_box.setPlainText(
+            f"{label}執行中（背景執行）…")
+        self._set_data_refresh_buttons_enabled(False)
+        self._set_progress(getattr(self, "training_progress", None),
+                           True)
+
+        def work():
+            result = run_data_refresh_step(
+                step,
+                log_callback=lambda msg: self._msg_queue.put(
+                    ("data_refresh_log", str(msg))))
+            self._msg_queue.put(("data_refresh_done", result))
+
+        self._data_refresh_thread = threading.Thread(
+            target=work, daemon=True, name="data-refresh")
+        self._data_refresh_thread.start()
+
+    def _on_run_calibrate(self):
+        """P0-3：執行校準 calibrate，背景執行。"""
+        if (getattr(self, "_calibrate_thread", None) is not None
+                and self._calibrate_thread.is_alive()):
+            self.training_result_box.setPlainText(
+                "校準進行中，請等目前這次完成")
+            return
+        try:
+            games = max(1, int(
+                self.calibrate_games_edit.text().strip()
+                or str(CALIBRATE_DEFAULT_GAMES)))
+        except ValueError:
+            self.training_result_box.setPlainText(
+                "校準局數須為正整數")
+            return
+        self.training_result_box.setPlainText(
+            f"校準執行中（{games} 局，背景執行，約數分鐘）…")
+        self.calibrate_btn.setEnabled(False)
+        self._set_progress(getattr(self, "training_progress", None),
+                           True)
+
+        def work():
+            try:
+                manager = self._manager()
+            except Exception:
+                manager = None
+            result = start_calibration(
+                manager=manager, games=games,
+                base_dir=self.base_dir,
+                log_callback=lambda msg: self._msg_queue.put(
+                    ("calibrate_log", str(msg))))
+            self._msg_queue.put(("calibrate_done", result))
+
+        self._calibrate_thread = threading.Thread(
+            target=work, daemon=True, name="calibrate")
+        self._calibrate_thread.start()
+
+    def _on_start_general_training(self):
+        """P0-6：一般訓練（非針對性），背景執行。"""
+        if (getattr(self, "_general_train_thread", None) is not None
+                and self._general_train_thread.is_alive()):
+            self.training_result_box.setPlainText(
+                "一般訓練進行中，請等目前這次完成")
+            return
+        try:
+            episodes = max(1, int(
+                self.general_episodes_edit.text().strip()
+                or str(GENERAL_TRAIN_DEFAULT_EPISODES)))
+            workers = self._selected_workers()
+        except ValueError:
+            self.training_result_box.setPlainText(
+                "episodes 須為正整數，worker 數須為自動/1/2/4/8")
+            return
+        self.training_result_box.setPlainText(
+            f"一般訓練進行中（{episodes} episodes，"
+            f"worker 數 {format_workers(workers)}；非針對性，"
+            "resume 續訓）…")
+        self.general_train_btn.setEnabled(False)
+        self._set_progress(getattr(self, "training_progress", None),
+                           True)
+
+        def work():
+            try:
+                manager = self._manager()
+            except Exception:
+                manager = None
+            result = start_general_training(
+                manager=manager, episodes=episodes,
+                workers=workers, base_dir=self.base_dir,
+                progress_callback=lambda info: self._msg_queue.put(
+                    ("general_train_progress", info)))
+            self._msg_queue.put(("general_train_done", result))
+
+        self._general_train_thread = threading.Thread(
+            target=work, daemon=True, name="general-training")
+        self._general_train_thread.start()
+
+    def _on_reset_model(self):
+        """P0-7：重置模型（權重），確認後才執行，背景執行。"""
+        if (getattr(self, "_reset_model_thread", None) is not None
+                and self._reset_model_thread.is_alive()):
+            self.training_result_box.setPlainText(
+                "模型重置進行中，請等目前這次完成")
+            return
+        confirmed = self._confirm_step(
+            "重置模型（權重）",
+            "將重置模型權重：舊權重／checkpoint／校準檔會先備份"
+            "保留（日期後綴），再清空現役位置；沙盒／天梯 CR "
+            "也會重置為 1500。注意：這與「重置沙盒」不同——"
+            "重置沙盒只重置天梯狀態，不動模型權重。確定執行？",
+            "_reset_model_armed", self.reset_model_btn,
+            "再按一次確認重置模型（權重）", "重置模型（權重）")
+        if confirmed is False:
+            self.training_result_box.setPlainText(
+                "已取消：模型權重未重置。")
+            return
+        if confirmed is None:
+            self.training_result_box.setPlainText(
+                "重置模型待確認：將備份舊權重後清空現役位置，"
+                "與「重置沙盒」不同（沙盒重置不動權重）；"
+                "請再按一次按鈕確認。")
+            return
+        self.training_result_box.setPlainText(
+            "模型重置執行中（背景執行）…")
+        self.reset_model_btn.setEnabled(False)
+        self._set_progress(getattr(self, "training_progress", None),
+                           True)
+
+        def work():
+            result = start_reset_model(base_dir=self.base_dir)
+            self._msg_queue.put(("reset_model_done", result))
+
+        self._reset_model_thread = threading.Thread(
+            target=work, daemon=True, name="reset-model")
+        self._reset_model_thread.start()
+
+    def _on_apply_bench_sims(self):
+        """P0-8：套用 bench 推薦 sims，確認後寫入設定。"""
+        if (getattr(self, "_bench_apply_thread", None) is not None
+                and self._bench_apply_thread.is_alive()):
+            self.bench_result_box.append(
+                "套用 sims 進行中，請等目前這次完成")
+            return
+        bench_result = getattr(self, "_last_bench_result", None) or {}
+        recommended = bench_result.get("recommended_sims")
+        if recommended is None:
+            self.bench_result_box.setPlainText(
+                "尚無可套用的 sims 建議：請先按"
+                "「執行效能量測（bench）」取得推薦值。")
+            return
+        source = bench_result.get("source") or "—"
+        measured = bench_result.get("measured_ms", "—")
+        confirmed = self._confirm_step(
+            "套用建議 sims",
+            f"將把 bench 推薦 sims={recommended} 寫入 "
+            f"ismcts_config.json（來源 {source}，p95 "
+            f"{measured}ms；live 下次啟動自動採用）。確定套用？",
+            "_bench_apply_armed", self.bench_apply_btn,
+            f"再按一次確認套用 sims={recommended}",
+            "套用建議 sims")
+        if confirmed is False:
+            self.bench_result_box.append(
+                "已取消：sims 設定未改動。")
+            return
+        if confirmed is None:
+            self.bench_result_box.append(
+                f"待確認：將寫入 sims={recommended}（來源 "
+                f"{source}，p95 {measured}ms），"
+                "請再按一次按鈕確認。")
+            return
+        self.bench_result_box.append(
+            f"套用 sims={recommended} 寫入中（背景執行）…")
+        self.bench_apply_btn.setEnabled(False)
+
+        def work():
+            result = apply_bench_sims(
+                bench_result,
+                config_path=self._ismcts_config_path())
+            self._msg_queue.put(("bench_apply_done", result))
+
+        self._bench_apply_thread = threading.Thread(
+            target=work, daemon=True, name="bench-apply")
+        self._bench_apply_thread.start()
+    # -- 7 打牌助手：診斷與報告（Step114E，P2-3/4/5/6） -----------
+    def _on_live_diag(self):
+        """Step114E：背景執行感知診斷，結果經 _poll_queue 顯示。"""
+        if (getattr(self, "_diag_thread", None) is not None
+                and self._diag_thread.is_alive()):
+            self.live_diag_box.setPlainText(
+                "感知診斷進行中，請等目前這次完成")
+            return
+        self.live_diag_box.setPlainText(
+            "感知診斷進行中（背景執行，請切到遊戲視窗、"
+            "1920×1080 無邊框前景；診斷會存裁切圖到 data/）…")
+        self.live_diag_btn.setEnabled(False)
+
+        def work():
+            self._msg_queue.put(("diag_done", run_diag_capture()))
+
+        self._diag_thread = threading.Thread(
+            target=work, daemon=True, name="diag")
+        self._diag_thread.start()
+
+    def _on_live_match_report(self):
+        """Step114E：背景執行實戰勝率報告，結果經 _poll_queue 顯示。"""
+        if (getattr(self, "_match_report_thread", None) is not None
+                and self._match_report_thread.is_alive()):
+            self.live_diag_box.setPlainText(
+                "實戰勝率報告產生中，請等目前這次完成")
+            return
+        self.live_diag_box.setPlainText(
+            "實戰勝率報告產生中（背景執行，讀 data/match_log.jsonl）…")
+        self.live_match_report_btn.setEnabled(False)
+
+        def work():
+            self._msg_queue.put((
+                "match_report_done",
+                run_match_report_text(self.base_dir)))
+
+        self._match_report_thread = threading.Thread(
+            target=work, daemon=True, name="match-report")
+        self._match_report_thread.start()
+
+    def _on_live_check_meta(self):
+        """Step114E：背景執行主流構築檢查，結果經 _poll_queue 顯示。"""
+        if (getattr(self, "_check_meta_thread", None) is not None
+                and self._check_meta_thread.is_alive()):
+            self.live_diag_box.setPlainText(
+                "主流構築檢查進行中，請等目前這次完成")
+            return
+        self.live_diag_box.setPlainText(
+            "主流構築檢查進行中（背景執行，純本地檢查、不連網）…")
+        self.live_check_meta_btn.setEnabled(False)
+
+        def work():
+            self._msg_queue.put(("check_meta_done", run_check_meta_text()))
+
+        self._check_meta_thread = threading.Thread(
+            target=work, daemon=True, name="check-meta")
+        self._check_meta_thread.start()
+
+    def _on_live_audit(self):
+        """Step114E：牌效稽核報告檢視（本地讀檔，同步顯示）。"""
+        self.live_diag_box.setPlainText(
+            format_audit_reports_text(self.base_dir))
 
     # -- 6 天梯沙盒（Step59，同一 UI 分頁不另開視窗） -------------
     def _build_sandbox_tab(self):
@@ -4194,6 +5332,15 @@ class ControlPanel(QWidget):
                 self._on_sandbox_record_toggled)
             showcase_row.addWidget(self.sandbox_record_checkbox)
         layout.addLayout(showcase_row)
+        # Step114 D（P1-7）：現場推演結果專用框；推演紀錄框
+        # （淘汰與填補）不再被現場推演結果覆寫。
+        self.sandbox_showcase_box = self._result_box(
+            "現場推演結果將顯示在這裡")
+        try:
+            self.sandbox_showcase_box.setMaximumHeight(110)
+        except Exception:
+            pass
+        layout.addWidget(self.sandbox_showcase_box)
         replay_row = QHBoxLayout()
         replay_label = QLabel("精選對局")
         replay_label.setObjectName("hintLabel")
@@ -4294,6 +5441,29 @@ class ControlPanel(QWidget):
         self.sandbox_replay_position_label.setObjectName("hintLabel")
         step_row.addWidget(self.sandbox_replay_position_label)
         layout.addLayout(step_row)
+        # Step114 D（P1-4 跳至指定回合／P1-3 單局匯出）
+        turn_row = QHBoxLayout()
+        self.sandbox_replay_jump_turn_input = QLineEdit()
+        self.sandbox_replay_jump_turn_input.setPlaceholderText(
+            "跳至第 N 回合")
+        turn_row.addWidget(self.sandbox_replay_jump_turn_input)
+        self.sandbox_replay_jump_turn_btn = QPushButton("跳至該回合")
+        self.sandbox_replay_jump_turn_btn.clicked.connect(
+            self._on_sandbox_replay_jump_to_turn)
+        turn_row.addWidget(self.sandbox_replay_jump_turn_btn)
+        self.sandbox_replay_export_json_btn = QPushButton(
+            "匯出本局（JSON）")
+        self.sandbox_replay_export_json_btn.clicked.connect(
+            lambda checked=False: self._on_export_sandbox_replay(
+                "json"))
+        turn_row.addWidget(self.sandbox_replay_export_json_btn)
+        self.sandbox_replay_export_text_btn = QPushButton(
+            "匯出本局（文字）")
+        self.sandbox_replay_export_text_btn.clicked.connect(
+            lambda checked=False: self._on_export_sandbox_replay(
+                "text"))
+        turn_row.addWidget(self.sandbox_replay_export_text_btn)
+        layout.addLayout(turn_row)
         # Step62 仿遊戲畫面戰場面板（主展示，重要訊息即可）
         self.sandbox_board_widget = QWidget()
         self.sandbox_board_widget.setObjectName("gameBoard")
@@ -4455,8 +5625,10 @@ class ControlPanel(QWidget):
                 self._populating_replays = False
         self._sandbox_replay = replay
         self._sandbox_replay_index = -1
-        self.sandbox_log_box.setPlainText(
-            outcome.get("text") or "現場推演完成")
+        showcase_box = getattr(self, "sandbox_showcase_box", None)
+        if showcase_box is not None:
+            showcase_box.setPlainText(
+                outcome.get("text") or "現場推演完成")
         self._show_sandbox_replay_step()
         return outcome
 
@@ -4473,7 +5645,7 @@ class ControlPanel(QWidget):
                     "text": f"對局回放讀取失敗：{e}"}
         replays = info.get("replays") or []
         self._sandbox_replays_all = replays
-        replays = filter_replays(
+        replays = apply_replay_filter(
             replays, getattr(self, "_replay_filter", None) or {})
         self._sandbox_replays = replays
         selector = getattr(self, "sandbox_replay_selector", None)
@@ -4593,9 +5765,9 @@ class ControlPanel(QWidget):
                 raw = ""
         return self._jump_sandbox_replay_to(_filter_int(raw))
 
-    def _jump_sandbox_replay_to(self, step_no):
-        """跳至第 step_no 步（1-based；0 或 None=開局；超界夾住）。"""
-        self._stop_replay_autoplay()
+    def _replay_for_jump(self):
+        """跳轉用目前對局：未選取時取下拉選取者；皆無時在
+        明細框明示並回 None（步數／回合兩種跳轉共用）。"""
         replay = getattr(self, "_sandbox_replay", None)
         if replay is None:
             replay = self._selected_sandbox_replay()
@@ -4606,6 +5778,14 @@ class ControlPanel(QWidget):
                 "訓練成果，或開啟推演中記錄精選回放。")
             self._render_sandbox_board(None)
             return None
+        return replay
+
+    def _jump_sandbox_replay_to(self, step_no):
+        """跳至第 step_no 步（1-based；0 或 None=開局；超界夾住）。"""
+        self._stop_replay_autoplay()
+        replay = self._replay_for_jump()
+        if replay is None:
+            return None
         steps = replay.get("steps") or []
         if step_no is None or int(step_no) <= 0:
             index = -1
@@ -4614,19 +5794,102 @@ class ControlPanel(QWidget):
         self._sandbox_replay_index = index
         return self._show_sandbox_replay_step()
 
+    def _on_sandbox_replay_jump_to_turn(self):
+        """跳至指定回合：輸入框數字（回合號），超界夾住並提示。"""
+        widget = getattr(self, "sandbox_replay_jump_turn_input", None)
+        text = getattr(widget, "text", None)
+        raw = ""
+        if callable(text):
+            try:
+                raw = text()
+            except Exception:
+                raw = ""
+        return self._jump_sandbox_replay_to_turn(_filter_int(raw))
+
+    def _jump_sandbox_replay_to_turn(self, turn_no):
+        """跳至第 turn_no 回合的第一步（Step114 D，P1-4）。
+
+        委派 replay_query.jump_to_turn：turn<=開局回合回開局；
+        超出最後回合回最後一步並在位置列提示已夾住；非數字
+        （None）視為開局，與「跳至該步」一致。
+        """
+        self._stop_replay_autoplay()
+        replay = self._replay_for_jump()
+        if replay is None:
+            return None
+        from replay_query import jump_to_turn, replay_turn_map
+        index = jump_to_turn(replay, turn_no)
+        note = None
+        if turn_no is not None:
+            mapping = replay_turn_map(replay)
+            last_turn = mapping[-1]["turn"] if mapping else None
+            if last_turn is not None and int(turn_no) > last_turn:
+                note = (f"（第 {turn_no} 回合超出範圍，"
+                        f"已跳至最後回合 {last_turn}）")
+        self._sandbox_replay_index = index
+        result = self._show_sandbox_replay_step()
+        if note:
+            label = getattr(self, "sandbox_replay_position_label",
+                            None)
+            if label is not None:
+                try:
+                    label.setText(label.text() + note)
+                except Exception:
+                    pass
+        return result
+
+    def _on_export_sandbox_replay(self, fmt="json"):
+        """匯出本局回放（Step114 D，P1-3）：檔案對話框選存檔
+        位置，內容與 replay_query.export 函式一致；成功／
+        失敗顯示於明細框；取消對話框則不動作。"""
+        replay = getattr(self, "_sandbox_replay", None)
+        if replay is None:
+            replay = self._selected_sandbox_replay()
+            self._sandbox_replay = replay
+        box = getattr(self, "sandbox_replay_box", None)
+        if replay is None:
+            if box is not None:
+                box.setPlainText(
+                    "尚無對局可匯出：請先選取或現場推演一局。")
+            return None
+        suffix = "txt" if fmt == "text" else "json"
+        default_name = ("replay_"
+                        f"{replay.get('id') or 'showcase'}.{suffix}")
+        start_dir = os.path.join(self.base_dir, "data", default_name)
+        caption = "匯出本局回放"
+        file_filter = ("文字 (*.txt);;JSON (*.json)"
+                       if fmt == "text"
+                       else "JSON (*.json);;文字 (*.txt)")
+        try:
+            result = QFileDialog.getSaveFileName(
+                self, caption, start_dir, file_filter)
+        except Exception:
+            result = None
+        if isinstance(result, tuple):
+            chosen = result[0] if result else None
+        elif isinstance(result, str):
+            chosen = result
+        else:
+            chosen = None
+        if not chosen:
+            return None
+        _ok, message = export_replay_to_path(replay, chosen, fmt=fmt)
+        if box is not None:
+            box.setPlainText(message)
+        return _ok
+
     def _update_replay_summary_box(self):
         """單局摘要 + 篩選後回放統計（檢核用文字框）。"""
         box = getattr(self, "sandbox_replay_summary_box", None)
         if box is None:
             return None
         replays = getattr(self, "_sandbox_replays", []) or []
-        try:
-            from sandbox_replay import replay_summary
-            summaries = [replay_summary(r) for r in replays]
-        except Exception:
-            summaries = []
         replay = getattr(self, "_sandbox_replay", None)
-        parts = [format_replay_stats(summaries)]
+        try:
+            stats_text = format_replay_stats(replays)
+        except Exception:
+            stats_text = "回放統計：尚無回放（無資料）"
+        parts = [stats_text]
         if replay is not None:
             parts.append("")
             parts.append(format_replay_match_summary(replay))
@@ -5216,6 +6479,28 @@ class ControlPanel(QWidget):
                              skip_if_unchanged=True)
         return True
 
+    def _on_sandbox_progress(self, info):
+        """Step114 C：沙盒逐輪推播回報處理（主執行緒）。
+
+        收到 run_sandbox 每輪結束的 progress_callback 即
+        立即刷新排行榜與速度標籤（推播為主）；5 秒輪詢
+        （_maybe_auto_refresh_sandbox）保留為備援——回報
+        失效／漏報時輪詢仍會更新，不刪輪詢。推播已刷新後
+        重置輪詢計時，避免緊接著重複刷新。info 缺欄位時
+        不崩潰，仍照常刷新（以狀態檔為準）。
+        """
+        info = info or {}
+        try:
+            self.refresh_sandbox(sync_agents_input=False,
+                                 include_replays=False)
+        except Exception:
+            pass
+        try:
+            self._sandbox_last_auto_refresh = time.time()
+        except Exception:
+            pass
+        return info
+
     def _on_show_sandbox_champions(self):
         """展示各職業第 1 名構築（卡名清單/勝率/CR）。"""
         from ladder_sandbox import (format_class_champions,
@@ -5278,7 +6563,8 @@ class ControlPanel(QWidget):
             f"{'共用模型' if policy_mode == 'model' else '貪婪'}、"
             "CR 配對、"
             "CR<1500 淘汰填補）。"
-            "排行榜推演中每 5 秒自動刷新。""請確認 Windows 電源已設為永不睡眠。")
+            "每輪結束即時刷新排行榜（每 5 秒輪詢為備援）。"
+            "請確認 Windows 電源已設為永不睡眠。")
         self.sandbox_btn.setEnabled(False)
         self.sandbox_one_round_btn.setEnabled(False)
         self.sandbox_stop_btn.setEnabled(True)
@@ -5293,6 +6579,11 @@ class ControlPanel(QWidget):
                 base_dir=self.base_dir,
                 log_callback=lambda msg: self._msg_queue.put(
                         ("sandbox_log", str(msg))),
+                    # Step114 C：逐輪推播回報（每輪結束一次），
+                    # 收到即刷新排行榜；5 秒輪詢保留為備援。
+                    progress_callback=lambda info: (
+                        self._msg_queue.put(
+                            ("sandbox_progress", info))),
                     should_stop=lambda: self._sandbox_stop,
                     agents_per_class=agents_per_class,
                     workers=workers, policy_mode=policy_mode,
@@ -5380,15 +6671,26 @@ class ControlPanel(QWidget):
         self.variant_evolution_btn.clicked.connect(
             self._on_start_variant_evolution)
         param_row.addWidget(self._primary(self.variant_evolution_btn))
+        self.variant_evolution_stop_btn = QPushButton("停止變體演進")
+        self.variant_evolution_stop_btn.clicked.connect(
+            self._on_stop_variant_evolution)
+        self.variant_evolution_stop_btn.setEnabled(False)
+        param_row.addWidget(self.variant_evolution_stop_btn)
         layout.addLayout(param_row)
         secondary_hint = QLabel(
             "次要選項：全主流演進（evolution.run_evolution，"
             "以全部主流構築為母體，與匯入牌組無關）。")
         secondary_hint.setObjectName("hintLabel")
         layout.addWidget(secondary_hint)
+        evolution_row = QHBoxLayout()
         self.evolution_btn = QPushButton("啟動全主流演進（次要）")
         self.evolution_btn.clicked.connect(self._on_start_evolution)
-        layout.addWidget(self.evolution_btn)
+        evolution_row.addWidget(self.evolution_btn)
+        self.evolution_stop_btn = QPushButton("停止全主流演進")
+        self.evolution_stop_btn.clicked.connect(self._on_stop_evolution)
+        self.evolution_stop_btn.setEnabled(False)
+        evolution_row.addWidget(self.evolution_stop_btn)
+        layout.addLayout(evolution_row)
         self.evolution_progress = self._progress_bar()
         if self.evolution_progress is not None:
             layout.addWidget(self.evolution_progress)
@@ -5420,7 +6722,9 @@ class ControlPanel(QWidget):
         except ValueError:
             self._append_evolution_log("世代/族群參數須為正整數")
             return
+        self._variant_evolution_stop = False
         self.variant_evolution_btn.setEnabled(False)
+        self.variant_evolution_stop_btn.setEnabled(True)
         self._set_progress(getattr(self, "evolution_progress", None), True)
         self._append_evolution_log(
             f"啟動變體演進（背景執行，{generations} 世代、"
@@ -5432,19 +6736,28 @@ class ControlPanel(QWidget):
                 generations=generations, population=population,
                 base_dir=self.base_dir,
                 log_callback=lambda msg: self._msg_queue.put(
-                    ("variant_evo_log", str(msg))))
+                    ("variant_evo_log", str(msg))),
+                should_stop=lambda: self._variant_evolution_stop)
             self._msg_queue.put(("variant_evo_done", outcome))
 
         self._variant_evolution_thread = threading.Thread(
             target=work, daemon=True, name="variant-evolution")
         self._variant_evolution_thread.start()
 
+    def _on_stop_variant_evolution(self):
+        self._variant_evolution_stop = True
+        self._append_evolution_log(
+            "已要求停止：將在目前世代邊界停止…")
+        self.variant_evolution_stop_btn.setEnabled(False)
+
     def _on_start_evolution(self):
         if (self._evolution_thread is not None
                 and self._evolution_thread.is_alive()):
             self._append_evolution_log("全主流演進已在執行中，請等它完成")
             return
+        self._evolution_stop = False
         self.evolution_btn.setEnabled(False)
+        self.evolution_stop_btn.setEnabled(True)
         self._set_progress(getattr(self, "evolution_progress", None), True)
         self._append_evolution_log("啟動全主流演進（背景執行）…")
 
@@ -5452,12 +6765,19 @@ class ControlPanel(QWidget):
             outcome = start_evolution(
                 log_callback=lambda msg: self._msg_queue.put(
                     ("evo_log", str(msg))),
-                base_dir=self.base_dir)
+                base_dir=self.base_dir,
+                should_stop=lambda: self._evolution_stop)
             self._msg_queue.put(("evo_done", outcome))
 
         self._evolution_thread = threading.Thread(
             target=work, daemon=True, name="evolution")
         self._evolution_thread.start()
+
+    def _on_stop_evolution(self):
+        self._evolution_stop = True
+        self._append_evolution_log(
+            "已要求停止：將在目前世代邊界停止…")
+        self.evolution_stop_btn.setEnabled(False)
 
     def _append_evolution_log(self, message):
         self.evolution_log_box.append(str(message))
@@ -5507,6 +6827,35 @@ class ControlPanel(QWidget):
         self.live_help_label.setObjectName("hintLabel")
         self.live_help_label.setWordWrap(True)
         layout.addWidget(self.live_help_label)
+        # Step114E：診斷與報告（P2-3/4/5/6；P2-1/P2-2 需 IPC 先不做）
+        layout.addWidget(self._section_label("診斷與報告（不需打指令）"))
+        diag_hint = QLabel(
+            "感知診斷需開啟遊戲視窗（1920×1080 無邊框、前景），"
+            "其餘三項為本地讀檔／檢查；診斷、勝率報告與主流檢查"
+            "在背景執行，不卡 UI。")
+        diag_hint.setObjectName("hintLabel")
+        diag_hint.setWordWrap(True)
+        layout.addWidget(diag_hint)
+        diag_row = QHBoxLayout()
+        self.live_diag_btn = QPushButton("感知診斷")
+        self.live_diag_btn.clicked.connect(
+            lambda checked=False: self._on_live_diag())
+        diag_row.addWidget(self.live_diag_btn)
+        self.live_match_report_btn = QPushButton("實戰勝率報告")
+        self.live_match_report_btn.clicked.connect(
+            lambda checked=False: self._on_live_match_report())
+        diag_row.addWidget(self.live_match_report_btn)
+        self.live_check_meta_btn = QPushButton("主流構築檢查")
+        self.live_check_meta_btn.clicked.connect(
+            lambda checked=False: self._on_live_check_meta())
+        diag_row.addWidget(self.live_check_meta_btn)
+        self.live_audit_btn = QPushButton("牌效稽核報告")
+        self.live_audit_btn.clicked.connect(
+            lambda checked=False: self._on_live_audit())
+        diag_row.addWidget(self.live_audit_btn)
+        layout.addLayout(diag_row)
+        self.live_diag_box = self._result_box("診斷／報告結果將顯示在這裡")
+        layout.addWidget(self.live_diag_box)
         tab.setLayout(layout)
         return tab
 
@@ -5613,6 +6962,7 @@ class ControlPanel(QWidget):
                 self._append_evolution_log(
                     format_variant_evolution_result(payload))
                 self.variant_evolution_btn.setEnabled(True)
+                self.variant_evolution_stop_btn.setEnabled(False)
                 self._set_progress(
                     getattr(self, "evolution_progress", None), False)
                 if payload.get("ok"):
@@ -5628,6 +6978,7 @@ class ControlPanel(QWidget):
                         text = text[:2000] + "…（截斷）"
                     self._append_evolution_log(f"結果：{text}")
                 self.evolution_btn.setEnabled(True)
+                self.evolution_stop_btn.setEnabled(False)
                 self._set_progress(
                     getattr(self, "evolution_progress", None), False)
                 self.refresh_database()
@@ -5681,6 +7032,7 @@ class ControlPanel(QWidget):
                 self.training_result_box.setPlainText(
                     format_targeted_result(payload))
                 self.targeted_btn.setEnabled(True)
+                self.targeted_stop_btn.setEnabled(False)
                 self._set_progress(
                     getattr(self, "training_progress", None), False)
                 if payload.get("ok"):
@@ -5704,6 +7056,10 @@ class ControlPanel(QWidget):
             elif kind == "sandbox_log":
                 self.sandbox_log_box.append(payload)
                 self._maybe_auto_refresh_sandbox(force=True)
+            elif kind == "sandbox_progress":
+                # Step114 C：逐輪推播回報，收到即刷新排行榜
+                #（5 秒輪詢保留為備援，見 _on_sandbox_progress）。
+                self._on_sandbox_progress(payload)
             elif kind == "sandbox_showcase_done":
                 self._on_sandbox_showcase_done(payload)
             elif kind == "sandbox_done":
@@ -5747,9 +7103,100 @@ class ControlPanel(QWidget):
                     speed_label.setText(final_speed)
             elif kind == "bench_done":
                 # Step108B：bench 結果呈現，恢復按鈕
+                # Step114：留存結果供「套用建議 sims」使用
+                self._last_bench_result = payload
                 self.bench_result_box.setPlainText(
                     format_bench_result(payload))
                 self.bench_btn.setEnabled(True)
+            elif kind == "bench_apply_done":
+                # Step114 P0-8：套用 sims 結果，恢復按鈕
+                self.bench_result_box.append(
+                    format_apply_bench_sims_result(payload))
+                self.bench_apply_btn.setEnabled(True)
+                if payload.get("ok"):
+                    self.refresh_status()
+            elif kind == "setup_all_log":
+                # Step114 P0-1：重訓全流程逐步驟進度
+                self.training_result_box.append(payload)
+            elif kind == "setup_all_done":
+                self.training_result_box.setPlainText(
+                    format_setup_all_result(payload))
+                self.setup_all_btn.setEnabled(True)
+                self._set_progress(
+                    getattr(self, "training_progress", None), False)
+                self.refresh_status()
+                self.refresh_summary()
+            elif kind == "data_refresh_log":
+                # Step114 P0-2：單步資料更新進度
+                self.training_result_box.append(payload)
+            elif kind == "data_refresh_done":
+                self.training_result_box.setPlainText(
+                    format_data_refresh_result(payload))
+                self._set_data_refresh_buttons_enabled(True)
+                self._set_progress(
+                    getattr(self, "training_progress", None), False)
+                if payload.get("ok"):
+                    self.refresh_status()
+                    self.refresh_summary()
+            elif kind == "calibrate_log":
+                # Step114 P0-3：校準逐行進度
+                self.training_result_box.append(payload)
+            elif kind == "calibrate_done":
+                self.training_result_box.setPlainText(
+                    format_calibration_result(payload))
+                self.calibrate_btn.setEnabled(True)
+                self._set_progress(
+                    getattr(self, "training_progress", None), False)
+                self.refresh_status()
+                self.refresh_summary()
+            elif kind == "general_train_progress":
+                # Step114 P0-6：一般訓練進度（沿用 targeted 進度格式）
+                loss = (payload or {}).get("loss")
+                try:
+                    loss_text = (f"，loss {float(loss):.4f}"
+                                 if loss is not None else "")
+                except (TypeError, ValueError):
+                    loss_text = f"，loss {loss}"
+                self.training_result_box.append(
+                    f"一般訓練進度 {payload.get('episode')}/"
+                    f"{payload.get('episodes')} episodes{loss_text}")
+            elif kind == "general_train_done":
+                self.training_result_box.setPlainText(
+                    format_general_training_result(payload))
+                self.general_train_btn.setEnabled(True)
+                self._set_progress(
+                    getattr(self, "training_progress", None), False)
+                if payload.get("ok"):
+                    self.refresh_status()
+                    self.refresh_summary()
+            elif kind == "reset_model_done":
+                # Step114 P0-7：模型重置結果
+                text = payload.get("message")
+                if not text:
+                    text = (f"模型重置未完成："
+                            f"{payload.get('error') or '原因未明'}")
+                self.training_result_box.setPlainText(text)
+                self.reset_model_btn.setEnabled(True)
+                self._set_progress(
+                    getattr(self, "training_progress", None), False)
+                self.refresh_status()
+                self.refresh_summary()
+            elif kind in ("diag_done", "match_report_done",
+                          "check_meta_done"):
+                # Step114E：診斷與報告結果呈現，恢復對應按鈕
+                box = getattr(self, "live_diag_box", None)
+                if box is not None:
+                    box.setPlainText(
+                        payload or "（診斷／報告無輸出）")
+                btn_attr = {
+                    "diag_done": "live_diag_btn",
+                    "match_report_done": "live_match_report_btn",
+                    "check_meta_done": "live_check_meta_btn",
+                }.get(kind)
+                btn = (getattr(self, btn_attr, None)
+                       if btn_attr else None)
+                if btn is not None:
+                    btn.setEnabled(True)
             elif kind == "eval_log":
                 self.training_result_box.append(payload)
             elif kind == "eval_done":

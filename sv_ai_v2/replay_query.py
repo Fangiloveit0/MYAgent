@@ -15,10 +15,17 @@
   （紋章觸發、謝幕曲、入場曲連鎖、護符倒數觸發等皆無），
   事件時間線只列「可由動作編碼＋前後快照差分推導」的事件，
   並以 UNRECORDED_EVENT_KINDS 明示推導不出來的種類。
-- loss 缺口：train_eval.jsonl 的評估紀錄沒有 loss 欄位
-  （訓練時 loss 只印 console／傳 progress_callback，未落檔），
-  故 eval_summary／training_progress_summary 明確回
-  loss_available=False，不以勝率冒充 loss 趨勢。
+- Step114 D（P1-8）：回放格式 v2 在每步加 events 欄位
+  （錄製端逐筆事件清單，見 sandbox_replay.record_game）
+  與頂層 deck_ids／effects_v2；本模組讀取時合併已錄製
+  的事件，無 events 欄位的舊格式（v1）仍以快照差分推導
+  為備援，不崩潰、不補假資料。觸發歸因（哪個紋章／謝幕
+  曲觸發）仍無法從快照推導，見 UNRECORDED_EVENT_KINDS。
+- loss 缺口：Step114 C 起，train_eval.jsonl 的評估紀錄
+  有 "loss" 欄位（run_train_evaluation 由訓練迴圈傳入
+  loss_ema 落檔），eval_summary 讀得到時 loss_available
+  為 True；Step114 之前的舊紀錄無此欄位，仍回
+  loss_available=False，不回補假值、不以勝率冒充 loss 趨勢。
 - 兩階段退步檢定門檻（30 局 45% -> 累計 120 局 43%）在此
   唯讀鏡像 train_eval.py 的常數，僅供趨勢報告顯示；
   判定權威仍在 train_eval.regression_decision，門檻變動時
@@ -29,6 +36,7 @@ hand (9,16)、board (5,16)；本模組不碰 sim、不碰訓練邏輯。
 """
 import copy
 import json
+import math
 import os
 
 try:
@@ -479,11 +487,45 @@ def _diff_events(replay, index, step, before, after):
     return events
 
 
+def _recorded_step_events(replay, index, step):
+    """該步已錄製的逐筆事件（格式 v2 的 step["events"]）。
+
+    舊格式無此欄位時回 []，時間線維持快照差分推導為備援。
+    錄製事件結構 {kind, text, card_name?, value?, player?}；
+    kind 缺失者略過，text 缺失者以 kind 代替，不編造描述。
+    """
+    recorded = (step or {}).get("events") or []
+    if not isinstance(recorded, list):
+        return []
+    turn = int((step or {}).get("turn", 1) or 1)
+    actor = int((step or {}).get("actor", 0) or 0)
+    names = _names(replay)
+    actor_name = str((step or {}).get("actor_name") or
+                     (names[actor] if actor < len(names)
+                      else f"玩家{actor + 1}"))
+    out = []
+    for event in recorded:
+        if not isinstance(event, dict) or not event.get("kind"):
+            continue
+        out.append({
+            "step_index": index, "turn": turn, "actor": actor,
+            "actor_name": actor_name, "kind": str(event["kind"]),
+            "player": event.get("player", actor),
+            "delta": event.get("value"),
+            "label": str((step or {}).get("label") or ""),
+            "text": str(event.get("text") or event["kind"]),
+            "extra": {"recorded": True,
+                      "card_name": event.get("card_name"),
+                      "value": event.get("value")}})
+    return out
+
+
 def replay_event_timeline(replay):
     """關鍵事件時間線（純函式，只列推導得出的事件）。
 
     回傳 {"events": [...], "unrecorded_kinds": [...],
-    "derived_only": True, "total_steps": n}；每事件
+    "derived_only": True, "recorded_events": n,
+    "total_steps": n}；每事件
     {step_index, turn, actor, actor_name, kind, player,
     delta, label, text, extra}。kind 含 play／evolve／
     super_evolve／attack（細分 attack_leader／
@@ -494,10 +536,15 @@ def replay_event_timeline(replay):
     勝者＋血量歸零判定（game_end 事件）；紋章觸發、謝幕曲、
     入場曲連鎖等快照看不出的觸發不在 events 內，見
     unrecorded_kinds，不補假事件。
+    Step114 D：格式 v2 的 step["events"]（已錄製的逐筆事件）
+    會合併進 events（extra["recorded"]=True），舊格式無此
+    欄位時 recorded_events=0、derived_only=True，維持快照
+    差分推導為備援。
     """
     replay = replay or {}
     steps = replay.get("steps") or []
     events = []
+    recorded_count = 0
     for index, step in enumerate(steps):
         before = (replay.get("initial") if index == 0
                   else steps[index - 1].get("snapshot")) or {}
@@ -526,6 +573,9 @@ def replay_event_timeline(replay):
             base["text"] = str(step.get("label") or "") + "（非法）"
         events.append(base)
         events.extend(_diff_events(replay, index, step, before, after))
+        recorded = _recorded_step_events(replay, index, step)
+        recorded_count += len(recorded)
+        events.extend(recorded)
     if steps:
         winner = replay.get("winner_name")
         final = steps[-1].get("snapshot") or {}
@@ -546,7 +596,8 @@ def replay_event_timeline(replay):
                 "extra": {"winner_name": winner, "lethal": bool(lethal)}})
     return {"events": events,
             "unrecorded_kinds": unrecorded_event_kinds(),
-            "derived_only": True,
+            "derived_only": recorded_count == 0,
+            "recorded_events": recorded_count,
             "total_steps": len(steps)}
 
 
@@ -570,6 +621,21 @@ def format_event_timeline(timeline) -> str:
 # ------------------------------------------------------------------
 # 訓練成果檢核（train_eval / match_log 趨勢，唯讀）
 # ------------------------------------------------------------------
+
+def _loss_of(record):
+    """train_eval 紀錄的 loss（Step114 C）：只採信有限數字，
+    無欄位／None／非數字／非有限值皆回 None，不編造。"""
+    if not isinstance(record, dict):
+        return None
+    value = record.get("loss")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
 
 def _winrate_of(result):
     if not isinstance(result, dict):
@@ -602,8 +668,10 @@ def regression_decision_mirror(vs_old):
 def eval_points(records):
     """train_eval 紀錄 -> 趨勢點列（純函式）。
 
-    每點 {time, episodes, vs_old, vs_random, games,
-    regression, decision}；vs_old／vs_random 為勝率或 None。
+    每點 {time, episodes, vs_old, vs_random, games, loss,
+    regression, decision}；vs_old／vs_random 為勝率或 None；
+    loss 為評估時記下的訓練 loss_ema 或 None（舊紀錄無此
+    欄位是正常的，不回補）。
     """
     points = []
     for rec in list(records or []):
@@ -617,6 +685,7 @@ def eval_points(records):
             "vs_old": _winrate_of(vs_old),
             "vs_random": _winrate_of(vs_random),
             "games": vs_old.get("games"),
+            "loss": _loss_of(rec),
             "regression": bool(rec.get("regression")),
             "decision": regression_decision_mirror(vs_old),
         })
@@ -652,14 +721,24 @@ def eval_summary(records):
     """train_eval 趨勢摘要（純函式，供檢核是否真的變強）。
 
     含首／末／最佳勝率、首末差、退步次數、勝率釘住檢測；
-    loss_available 恆為 False——train_eval.jsonl 沒有 loss
-    欄位，loss 只印 console／傳 progress_callback，未落檔，
-    無法從紀錄驗證 loss 下降（見 loss_note）。
+    loss_available 為 True 表示至少一筆紀錄有 loss 欄位
+    （Step114 C 起落檔），此時 loss_first／loss_latest／
+    loss_delta 可驗證 loss 趨勢；舊紀錄全無 loss 欄位時
+    loss_available 仍為 False（見 loss_note），不回補假值。
     """
     points = eval_points(records)
     old_rates = [p["vs_old"] for p in points
                  if p["vs_old"] is not None]
     flat = detect_flat_winrate(records, key="vs_old")
+    losses = [p["loss"] for p in points if p["loss"] is not None]
+    loss_available = bool(losses)
+    loss_note = (
+        f"train_eval.jsonl 含 loss 欄位（共 {len(losses)} 筆"
+        "有 loss），可驗證 loss 趨勢。"
+        if loss_available else
+        "train_eval.jsonl 無 loss 欄位：訓練 loss 只印 "
+        "console／傳 progress_callback，未寫入任何檔案，"
+        "無法從紀錄驗證 loss 下降。")
     return {
         "points": len(points),
         "first_vs_old": old_rates[0] if old_rates else None,
@@ -671,10 +750,14 @@ def eval_summary(records):
             if len(old_rates) >= 2 else None),
         "regressions": sum(1 for p in points if p["regression"]),
         "flat_winrate": flat,
-        "loss_available": False,
-        "loss_note": ("train_eval.jsonl 無 loss 欄位：訓練 loss "
-                      "只印 console／傳 progress_callback，未寫入"
-                      "任何檔案，無法從紀錄驗證 loss 下降。"),
+        "loss_available": loss_available,
+        "loss_points": len(losses),
+        "loss_first": losses[0] if losses else None,
+        "loss_latest": losses[-1] if losses else None,
+        "loss_delta": (
+            round(losses[-1] - losses[0], 4)
+            if len(losses) >= 2 else None),
+        "loss_note": loss_note,
     }
 
 
@@ -715,14 +798,15 @@ def training_progress_summary(eval_records, match_records):
     """訓練成果綜合摘要（純函式，唯讀）。
 
     回傳 {"eval": eval_summary, "match": match_winrate_summary,
-    "loss_available": False, "loss_note": ...}；loss 缺口
-    在此亦明示，B 線 UI 不可把勝率趨勢當成 loss 趨勢顯示。
+    "loss_available": bool, "loss_note": ...}；loss_available
+    與 loss_note 取自 eval_summary（Step114 C 起有 loss 欄
+    位的紀錄才為 True），B 線 UI 不可把勝率趨勢當成 loss 趨勢顯示。
     """
     summary = eval_summary(eval_records)
     return {
         "eval": summary,
         "match": match_winrate_summary(match_records),
-        "loss_available": False,
+        "loss_available": summary["loss_available"],
         "loss_note": summary["loss_note"],
     }
 

@@ -1934,13 +1934,20 @@ def format_sandbox_summary(result) -> str:
         if result.get("guidance"):
             lines.append(f"引導：{result['guidance']}")
         return "\n".join(lines)
+    # Step114E（P2-9）：elapsed_hours 為 None 或非數字時不
+    # TypeError；缺值/異常顯示「—」，不捏造 0.00 耗時。
+    elapsed = result.get("elapsed_hours", 0)
+    try:
+        elapsed_text = f"{float(elapsed):.2f} 小時"
+    except (TypeError, ValueError):
+        elapsed_text = "—"
     lines = [
         f"天梯沙盒結束（{result.get('stop_reason', '完成')}）："
         f"本段 {result.get('rounds_run', 0)} 輪、"
         f"{result.get('games_run', 0)} 局、"
         f"淘汰 {result.get('eliminated_total', 0)} 名、"
         f"填補 {result.get('refilled_total', 0)} 名新 AI、"
-        f"耗時 {result.get('elapsed_hours', 0):.2f} 小時"]
+        f"耗時 {elapsed_text}"]
     if result.get("errors_recovered"):
         lines.append(
             f"推演中自動重試恢復 {result['errors_recovered']} 次"
@@ -2188,6 +2195,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 min_games=MIN_GAMES_BEFORE_ELIMINATION,
                 max_eliminations_per_class=None,
                 base_dir=None, seed=None, log_callback=None,
+                progress_callback=None,
                 should_stop=None, play_fn=None, policy=None,
                 evaluator=None, clock=None, reset=False,
                 record_replays=False,
@@ -2201,6 +2209,13 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
     指定時跑滿輪數即停（hours<=0/None 時只看輪數）。
     既有狀態自動續跑（reset=True 先封存舊狀態再新建，
     不直接刪除）。每輪 checkpoint 原子寫入。
+    Step114 C：progress_callback（可選，預設 None）為逐輪
+    即時回報——每輪成功結束且 checkpoint 存檔後呼叫一次，
+    payload 為 {round, round_games, rounds_run, games_run,
+    total_games, eliminated_total, refilled_total,
+    elapsed_hours, stopped}；回報只讀狀態、不改變對局邏輯、
+    種子或計分，回報本身拋錯也不中斷沙盒。失敗重試的輪次
+    不算完成、不回報（UI 輪詢仍為備援）。
     """
     clock = clock or time.time
     result = {"ok": False, "stop_reason": None, "rounds_run": 0,
@@ -2251,6 +2266,33 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         _append_log(base_dir, message)
         if log_callback is not None:
             log_callback(str(message))
+
+    def report_round_progress(summary):
+        """Step114 C：逐輪回報（純回報，不動對局邏輯）。
+
+        每輪成功結束且 checkpoint 存檔後呼叫一次；回報
+        本身拋錯絕不中斷沙盒（與 log_callback 失敗同級
+        待遇：靜默略過，沙盒繼續跑）。
+        """
+        if progress_callback is None:
+            return
+        try:
+            progress_callback({
+                "round": int(summary.get("round")
+                             or state.get("round") or 0),
+                "round_games": int(summary.get("games") or 0),
+                "rounds_run": result["rounds_run"],
+                "games_run": result["games_run"],
+                "total_games": int(
+                    state.get("total_games") or 0),
+                "eliminated_total": result["eliminated_total"],
+                "refilled_total": result["refilled_total"],
+                "elapsed_hours": round(
+                    max(0.0, clock() - start) / 3600.0, 4),
+                "stopped": bool(summary.get("stopped")),
+            })
+        except Exception:
+            pass  # 回報失敗不中斷沙盒
 
     if db is None:
         try:
@@ -2458,6 +2500,9 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             save_state(state, base_dir)
         except OSError as e:
             log(f"[天梯沙盒] 警告：checkpoint 存檔失敗：{e}")
+        # Step114 C：逐輪即時回報（checkpoint 已存檔才報，
+        # 報的數字與存檔一致；半輪停止也報，stopped=True）。
+        report_round_progress(summary)
         if summary.get("stopped"):
             result["stop_reason"] = "使用者停止（半輪已保存）"
             break
