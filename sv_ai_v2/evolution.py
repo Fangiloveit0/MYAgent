@@ -43,6 +43,10 @@ Step 58：變體差異明示（format_deck_diff 逐卡列出
     以職業 + 對主流 archetype 相似度推斷 slug。
 - repair_deck / mutate_deck / crossover_decks / is_legal_deck
 - load_meta_pool(db) / save_evolved_variant(...)
+- Step116：沙盒限定官方輪替環境——is_rotation_card /
+  deck_pool_ids / repair_deck / mutate_deck / crossover_decks
+  預設 rotation_only=True；newest_rotation_printing /
+  normalize_deck_printings 同名卡換最新輪替版。
 
 db 介面：CardDatabase（.cards dict）或直接傳 cards dict 皆可。
 卡片欄位沿用 module_1_database：id/name/name_ja/class_id
@@ -116,13 +120,131 @@ def _class_of(card: dict):
         return None
 
 
-def deck_pool_ids(db, class_id=None) -> list:
-    """可組牌 card_id 清單（同職業 + 中立），依 id 排序。"""
+def is_rotation_card(card: dict) -> bool:
+    """是否為官方輪替環境合法卡（Step116）。
+
+    官方輪替旗標 is_include_rotation is True 才算合法；
+    缺欄位、False 或任何非 True 值一律視為非輪替
+    （fail-closed：沙盒只用明確輪替合法的卡）。
+    token 卡 rotation=False（衍生物本就不可組牌）。
+    """
+    return isinstance(card, dict) and \
+        card.get("is_include_rotation") is True
+
+
+def _card_set_rank(card: dict) -> int:
+    """card_set_id 數值（Step116 再版新舊比較用）。
+
+    缺欄位或非數字回 -1（排最後），不因缺資料而誤判為新版。
+    """
+    try:
+        return int(card.get("card_set_id"))
+    except (TypeError, ValueError):
+        return -1
+
+
+def deck_rotation_violations(deck_ids, db) -> list:
+    """牌組中非輪替卡的 card_id 清單（Step116 防衛檢查用）。
+
+    未知卡（不在 db）亦視為違規（fail-closed）；空清單
+    表示全為輪替合法卡。
+    """
     cards = _cards_of(db)
+    bad = []
+    for cid in deck_ids or []:
+        cid = str(cid)
+        if not is_rotation_card(cards.get(cid)):
+            bad.append(cid)
+    return bad
+
+
+def _rotation_newest_map(cards: dict) -> dict:
+    """{(卡名, 職業): 最新輪替版 card_id}（Step116，單次掃描）。
+
+    只收輪替合法且可組牌的卡；卡名取 name_ja（無則 name）；
+    同組取 card_set_id 最大者（同彈取 card_id 最大，確定性）。
+    舊印刷（同名已有更新輪替版）不在此表對應的新 id 之列，
+    呼叫端據此排除。
+    """
+    best = {}
+    for cid, card in cards.items():
+        if not is_rotation_card(card) or copy_cap(card) <= 0:
+            continue
+        key = card.get("name_ja") or card.get("name")
+        if not key:
+            continue
+        group = (key, _class_of(card))
+        cand = (_card_set_rank(card), cid)
+        if group not in best or cand > best[group][0]:
+            best[group] = (cand, cid)
+    return {group: cid for group, (_rank, cid) in best.items()}
+
+
+def newest_rotation_printing(card_id, db):
+    """同名卡的最新輪替版本 card_id（Step116，純函式）。
+
+    以 name_ja／name 找同名候選，限輪替合法且可組牌
+    （copy_cap>0、非 token）、同職業，取 card_set_id 最大者
+    （同彈取 card_id 最大，確定性）；原卡已是最新版或
+    無輪替版本時回傳原 id（不捏造）。
+    """
+    cards = _cards_of(db)
+    cid = str(card_id)
+    card = cards.get(cid)
+    if card is None:
+        return cid
+    key = card.get("name_ja") or card.get("name")
+    if not key:
+        return cid
+    newest = _rotation_newest_map(cards).get((key, _class_of(card)))
+    return newest if newest is not None else cid
+
+
+def normalize_deck_printings(deck_ids, db):
+    """牌組逐張換為最新輪替版本（Step116，純函式）。
+
+    回傳 (new_ids, changes)，changes 為
+    [{old_id, new_id, name}]；無輪替版本者保留原 id、
+    不列入 changes。張數與順序不變。
+    """
+    cards = _cards_of(db)
+    new_ids, changes = [], []
+    for cid in deck_ids or []:
+        cid = str(cid)
+        new_id = newest_rotation_printing(cid, db)
+        if new_id != cid:
+            card = cards.get(cid) or {}
+            changes.append({
+                "old_id": cid, "new_id": new_id,
+                "name": card.get("name_ja") or card.get("name")
+                or cid})
+        new_ids.append(new_id)
+    return new_ids, changes
+
+
+def deck_pool_ids(db, class_id=None, rotation_only=True) -> list:
+    """可組牌 card_id 清單（同職業 + 中立），依 id 排序。
+
+    Step116：預設 rotation_only=True，只放官方輪替合法卡
+    （fail-closed；缺 is_include_rotation 視為非輪替），且
+    同名多版本只留最新輪替版（舊印刷不進池，否則突變／補卡
+    可能把舊版與新版同時組進一副牌，同名合計超過 3 張）。
+    明確傳 rotation_only=False 可取全池（僅供測試／診斷）。
+    """
+    cards = _cards_of(db)
+    newest_map = _rotation_newest_map(cards) if rotation_only else {}
     pool = []
     for cid, card in cards.items():
         if copy_cap(card) <= 0:
             continue
+        if rotation_only:
+            if not is_rotation_card(card):
+                continue
+            key = card.get("name_ja") or card.get("name")
+            if key:
+                newest = newest_map.get((key, _class_of(card)))
+                if newest is not None and newest != cid:
+                    continue  # 舊印刷：已有更新輪替版
         cls = _class_of(card)
         if class_id is not None and cls not in (int(class_id), 0):
             continue
@@ -176,7 +298,7 @@ def is_legal_deck(deck_ids, db, class_id=None):
 
 
 def repair_deck(deck_ids, db, class_id=None, rng: random.Random = None,
-                fill_preference=None) -> list:
+                fill_preference=None, rotation_only=True) -> list:
     """修復任意 deck_ids 為合法 40 張（交叉/突變後共用）。
 
     步驟：丟棄未知/衍生物/異職業卡 -> 同名截斷至上限 ->
@@ -185,6 +307,8 @@ def repair_deck(deck_ids, db, class_id=None, rng: random.Random = None,
     內尚可加的卡，再用同職業+中立全池；有 rng 時池內順序
     隨機，無 rng 時依 id 排序（確定性，同 sanitize_deck_ids）。
     卡池不足以補滿 40 張時 raise ValueError（不捏造卡片）。
+    Step116：預設 rotation_only=True，丟棄與補卡皆只限
+    官方輪替合法卡（fill_preference 內非輪替卡亦跳過）。
     """
     cards = _cards_of(db)
     if class_id is None:
@@ -196,6 +320,8 @@ def repair_deck(deck_ids, db, class_id=None, rng: random.Random = None,
         cid = str(cid)
         card = cards.get(cid)
         if card is None or copy_cap(card) <= 0:
+            continue
+        if rotation_only and not is_rotation_card(card):
             continue
         if _class_of(card) not in (class_id, 0):
             continue
@@ -212,7 +338,8 @@ def repair_deck(deck_ids, db, class_id=None, rng: random.Random = None,
         pool = []
         seen = set()
         for cid in list(fill_preference or []) + \
-                deck_pool_ids(db, class_id):
+                deck_pool_ids(db, class_id,
+                              rotation_only=rotation_only):
             cid = str(cid)
             if cid not in seen:
                 seen.add(cid)
@@ -227,6 +354,8 @@ def repair_deck(deck_ids, db, class_id=None, rng: random.Random = None,
         for cid in pool:
             card = cards.get(cid)
             if card is None or copy_cap(card) <= 0:
+                continue
+            if rotation_only and not is_rotation_card(card):
                 continue
             if _class_of(card) not in (class_id, 0):
                 continue
@@ -248,20 +377,22 @@ def repair_deck(deck_ids, db, class_id=None, rng: random.Random = None,
 # ------------------------------------------------------------------
 
 def mutate_deck(deck_ids, db, class_id=None, rng: random.Random = None,
-                swaps: int = None) -> list:
+                swaps: int = None, rotation_only=True) -> list:
     """突變：換掉 1-3 張卡（swaps 未給時隨機 1..3）。
 
     每換一張：隨機移除一張現有卡，隨機加入一張同職業/中立
     且未達同名上限的卡（可與被移除者同名，等同無效突變，
     由呼叫端以勝率淘汰）。結果必合法 40 張（經 repair_deck
     保底）。母體不被修改。
+    Step116：預設 rotation_only=True，加入的卡只限輪替合法卡。
     """
     rng = rng or random.Random()
     if class_id is None:
         class_id = infer_class_id(deck_ids, db)
     cards = _cards_of(db)
-    deck = repair_deck(deck_ids, db, class_id=class_id, rng=rng)
-    pool = deck_pool_ids(db, class_id)
+    deck = repair_deck(deck_ids, db, class_id=class_id, rng=rng,
+                       rotation_only=rotation_only)
+    pool = deck_pool_ids(db, class_id, rotation_only=rotation_only)
     if swaps is None:
         swaps = rng.randint(1, 3)
     for _ in range(max(0, int(swaps))):
@@ -272,16 +403,20 @@ def mutate_deck(deck_ids, db, class_id=None, rng: random.Random = None,
             break
         deck.pop(rng.randrange(len(deck)))
         deck.append(rng.choice(addable))
-    return repair_deck(deck, db, class_id=class_id, rng=rng)
+    return repair_deck(deck, db, class_id=class_id, rng=rng,
+                       rotation_only=rotation_only)
 
 
 def crossover_decks(deck_a, deck_b, db, class_id=None,
-                    rng: random.Random = None) -> list:
+                    rng: random.Random = None,
+                    rotation_only=True) -> list:
     """交叉：逐卡隨機取雙親之一的張數，再修復合法性。
 
     雙親須同職業（class_id 未給時以 deck_a 推斷，deck_b 的
     異職業卡會在修復時被丟棄——呼叫端應只配對同 slug）。
     修復補卡優先用雙親聯集，保留親代基因。
+    Step116：預設 rotation_only=True，雙親的非輪替卡在修復
+    時丟棄、補卡只限輪替合法卡。
     """
     rng = rng or random.Random()
     if class_id is None:
@@ -294,7 +429,8 @@ def crossover_decks(deck_a, deck_b, db, class_id=None,
         child.extend([cid] * qty)
     union = sorted(set(counts_a) | set(counts_b))
     return repair_deck(child, db, class_id=class_id, rng=rng,
-                       fill_preference=union)
+                       fill_preference=union,
+                       rotation_only=rotation_only)
 
 
 # ------------------------------------------------------------------
@@ -310,6 +446,9 @@ def load_meta_pool(db, archetypes_path: str = None):
     的 deck_ids）。代表表或變體經 repair_deck 合法化；原始
     deck_ids 不足 20 張（未 build-meta）者略過並警告，不補卡
     假裝完整構築。檔案缺失回 ([], [警告])。
+    Step116：載入前先 normalize_deck_printings 換為最新輪替
+    版本（同名再版舊印刷換新版，記一條警告）；修復後若仍含
+    非輪替卡，該構築略過並警告（不靜默放行）。
     """
     path = archetypes_path or META_ARCHETYPES_PATH
     warnings = []
@@ -346,10 +485,20 @@ def load_meta_pool(db, archetypes_path: str = None):
                 f"[{name}] deck_ids 僅 {len(raw)} 張"
                 "（尚未 build-meta？），略過")
             continue
+        raw, _changes = normalize_deck_printings(raw, db)
+        for change in _changes:
+            warnings.append(
+                f"[{name}] {change['name']}（{change['old_id']}）"
+                f"換為最新輪替版 {change['new_id']}")
         try:
             deck_ids = repair_deck(raw, db, class_id=class_id)
         except ValueError as e:
             warnings.append(f"[{name}] 合法化失敗：{e}")
+            continue
+        _bad = deck_rotation_violations(deck_ids, db)
+        if _bad:
+            warnings.append(
+                f"[{name}] 修復後仍含 {len(_bad)} 張非輪替卡，略過")
             continue
         variants = []
         for var in arch.get("variants") or []:
@@ -358,9 +507,20 @@ def load_meta_pool(db, archetypes_path: str = None):
             v_raw = [str(c) for c in var.get("deck_ids") or []]
             if len(v_raw) < 20:
                 continue
+            v_raw, _v_changes = normalize_deck_printings(v_raw, db)
+            for change in _v_changes:
+                warnings.append(
+                    f"[{name}/{var.get('name') or 'variant'}] "
+                    f"{change['name']}（{change['old_id']}）"
+                    f"換為最新輪替版 {change['new_id']}")
             try:
                 v_ids = repair_deck(v_raw, db, class_id=class_id)
             except ValueError:
+                continue
+            if deck_rotation_violations(v_ids, db):
+                warnings.append(
+                    f"[{name}/{var.get('name') or 'variant'}] "
+                    "修復後仍含非輪替卡，略過該變體")
                 continue
             try:
                 weight = float(var.get("weight", 1.0))

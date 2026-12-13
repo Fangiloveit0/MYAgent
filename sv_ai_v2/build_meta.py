@@ -104,16 +104,30 @@ def build_name_index(cards: dict, name_keys=("name_ja", "name")):
     return index
 
 
+def _card_set_rank(card: dict) -> int:
+    """card_set_id 數值（Step116 再版新舊比較用）。
+
+    缺欄位或非數字回 -1（排最後），不因缺資料而誤判為新版。
+    """
+    try:
+        return int((card or {}).get("card_set_id"))
+    except (TypeError, ValueError):
+        return -1
+
+
 def pick_card_id(candidate_ids, cards: dict, class_id=None,
                  cost=None):
     """同名多版本消歧（純函式），回傳 (card_id|None, ambiguous)。
 
-    優先序：可組牌（非衍生物）> 職業完全相符 > 中立 >
-    其他職業 > 費用相符（有提供 cost 時）>
-    deck_enabled_num 大者。Step 13：職業完全相符與中立分開
-    計分（實機「ストームブラスト」候選跨職業時舊版同分
-    暫選）。最高分不只一張時 ambiguous=True，仍回傳排序
-    第一張並由呼叫端警告（不靜默猜測）。
+    優先序：輪替合法 > card_set_id 新 > 可組牌（非衍生物）>
+    職業完全相符 > 中立 > 其他職業 > 費用相符（有提供 cost
+    時）> deck_enabled_num 大者。Step 13：職業完全相符與
+    中立分開計分（實機「ストームブラスト」候選跨職業時舊版
+    同分暫選）。Step116：輪替與彈數排最前面，同名再版
+    （如暴風噴射 10131320 舊版 vs 10831310 新版）優先選
+    最新輪替版；其餘排名語義不變。最高分不只一張時
+    ambiguous=True，仍回傳排序第一張並由呼叫端警告
+    （不靜默猜測）。
     """
     cands = [str(c) for c in (candidate_ids or [])]
     if not cands:
@@ -133,7 +147,9 @@ def pick_card_id(candidate_ids, cards: dict, class_id=None,
         cost_ok = (cost is not None
                    and card.get("cost") is not None
                    and int(card["cost"]) == int(cost))
-        return (1 if is_deck_card(card) else 0,
+        return (1 if card.get("is_include_rotation") is True else 0,
+                _card_set_rank(card),
+                1 if is_deck_card(card) else 0,
                 class_rank,
                 1 if cost_ok else 0,
                 deck_copy_cap(card))

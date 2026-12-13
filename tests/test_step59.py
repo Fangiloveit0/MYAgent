@@ -32,7 +32,9 @@ def make_db_and_pool(variants_per_arch=2, archs_per_class=2):
             cid = f"{cls}{i:04d}"
             cards[cid] = {"name": f"卡{cls}-{i}", "cost": 1 + i % 8,
                           "class_id": cls, "type": 1,
-                          "atk": 2, "hp": 2}
+                          "atk": 2, "hp": 2,
+                          # Step116：假卡明示輪替合法
+                          "is_include_rotation": True}
     db = types.SimpleNamespace(cards=cards)
 
     def deck(cls, offset):

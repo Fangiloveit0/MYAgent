@@ -45,7 +45,11 @@ def make_card(cid, class_id, cost=2, atk=2, hp=2, **extra):
     card = {"id": cid, "name": f"卡{cid}", "name_ja": f"カード{cid}",
             "class_id": class_id, "cost": cost, "atk": atk, "hp": hp,
             "type": "follower", "target": "none", "keywords": [],
-            "effects": {}}
+            "effects": {},
+            # Step116：沙盒限定輪替，假卡明示輪替合法
+            #（deck_pool_ids 預設 rotation_only=True，缺欄位
+            # 視為非輪替，假卡池會全空）
+            "is_include_rotation": True}
     card.update(extra)
     return card
 
