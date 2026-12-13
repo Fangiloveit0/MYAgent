@@ -1321,7 +1321,8 @@ def run_round(state, db, meta_pool=None,
               policy_mode="model", model_batch_size=None,
               collect_training=True,
               training_samples_per_round=4096,
-              shared_model_info=None) -> dict:
+              shared_model_info=None,
+              weights_path=None) -> dict:
     """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
 
     play_fn(agent_a, agent_b, a_is_first, seed) -> 1/0/-1
@@ -1383,7 +1384,8 @@ def run_round(state, db, meta_pool=None,
     elif policy_mode_requested == "model":
         if shared_info is None:
             shared_info = load_shared_evaluator(
-                db, base_dir=base_dir, evaluator=evaluator)
+                db, base_dir=base_dir, evaluator=evaluator,
+                weights_path=weights_path)
         if shared_info.get("ok"):
             model_evaluator = shared_info["evaluator"]
         else:
@@ -1700,6 +1702,7 @@ def run_round(state, db, meta_pool=None,
                     "round": round_no,
                     "model_fingerprint": (shared_info or {}).get(
                         "fingerprint"),
+                    "weights_path": weights_path,
                     "device": (shared_info or {}).get("device")},
                 rng=rng)
             if training_store.get("ok"):
@@ -1717,6 +1720,7 @@ def run_round(state, db, meta_pool=None,
             "fingerprint": (shared_info or {}).get("fingerprint"),
             "device": (shared_info or {}).get("device"),
             "policy_mode": "model",
+            "weights_path": weights_path,
             "last_round": round_no}
     from sandbox_replay import replay_summary
     summary = {"ok": True, "round": round_no,
@@ -1743,6 +1747,7 @@ def run_round(state, db, meta_pool=None,
                "model_fingerprint": (shared_info or {}).get(
                    "fingerprint"),
                "model_fallback": model_fallback,
+               "model_weights_path": weights_path,
                "model_batch_size": model_batch,
                "evaluator_calls": batch_stats["evaluator_calls"],
                "states_evaluated": batch_stats["states_evaluated"],
@@ -2358,6 +2363,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 record_replays=False,
                 workers=DEFAULT_SANDBOX_WORKERS,
                 sleeper=None, policy_mode="model",
+                weights_path=None,
                 model_batch_size=None, collect_training=True,
                 training_samples_per_round=4096) -> dict:
     """天梯沙盒整夜推演（同步，UI 放背景執行緒）。
@@ -2389,6 +2395,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
               "policy_mode_effective": None,
               "model_device": None, "model_fingerprint": None,
               "model_fallback": None, "model_batch_size": None,
+              "model_weights_path": None,
+              "model_pre_backup": None,
               "evaluator_calls": 0, "states_evaluated": 0,
               "avg_batch_size": 0.0,
               "training_samples_collected": 0,
@@ -2532,12 +2540,34 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         "並自動填補新 AI")
     # Step78：共用模型整夜只載入一次；每輪比對權重指紋，
     # 訓練更新權重後自動重載（CR 同步壓縮由訓練端負責）。
+    # Step127：沙盒選定訓練模型（未指定讀持久化選擇）；
+    # 選中備份檔時訓練前先自動時間備份防覆蓋。
+    from model_registry import (load_sandbox_selected_model,
+                                prepare_sandbox_training_weights)
+    weights_path = weights_path or \
+        load_sandbox_selected_model(base_dir)
+    result["model_weights_path"] = weights_path
+    result["model_pre_backup"] = None
+    if policy_mode == "model" and collect_training:
+        try:
+            prepared = prepare_sandbox_training_weights(
+                weights_path, base_dir=base_dir)
+            result["model_pre_backup"] = prepared["pre_backup"]
+            if prepared["pre_backup"]:
+                log("[天梯沙盒] 選定備份模型訓練前已自動備份："
+                    f"{prepared['pre_backup']}")
+        except Exception as e:
+            result["error"] = f"選定模型訓練前備份失敗：{e}"
+            result["guidance"] = "已中止，避免覆蓋原備份"
+            return result
+    log(f"[天梯沙盒] 訓練模型：{weights_path}")
     shared_info = None
     if play_fn is None and policy is None \
             and policy_mode == "model":
         from shared_model import load_shared_evaluator
         shared_info = load_shared_evaluator(
-            db, base_dir=base_dir, evaluator=evaluator)
+            db, base_dir=base_dir, evaluator=evaluator,
+            weights_path=weights_path)
         if shared_info.get("ok"):
             log("[天梯沙盒] 共用模型已載入：裝置 "
                 f"{shared_info.get('device')}、指紋 "
@@ -2571,10 +2601,12 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         if shared_info is not None and evaluator is None:
             from shared_model import (load_shared_evaluator,
                                       weights_fingerprint)
-            current_fp = weights_fingerprint(base_dir=base_dir)
+            current_fp = weights_fingerprint(
+                weights_path, base_dir=base_dir)
             if current_fp != shared_info.get("fingerprint"):
                 shared_info = load_shared_evaluator(
-                    db, base_dir=base_dir)
+                    db, base_dir=base_dir,
+                    weights_path=weights_path)
                 log("[天梯沙盒] 模型權重已更新，重載共用模型"
                     f"（指紋 {shared_info.get('fingerprint')}）")
         try:
@@ -2593,7 +2625,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 collect_training=collect_training,
                 training_samples_per_round=(
                     training_samples_per_round),
-                shared_model_info=shared_info)
+                shared_model_info=shared_info,
+                weights_path=weights_path)
         except Exception as e:
             summary = {"ok": False,
                        "error": f"{type(e).__name__}: {e}",

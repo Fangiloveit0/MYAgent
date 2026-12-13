@@ -1907,7 +1907,8 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
                          workers=DEFAULT_WORKERS,
                          policy_mode="model",
                          model_batch_size=None,
-                         progress_callback=None) -> dict:
+                         progress_callback=None,
+                         weights_path=None) -> dict:
     """天梯沙盒（Step59/64/66）：每職業 AI 數量與同時
     打牌 worker 數可調整、CR 配對。
 
@@ -1929,7 +1930,8 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
         reset=reset, record_replays=record_replays,
         workers=workers, policy_mode=policy_mode,
         model_batch_size=model_batch_size,
-        progress_callback=progress_callback)
+        progress_callback=progress_callback,
+        weights_path=weights_path)
 
 def run_sandbox_showcase(manager=None, base_dir=None,
                          seed=None, policy_mode="model") -> dict:
@@ -5538,6 +5540,26 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         header_layout.addLayout(control_row)
+        # Step127：沙盒選要訓練的模型參數（運行中不可切換）
+        sandbox_model_row = QHBoxLayout()
+        sandbox_model_label = QLabel("訓練模型")
+        sandbox_model_label.setObjectName("hintLabel")
+        sandbox_model_row.addWidget(sandbox_model_label)
+        self.sandbox_model_combo = \
+            QComboBox() if QComboBox else None
+        if self.sandbox_model_combo is not None:
+            sandbox_model_row.addWidget(self.sandbox_model_combo)
+            if hasattr(self.sandbox_model_combo,
+                       "currentIndexChanged"):
+                self.sandbox_model_combo.currentIndexChanged.connect(
+                    lambda _i=0:
+                    self._on_sandbox_model_changed())
+        self.sandbox_model_hint = QLabel(
+            "選定後推演/回饋訓練用此權重，更新寫回此檔；"
+            "選備份檔訓練前自動備份")
+        self.sandbox_model_hint.setObjectName("hintLabel")
+        sandbox_model_row.addWidget(self.sandbox_model_hint)
+        header_layout.addLayout(sandbox_model_row)
         agents_hint = QLabel(
             "每職業 AI 例如填 20 就是共 140 名、填 100 共 "
             "700 名（7 職業，每輪每名 6 局共 2100 局），"
@@ -6905,6 +6927,8 @@ class ControlPanel(QWidget):
         狀態本來就每輪 checkpoint 才更新）；手動刷新
         按鈕不帶此旗標、永遠重讀。
         """
+        if not skip_if_unchanged:
+            self._refresh_sandbox_model_combo()
         signature = None
         if skip_if_unchanged:
             try:
@@ -7178,6 +7202,7 @@ class ControlPanel(QWidget):
                 is not None else None)
             workers = self._selected_sandbox_workers()
             policy_mode = self._selected_sandbox_policy()
+            weights_path = self._selected_sandbox_weights()
         except ValueError as e:
             self.sandbox_log_box.setPlainText(
                 f"參數錯誤：{e}；時長須為正數（小時），"
@@ -7201,6 +7226,8 @@ class ControlPanel(QWidget):
             "每輪結束即時刷新排行榜（每 5 秒輪詢為備援）。"
             "請確認 Windows 電源已設為永不睡眠。")
         self.sandbox_btn.setEnabled(False)
+        if getattr(self, 'sandbox_model_combo', None) is not None:
+            self.sandbox_model_combo.setEnabled(False)
         self.sandbox_one_round_btn.setEnabled(False)
         self.sandbox_stop_btn.setEnabled(True)
         self._set_progress(
@@ -7222,6 +7249,7 @@ class ControlPanel(QWidget):
                     should_stop=lambda: self._sandbox_stop,
                     agents_per_class=agents_per_class,
                     workers=workers, policy_mode=policy_mode,
+                    weights_path=weights_path,
                     record_replays=bool(getattr(
                         self, "_sandbox_record_replays", False)))
             except Exception as e:
@@ -7594,6 +7622,23 @@ class ControlPanel(QWidget):
         self.live_model_hint.setObjectName("hintLabel")
         model_row.addWidget(self.live_model_hint)
         layout.addLayout(model_row)
+        # Step127：自訂命名備份現役模型
+        backup_row = QHBoxLayout()
+        backup_label = QLabel("備份名稱")
+        backup_label.setObjectName("hintLabel")
+        backup_row.addWidget(backup_label)
+        self.live_model_name_edit = QLineEdit()
+        try:
+            self.live_model_name_edit.setPlaceholderText(
+                "自訂名稱（空=自動時間命名）")
+        except Exception:
+            pass
+        backup_row.addWidget(self.live_model_name_edit)
+        self.live_model_backup_btn = QPushButton("備份模型")
+        self.live_model_backup_btn.clicked.connect(
+            lambda checked=False: self._on_backup_live_model())
+        backup_row.addWidget(self.live_model_backup_btn)
+        layout.addLayout(backup_row)
         row = QHBoxLayout()
         self.live_start_btn = self._primary(
             QPushButton("開啟打牌助手"))
@@ -7750,6 +7795,94 @@ class ControlPanel(QWidget):
             f"已刪除 {result.get('name', '')}" if result.get("ok")
             else result.get("error", "刪除失敗"))
         return result
+
+    def _on_backup_live_model(self):
+        """Step127：自訂/自動命名備份現役模型。"""
+        edit = getattr(self, "live_model_name_edit", None)
+        name = edit.text() if edit is not None else ""
+        try:
+            from model_registry import backup_current_model
+            dst = backup_current_model(
+                self.base_dir, custom_name=name)
+        except Exception as e:
+            self.live_model_hint.setText(f"備份失敗：{e}")
+            return {"ok": False, "error": str(e)}
+        if not dst:
+            self.live_model_hint.setText(
+                "尚無現役模型可備份")
+            return {"ok": False, "error": "尚無現役模型"}
+        self._refresh_live_model_combo()
+        self._refresh_sandbox_model_combo()
+        self.live_model_hint.setText(
+            f"已備份 {os.path.basename(dst)}")
+        return {"ok": True, "path": dst}
+
+    def _refresh_sandbox_model_combo(self):
+        combo = getattr(self, "sandbox_model_combo", None)
+        if combo is None:
+            return []
+        try:
+            from model_registry import (
+                list_model_options,
+                load_sandbox_selected_model)
+            options = list_model_options(self.base_dir)
+            selected = load_sandbox_selected_model(self.base_dir)
+        except Exception:
+            options, selected = [], None
+        combo.blockSignals(True) if hasattr(
+            combo, "blockSignals") else None
+        combo.clear()
+        for opt in options:
+            combo.addItem(opt["label"], opt["path"])
+        for i, opt in enumerate(options):
+            if selected and os.path.realpath(
+                    opt["path"]) == os.path.realpath(selected):
+                combo.setCurrentIndex(i)
+                break
+        combo.blockSignals(False) if hasattr(
+            combo, "blockSignals") else None
+        running = bool(
+            getattr(self, "_sandbox_thread", None) is not None
+            and self._sandbox_thread.is_alive())
+        combo.setEnabled(not running)
+        return options
+
+    def _selected_sandbox_weights(self):
+        combo = getattr(self, "sandbox_model_combo", None)
+        if combo is not None and hasattr(combo, "currentData"):
+            path = combo.currentData()
+            if path:
+                return path
+        try:
+            from model_registry import \
+                load_sandbox_selected_model
+            return load_sandbox_selected_model(self.base_dir)
+        except Exception:
+            return None
+
+    def _on_sandbox_model_changed(self):
+        running = bool(
+            getattr(self, "_sandbox_thread", None) is not None
+            and self._sandbox_thread.is_alive())
+        if running:
+            self.sandbox_model_hint.setText(
+                "沙盒運行中不可切換模型")
+            self._refresh_sandbox_model_combo()
+            return {"ok": False, "error": "運行中不可切換"}
+        path = self._selected_sandbox_weights()
+        if not path:
+            return {"ok": False, "error": "未選取"}
+        try:
+            from model_registry import \
+                save_sandbox_selected_model
+            save_sandbox_selected_model(path, self.base_dir)
+        except Exception as e:
+            self.sandbox_model_hint.setText(f"儲存失敗：{e}")
+            return {"ok": False, "error": str(e)}
+        self.sandbox_model_hint.setText(
+            f"訓練模型：{os.path.basename(path)}"
+            "（更新寫回此檔）")
+        return {"ok": True, "path": path}
 
     def _selected_live_weights(self):
         combo = getattr(self, "live_model_combo", None)
@@ -7980,6 +8113,8 @@ class ControlPanel(QWidget):
                             champions=(payload or {}).get(
                                 "champions")))
                 self.sandbox_btn.setEnabled(True)
+                if getattr(self, 'sandbox_model_combo', None) is not None:
+                    self.sandbox_model_combo.setEnabled(True)
                 self.sandbox_one_round_btn.setEnabled(True)
                 self.sandbox_stop_btn.setEnabled(False)
                 self._set_progress(

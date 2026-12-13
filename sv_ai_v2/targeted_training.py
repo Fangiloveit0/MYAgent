@@ -290,7 +290,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                           early_stopping=True, ladder=True,
                           sandbox_feedback=True,
                           sandbox_opponent_limit=14,
-                          should_stop=None) -> dict:
+                          should_stop=None,
+                          weights_path=None) -> dict:
     """針對性訓練完整流程：前評估 -> targeted 訓練 -> 後評估。
 
     train_fn/evaluate_fn 可注入（測試用）。失敗明示不假裝成功；
@@ -426,6 +427,20 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
             result["error"] = "使用者停止訓練"
             return result
 
+        # Step127：回饋訓練寫回沙盒選定模型；選中備份先備份
+        try:
+            from model_registry import (
+                load_sandbox_selected_model,
+                prepare_sandbox_training_weights)
+            weights_path = weights_path or \
+                load_sandbox_selected_model(base_dir)
+            prepared = prepare_sandbox_training_weights(
+                weights_path, base_dir=base_dir)
+            result["model_weights_path"] = weights_path
+            result["model_pre_backup"] = prepared["pre_backup"]
+        except Exception as e:
+            result["error"] = f"選定模型訓練前備份失敗：{e}"
+            return result
         if train_fn is not None:
             import inspect
             params = inspect.signature(train_fn).parameters
@@ -448,6 +463,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                     sandbox_feedback)
             if "sandbox_buffer_base_dir" in params:
                 extra["sandbox_buffer_base_dir"] = base_dir
+            if "weights_path" in params:
+                extra["weights_path"] = weights_path
             stats = train_fn(main_ids, result["main_name"],
                              result["episodes"], progress_callback,
                              **extra)
@@ -467,7 +484,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                 extra_opponent_decks=sandbox_entries,
                 sandbox_replay_buffer=bool(sandbox_feedback),
                 sandbox_buffer_base_dir=base_dir,
-                should_stop=should_stop)
+                should_stop=should_stop,
+                weights_path=weights_path)
             stats = getattr(model, "_targeted_stats", None)
             result["league_info"] = getattr(
                 model, "_league_info", None)
