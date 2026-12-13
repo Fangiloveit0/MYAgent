@@ -16,6 +16,10 @@ Nai 選加沙盒對局回放：沙盒推演時記錄冠軍/精選對局的
   只保留前幾局，避免整夜 210 局/輪全錄造成檔案膨脹
   與推演變慢；快照只存顯示所需欄位（手牌/場面/血量/
   PP/EP/SEP/牌庫與墓地數/計數器），不存完整 env。
+- Step112 A：快照加記護符與紋章（env.amulet_entities／
+  env.emblems；舊回放無此鍵，讀取時以空列對待，不補假
+  資料）；護符實體 {card, countdown}、紋章 dict（name／
+  countdown）只取顯示欄位，不存 effects_v2 全文。
 - 回放檔與沙盒狀態分開存 data/sandbox_replays.json
   （原子寫入、上限 30 局、id 去重），沙盒 checkpoint
   不被回放拖慢；重置沙盒時回放一併封存不刪除。
@@ -116,6 +120,36 @@ def snapshot_follower(follower) -> dict:
             "keywords": keywords}
 
 
+def snapshot_amulet(entity) -> dict:
+    """護符實體快照（env.amulet_entities 元素 {card, countdown}）。
+
+    只取顯示欄位；countdown 為 None 表示無倒數（JSON null，
+    不捏造 -1）。Step112 A 新增。
+    """
+    entity = entity or {}
+    card = entity.get("card") or {}
+    countdown = entity.get("countdown")
+    return {"card_id": str(card.get("id") or ""),
+            "name": _card_name(card),
+            "countdown": (_int(countdown)
+                          if countdown is not None else None)}
+
+
+def snapshot_emblem(emblem) -> dict:
+    """紋章快照（env.emblems 元素：gain_emblem 產生的 dict，
+    或紋章型法術／護符的卡片 dict）。
+
+    只取顯示欄位；countdown 為 None 表示無倒數（JSON null）。
+    Step112 A 新增。
+    """
+    emblem = emblem or {}
+    countdown = emblem.get("countdown")
+    return {"card_id": str(emblem.get("id") or ""),
+            "name": str(emblem.get("name") or "紋章"),
+            "countdown": (_int(countdown)
+                          if countdown is not None else None)}
+
+
 def _pair(env, attr, default=0):
     values = getattr(env, attr, None) or [default, default]
     return [_int(values[0], default), _int(values[1], default)]
@@ -137,6 +171,11 @@ def snapshot_env(env) -> dict:
         hand = (getattr(env, "hands", None) or [[], []])[player]
         board = (getattr(env, "boards", None) or [[], []])[player]
         deck = (getattr(env, "decks", None) or [[], []])[player]
+        # Step112 A：護符實體與紋章（舊 env／舊回放缺此屬性時
+        # 為空列，不補假資料）。
+        amulets = (getattr(env, "amulet_entities", None)
+                   or [[], []])[player]
+        emblems = (getattr(env, "emblems", None) or [[], []])[player]
         players.append({
             "hp": hp[player],
             "cur_pp": cur_pp[player], "max_pp": max_pp[player],
@@ -144,6 +183,8 @@ def snapshot_env(env) -> dict:
             "hand": [snapshot_hand_card(c) for c in hand],
             "hand_count": len(hand),
             "board": [snapshot_follower(f) for f in board],
+            "amulets": [snapshot_amulet(e) for e in amulets],
+            "emblems": [snapshot_emblem(e) for e in emblems],
             "deck_count": len(deck),
             "graveyard": graveyard[player],
             "combo": combo[player], "earth_sigils": earth[player],
@@ -501,6 +542,19 @@ def _snapshot_lines(replay, snapshot) -> list:
             f"{_format_hand(info.get('hand') or [])}")
         lines.append(
             f"  場面：{_format_board(info.get('board') or [])}")
+        # Step112 A：護符／紋章（舊快照無此鍵時不顯示，不補假資料）
+        if info.get("amulets"):
+            lines.append(
+                "  護符：" + "、".join(
+                    f"{a.get('name')}"
+                    f"{'（倒數 ' + str(a.get('countdown')) + '）' if a.get('countdown') is not None else ''}"
+                    for a in info["amulets"]))
+        if info.get("emblems"):
+            lines.append(
+                "  紋章：" + "、".join(
+                    f"{e.get('name')}"
+                    f"{'（倒數 ' + str(e.get('countdown')) + '）' if e.get('countdown') is not None else ''}"
+                    for e in info["emblems"]))
         counters = []
         for key, label in (("evidence", "證據"), ("rally", "連携"),
                            ("fusion", "融合"), ("combo", "連擊"),
@@ -640,6 +694,19 @@ def _player_view(replay, snapshot, player) -> dict:
             counters.append(f"{label} {info[key]}")
     a_is_first = bool((replay or {}).get("a_is_first", True))
     is_first = (player == 0) == a_is_first
+    # Step112 A：護符／紋章（舊快照無此鍵時為空列）
+    amulets = [{
+        "name": str(a.get("name") or "護符"),
+        "short_name": _truncate(a.get("name") or "護符", 11),
+        "countdown": (a.get("countdown")
+                      if a.get("countdown") is not None else None),
+    } for a in info.get("amulets") or []]
+    emblems = [{
+        "name": str(e.get("name") or "紋章"),
+        "short_name": _truncate(e.get("name") or "紋章", 11),
+        "countdown": (e.get("countdown")
+                      if e.get("countdown") is not None else None),
+    } for e in info.get("emblems") or []]
     return {
         "index": player,
         "name": (names[player] if player < len(names)
@@ -656,6 +723,7 @@ def _player_view(replay, snapshot, player) -> dict:
         "graveyard": _int(info.get("graveyard")),
         "hand_count": _int(info.get("hand_count"), len(hand)),
         "hand": hand, "board": board,
+        "amulets": amulets, "emblems": emblems,
         "empty_slots": max(0, BOARD_SLOTS - len(board)),
         "counters_text": "、".join(counters),
     }
