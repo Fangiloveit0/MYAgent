@@ -1008,6 +1008,56 @@ def ensure_roster(state, db, meta_pool=None,
     # 已自動過濾，此處只防既有代表表/變體（舊版印刷）進場。
     from evolution import deck_rotation_violations
 
+    # Step131 約束：勾選匯入牌組一定要進沙盒。同指紋變體/
+    # 主流佔位 -> 轉成匯入身分（保留 CR/戰績）；名單滿員
+    # -> 擠掉最低 CR 生成/變體；淘汰保護見 eliminate。
+    for cand in [c for cid in CLASS_IDS
+                 for c in candidates.get(cid) or []
+                 if c["origin"] == "user_imported"]:
+        cid = cand["class_id"]; fp = cand["fingerprint"]
+        roster = roster_by_class[cid]
+        if any(a.get("origin") == "user_imported"
+               and a.get("fingerprint") == fp for a in roster):
+            continue
+        same = next((a for a in roster
+                     if a.get("fingerprint") == fp), None)
+        if same is not None:
+            same["origin"] = "user_imported"
+            same["name"] = unique_name(cand["name"]) \
+                if cand["name"] not in existing_names \
+                or same.get("name") == cand["name"] else same["name"]
+            existing_names.add(same["name"])
+            same["archetype"] = cand["archetype"]
+            continue
+        if deck_rotation_violations(cand.get("deck_ids"), db):
+            warnings.append(f"[{cand['name']}] 含非輪替卡，"
+                            "無法進沙盒（輪替環境約束）")
+            continue
+        if len(roster) >= int(agents_per_class):
+            evictable = [a for a in roster
+                         if a.get("origin") != "user_imported"]
+            if not evictable:
+                continue
+            evictable.sort(key=lambda a: (
+                a.get("origin") == "representative",
+                float(a.get("cr") or 0)))
+            victim = evictable[0]
+            roster.remove(victim); state["agents"].remove(victim)
+            existing_fps.discard(victim.get("fingerprint"))
+            rec = _agent_summary(victim)
+            rec.update({"reason": "displaced_by_user_import",
+                        "eliminated_round": created_round})
+            state.setdefault("eliminated", []).append(rec)
+        agent = _new_agent(
+            state, name=unique_name(cand["name"]), class_id=cid,
+            archetype=cand["archetype"], slug=None,
+            deck_ids=cand["deck_ids"], origin="user_imported",
+            created_round=created_round,
+            baseline_name=cand.get("baseline_name"),
+            baseline_deck_ids=cand.get("baseline_deck_ids"))
+        state["agents"].append(agent); roster.append(agent)
+        existing_fps.add(fp); existing_names.add(agent["name"])
+        added.append(_agent_summary(agent))
     for class_id in CLASS_IDS:
         while True:
             roster = roster_by_class[class_id]
@@ -1336,6 +1386,7 @@ def eliminate_and_refill(state, db, meta_pool=None,
     for class_id in CLASS_IDS:
         candidates = [a for a in state["agents"]
                       if int(a["class_id"]) == class_id
+                      and a.get("origin") != "user_imported"
                       and float(a.get("cr") or 0) < float(elimination_cr)
                       and int(a.get("games") or 0) >= int(min_games)]
         candidates.sort(key=lambda a: float(a.get("cr") or 0))
@@ -1919,6 +1970,37 @@ def leaderboard(state, class_id=None, limit=None) -> list:
     for index, row in enumerate(rows, start=1):
         row["rank"] = index
     return rows[:int(limit)] if limit else rows
+
+
+def user_deck_rankings(state, user_decks=None) -> list:
+    """Step131 匯入牌組排名：勾選匯入逐套名次/CR/段位/勝率。
+
+    以指紋對應現役 user_imported agent；同指紋多套共用
+    同一名次。未進名單/無資料明示 in_roster=False。
+    """
+    rows = leaderboard(state)
+    by_fp = {r.get("fingerprint"): r for r in rows
+             if r.get("origin") == "user_imported"}
+    out = []
+    decks = user_decks
+    if decks is None:
+        decks = [{"name": r["name"], "deck_ids": r.get("deck_ids")}
+                 for r in rows if r.get("origin") == "user_imported"]
+    for deck in decks or []:
+        ids = deck.get("deck_ids") or []
+        fp = deck_fingerprint(ids) if len(ids) == 40 else None
+        row = by_fp.get(fp)
+        if row is None:
+            out.append({"name": str(deck.get("name") or "匯入牌組"),
+                        "in_roster": False, "rank": None,
+                        "cr": None, "tier": "-", "winrate": None,
+                        "wins": 0, "losses": 0, "draws": 0,
+                        "games": 0, "origin_color": "#ffd54d"})
+        else:
+            out.append({**row, "name": str(deck.get("name")
+                        or row["name"]), "in_roster": True})
+    out.sort(key=lambda r: (r["rank"] is None, r["rank"] or 9999))
+    return out
 
 
 def best_by_winrate(state, min_games=MIN_GAMES_BEFORE_ELIMINATION,
