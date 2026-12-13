@@ -26,6 +26,28 @@ TOKEN_STAT_MAP = {
              "source": "corpus: summon 1x 1/1 skeleton"},
     "殭屍": {"atk": 2, "hp": 2, "cost": None, "keywords": [],
              "source": "corpus: summon 1x 2/2 zombie (consistent)"},
+    # Step111E：擊針看守（10974120 召喚；official_cht/ja 3/3，
+    # 回復自己的主戰者2點生命值）。召喚不觸發入場曲，
+    # 故只補 last_words 分支；_token_template 已會套用查表 effects_v2。
+    "擊針看守": {"atk": 3, "hp": 3, "cost": 3, "keywords": ["ward"],
+                 "source": "official_cht/ja 擊針看守",
+                 "effects_v2": {
+                     "target_mode": "none", "keywords": ["ward"],
+                     "branches": [
+                         {"trigger": "last_words",
+                          "condition_type": "none",
+                          "actions": [
+                              {"action_type": "heal",
+                               "target": "my_leader", "value": 2}]}]}},
+    # Step111E：腐臭的殭屍（official_cht/ja 90051140，3費2/2；
+    # 謝幕曲召喚複本由覆寫端 remove_last_words 處理，此處只補費用）。
+    "腐臭的殭屍": {"atk": 2, "hp": 2, "cost": 3, "keywords": [],
+                  "source": "official_cht/ja 90051140"},
+    # Step111E：無心虐殺者‧菲亞（official_cht/ja 10272110，2費1/1
+    # ；關鍵字由覆寫端 summon keyword=bane 補，此處只補費用）。
+    "無心虐殺者‧菲亞": {"atk": 1, "hp": 1, "cost": 2,
+                       "keywords": ["bane"],
+                       "source": "official_cht/ja 10272110"},
     # Step99 D1：1費1/1蝙蝠（夜魔衍生物）。Step102C 修正註記：
     # official_cht/ja 實有獨立條目 90051120（1費1/1【吸血】），
     # Step99 註記「無獨立卡條目」有誤；身材 1/1、費用 1 與原

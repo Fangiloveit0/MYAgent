@@ -408,7 +408,7 @@
         "value": -1
        }
       ],
-      "condition_metric": "my_other_board_same_cost_as_context",
+      "condition_metric": "field_other_same_cost_as_context",
       "condition_op": ">=",
       "condition_threshold": 1,
       "condition_type": "threshold",
@@ -438,7 +438,7 @@
     "大遊戲世界",
     "大遊戯世界"
    ],
-   "reading_notes": "逐段理解:護符倒數5;自己使用其他卡片時,若戰場上有其以外原始消費等於所使用卡片原始消費X的卡片,本卡倒數-1;謝幕曲抽2。Step87補完:頂層countdown=5;card_played分支event_other+condition threshold metric=my_other_board_same_cost_as_context>=1,adjust_countdown target=self value=-1;last_words抽2保留。 [近似]倒數條件metric（my_other_board_same_cost_as_context）僅計自己戰場，官方「戰場上」含敵方，敵方同費卡在場時會低估觸發；無全場計數metric，無法修。（Step101重核標記）",
+   "reading_notes": "逐段理解:護符倒數5;自己使用其他卡片時,若戰場上有其以外原始消費等於所使用卡片原始消費X的卡片,本卡倒數-1;謝幕曲抽2。Step87補完:頂層countdown=5;card_played分支event_other+condition threshold metric=my_other_board_same_cost_as_context>=1,adjust_countdown target=self value=-1;last_words抽2保留。 [Step111D 修復]倒數條件metric改為 field_other_same_cost_as_context：雙邊戰場計數、排除被打出的卡本身（官方 FAQ：僅敵方場上有同費卡亦觸發；另修 event_other None is None 使分支可執行）。殘留：大遊戲世界自身是否計入（1 費出牌時）尚無官方 Q&A，維持排除執行中卡，待 live 驗證。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -6220,7 +6220,7 @@
        {
         "action_type": "dmg_all_opp",
         "value": 1,
-        "value_source": "my_amulet_count"
+        "value_source": "my_hand_amulet_count"
        }
       ],
       "condition_type": "none",
@@ -6236,7 +6236,7 @@
     "廣域的傳教士",
     "ブロードミッショナリー"
    ],
-   "reading_notes": "入場曲：從牌庫中抽出2張護符卡。進化時：對敵方戰場上的所有從者造成等同自己手牌護符卡張數的傷害（dmg_all_opp value_source=my_amulet_count）。[Step101 重核：Step96 誤以為無 my_hand_amulet_count 來源而漏寫進化分支；AST 抽取 ValueSource 列舉確認 my_amulet_count 在列舉內（沿用 10773310 value_source 前例），分支補寫，[近似] 解除。]",
+   "reading_notes": "入場曲：從牌庫中抽出2張護符卡。進化時：對敵方戰場上的所有從者造成等同自己手牌護符卡張數的傷害（dmg_all_opp value_source=my_hand_amulet_count）。[Step101 重核：Step96 誤以為無 my_hand_amulet_count 來源而漏寫進化分支；AST 抽取 ValueSource 列舉確認 my_amulet_count 在列舉內（沿用 10773310 value_source 前例），分支補寫；Step111E 更正：原以 my_amulet_count（戰場護符＋土之印）計數與官方「手牌護符數」不符，已改 my_hand_amulet_count。]",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -12892,19 +12892,34 @@
     10971110
    ],
    "effects": {
-    "branches": [],
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 5
+       }
+      ],
+      "condition_metric": "deck_no_duplicates",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "condition_type": "threshold",
+      "trigger": "fanfare"
+     }
+    ],
     "evo_keywords": [],
     "keywords": [
      "rush"
     ],
-    "target_mode": "none"
+    "target_mode": "opp_follower"
    },
    "mode": "replace",
    "names": [
     "銅綠小卒",
     "青錆の下っ端"
    ],
-   "reading_notes": "[近似] 逐段理解：常駐突進。【入場曲】如果自己的牌堆中沒有重複的卡片，則會指定1張敵方戰場上的從者卡，給予其5點傷害。條件「牌堆中沒有重複的卡片」無對應 condition/metric（ConditionType 20 種、ValueSource 42 種經 AST 核對皆無牌堆重複計數），分支無法寫入（無條件寫入會每次皆發動，嚴重高估），本筆只寫常駐突進，終驗須覆核。Step101 重核修正：(1)原 notes 誤述為『在攻擊時給予被攻擊的從者卡5點傷害』，已按官方原文更正為入場曲、指定1張敵方從者、5點傷害；條件亦非戰場創造物張數。(2)evo_keywords 由 [rush] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例）。官方原文：official_cht/ja 10971110。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "逐段理解：常駐突進。【入場曲】如果自己的牌堆中沒有重複的卡片，則會指定1張敵方戰場上的從者卡，給予其5點傷害。條件「牌堆中沒有重複的卡片」無對應 condition/metric（ConditionType 20 種、ValueSource 42 種經 AST 核對皆無牌堆重複計數），分支已補寫（Step111E：新增 deck_no_duplicates metric 判定牌堆無重複；近似標記解除）。Step101 重核修正：(1)原 notes 誤述為『在攻擊時給予被攻擊的從者卡5點傷害』，已按官方原文更正為入場曲、指定1張敵方從者、5點傷害；條件亦非戰場創造物張數。(2)evo_keywords 由 [rush] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例）。官方原文：official_cht/ja 10971110。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -17047,11 +17062,28 @@
        {
         "action_type": "dmg_face",
         "target": "opp_leader",
+        "value": 20
+       }
+      ],
+      "condition_metric": "named_on_board_絕命的顯現‧艾茲迪亞_count",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "condition_type": "threshold",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_face",
+        "target": "opp_leader",
         "value": 6
        }
       ],
-      "condition_type": "none",
-      "trigger": "fanfare"
+      "condition_type": "threshold",
+      "trigger": "fanfare",
+      "condition_metric": "named_on_board_絕命的顯現‧艾茲迪亞_count",
+      "condition_op": "<",
+      "condition_threshold": 1
      }
     ],
     "evo_keywords": [],
@@ -17063,7 +17095,7 @@
     "絕命的痛擊",
     "絶命の痛撃"
    ],
-   "reading_notes": "逐段理解:於手牌中發動，自己的回合結束時消費-1(hand_end_of_turn cost_reduce_self，累積減費)；使用時給予敵方主戰者6點傷害。[近似] 戰場上有『絕命的顯現‧艾茲迪亞』時應為20點傷害，但無「指定卡名在場」條件機制可寫:ValueSource/condition_metric 均無指名在場計數，condition_card_name 僅服務 my_other_same_name_entered_count 歷史計數；暫以6點計，待 schema 擴充 named-board 條件時補。官方原文：official_cht/ja 90014320，技能『於手牌中發動。自己的回合結束時，使這張卡片的消費-1。/給予敵方的主戰者6點傷害。如果自己戰場上有『絕命的顯現‧艾茲迪亞』，則會由原本的6點傷害轉變為20點傷害。』",
+   "reading_notes": "逐段理解:於手牌中發動，自己的回合結束時消費-1(hand_end_of_turn cost_reduce_self，累積減費)；使用時給予敵方主戰者6點傷害。[Step111E 修復]戰場上有『絕命的顯現‧艾茲迪亞』時 20 點傷害分支已補寫（新增 named_on_board_<卡名>_count metric）；無該卡時 6 點（反向條件互斥）。近似標記解除。官方原文：official_cht/ja 90014320，技能『於手牌中發動。自己的回合結束時，使這張卡片的消費-1。/給予敵方的主戰者6點傷害。如果自己戰場上有『絕命的顯現‧艾茲迪亞』，則會由原本的6點傷害轉變為20點傷害。』",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -17143,7 +17175,28 @@
     90023110
    ],
    "effects": {
-    "branches": [],
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "buff_self",
+        "target": "self",
+        "value": 1,
+        "secondary_value": 1
+       },
+       {
+        "action_type": "gain_keyword",
+        "keyword": "bane",
+        "target": "self"
+       }
+      ],
+      "condition_metric": "named_on_board_休憩的王女‧普莉姆_count",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "condition_type": "threshold",
+      "trigger": "fanfare"
+     }
+    ],
     "evo_keywords": [],
     "keywords": [
      "ward"
@@ -17155,7 +17208,7 @@
     "沉穩的女僕‧諾嘉",
     "静かなるメイド・ノーニャ"
    ],
-   "reading_notes": "逐段理解:常駐守護，進化文亦同。[近似] 入場曲「戰場上有『休憩的王女‧普莉姆』則+1/+1並獲得必殺」無「指定卡名在場」條件機制可寫(ValueSource/condition_metric 均無指名在場計數，condition_card_name 僅服務 my_other_same_name_entered_count 歷史計數)，本筆僅寫常駐守護，未寫入場曲(僅低估不誤增)；待 schema 擴充 named-board 條件時補。另 Step101 修復原 reading_notes 引文缺字(原引文漏【必殺】)。官方原文：official_cht/ja 90023110，技能『【入場曲】如果自己戰場上有『休憩的王女‧普莉姆』，則會使這張卡片+1/+1並獲得【必殺】。/【守護】』 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "逐段理解:常駐守護，進化文亦同。[Step111E 修復]入場曲分支已補寫（新增 named_on_board_<卡名>_count metric：戰場上有『休憩的王女‧普莉姆』時 +1/+1 並獲得必殺）。近似標記解除。另 Step101 修復原 reading_notes 引文缺字(原引文漏【必殺】)。官方原文：official_cht/ja 90023110，技能『【入場曲】如果自己戰場上有『休憩的王女‧普莉姆』，則會使這張卡片+1/+1並獲得【必殺】。/【守護】』 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
   {
