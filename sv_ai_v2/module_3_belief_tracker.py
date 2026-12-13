@@ -293,6 +293,14 @@ def parse_deck_text(text: str, cards: dict,
         if m:
             result["name"] = m.group(1).strip()
             continue
+        # Step 77：evolved 變體逐行尾註 card_id，優先採用
+        line_card_id = None
+        m = re.search(r"#\s*card_id\s*[:：]\s*(\d+)\s*$", line, re.I)
+        if m:
+            line_card_id = m.group(1)
+            line = line[:m.start()].rstrip()
+            if not line:
+                continue
         # 純 id 列表行（多個 id 以空白/逗號分隔）
         tokens = [t for t in re.split(r"[\s,，;；]+", line) if t]
         if tokens and all(t.isdigit() and len(t) >= 4 for t in tokens):
@@ -308,8 +316,9 @@ def parse_deck_text(text: str, cards: dict,
                 key, qty = m.group(1).strip(), int(m.group(2))
             else:
                 qty, key = int(m.group(1)), m.group(2).strip()
-            cid = key if key.isdigit() else name_index.get(
-                normalize_card_name(key))
+            cid = line_card_id or (
+                key if key.isdigit() else name_index.get(
+                    normalize_card_name(key)))
             if cid:
                 _add(str(cid), qty, line)
                 matched = True
@@ -317,8 +326,9 @@ def parse_deck_text(text: str, cards: dict,
         if matched:
             continue
         # 無數量寫法：整行卡名或 id，視為 1 張
-        cid = line if line.isdigit() else name_index.get(
-            normalize_card_name(line))
+        cid = line_card_id or (
+            line if line.isdigit() else name_index.get(
+                normalize_card_name(line)))
         if cid:
             _add(str(cid), 1, line)
         else:

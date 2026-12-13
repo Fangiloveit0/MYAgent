@@ -82,18 +82,24 @@ def has_kana(text) -> bool:
 def build_name_index(cards: dict, name_keys=("name_ja", "name")):
     """正規化卡名 -> [card_id]（純函式）。
 
-    cards 為 {card_id: card dict}。依序取 name_keys 中第一個
-    有值的名稱欄位。回傳 dict[str, list[str]]，同名多版本
-    全部保留，消歧交給 pick_card_id。
+    cards 為 {card_id: card dict}。name_keys 全部欄位皆索引
+    （Step 77：舊版只取第一個有值欄位，且 build_meta 只傳
+    name_ja；evolution 寫 evolved 變體時卡池缺 name_ja 退用
+    中文 name，build-meta 以日文索引對中文名必然遺失張數，
+    Nai 實機 evolved_g3 只對應 30/40 致 setup_all 中斷）。
+    回傳 dict[str, list[str]]，同名多版本全部保留，消歧
+    交給 pick_card_id；同一卡多欄位同名不重複加入。
     """
     index = {}
     for cid, info in (cards or {}).items():
         info = info or {}
-        name = next((info.get(k) for k in name_keys if info.get(k)),
-                    None)
-        key = normalize_card_name(name)
-        if key:
-            index.setdefault(key, []).append(str(cid))
+        seen_keys = set()
+        for field in name_keys:
+            key = normalize_card_name(info.get(field))
+            if key and key not in seen_keys:
+                seen_keys.add(key)
+                if str(cid) not in index.get(key, []):
+                    index.setdefault(key, []).append(str(cid))
     return index
 
 
@@ -172,6 +178,18 @@ def _map_deck_entries(entries, name_index, cards, class_id):
             count = int(entry.get("count") or 0)
         except (TypeError, ValueError):
             count = 0
+        # Step 77：牌表內嵌 card_id（evolved 變體逐行註記）或
+        # 卡名本身即 card_id（evolution 無卡名時退用 id）且
+        # 存在本機卡池時直接採用，不經卡名語言對應；id 不在
+        # 卡池則退回卡名對應（同名再版仍可對到），不臆測。
+        preset = str(entry.get("card_id") or "").strip()
+        if not preset and str(name_ja or "").strip().isdigit():
+            preset = str(name_ja).strip()
+        if preset and preset in (cards or {}):
+            entry["card_id"] = preset
+            entry["status"] = "已對應（card_id）"
+            deck_ids.extend([preset] * count)
+            continue
         cands = name_index.get(normalize_card_name(name_ja), [])
         fuzzy_key = None
         if not cands:
@@ -375,6 +393,15 @@ def parse_variant_deck_text(text, fallback_name="variant"):
             if name is None:
                 name = m.group(1).strip()
             continue
+        # Step 77：逐行尾註 card_id（evolved 變體寫入），
+        # build-meta 對應時優先採用，不受卡名語言影響。
+        line_card_id = None
+        m = re.search(r"#\s*card_id\s*[:：]\s*(\d+)\s*$", line, re.I)
+        if m:
+            line_card_id = m.group(1)
+            line = line[:m.start()].rstrip()
+            if not line:
+                continue
         qty, card_name = 1, line
         m = re.match(r"^(.+?)\s*[x×*]\s*(\d{1,2})\s*張?$", line, re.I)
         if m:
@@ -383,15 +410,19 @@ def parse_variant_deck_text(text, fallback_name="variant"):
             m = re.match(r"^(\d{1,2})\s*[x×*]\s*(.+)$", line, re.I)
             if m:
                 qty, card_name = int(m.group(1)), m.group(2).strip()
-        if card_name not in counts:
-            order.append(card_name)
-        counts[card_name] = counts.get(card_name, 0) + qty
+        # 同名再版不同 card_id 分開計（Step 77），無 id 者
+        # 維持舊行為以卡名合併。
+        key = (card_name, line_card_id)
+        if key not in counts:
+            order.append(key)
+        counts[key] = counts.get(key, 0) + qty
     variant = {
         "name": name or fallback_name,
         "weight": weight,
         "deck_cards": [
-            {"name_ja": n, "count": counts[n], "card_id": None,
-             "status": "待對應 card_id"} for n in order],
+            {"name_ja": n, "count": counts[(n, cid)],
+             "card_id": cid,
+             "status": "待對應 card_id"} for n, cid in order],
         "deck_ids": [],
         "total": sum(counts.values()),
     }
@@ -464,6 +495,55 @@ def discover_variant_decks(meta_decks_dir, draft):
             _add(arch, parse_variant_deck_text(
                 text, fallback_name=var_name))
     return merged, found
+
+
+def prune_bad_variants(mapped: dict, cards: dict):
+    """略過對應不完整的 variant（Step 77 容錯），就地修改。
+
+    回傳 dropped：[{archetype, variant, reasons}]。variant
+    deck_ids 非 40 張、含未知 card_id 或同名超上限者整份
+    略過不寫入（部分對應的變體會扭曲 belief empirical 頻率
+    與訓練輪替），明示警告但不讓 build-meta 失敗中斷
+    setup_all——代表構築仍由 validate_mapped 嚴格把關，
+    壞掉才致命。有略過的 arch 重算 variant profile，避免
+    inclusion_estimate 殘留壞變體成分。
+    """
+    dropped = []
+    for archs in (mapped or {}).values():
+        for arch in archs or []:
+            if not isinstance(arch, dict):
+                continue
+            kept, arch_dropped = [], []
+            for var in arch.get("variants") or []:
+                if not isinstance(var, dict):
+                    continue
+                deck_ids = [str(c) for c in
+                            var.get("deck_ids", [])]
+                reasons = []
+                if len(deck_ids) != 40:
+                    reasons.append(
+                        f"deck_ids 共 {len(deck_ids)} 張，需為 40 張")
+                for cid, qty in Counter(deck_ids).items():
+                    card = (cards or {}).get(cid)
+                    if card is None:
+                        reasons.append(
+                            f"card_id {cid} 不在本機卡池")
+                    elif qty > deck_copy_cap(card):
+                        reasons.append(
+                            f"{card.get('name', cid)} x{qty} "
+                            f"超過同名上限 {deck_copy_cap(card)}")
+                if reasons:
+                    arch_dropped.append({
+                        "archetype": arch.get("name", "?"),
+                        "variant": var.get("name", "variant"),
+                        "reasons": reasons})
+                else:
+                    kept.append(var)
+            if arch_dropped:
+                arch["variants"] = kept
+                dropped.extend(arch_dropped)
+                _attach_variant_profile(arch, cards)
+    return dropped
 
 
 def validate_mapped(mapped: dict, cards: dict):
@@ -664,6 +744,7 @@ def build_meta(offline: bool = False, draft_path: str = None,
               "exe）；補齊後重跑 build-meta。")
         return {"ok": False, "report": [],
                 "problems": [f"draft 缺失或損壞：{draft_path}"],
+                "dropped_variants": [],
                 "out_path": out_path, "cache_path": cache_path}
     # Step 38：合併 meta_decks/variants/<slug>/*.txt 變體牌表
     draft, variant_found = discover_variant_decks(
@@ -678,8 +759,10 @@ def build_meta(offline: bool = False, draft_path: str = None,
     db = CardDatabase()
     cards = dict(db.cards or {})
 
-    # 1) 本機對照：cards.json 的 name_ja + 既有快取
-    name_index = build_name_index(cards, name_keys=("name_ja",))
+    # 1) 本機對照：cards.json 的 name_ja + 中文 name/card_name
+    # （Step 77：evolved 變體可能以中文名寫入）+ 既有快取
+    name_index = build_name_index(
+        cards, name_keys=("name_ja", "name", "card_name"))
     for name_ja, cid in load_name_ja_cache(cache_path).items():
         key = normalize_card_name(name_ja)
         if key and cid not in name_index.get(key, []):
@@ -724,6 +807,9 @@ def build_meta(offline: bool = False, draft_path: str = None,
               "將逐一列出。")
 
     mapped, report = map_draft(draft, name_index, cards)
+    # Step 77 容錯：對應不完整的 variant 整份略過不中斷
+    # （代表構築壞掉仍由 validate_mapped 判定失敗）。
+    dropped_variants = prune_bad_variants(mapped, cards)
     problems, sanitize_warnings = validate_mapped(mapped, cards)
     for r in report:
         status = "OK" if r["total"] == 40 and not r["unresolved"] \
@@ -745,6 +831,11 @@ def build_meta(offline: bool = False, draft_path: str = None,
         for name_ja, cands, chosen in r["ambiguous"]:
             print(f"[BuildMeta]   同名多版本：{name_ja} 候選 "
                   f"{cands}，暫選 {chosen}，請人工確認")
+    for d in dropped_variants:
+        print(f"[BuildMeta] 警告：略過變體 "
+              f"{d['archetype']}/{d['variant']}"
+              f"（{'；'.join(d['reasons'])}），不寫入訓練池，"
+              "其餘構築照常；修正該變體牌表後重跑即可納入。")
     for w in sanitize_warnings:
         print(f"[BuildMeta] sanitize 警告：{w}")
     for p in problems:
@@ -792,6 +883,7 @@ def build_meta(offline: bool = False, draft_path: str = None,
           "推斷對手。")
     return {"ok": ok, "report": report, "problems": problems,
             "variants_found": variant_found,
+            "dropped_variants": dropped_variants,
             "out_path": out_path, "cache_path": cache_path}
 
 
