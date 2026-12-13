@@ -19,6 +19,9 @@ _extract_wb_card_items / parse_raw_card 產出相容）。
   select_compile_scope 一致性由主代理接線時核對。本模組未複刻
   select_compile_scope 的 id 前綴推定與 token 連動編譯範圍，
   只驗證卡包分布、最新 N 彈選取與 rotation 矛盾。
+- specific_effect_card_ids 指向本體卡號 +2 的官方特殊效果實體
+  （紋章／信仰／結晶形態等，非上場卡）時不計懸空錯誤；非 +2
+  或 related_card_ids 的懸空連結仍照常報錯。
 - 問題清單有儲存上限（見 MAX_* 常數），但計數永遠是精確總數，
   截斷會在結果與報告中明示。
 """
@@ -160,6 +163,30 @@ def _normalize_id_list(value):
         elif item is not None and str(item).strip():
             ids.append(str(item).strip())
     return ids, False
+
+
+def _is_specific_effect_entity_id(source_id, ref_id):
+    """specific_effect 指向官方特殊效果實體（非上場卡）時豁免懸空錯誤。
+
+    官方 CardList API 的 specific_effect_card_ids 指向的不是卡池
+    內的卡，而是與本體卡綁定的特殊效果實體（紋章／信仰／結晶形態
+    等），其 id 慣例為本體卡號 +2（例如 10622310 威武行軍 →
+    10622312 紋章實體、10662110 崇敬的塗抹者 → 10662112 結晶護符
+    形態、10962120 奇蹟的月兔妖 → 10962122 結晶護符形態）。這類
+    實體不在卡池內是正常現象，不是漏抓。
+    僅限 specific_effect_card_ids 欄位、且兩端皆為純數字 id、
+    ref == source + 2 時豁免；其他懸空連結（非 +2、或
+    related_card_ids 的 +2）仍照常報錯。
+    """
+    if not source_id or not ref_id:
+        return False
+    src, ref = str(source_id), str(ref_id)
+    if not src.isdigit() or not ref.isdigit():
+        return False
+    try:
+        return int(ref) == int(src) + 2
+    except ValueError:
+        return False
 
 
 class _Collector:
@@ -313,7 +340,11 @@ def validate_card_pool(cards, expected_ids=None, latest_packs=6):
                     card_id=card_id, field="name", index=index)
 
         # --- 數值欄位 cost/atk/hp/class_id ---
-        for field, lo, hi in (("cost", 0, 10), ("atk", 0, None),
+        # Step104-2：cost 上限 10 -> 18。官方實測最大值為 18
+        # （10134310 飛越次元，魔力增幅時消費-1；官方 cht/ja
+        #  982 張全池 cost 分布 0-10 另僅此 1 張為 18），
+        # 舊 0-10 假設會把合法卡誤報為 out_of_range。
+        for field, lo, hi in (("cost", 0, 18), ("atk", 0, None),
                               ("hp", 0, None), ("class_id", 0, 7)):
             present, value = _field_value(card, field)
             info[field] = None
@@ -591,6 +622,7 @@ def validate_card_pool(cards, expected_ids=None, latest_packs=6):
     # --- related/specific/original 連結與 token 連結 ---
     dangling = []
     dangling_count = 0
+    exempt_specific_count = 0  # specific_effect +2 特殊效果實體豁免數
     linked_ids = set()       # 被任一卡 related/specific 指向的 id
     token_ids = {p["id"] for p in valid
                  if p["id"] and p["is_token"]}
@@ -617,6 +649,12 @@ def validate_card_pool(cards, expected_ids=None, latest_packs=6):
                             card_id=cid, field=field,
                             index=info["index"])
                 elif ref not in actual_ids:
+                    if (field == "specific_effect_card_ids"
+                            and _is_specific_effect_entity_id(cid, ref)):
+                        # 官方特殊效果實體（紋章／信仰／結晶形態等）：
+                        # id 為本體卡號 +2，不在卡池內是正常現象，不計錯誤。
+                        exempt_specific_count += 1
+                        continue
                     dangling_count += 1
                     if len(dangling) < MAX_ID_LIST:
                         dangling.append({"card_id": cid,
@@ -792,6 +830,7 @@ def validate_card_pool(cards, expected_ids=None, latest_packs=6):
         "references": {
             "dangling": dangling,
             "dangling_count": dangling_count,
+            "exempt_specific_effect_count": exempt_specific_count,
             "orphan_token_ids": orphan_tokens[:MAX_ID_LIST],
             "orphan_token_count": len(orphan_tokens),
             "linked_token_count": len(token_ids) - len(orphan_tokens),
@@ -903,6 +942,10 @@ def format_data_validation_report(result):
     for entry in (refs.get("dangling") or [])[:10]:
         lines.append(f"    - [{entry['card_id']}] "
                      f"{entry['field']} -> {entry['ref_id']}（不存在）")
+    if refs.get("exempt_specific_effect_count"):
+        lines.append(f"  specific_effect +2 特殊效果實體豁免"
+                     f"（紋章／信仰／結晶形態，非上場卡）："
+                     f"{refs['exempt_specific_effect_count']} 處")
     lines.append(f"  衍生物連結：已連結 "
                  f"{refs.get('linked_token_count', 0)} 張、"
                  f"未連結 {refs.get('orphan_token_count', 0)} 張")

@@ -1148,7 +1148,13 @@ def _extract_wb_card_items(data: dict,
             "card_set_id": common.get("card_set_id"),
             "rarity": common.get("rarity"),
             "tribes": common.get("tribes") or [],
-            "deck_enabled_num": common.get("deck_enabled_num"),
+            # Step 104-4：衍生物不可組牌。官網 deck_enabled_num=3
+            # 是構築上限欄位原值，本機正規化為 0（驗證器
+            # token_deck_enabled 警告）；非 token 卡保持原值。
+            # is_deck_card / deck_copy_cap 本就先判 is_token，
+            # 下游組牌行為不變。
+            "deck_enabled_num": 0 if is_token else common.get(
+                "deck_enabled_num"),
             "is_token": is_token,
             "is_include_rotation": rotation,
             "original_card_id": common.get("original_card_id"),
@@ -1378,6 +1384,13 @@ def parse_raw_card(raw: dict, phash_str: str = "") -> dict | None:
                 "evo_card_image_hash"):
         if raw.get(key) is not None:
             card[key] = raw[key]
+    # Step 104-4：衍生物不可組牌（與 _extract_wb_card_items
+    # 同規則）：無論 raw 來源（API 列表 / 詳情頁），is_token
+    # 卡一律 deck_enabled_num=0；非 token 卡保持原值。
+    # 置於 is_deck_card 計算之前（該函式雖先判 is_token，
+    # 仍以正規化後的值為準）。
+    if card.get("is_token"):
+        card["deck_enabled_num"] = 0
     # evo 身材嚴格解析：無效值不保留成假身材，只缺一邊標缺漏
     evo_atk = _strict_int(raw.get("evo_atk"))
     evo_life = _strict_int(raw.get("evo_life"))
@@ -2321,18 +2334,35 @@ class CardDatabase:
 
     def create_starter_seed(self):
         """建立包含七職業代表機制與主流牌組原型的種子資料庫"""
+        # Step104-3：fallback/demo 種子卡（非官方卡，不在 official_cht.json
+        # 內，僅供 fallback meta 牌組與無爬蟲時的種子卡池使用）。
+        # 四欄補齊說明：
+        # - card_set_id=0：無所屬真實卡包。取 0 而不用 10000，是
+        #   為了不謊稱屬於基礎彈（會把 10000 彈張數 56 虛增為 67）
+        #   ；不用 "fallback" 字串，是 data_validation 會對非數字
+        #   彈號另報 non_numeric_card_set_id 警告。0 為數字且數值
+        #   最小，排序永遠最舊，不會進入最新 6 彈編譯範圍（與現況
+        #   id 前綴推定為 10001 舊彈、跳過編譯的行為一致）。
+        # - is_token=False：可組牌的 demo 卡，非召喚衍生物。
+        # - deck_enabled_num=3：官網預設值（982 張官方卡皆為 3），
+        #   與 fallback 牌組實際以 x3 使用一致；is_deck_card /
+        #   deck_copy_cap 據此判定可組牌、同名上限 3。
+        # - card_image_hash=""：無官網卡圖、無可填的真實 hash；
+        #   build_card_image_url("") 回 ""，不組裝假圖 URL。
+        #   注意：data_validation 把空字串視為缺漏，11 張的
+        #   card_image_hash 警告會保留（誠實值，見 test_step104_3）。
         seeds = [
-            {"id": "101101", "name": "迅捷劍士", "class_id": 2, "cost": 1, "atk": 1, "hp": 1, "type": "follower", "target": "none", "keywords": ["storm"], "effects": {}, "raw_text": "疾馳"},
-            {"id": "101201", "name": "疾馳海盜", "class_id": 2, "cost": 2, "atk": 3, "hp": 1, "type": "follower", "target": "none", "keywords": ["storm"], "effects": {}, "raw_text": "疾馳"},
-            {"id": "101202", "name": "戰術過牌", "class_id": 0, "cost": 2, "atk": 0, "hp": 0, "type": "spell", "target": "none", "keywords": [], "effects": {"draw": 2}, "raw_text": "抽取2張卡片。"},
-            {"id": "101301", "name": "烈焰魔彈", "class_id": 3, "cost": 3, "atk": 0, "hp": 0, "type": "spell", "target": "opp_follower", "keywords": [], "effects": {"dmg_follower": 3}, "raw_text": "給予1個敵方從者3點傷害。"},
-            {"id": "101302", "name": "龍之啟示", "class_id": 4, "cost": 3, "atk": 0, "hp": 0, "type": "spell", "target": "none", "keywords": [], "effects": {"ramp": 1}, "raw_text": "使自己的PP最大值+1。"},
-            {"id": "101303", "name": "鋼鐵守護者", "class_id": 6, "cost": 3, "atk": 2, "hp": 4, "type": "follower", "target": "none", "keywords": ["ward"], "effects": {"heal": 2}, "raw_text": "守護 入場曲 回復自己的主戰者2點生命值。"},
-            {"id": "101401", "name": "突進騎士", "class_id": 2, "cost": 4, "atk": 4, "hp": 3, "type": "follower", "target": "none", "keywords": ["rush"], "effects": {}, "raw_text": "突進"},
-            {"id": "101501", "name": "致命暗殺者", "class_id": 5, "cost": 3, "atk": 2, "hp": 3, "type": "follower", "target": "none", "keywords": ["bane", "rush"], "effects": {}, "raw_text": "突進 必殺"},
-            {"id": "101601", "name": "連擊妖精使", "class_id": 1, "cost": 2, "atk": 2, "hp": 2, "type": "follower", "target": "my_follower", "keywords": [], "effects": {"buff_atk": 2, "buff_hp": 1}, "raw_text": "入場曲 給予1個自己的從者+2/+1。"},
-            {"id": "101701", "name": "終焉霸主龍", "class_id": 4, "cost": 7, "atk": 6, "hp": 6, "type": "follower", "target": "none", "keywords": ["storm", "ward"], "effects": {"dmg_face": 2, "sevo_face": 2}, "raw_text": "疾馳 守護 入場曲 給予敵方主戰者2點傷害。超進化時 給予敵方主戰者2點傷害。"},
-            {"id": "101702", "name": "創造物核心", "class_id": 7, "cost": 5, "atk": 4, "hp": 5, "type": "follower", "target": "opp_follower", "keywords": ["ward"], "effects": {"dmg_follower": 4, "draw": 1}, "raw_text": "守護 入場曲 給予1個敵方從者4點傷害。抽取1張卡片。"},
+            {"id": "101101", "name": "迅捷劍士", "class_id": 2, "cost": 1, "atk": 1, "hp": 1, "type": "follower", "target": "none", "keywords": ["storm"], "effects": {}, "raw_text": "疾馳", "card_set_id": 0, "is_token": False, "deck_enabled_num": 3, "card_image_hash": ""},
+            {"id": "101201", "name": "疾馳海盜", "class_id": 2, "cost": 2, "atk": 3, "hp": 1, "type": "follower", "target": "none", "keywords": ["storm"], "effects": {}, "raw_text": "疾馳", "card_set_id": 0, "is_token": False, "deck_enabled_num": 3, "card_image_hash": ""},
+            {"id": "101202", "name": "戰術過牌", "class_id": 0, "cost": 2, "atk": 0, "hp": 0, "type": "spell", "target": "none", "keywords": [], "effects": {"draw": 2}, "raw_text": "抽取2張卡片。", "card_set_id": 0, "is_token": False, "deck_enabled_num": 3, "card_image_hash": ""},
+            {"id": "101301", "name": "烈焰魔彈", "class_id": 3, "cost": 3, "atk": 0, "hp": 0, "type": "spell", "target": "opp_follower", "keywords": [], "effects": {"dmg_follower": 3}, "raw_text": "給予1個敵方從者3點傷害。", "card_set_id": 0, "is_token": False, "deck_enabled_num": 3, "card_image_hash": ""},
+            {"id": "101302", "name": "龍之啟示", "class_id": 4, "cost": 3, "atk": 0, "hp": 0, "type": "spell", "target": "none", "keywords": [], "effects": {"ramp": 1}, "raw_text": "使自己的PP最大值+1。", "card_set_id": 0, "is_token": False, "deck_enabled_num": 3, "card_image_hash": ""},
+            {"id": "101303", "name": "鋼鐵守護者", "class_id": 6, "cost": 3, "atk": 2, "hp": 4, "type": "follower", "target": "none", "keywords": ["ward"], "effects": {"heal": 2}, "raw_text": "守護 入場曲 回復自己的主戰者2點生命值。", "card_set_id": 0, "is_token": False, "deck_enabled_num": 3, "card_image_hash": ""},
+            {"id": "101401", "name": "突進騎士", "class_id": 2, "cost": 4, "atk": 4, "hp": 3, "type": "follower", "target": "none", "keywords": ["rush"], "effects": {}, "raw_text": "突進", "card_set_id": 0, "is_token": False, "deck_enabled_num": 3, "card_image_hash": ""},
+            {"id": "101501", "name": "致命暗殺者", "class_id": 5, "cost": 3, "atk": 2, "hp": 3, "type": "follower", "target": "none", "keywords": ["bane", "rush"], "effects": {}, "raw_text": "突進 必殺", "card_set_id": 0, "is_token": False, "deck_enabled_num": 3, "card_image_hash": ""},
+            {"id": "101601", "name": "連擊妖精使", "class_id": 1, "cost": 2, "atk": 2, "hp": 2, "type": "follower", "target": "my_follower", "keywords": [], "effects": {"buff_atk": 2, "buff_hp": 1}, "raw_text": "入場曲 給予1個自己的從者+2/+1。", "card_set_id": 0, "is_token": False, "deck_enabled_num": 3, "card_image_hash": ""},
+            {"id": "101701", "name": "終焉霸主龍", "class_id": 4, "cost": 7, "atk": 6, "hp": 6, "type": "follower", "target": "none", "keywords": ["storm", "ward"], "effects": {"dmg_face": 2, "sevo_face": 2}, "raw_text": "疾馳 守護 入場曲 給予敵方主戰者2點傷害。超進化時 給予敵方主戰者2點傷害。", "card_set_id": 0, "is_token": False, "deck_enabled_num": 3, "card_image_hash": ""},
+            {"id": "101702", "name": "創造物核心", "class_id": 7, "cost": 5, "atk": 4, "hp": 5, "type": "follower", "target": "opp_follower", "keywords": ["ward"], "effects": {"dmg_follower": 4, "draw": 1}, "raw_text": "守護 入場曲 給予1個敵方從者4點傷害。抽取1張卡片。", "card_set_id": 0, "is_token": False, "deck_enabled_num": 3, "card_image_hash": ""},
         ]
         self.cards = {c["id"]: {**c, "phash": ""} for c in seeds}
         self.save()

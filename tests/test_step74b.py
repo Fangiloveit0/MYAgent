@@ -167,7 +167,9 @@ class TestFieldAndValueChecks(unittest.TestCase):
 
     def test_value_ranges(self):
         cards = [
-            _card("3101", cost=11),
+            # Step104-2：cost 上限已放寬為 18（官方最大值），
+            # 超值域例改用 19（原 11 現為合法值）。
+            _card("3101", cost=19),
             _card("3102", cost=-1),
             _card("3103", class_id=8),
             _card("3104", atk=-2),

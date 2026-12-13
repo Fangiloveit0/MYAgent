@@ -460,6 +460,11 @@ def compare_cards(local_cards, official_cht, official_ja=None,
                     official_field))
             if official_value is None:
                 continue
+            # Step 104-4：本機衍生物 deck_enabled_num 正規化為 0
+            # （不可組牌），官網原值（多為 3）不視為不一致。
+            if local_field == "deck_enabled_num" \
+                    and card.get("is_token"):
+                continue
             if local_field not in card:
                 if source == "evo":
                     continue  # evo 身材本機可不存（Step74D）
