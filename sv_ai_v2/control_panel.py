@@ -7481,6 +7481,15 @@ class ControlPanel(QWidget):
         self.live_model_combo = QComboBox() if QComboBox else None
         if self.live_model_combo is not None:
             model_row.addWidget(self.live_model_combo)
+        self.live_model_delete_btn = QPushButton("刪除舊模型")
+        self.live_model_delete_btn.clicked.connect(
+            lambda checked=False: self._on_delete_live_model())
+        self.live_model_delete_btn.setEnabled(False)
+        if self.live_model_combo is not None and hasattr(
+                self.live_model_combo, "currentIndexChanged"):
+            self.live_model_combo.currentIndexChanged.connect(
+                lambda _i=0: self._update_live_model_delete_enabled())
+        model_row.addWidget(self.live_model_delete_btn)
         self.live_model_hint = QLabel("")
         self.live_model_hint.setObjectName("hintLabel")
         model_row.addWidget(self.live_model_hint)
@@ -7578,7 +7587,69 @@ class ControlPanel(QWidget):
         if hint is not None:
             hint.setText("" if options else
                          "尚無模型參數（現役與備份皆無）")
+        self._update_live_model_delete_enabled()
         return options
+
+    def _update_live_model_delete_enabled(self):
+        btn = getattr(self, "live_model_delete_btn", None)
+        if btn is None:
+            return
+        path = self._selected_live_weights()
+        running = self._live_status().get("state") == "running"
+        protected = getattr(self, "_live_running_weights", None)
+        try:
+            from model_registry import is_deletable_backup
+            ok = bool(path) and is_deletable_backup(
+                path, self.base_dir) and not (
+                    running and protected and
+                    os.path.realpath(path) == os.path.realpath(protected))
+        except Exception:
+            ok = False
+        btn.setEnabled(ok)
+
+    def _on_delete_live_model(self):
+        """Step121：刪舊備份，確認顯示檔名/大小/時間。"""
+        path = self._selected_live_weights()
+        if not path:
+            self.live_model_hint.setText("未選取模型，無法刪除")
+            return {"ok": False, "error": "未選取"}
+        running = self._live_status().get("state") == "running"
+        protected = [getattr(self, "_live_running_weights", None)] \
+            if running else []
+        try:
+            from model_registry import (delete_model_backup,
+                                        describe_model_file,
+                                        is_deletable_backup)
+            if not is_deletable_backup(path, self.base_dir):
+                msg = "只能刪除 data/model_backups/ 的舊備份，現役不可刪"
+                self.live_model_hint.setText(msg)
+                return {"ok": False, "error": msg}
+            info = describe_model_file(path)
+        except Exception as e:
+            msg = f"無法讀取模型資訊：{e}"
+            self.live_model_hint.setText(msg)
+            return {"ok": False, "error": msg}
+        confirmed = self._confirm_step(
+            "刪除舊模型參數",
+            f"確定刪除？此操作不可復原。\n檔名：{info['name']}\n"
+            f"大小：{info['size_mb']} MB（{info['size_bytes']} bytes）\n"
+            f"時間：{info['mtime']}",
+            "_live_model_delete_armed", self.live_model_delete_btn,
+            "再按一次確認刪除", "刪除舊模型")
+        if confirmed is None:
+            self.live_model_hint.setText(
+                f"待確認刪除 {info['name']}，再按一次確認")
+            return {"ok": False, "pending": True}
+        if not confirmed:
+            self.live_model_hint.setText("已取消刪除")
+            return {"ok": False, "cancelled": True}
+        result = delete_model_backup(
+            path, self.base_dir, protected_paths=protected)
+        self._refresh_live_model_combo()
+        self.live_model_hint.setText(
+            f"已刪除 {result.get('name', '')}" if result.get("ok")
+            else result.get("error", "刪除失敗"))
+        return result
 
     def _selected_live_weights(self):
         combo = getattr(self, "live_model_combo", None)
@@ -7640,6 +7711,8 @@ class ControlPanel(QWidget):
             return {"ok": False, "message": "未就緒"}
         result = self._live_process.start(
             weights_path=weights_path)
+        if result.get("ok", True):
+            self._live_running_weights = weights_path
         self.refresh_live()
         if result.get("message"):
             self.live_status_label.setText(result["message"])
@@ -7649,6 +7722,7 @@ class ControlPanel(QWidget):
         if self._live_process is None:
             return None
         result = self._live_process.stop()
+        self._live_running_weights = None
         self.refresh_live()
         if result.get("message"):
             self.live_status_label.setText(result["message"])
