@@ -1486,7 +1486,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      sandbox_buffer_base_dir: str = None,
                      sandbox_buffer_max_samples: int = 8192,
                      sandbox_buffer_fraction: float = 0.25,
-                     should_stop=None):
+                     should_stop=None,
+                     weights_path: str = None):
     """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
 
     value target 加入 reward shaping（血量差/場面價值，±0.15）。
@@ -1564,6 +1565,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     if seed is not None:
         random.seed(seed)
         np.random.seed(seed % (2 ** 32))
+    # Step127：訓練更新寫回選定模型檔（預設現役）
+    weights_path = weights_path or MODEL_WEIGHTS_PATH
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     weight_decay = clamp_weight_decay(weight_decay)
     dropout_rate = clamp_dropout(dropout_rate)
@@ -1572,21 +1575,24 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                                   weight_decay=weight_decay)
     start_episode = 0
     if resume:
-        start_episode = load_checkpoint(model, optimizer)
+        start_episode = load_checkpoint(
+            model, optimizer, weights_path=weights_path)
         if start_episode:
             print(f"[Brain V2] 續訓：自 checkpoint 第 "
                   f"{start_episode} episodes 後繼續。", flush=True)
     if not start_episode:
-        _load_weights(model, MODEL_WEIGHTS_PATH, device)
+        _load_weights(model, weights_path, device)
 
     # Step 18: 訓練前備份舊權重並保存舊 state 供結束評估；
     # 無既有權重檔時 old_state=None（只評估 vs 隨機）。
     old_state = None
-    if os.path.exists(MODEL_WEIGHTS_PATH):
+    if os.path.exists(weights_path):
         try:
-            shutil.copyfile(MODEL_WEIGHTS_PATH, prev_weights_path())
+            shutil.copyfile(
+                weights_path, prev_weights_path(weights_path))
             old_state = copy.deepcopy(model.state_dict())
-            print(f"[Brain V2] 舊權重已備份至 {prev_weights_path()}",
+            print(f"[Brain V2] 舊權重已備份至 "
+                  f"{prev_weights_path(weights_path)}",
                   flush=True)
         except Exception as e:
             print(f"[Brain V2] 警告：舊權重備份失敗（{e}），"
@@ -2338,8 +2344,10 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                     try:
                         model.load_state_dict(copy.deepcopy(
                             _best_state[0]))
-                        save_checkpoint(model, optimizer,
-                                        start_episode + ep)
+                        save_checkpoint(
+                            model, optimizer,
+                            start_episode + ep,
+                            weights_path=weights_path)
                         print(f"[Brain V2] 早停：驗證勝率連續 "
                               f"{_stopper.bad_count} 次回落，"
                               f"停於 ep{ep} 並還原最佳快照 "
@@ -2351,7 +2359,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         if ep % checkpoint_every == 0 or ep == episodes:
             if not _early_stop_flag[0]:
                 save_checkpoint(model, optimizer,
-                                start_episode + ep)
+                                start_episode + ep,
+                                weights_path=weights_path)
         # Step54：定期把目前權重加入 league 池（平行時本輪
         # assignment 已決定，下一輪起才抽得到新快照）。
         if (_league_pool is not None and opponent_league
@@ -2514,7 +2523,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
           f"，模式 {_mode}）"
           + (f"，權重以最近一次 checkpoint 為準"
              if _user_stop_flag[0] else
-             f"，權重已存至 {MODEL_WEIGHTS_PATH}"), flush=True)
+             f"，權重已存至 {weights_path}"), flush=True)
     # Step55：獎勵/防過擬合統計彙總與顯示
     _set_model_mode(model, False)
     model._reward_stats = reward_stats_summary(_reward_stats)
@@ -2545,6 +2554,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     if targeted_stats is not None:
         targeted_stats["sandbox_feedback"] = dict(
             _sandbox_feedback)
+    model._weights_path = weights_path
     model._targeted_stats = targeted_stats
     # Step114：使用者停止時 model 帶旗標，供
     # targeted_training 判定 stopped。
@@ -2564,7 +2574,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 curriculum=curr_summary,
                 # Step114 C：把訓練迴圈的 loss_ema 傳入評估
                 # record 落檔（無更新時為 None，不編造）。
-                loss=_diag["loss_ema"])
+                loss=_diag["loss_ema"],
+                weights_path=weights_path)
         except Exception as e:
             print(f"[Brain V2] 警告：訓練評估失敗（{e}），"
                   "權重與備份不受影響。")
