@@ -228,11 +228,27 @@ class TrainingCurveTest(unittest.TestCase):
                  for i in range(15)]
         self._write("train_eval.jsonl", evals)
         curve = cp.load_training_curve(self.tmp.name)
-        self.assertEqual(len(curve["eval_points"]), 12)
+        # Step114 C：recent 預設 12→50，15 筆全保留，不再截斷
+        self.assertEqual(curve["eval_total"], 15)
+        self.assertEqual(len(curve["eval_points"]), 15)
         self.assertAlmostEqual(
-            curve["eval_points"][0]["vs_old"], 0.43)
+            curve["eval_points"][0]["vs_old"], 0.40)
         self.assertAlmostEqual(
             curve["eval_points"][-1]["vs_old"], 0.54)
+
+    def test_recent_limit_caps_at_fifty(self):
+        # Step114 C：recent 上限 50——60 筆只留最近 50 筆
+        evals = [{"vs_old": {"winrate": round(0.40 + 0.01 * i, 2)},
+                  "vs_random": {"winrate": None}}
+                 for i in range(60)]
+        self._write("train_eval.jsonl", evals)
+        curve = cp.load_training_curve(self.tmp.name)
+        self.assertEqual(curve["eval_total"], 60)
+        self.assertEqual(len(curve["eval_points"]), 50)
+        self.assertAlmostEqual(
+            curve["eval_points"][0]["vs_old"], 0.50)
+        self.assertAlmostEqual(
+            curve["eval_points"][-1]["vs_old"], 0.99)
 
     def test_missing_winrate_shows_dash(self):
         self._write("train_eval.jsonl",
@@ -240,7 +256,12 @@ class TrainingCurveTest(unittest.TestCase):
         curve = cp.load_training_curve(self.tmp.name)
         text = cp.format_training_curve(curve)
         self.assertIn("—", text)
-        self.assertNotIn("趨勢：", text)  # 只有 1 點無趨勢線
+        # Step114 C：標頭固定存在，loss 趨勢行亦含「趨勢：」；
+        # 「只有 1 點無趨勢線」改為斷言無 sparkline 趨勢行
+        self.assertIn(
+            "訓練評估勝率趨勢（新 vs 舊，最近 1 筆，共 1 筆）：", text)
+        self.assertIn("訓練 loss 趨勢：無資料", text)
+        self.assertNotIn("\n  趨勢：", text)  # 只有 1 點無 sparkline 趨勢線
 
 
 class SparklineTest(unittest.TestCase):

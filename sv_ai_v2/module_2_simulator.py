@@ -5788,6 +5788,16 @@ class SVHeadlessEnv:
                     self, "illegal_count", 0) + 1
                 return False
             card = self.hands[p].pop(c_idx)
+            # Step115C：出牌觸發快照——card_played／spell_played
+            # 只分派給出牌時已在場者；出牌結算（融合／入場曲）中
+            # 新進場者不接收本次出牌的觸發（事件發生時其尚未在
+            # 場；如法術召喚的戰慄的海賊旗不被召喚法術本身扣倒
+            # 數，官方倒數 7）。分派時仍須在場（沿用既有 live
+            # 行為：結算中離場者不觸發）。剛打出的從者本就不在
+            # 快照內（尚未進場），沿用既有排除語意。
+            _play_board = list(self.boards[p])
+            _play_amulets = list(self.amulet_entities[p])
+            _play_emblems = list(self.emblems[p])
             # Step111D：變身預判費用（90073110 破滅α→Ω 計 10 費；
             # 見 _transformed_play_cost）。非變身者回傳 None，行為不變。
             _cost_preview = self._transformed_play_cost(card, p)
@@ -5976,11 +5986,13 @@ class SVHeadlessEnv:
             if summoned_follower is not None:
                 self._fire_entered_triggers(p, summoned_follower)
             # Step70 使用法術/卡片觸發（場上既有從者）
+            # Step115C：走出牌時快照（見上方），不含結算中新進場者。
             if self._trigger_depth < 8:
                 self._trigger_depth += 1
                 try:
-                    for f in list(self.boards[p]):
-                        if f is summoned_follower or f.hp <= 0:
+                    for f in _play_board:
+                        if f.hp <= 0 or not any(
+                                f is _g for _g in self.boards[p]):
                             continue
                         if c_type == "spell":
                             self.execute_compiled_branches(
@@ -5996,11 +6008,17 @@ class SVHeadlessEnv:
                     for _trig in (("spell_played", "card_played")
                                   if c_type == "spell"
                                   else ("card_played",)):
-                        for entity in list(self.amulet_entities[p]):
+                        for entity in _play_amulets:
+                            if not any(entity is _e for _e in
+                                       self.amulet_entities[p]):
+                                continue
                             self.execute_compiled_branches(
                                 entity["card"], trigger=_trig,
                                 owner=p, context_card=card)
-                        for emblem in list(self.emblems[p]):
+                        for emblem in _play_emblems:
+                            if not any(emblem is _e for _e in
+                                       self.emblems[p]):
+                                continue
                             # Step103D：紋章 card_played 分支須以剛使用
                             # 的從者為 entered_follower 目標（11004110；
                             # 法術/護符使用時 summoned_follower 為
@@ -6307,8 +6325,13 @@ class SVHeadlessEnv:
                 # Step111D：回合開始時先快照當回合存在之紋章／倒數護符
                 # （觸發結算中新獲得者本回合不遞減；倒數減少為回合開始
                 # 效果中最晚解決者，見 REPORT_D.md E1/E2）。
+                # Step115C：快照亦用於回合開始觸發分派——結算中新獲得
+                # 者本回合不觸發（REPORT_D.md #4 測試語意）；對方側
+                # 同例（gain_emblem 可指定 opp，見 gain_emblem）。
                 _turn_start_emblems = list(self.emblems[a])
                 _turn_start_amulets = list(self.amulet_entities[a])
+                _turn_start_emblems_opp = list(self.emblems[o])
+                _turn_start_amulets_opp = list(self.amulet_entities[o])
                 self._activate_next_cost(a)
                 self.evidence_count[a] += 1
                 pending, self.pending_act[a] = self.pending_act[a], []
@@ -6331,11 +6354,13 @@ class SVHeadlessEnv:
                             owner=a, self_follower=f)
                         self._try_act(f.card_data, owner=a, self_follower=f)
                 # Step72B：護符/紋章回合開始觸發
-                for entity in list(self.amulet_entities[a]):
+                # Step115C：走回合開始快照（見上方）：結算中新獲得
+                # 者本回合不觸發。
+                for entity in _turn_start_amulets:
                     self.execute_compiled_branches(
                         entity["card"], trigger="start_of_turn",
                         owner=a)
-                for emblem in list(self.emblems[a]):
+                for emblem in _turn_start_emblems:
                     self.execute_compiled_branches(
                         emblem, trigger="start_of_turn", owner=a)
                 for f in list(self.boards[o]):
@@ -6343,11 +6368,11 @@ class SVHeadlessEnv:
                         self.execute_compiled_branches(
                             f.card_data, trigger="opp_start_of_turn",
                             owner=o, self_follower=f)
-                for entity in list(self.amulet_entities[o]):
+                for entity in _turn_start_amulets_opp:
                     self.execute_compiled_branches(
                         entity["card"],
                         trigger="opp_start_of_turn", owner=o)
-                for emblem in list(self.emblems[o]):
+                for emblem in _turn_start_emblems_opp:
                     self.execute_compiled_branches(
                         emblem, trigger="opp_start_of_turn",
                         owner=o)

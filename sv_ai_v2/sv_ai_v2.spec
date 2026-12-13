@@ -19,6 +19,7 @@ build_exe.bat（檢查/自動安裝 PyInstaller 後呼叫本規格）。
   自動建立（startup_check.ensure_data_dirs）。
 - hiddenimports 依實際 import 盤點（Step 31）：本專案模組
   （多為函式內延遲 import，靜態分析易漏）+ 第三方延遲載入。
+  Step 112 新增 replay_query（Step 115 補入，見 test_step31）。
   本專案未使用 tkinter / easyocr（OCR 為 rapidocr-onnxruntime，
   UI 為 PyQt6），故 tkinter 列入 excludes、不列 easyocr。
 - collect_all：rapidocr_onnxruntime（ONNX 模型檔）、playwright
@@ -51,7 +52,7 @@ binaries = []
 hiddenimports = [
     # 本專案模組（main 為入口，其餘多為延遲 import）
     "bench", "build_meta", "calibration", "check_meta",
-    "auto_update", "class_icon", "control_panel", "deck_import", "evolution", "targeted_training", "league_training", "reward_system", "anti_overfit", "ladder_cr", "overnight_training", "ladder_sandbox", "sandbox_replay", "shared_model", "effect_overrides", "live_assistant", "manual_authoring", "card_text_verify", "recognition_audit",
+    "auto_update", "class_icon", "control_panel", "deck_import", "evolution", "targeted_training", "league_training", "reward_system", "anti_overfit", "ladder_cr", "overnight_training", "ladder_sandbox", "sandbox_replay", "replay_query", "shared_model", "effect_overrides", "live_assistant", "manual_authoring", "card_text_verify", "recognition_audit",
     "compile_effects_llm",
     "config", "curriculum", "explain", "io_utils", "ismcts_config",
     "launcher", "match_log", "match_report", "reset_model_state",

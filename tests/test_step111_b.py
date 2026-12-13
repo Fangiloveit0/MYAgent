@@ -173,8 +173,12 @@ class TestAmbushLostAfterEffectDamage(unittest.TestCase):
     以合成卡驗引擎。"""
 
     def test_ambush_lost_after_effect_damage(self):
+        # Step115C：合成卡須標 target="opp_follower"，否則 mask 只開
+        # 無目標出牌（action 0），step(2) 會因非法動作直接回 False、
+        # 從者根本未進場（見 get_legal_mask tgt_mode 分派）。
         card = _card("am5", "潛行打傷者", cost=2, atk=2, hp=2,
                      keywords=["ambush"],
+                     target="opp_follower",
                      effects_v2={"branches": [{"trigger": "fanfare",
                                                 "actions": [
                          {"action_type": "dmg_follower",
@@ -182,7 +186,7 @@ class TestAmbushLostAfterEffectDamage(unittest.TestCase):
         env = _env([], [_follower(_card("t1", "目標", atk=1, hp=3))])
         env.hands = [[card], []]
         env.cur_pp = [10, 10]
-        env.step(2)  # 手牌 0、指定敵方從者 0（t=2）
+        self.assertTrue(env.step(2))  # 手牌 0、指定敵方從者 0（t=2）
         played = env.boards[0][0]
         self.assertFalse(played.ambush)
         self.assertEqual(env.boards[1][0].hp, 2)
