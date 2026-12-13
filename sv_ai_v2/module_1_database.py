@@ -399,6 +399,205 @@ def should_continue_api_pagination(
     不足一頁（含 0）即為最後一頁，停止。"""
     return int(item_count) >= int(page_size)
 
+
+# --- Step84：語言 context 建立與驗證 ---
+# Nai 實機 verify-cards：cht 抓回部分日文卡文、本地中文，
+# 產生 131 項誤判。舊流程只 goto /cht/ 列表頁 + 400ms 就
+# 直接打 API；語言 cookie/context 若尚未由頁面 JS 建立，
+# 直接請求會回預設日文（Step5 實測），且無逐頁把關。
+# 對策：context 全域帶 Accept-Language、等頁面「自身」
+# CardList 回應並驗證其語言才算建立完成、每一頁 API 回應
+# 都驗證語言，錯語言重建 context 重試、仍錯就中止，
+# 絕不把日文寫進中文卡池或拿去比對誤判。
+_LOCALE_MAP = {"cht": "zh-TW", "zh-tw": "zh-TW", "en": "en-US",
+               "eng": "en-US", "ja": "ja-JP", "jpn": "ja-JP"}
+_KANA_CHARS_RE = re.compile(r"[぀-ゟ゠-ヿ]")
+_CJK_CHARS_RE = re.compile(r"[一-鿿]")
+_LATIN_CHARS_RE = re.compile(r"[A-Za-z]")
+_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+
+
+def locale_for(lang: str):
+    """語言段 → Playwright locale（純函式，未知回 None）。"""
+    return _LOCALE_MAP.get(str(lang or "").lower())
+
+
+def accept_language_for(lang: str) -> str:
+    """語言段 → Accept-Language（純函式，預設繁中）。"""
+    return _ACCEPT_LANGUAGE_MAP.get(str(lang or "").lower(),
+                                    "zh-TW,zh;q=0.9")
+
+
+def language_text_profile(texts) -> dict:
+    """文字語言特徵（純函式）：假名/漢字/拉丁字母計數與佔比。"""
+    joined = _TAG_STRIP_RE.sub("", "".join(
+        str(t or "") for t in (texts or [])))
+    kana = len(_KANA_CHARS_RE.findall(joined))
+    cjk = len(_CJK_CHARS_RE.findall(joined))
+    latin = len(_LATIN_CHARS_RE.findall(joined))
+    denom = kana + cjk
+    return {"kana": kana, "cjk": cjk, "latin": latin,
+            "kana_ratio": (kana / denom) if denom else 0.0,
+            "chars": kana + cjk + latin}
+
+
+def assess_language_texts(texts, lang: str,
+                          min_chars: int = 20) -> dict:
+    """判定文字是否為目標語言（純函式）。
+
+    回傳 {ok, verified, kana_ratio, ..., reason}：樣本太少
+    verified=False 且 ok=True（不因白板卡誤殺，由呼叫端
+    以整頁/全池樣本判定）；cht 假名佔比 >20% 判日文誤抓；
+    ja 假名佔比 <5% 判非日文；en 拉丁字母須佔多數。
+    """
+    profile = language_text_profile(texts)
+    lang_key = str(lang or "").lower()
+    result = {**profile, "ok": True, "verified": False,
+              "lang": lang_key, "reason": ""}
+    if lang_key not in _LOCALE_MAP:
+        result["reason"] = f"未知語言 {lang}，未驗證"
+        return result
+    if profile["chars"] < int(min_chars):
+        result["reason"] = "文字樣本不足，語言未驗證"
+        return result
+    result["verified"] = True
+    ratio = profile["kana_ratio"]
+    if lang_key in ("cht", "zh-tw") and ratio > 0.20:
+        result.update(ok=False, reason=(
+            f"宣稱中文(cht)但假名佔比 {ratio:.1%}，"
+            "疑似語言 context 未建立、API 回預設日文"))
+    elif lang_key in ("ja", "jpn") and ratio < 0.05:
+        result.update(ok=False, reason=(
+            f"宣稱日文(ja)但假名佔比僅 {ratio:.1%}，"
+            "疑似抓到中文版"))
+    elif lang_key in ("en", "eng") and profile["latin"] <= (
+            profile["kana"] + profile["cjk"]):
+        result.update(ok=False, reason="宣稱英文但拉丁字母未佔多數")
+    return result
+
+
+def _card_like_texts(obj) -> list:
+    """卡片 dict（raw/common+evo/詳情）→ 卡名+卡文清單。"""
+    if not isinstance(obj, dict):
+        return []
+    texts = []
+    for key in ("name", "card_name", "skill_text", "raw_text",
+                "evo_skill_text"):
+        if obj.get(key):
+            texts.append(str(obj[key]))
+    for key in ("common", "evo"):
+        sub = obj.get(key)
+        if isinstance(sub, dict):
+            texts.extend(_card_like_texts(sub))
+    return texts
+
+
+def assess_card_items_language(items, lang: str) -> dict:
+    """一頁/一批卡片的語言判定（純函式）。"""
+    if isinstance(items, dict):
+        items = [v for k, v in items.items()
+                 if not str(k).startswith("_")]
+    texts = []
+    for item in items or []:
+        texts.extend(_card_like_texts(item))
+    return assess_language_texts(texts, lang)
+
+
+def new_language_context(browser, lang: str):
+    """建立帶 locale + 全域 Accept-Language 的 context。
+
+    extra_http_headers 讓頁面自身 XHR 與直接 API 請求都帶
+    目標語言（舊版只在直接請求手帶 header，頁面載入期間
+    的請求與 cookie 建立時機不受控）。舊 stub 不支援
+    extra_http_headers 時退回 locale-only，不中斷。
+    """
+    locale = locale_for(lang)
+    headers = {"Accept-Language": accept_language_for(lang)}
+    try:
+        if locale:
+            return browser.new_context(
+                locale=locale, extra_http_headers=headers)
+        return browser.new_context(extra_http_headers=headers)
+    except TypeError:
+        return (browser.new_context(locale=locale) if locale
+                else browser.new_context())
+
+
+def establish_language_context(page, list_url: str, lang: str,
+                               log=print, timeout_ms: int = 30000,
+                               attempts: int = 2) -> dict:
+    """開啟語言列表頁，等頁面自身 CardList 回應並驗證語言。
+
+    回傳 {ok, payload, items, assessment, error}：payload 為
+    頁面自身請求的第一頁封包（語言機制與使用者瀏覽一致，
+    呼叫端可直接用作 offset=0，不必再直接請求重打）。
+    第一回應語言錯誤時重載列表頁再試（cookie/context 可能
+    需第二次載入才建立）；仍錯誤回 ok=False，呼叫端必須
+    中止或降級明示，不得繼續拿錯語言資料。
+    無 expect_response 的舊 stub 退回 goto+等待，ok 以
+    未驗證（verified=False）回報，不假裝已確認。
+    """
+    last = {"ok": False, "payload": None, "items": [],
+            "assessment": None, "error": ""}
+    for attempt in range(max(1, int(attempts))):
+        try:
+            expect = getattr(page, "expect_response", None)
+            if callable(expect):
+                with expect(
+                        lambda r: CARD_LIST_API_PATH.lower()
+                        in str(getattr(r, "url", "")).lower(),
+                        timeout=timeout_ms) as info:
+                    page.goto(list_url,
+                              wait_until="domcontentloaded",
+                              timeout=timeout_ms)
+                response = info.value
+                payload = json.loads(response.text())
+                items, error = try_parse_card_payload(
+                    json.dumps(payload, ensure_ascii=False),
+                    url=getattr(response, "url", list_url),
+                    image_lang=lang)
+                if error or not items:
+                    last.update(error=f"頁面 CardList 回應解析失敗："
+                                      f"{error or '無卡片'}")
+                else:
+                    assessment = assess_card_items_language(
+                        items, lang)
+                    last.update(payload=payload, items=items,
+                                assessment=assessment,
+                                ok=bool(assessment["ok"]),
+                                error="" if assessment["ok"]
+                                else assessment["reason"])
+                    if assessment["ok"]:
+                        try:
+                            page.wait_for_load_state(
+                                "networkidle", timeout=10000)
+                        except Exception:
+                            pass
+                        return last
+                    log(f"[Language] {lang} 列表頁回應語言錯誤"
+                        f"（{assessment['reason']}），"
+                        f"重載重建語言 context"
+                        f"（第 {attempt + 1}/{attempts} 次）")
+            else:
+                page.goto(list_url, wait_until="networkidle",
+                          timeout=timeout_ms)
+                page.wait_for_timeout(1000)
+                return {"ok": True, "payload": None, "items": [],
+                        "assessment": assess_language_texts(
+                            [], lang),
+                        "error": ""}
+        except Exception as exc:
+            last.update(error=f"{type(exc).__name__}: {exc}")
+            log(f"[Language] {lang} 語言 context 建立失敗"
+                f"（{last['error']}）"
+                + (f"，重試（第 {attempt + 1}/{attempts} 次）"
+                   if attempt + 1 < attempts else ""))
+        try:
+            page.wait_for_timeout(1000)
+        except Exception:
+            pass
+    return last
+
 CHAR_TYPE_MAP = {1: "follower", 2: "amulet", 3: "amulet", 4: "spell"}
 # WB CardList API 的 common.type 編號與舊版 portal char_type 不同
 # （Step 5 範例驗證：10201110 type=1 從者、10461210 type=2
@@ -1965,6 +2164,13 @@ class CardDatabase:
             if error:
                 entry["note"] = f"候選封包解析失敗: {error}"
                 return
+            # Step84：錯語言封包不入池（語言 context 未建立時
+            # 第一回應可能為預設日文，setdefault 會毒化整池）
+            assessment = assess_card_items_language(items, lang)
+            if not assessment["ok"]:
+                entry["note"] = (f"語言錯誤封包已丟棄："
+                                 f"{assessment['reason']}")
+                return
             is_api = CARD_LIST_API_PATH.lower() in response.url.lower()
             new_count = 0
             for item in items:
@@ -2036,6 +2242,21 @@ class CardDatabase:
                     if attempt < CRAWL_MAX_RETRIES:
                         time.sleep(1.0 + attempt)
                     continue
+                # Step84：逐頁語言驗證；錯語言重建 context 後
+                # 重打本頁，仍錯回失敗（不寫入錯語言卡文）
+                assessment = assess_card_items_language(items, lang)
+                if not assessment["ok"]:
+                    entry["note"] = (f"API 語言錯誤："
+                                     f"{assessment['reason']}")
+                    network_entries.append(entry)
+                    last_note = entry["note"]
+                    print(f"[Database] API offset={offset} "
+                          f"{entry['note']}，重建語言 context 重試")
+                    if attempt < CRAWL_MAX_RETRIES:
+                        establish_language_context(
+                            page, referer, lang, log=print)
+                        continue
+                    break
                 entry["note"] = f"API 解析出 {len(items)} 張卡片"
                 network_entries.append(entry)
                 return items, True
@@ -2065,16 +2286,40 @@ class CardDatabase:
                     print("[Database] 改用種子卡池。")
                     self.create_starter_seed()
                 return False
-            locale = {"cht": "zh-TW", "en": "en-US",
-                      "eng": "en-US"}.get(str(lang).lower())
-            context = (browser.new_context(locale=locale) if locale
-                       else browser.new_context())
+            context = new_language_context(browser, lang)
             page = context.new_page()
             page.on("response", handle_response)
             try:
                 # --- 1. API 優先：先開列表第一頁建立 cookie/語言 ---
+                # Step84：等頁面自身 CardList 回應並驗證語言，
+                # 不再 goto+400ms 就直接打 API（context 未建立
+                # 時回預設日文）。語言確證錯誤時中止並保留
+                # 既有卡池，不拿日文覆寫中文 cards.json。
                 list_url = build_card_list_url(1, lang=lang)
-                goto_with_retry(page, list_url)
+                established = establish_language_context(
+                    page, list_url, lang, log=print)
+                if established["assessment"] and \
+                        not established["assessment"]["ok"]:
+                    print(f"[Database] 語言 context 建立失敗"
+                          f"（{established['error']}），中止 crawl，"
+                          "保留既有卡片庫不覆寫；請確認網路後重跑，"
+                          "並提供 network log。")
+                    try:
+                        write_network_log(
+                            network_entries, path=log_path,
+                            summary="語言 context 建立失敗，中止 crawl")
+                    except Exception:
+                        pass
+                    return False
+                if not established["ok"]:
+                    print(f"[Database] 語言 context 未確認"
+                          f"（{established['error']}），改以逐頁"
+                          "語言驗證把關直接請求/DOM fallback。")
+                if established["assessment"] and \
+                        established["assessment"]["verified"]:
+                    print(f"[Database] 語言 context 已建立"
+                          f"（{lang}，假名佔比 "
+                          f"{established['assessment']['kana_ratio']:.1%}）")
                 try:
                     for item in parse_card_list_dom(page.content(),
                                                     base_url=list_url):

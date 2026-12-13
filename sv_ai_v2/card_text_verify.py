@@ -60,9 +60,10 @@ from module_1_database import (
     CARD_LIST_API_PAGE_SIZE, CRAWL_DETAIL_DELAY_SEC,
     CRAWL_MAX_RETRIES, CRAWL_PAGE_DELAY_SEC,
     DEFAULT_CRAWL_MAX_PAGES, WB_TYPE_MAP, api_page_offsets,
-    build_card_detail_url, build_card_list_api_url,
-    build_card_list_url, clean_skill_text, parse_card_detail_html,
-    should_continue_api_pagination)
+    assess_card_items_language, build_card_detail_url,
+    build_card_list_api_url, build_card_list_url, clean_skill_text,
+    establish_language_context, new_language_context,
+    parse_card_detail_html, should_continue_api_pagination)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 CARDS_PATH = os.path.join(DATA_DIR, "cards.json")
@@ -685,17 +686,42 @@ def fetch_official(lang: str, max_pages: int = DEFAULT_CRAWL_MAX_PAGES,
                 "請執行 python -m playwright install chromium"
             ) from exc
         try:
-            context = browser.new_context(locale=config["locale"])
+            # Step84：全域 Accept-Language + 等頁面自身
+            # CardList 回應驗證語言後才直接請求分頁；舊版
+            # goto+400ms 就打 API，語言 context 未建立時
+            # cht 回預設日文，產生整批誤判（Nai 實機）。
+            context = new_language_context(browser, lang)
             page = context.new_page()
-            try:
-                page.goto(list_url, wait_until="networkidle",
-                          timeout=30000)
-                page.wait_for_timeout(400)
-            except Exception as exc:
-                log(f"[VerifyCards] {config['label']} 列表頁開啟"
-                    f"失敗（{type(exc).__name__}），仍嘗試直接"
-                    "請求 API（語言健全性檢查會把關）")
-            for offset in api_page_offsets(max_pages):
+            established = establish_language_context(
+                page, list_url, lang, log=log)
+            if established["assessment"] and \
+                    not established["assessment"]["ok"]:
+                raise RuntimeError(
+                    f"{config['label']} 語言 context 建立失敗："
+                    f"{established['error']}；比對中止，"
+                    "不以錯語言資料產生誤判報告或快照，"
+                    "請確認網路後重跑")
+            offsets = api_page_offsets(max_pages)
+            if established["ok"] and established["payload"]:
+                # 頁面自身第一頁封包直接用作 offset=0
+                payloads.append(established["payload"])
+                count = len(extract_official_raw(
+                    established["payload"]))
+                log(f"[VerifyCards] {config['label']} offset=0 "
+                    f"本頁 {count} 張（頁面自身回應，語言已驗證）")
+                if not should_continue_api_pagination(
+                        count, CARD_LIST_API_PAGE_SIZE):
+                    complete = True
+                    offsets = []
+                else:
+                    offsets = offsets[1:]
+                    if page_delay > 0:
+                        time.sleep(page_delay)
+            elif not established["ok"]:
+                log(f"[VerifyCards] {config['label']} 語言 "
+                    f"context 未確認（{established['error']}），"
+                    "逐頁語言驗證把關直接請求")
+            for offset in offsets:
                 url = build_card_list_api_url(offset)
                 payload = None
                 last_error = None
@@ -709,7 +735,24 @@ def fetch_official(lang: str, max_pages: int = DEFAULT_CRAWL_MAX_PAGES,
                                          config["accept"]},
                             timeout=30000)
                         payload = json.loads(resp.text())
-                        if extract_official_raw(payload):
+                        raw = extract_official_raw(payload)
+                        if raw:
+                            assessment = \
+                                assess_card_items_language(
+                                    raw, lang)
+                            if assessment["ok"]:
+                                break
+                            last_error = (
+                                f"語言錯誤：{assessment['reason']}")
+                            payload = None
+                            log(f"[VerifyCards] "
+                                f"{config['label']} offset="
+                                f"{offset} {last_error}，"
+                                "重建語言 context 重試")
+                            if attempt < CRAWL_MAX_RETRIES:
+                                establish_language_context(
+                                    page, list_url, lang, log=log)
+                                continue
                             break
                         last_error = "封包無 card_details"
                         payload = None
@@ -763,19 +806,42 @@ def fetch_detail_pages(card_ids, lang: str = "cht",
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
-            context = browser.new_context(locale=config["locale"])
+            context = new_language_context(browser, lang)
             page = context.new_page()
+            # Step84：先建立語言 context 再開詳情頁，避免
+            # 第一張詳情頁在 cookie 未建立時回日文誤判
+            list_url = JA_LIST_URL if lang == "ja" else \
+                build_card_list_url(1)
+            establish_language_context(page, list_url, lang,
+                                       log=log)
             for cid in card_ids:
                 url = build_card_detail_url(cid, lang=lang) \
                     if lang == "cht" else (
                         "https://shadowverse-wb.com/deck/"
                         f"cardslist/card/?card_id={cid}")
                 try:
-                    page.goto(url, wait_until="networkidle",
-                              timeout=30000)
-                    page.wait_for_timeout(300)
-                    details[str(cid)] = parse_card_detail_html(
-                        page.content(), cid)
+                    detail = None
+                    for attempt in range(2):
+                        page.goto(url, wait_until="networkidle",
+                                  timeout=30000)
+                        page.wait_for_timeout(300)
+                        detail = parse_card_detail_html(
+                            page.content(), cid)
+                        assessment = \
+                            assess_card_items_language(
+                                [detail], lang)
+                        if assessment["ok"]:
+                            break
+                        log(f"[VerifyCards] 詳情頁 {cid} "
+                            f"語言錯誤（{assessment['reason']}）"
+                            + ("，重建 context 重試"
+                               if attempt == 0 else "，略過此張"))
+                        detail = None
+                        if attempt == 0:
+                            establish_language_context(
+                                page, list_url, lang, log=log)
+                    if detail is not None:
+                        details[str(cid)] = detail
                 except Exception as exc:
                     log(f"[VerifyCards] 詳情頁 {cid} 失敗："
                         f"{type(exc).__name__}: {exc}（略過此張）")
