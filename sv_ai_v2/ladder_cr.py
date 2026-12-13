@@ -44,7 +44,7 @@ except Exception:
 
 LADDER_STATE_REL = os.path.join("data", "ladder_cr.json")
 INITIAL_CR = 1500.0
-CR_SCALE_VERSION = 3  # Step70：上限 2400 + 分段壓縮（v2=Step63 起始1500）
+CR_SCALE_VERSION = 4  # Step118：基礎±15+分差調整（v3=Step70 上限2400分段壓縮）
 _LEGACY_CR_OFFSET = 500.0
 MIN_CR = 100.0
 MAX_CR = 2400.0  # Step70：CR 最高 2400
@@ -84,7 +84,8 @@ BEYOND_TIER = "Beyond"
 LADDER_HINT = (
     "天梯 CR：模型與每套對手構築各有 CR 分數（初始 "
     "1500），依 CR 接近程度配對、勝負依 Elo 期望增減"
-    "分（贏高分對手加分多、輸低分對手扣分多）；CR 最高 "
+    "分（基礎±15，分差每40分調整1分、封頂10：低分方贏最多+25、"
+    "高分方贏最少+5，輸方反向同額）；CR 最高 "
     "2400，1650 起分段壓縮：分越高贏加分越少、輸扣分"
     "越多。段位"
     "CR<1650 段位顯示「-」、Epic（1650）"
@@ -190,20 +191,49 @@ def _scaled_delta(cr, base_delta) -> float:
     return base_delta * (win_f if base_delta >= 0 else loss_f)
 
 
+BASE_CR_DELTA = 15.0
+MAX_DIFF_ADJUST = 10.0
+DIFF_PER_POINT = 40.0  # 分差 400 封頂調整 10
+
+
+def diff_adjustment(cr_winner, cr_loser) -> float:
+    """Step118 分差調整量（0..10）：|分差|/40 封頂 10。"""
+    return min(MAX_DIFF_ADJUST,
+               abs(float(cr_winner) - float(cr_loser))
+               / DIFF_PER_POINT)
+
+
+def win_delta_magnitude(cr_winner, cr_loser) -> float:
+    """贏家基礎增分量（未套分段壓縮）：15±分差調整。
+
+    低分方贏：15+調整（最多 25）；高分方贏：15-調整
+    （最少 5）；同分 15。輸家基礎扣分同額（零和），
+    之後各自套 Step70 分段壓縮倍率，高段整體通縮。
+    """
+    adj = diff_adjustment(cr_winner, cr_loser)
+    if float(cr_winner) < float(cr_loser):
+        return BASE_CR_DELTA + adj
+    return BASE_CR_DELTA - adj
+
+
 def update_cr(cr_a, cr_b, score_a, games_a=0, games_b=0):
     """一局後雙方新 CR（score_a: 1 勝/0.5 和/0 敗）。
 
-    回傳 (new_a, new_b, delta_a)，delta_a 為 A 實際
-    增減（已含分段壓縮與 2400 上限截斷）。基礎分依
-    Elo 期望與雙方 K 平均；再依各自 CR 分段壓縮：
-    高分者贏加得少、輸扣得多。1650 以下雙方倍率皆 1
-    時維持零和；高段整體緩慢通縮，防分數膨脹。
+    Step118：基礎 ±15 納入分差（見 win_delta_magnitude），
+    再依各自 CR 套分段壓縮、clamp 至 [100, 2400]。
+    和局基礎增減 0。回 (new_a, new_b, delta_a)。
+    games 參數保留相容（K 係數不再決定基礎分）。
     """
     cr_a, cr_b = float(cr_a), float(cr_b)
     score_a = min(1.0, max(0.0, float(score_a)))
-    exp_a = expected_score(cr_a, cr_b)
-    k = (k_factor(cr_a, games_a) + k_factor(cr_b, games_b)) / 2.0
-    base = k * (score_a - exp_a)
+    if score_a > 0.5:
+        base = win_delta_magnitude(cr_a, cr_b) * (2 * score_a - 1) \
+            if score_a < 1.0 else win_delta_magnitude(cr_a, cr_b)
+    elif score_a < 0.5:
+        mag = win_delta_magnitude(cr_b, cr_a)
+        base = -mag if score_a == 0.0 else -mag * (1 - 2 * score_a)
+    else:
+        base = 0.0
     new_a = _clamp_cr(cr_a + _scaled_delta(cr_a, base))
     new_b = _clamp_cr(cr_b + _scaled_delta(cr_b, -base))
     return new_a, new_b, round(new_a - cr_a, 1)
@@ -264,7 +294,8 @@ def load_state(base_dir=None) -> dict:
         state["history"] = []
     # Step63 遷移：舊版（起始 1000）狀態整體 +500，避免
     # 既有分數在新門檻下被誤判低段；只遷移一次。
-    if int(data.get("cr_scale_version") or 1) < CR_SCALE_VERSION:
+    # Step118 v4 只改增減公式、不遷移分數；+500 僅 v<3
+    if int(data.get("cr_scale_version") or 1) < 3:
         try:
             state["model_cr"] = _clamp_cr(
                 float(state.get("model_cr", 1000.0))

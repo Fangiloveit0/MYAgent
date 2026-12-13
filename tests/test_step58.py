@@ -112,12 +112,13 @@ class TestLadderCR(unittest.TestCase):
     def test_expected_and_zero_sum(self):
         self.assertAlmostEqual(lc.expected_score(1000, 1000), 0.5)
         self.assertGreater(lc.expected_score(1400, 1000), 0.9)
+        # Step118：基礎±15+分差調整封頂10
         new_a, new_b, delta = lc.update_cr(1000, 1400, 1.0)
-        self.assertGreater(delta, 30)  # 爆冷贏高分加分多
+        self.assertEqual(delta, 25.0)  # 低分贏最多 +25
         self.assertAlmostEqual(new_a - 1000, -(new_b - 1400),
                                places=1)
         _, _, delta2 = lc.update_cr(1400, 1000, 1.0)
-        self.assertLess(delta2, 5)  # 贏弱者加分少
+        self.assertEqual(delta2, 5.0)  # 高分贏最少 +5
 
     def test_k_factor(self):
         self.assertEqual(lc.k_factor(1000, 0), 40.0)

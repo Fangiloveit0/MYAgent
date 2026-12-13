@@ -49,7 +49,7 @@ def _base(base_dir=None) -> str:
 
 
 def live_readiness(base_dir=None, active_deck_name=None,
-                   active_deck_count=None) -> dict:
+                   active_deck_count=None, weights_path=None) -> dict:
     """打牌助手就緒檢查（純函式，只讀檔案系統）。
 
     回傳 {ready, items:[{key,label,exists,required,path,hint}],
@@ -61,7 +61,9 @@ def live_readiness(base_dir=None, active_deck_name=None,
     items = []
     missing = []
     for key, label, rel, required, hint in READINESS_ITEMS:
-        path = os.path.join(base, rel)
+        path = weights_path if (key == "weights"
+                                and weights_path) \
+            else os.path.join(base, rel)
         exists = os.path.isfile(path) and os.path.getsize(path) > 0
         items.append({"key": key, "label": label, "exists": exists,
                       "required": required, "path": path,
@@ -109,7 +111,8 @@ def format_live_readiness(readiness) -> str:
     return "\n".join(lines)
 
 
-def live_command(base_dir=None, python_executable=None, sims=None):
+def live_command(base_dir=None, python_executable=None, sims=None,
+                 weights_path=None):
     """live 子程序指令（純函式）：[python, main.py, --mode, live]。
 
     frozen（PyInstaller）時 sys.executable 即 exe 本身，直接
@@ -123,6 +126,8 @@ def live_command(base_dir=None, python_executable=None, sims=None):
         cmd = [exe, os.path.join(base, "main.py"), "--mode", "live"]
     if sims:
         cmd += ["--sims", str(int(sims))]
+    if weights_path:
+        cmd += ["--weights", str(weights_path)]
     return cmd
 
 
@@ -144,13 +149,14 @@ class LiveAssistantProcess:
         self._exit_code = None
         self._stop_requested = False
 
-    def start(self, sims=None) -> dict:
+    def start(self, sims=None, weights_path=None) -> dict:
         """開啟打牌助手；已在運行時不重複開啟。"""
         status = self.status()
         if status["state"] == "running":
             return {"ok": True, "already_running": True,
                     "message": "打牌助手已在運行中", **status}
-        cmd = live_command(self.base_dir, self._python, sims=sims)
+        cmd = live_command(self.base_dir, self._python, sims=sims,
+                           weights_path=weights_path)
         try:
             self._proc = self._popen(
                 cmd, cwd=self.base_dir,
@@ -163,7 +169,9 @@ class LiveAssistantProcess:
         self._started_at = self._clock()
         self._exit_code = None
         self._stop_requested = False
+        self.weights_path = weights_path
         return {"ok": True, "already_running": False,
+                "weights_path": weights_path,
                 "message": "打牌助手已開啟：切回遊戲，"
                            "Alt+S 分析、Alt+H 記牌器",
                 **self.status()}

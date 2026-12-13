@@ -2603,12 +2603,13 @@ def load_brain_calibration(path: str = None,
 class TacticalBrainV2:
     """實戰推論核心：8 樹獨立決定化投票 + 抽牌安全截斷（批次評估）"""
     def __init__(self, db: CardDatabase, sims: int = None,
-                 target_ms: float = None):
+                 target_ms: float = None, weights_path=None):
         self.db = db
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model = SVAlphaNetV2().to(self.device)
+        self.weights_path = weights_path or MODEL_WEIGHTS_PATH
         self.weights_loaded = _load_weights(
-            self.model, MODEL_WEIGHTS_PATH, self.device)
+            self.model, self.weights_path, self.device)
         self.model.eval()
         # Step 18: sims 自適應。手動 sims 覆寫 > 設定檔 > 預設 20；
         # 分析後依實測耗時微調下一次（目標 Alt+S < target_ms）。
