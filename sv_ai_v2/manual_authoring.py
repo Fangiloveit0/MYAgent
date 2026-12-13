@@ -19,7 +19,9 @@ Nai 指示：爬下來的卡文要用自然語言理解逐張轉成程式碼，
 - 讀回摘要（describe_effects）：把人工填的 effects 轉回
   中文敘述，讓編寫者與卡文逐句對照（readback）。
 - submit：check 通過才寫入 effect_overrides.json（Step79
-  人工覆寫層，compile 時優先於自動解析），重複卡拒絕。
+  人工覆寫層，compile 時優先於自動解析）；同卡已有舊覆寫
+  時新的人工編寫結果直接覆蓋舊筆（Step82），另有
+  clear-overrides 可封存後清除全部舊覆寫重新開始。
 - progress / verify-all：核心卡覆蓋率、佇列剩餘、既有
   覆寫全量 schema 驗證。
 
@@ -30,6 +32,7 @@ Nai 指示：爬下來的卡文要用自然語言理解逐張轉成程式碼，
     python manual_authoring.py submit manual_work/<card_id>.json
     python manual_authoring.py progress
     python manual_authoring.py verify-all
+    python manual_authoring.py clear-overrides  # 封存後清除舊覆寫
 
 亦可經 main.py --mode manual-effects --manual-cmd queue 等
 呼叫（打包版 exe 無法執行獨立 .py 時用此入口）。
@@ -545,13 +548,67 @@ def format_check(result: dict, ws: dict) -> str:
     return "\n".join(lines)
 
 
+def _entry_matches_card(entry: dict, probe: dict) -> bool:
+    """覆寫 entry 是否對應 probe 卡（card_id 或任一卡名）。"""
+    cid = str(probe.get("card_id") or "")
+    if cid and cid in [str(x) for x in entry.get("card_ids") or []]:
+        return True
+    probe_names = {normalize_name(probe.get(k))
+                   for k in ("name", "name_ja", "card_name")
+                   if probe.get(k)}
+    entry_names = {normalize_name(n)
+                   for n in entry.get("names") or []}
+    return bool(probe_names & entry_names)
+
+
+def clear_overrides(overrides_path=None, today: str = "") -> dict:
+    """封存後清除全部舊牌效覆寫（Step82，Nai 要求重做時用）。
+
+    舊檔先複製為 effect_overrides.bak-<日期時間>.json 封存
+    （不刪除、可還原），再把 overrides 清空（保留「說明」
+    等其他欄位）。回傳 {cleared, archive_path}。檔案不存在
+    或本來就空時 cleared=0、不捏造封存檔。清除後 compile
+    會退回自動解析，須逐張人工編寫 submit 新結果覆蓋，
+    並重跑 compile 才生效。
+    """
+    path = overrides_path or OVERRIDES_PATH
+    if not os.path.exists(path):
+        return {"cleared": 0, "archive_path": None}
+    entries = load_overrides(path)
+    if not entries:
+        return {"cleared": 0, "archive_path": None}
+    stamp = today or __import__("datetime").datetime.now().strftime(
+        "%Y%m%d-%H%M%S")
+    archive = f"{path}.bak-{stamp}"
+    seq = 1
+    while os.path.exists(archive):
+        seq += 1
+        archive = f"{path}.bak-{stamp}-{seq}"
+    with open(path, encoding="utf-8") as f:
+        raw_text = f.read()
+    with open(archive, "w", encoding="utf-8") as f:
+        f.write(raw_text)
+    try:
+        raw = json.loads(raw_text)
+    except ValueError:
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {"overrides": []}
+    raw["overrides"] = []
+    atomic_write_json(path, raw, backup=False)
+    return {"cleared": len(entries), "archive_path": archive}
+
+
 def submit_worksheet(ws: dict, overrides_path=None,
                      today: str = "") -> dict:
     """check 通過後寫入 effect_overrides.json，回新 entry。
 
-    同卡已有覆寫時拒絕（避免重複/覆蓋既有人工牌效；
-    要修訂請直接編輯 effect_overrides.json 並註明來源）。
-    寫入保留原檔其他欄位（如「說明」），原子寫入。
+    Step82：人工編寫結果覆蓋舊覆寫——同卡已有舊筆（或
+    多筆重複舊筆）時以新結果取代第一筆位置、其餘重複
+    舊筆一併清除，不再拒絕 submit。回傳 entry 另含
+    replaced（是否覆蓋了舊筆）與 removed_duplicates，
+    此二欄只在回傳值、不寫入檔案。寫入保留原檔其他
+    欄位（如「說明」），原子寫入並備份。
     """
     result = check_worksheet(ws)
     if not result["ok"]:
@@ -563,9 +620,6 @@ def submit_worksheet(ws: dict, overrides_path=None,
     names = card.get("names") or [""]
     probe = {"card_id": card.get("card_id"),
              "name": names[0], "name_ja": names[-1]}
-    if find_override(probe, entries):
-        raise ValueError(
-            f"此卡已有人工覆寫，拒絕重複 submit：{names}")
     entry = {
         "names": names,
         "card_ids": [card["card_id"]] if card.get("card_id") else [],
@@ -583,9 +637,18 @@ def submit_worksheet(ws: dict, overrides_path=None,
             raw = json.load(f)
         if not isinstance(raw, dict):
             raw = {"overrides": raw}
-    raw["overrides"] = entries + [entry]
+    matching = [i for i, e in enumerate(entries)
+                if _entry_matches_card(e, probe)]
+    if matching:
+        kept = [e for i, e in enumerate(entries)
+                if i not in set(matching)]
+        kept.insert(matching[0], entry)
+        raw["overrides"] = kept
+    else:
+        raw["overrides"] = entries + [entry]
     atomic_write_json(path, raw, backup=True)
-    return entry
+    return dict(entry, replaced=bool(matching),
+                removed_duplicates=max(0, len(matching) - 1))
 
 
 def progress_report(cards, entries=None, meta_dir=None) -> dict:
@@ -660,6 +723,17 @@ def run_manual_authoring(cmd: str, card_query: str = "",
                          cards_path=None, overrides_path=None,
                          work_dir=None) -> int:
     """CLI 主邏輯（main.py --mode manual-effects 共用）。"""
+    if cmd == "clear-overrides":
+        result = clear_overrides(overrides_path)
+        if result["cleared"]:
+            print(f"已清除舊牌效覆寫 {result['cleared']} 筆，"
+                  f"封存於 {result['archive_path']}（可還原）。")
+            print("下一步逐張人工編寫 submit 新結果，並重跑 "
+                  "compile 生效：python main.py --mode compile "
+                  "--provider local")
+        else:
+            print("目前沒有舊牌效覆寫可清除。")
+        return 0
     cards = load_cards(cards_path)
     if cmd == "verify-all":
         entries = load_overrides(overrides_path) \
@@ -686,7 +760,9 @@ def run_manual_authoring(cmd: str, card_query: str = "",
         except ValueError as e:
             print(f"[ManualEffects] {e}")
             return 1
-        print(f"已寫入人工覆寫：{entry['names']}")
+        action = "已覆蓋舊覆寫" if entry.get("replaced") \
+            else "已寫入人工覆寫"
+        print(f"{action}：{entry['names']}")
         print("下一步重跑 compile 生效："
               "python main.py --mode compile --provider local")
         return 0
@@ -715,9 +791,19 @@ def run_manual_authoring(cmd: str, card_query: str = "",
             print(f"[ManualEffects] 卡池找不到：{card_query}")
             return 1
         if find_override(card, entries):
+            # Step82：允許修訂重編，submit 時新結果覆蓋舊筆
             print(f"[ManualEffects] {card_query} 已有人工覆寫，"
-                  "不需再編寫（修訂請編輯 effect_overrides.json）")
-            return 1
+                  "本次為修訂重編，submit 後新結果將覆蓋舊筆。")
+            if cmd == "show":
+                pass
+            else:
+                try:
+                    path = write_worksheet(card, cid, work_dir)
+                except FileExistsError as e:
+                    print(f"[ManualEffects] {e}")
+                    return 1
+                print(f"工作表已產生：{path}")
+                return 0
         if cmd == "show":
             print(f"卡名：{card.get('name')} / "
                   f"{card.get('name_ja')}（{cid}，"
@@ -748,7 +834,7 @@ def main(argv=None) -> int:
                     "驗證/提交，工具不自動生成牌效")
     parser.add_argument("cmd", choices=[
         "queue", "show", "template", "check", "submit",
-        "progress", "verify-all"])
+        "progress", "verify-all", "clear-overrides"])
     parser.add_argument("target", nargs="?", default="",
                         help="卡名/card_id（show/template）或"
                              "工作表路徑（check/submit）")

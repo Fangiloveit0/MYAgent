@@ -192,7 +192,7 @@ if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "check-meta", "bench", "match-report", "calibrate", "ui", "sandbox", "manual-effects"],
+    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "check-meta", "bench", "match-report", "calibrate", "ui", "sandbox", "manual-effects", "verify-cards", "recognition-audit"],
                         default="live",
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
                              "並印出 pHash 候選距離；"
@@ -225,7 +225,7 @@ if __name__ == "__main__":
     parser.add_argument("--manual-cmd", type=str, default="queue",
                         choices=["queue", "show", "template",
                                  "check", "submit", "progress",
-                                 "verify-all"],
+                                 "verify-all", "clear-overrides"],
                         help="manual-effects: 子指令（預設 queue）")
     parser.add_argument("--manual-target", type=str, default="",
                         help="manual-effects: 卡名/card_id"
@@ -234,6 +234,28 @@ if __name__ == "__main__":
     parser.add_argument("--manual-limit", type=int, default=20,
                         help="manual-effects queue: 顯示張數"
                              "（預設 20）")
+    # Step82：卡文比對驗證（card_text_verify.py）
+    parser.add_argument("--verify-sample", type=int, default=0,
+                        help="verify-cards: 抽樣張數"
+                             "（0=全量；可疑卡強制納入）")
+    parser.add_argument("--verify-detail-sample", type=int, default=0,
+                        help="verify-cards: 詳情頁第二來源抽查"
+                             "張數（0=不查）")
+    parser.add_argument("--verify-save-official",
+                        action="store_true",
+                        help="verify-cards: 存官網中/日文原文快照"
+                             "到 data/official_cht.json / "
+                             "official_ja.json（人工編寫引用/"
+                             "離線重跑比對）")
+    # Step82 追加：實戰辨識準確度評測（recognition_audit.py）
+    parser.add_argument("--audit-manifest", type=str, default=None,
+                        help="recognition-audit: 標註截圖清單 JSON"
+                             "（預設 data/recognition_manifest.json；"
+                             "格式見 recognition_audit.py）")
+    parser.add_argument("--audit-min-accuracy", type=float,
+                        default=None,
+                        help="recognition-audit: 整體逐格準確率"
+                             "門檻 0-1（未達回傳失敗）")
     # Step 32：勝率校準蒐集參數（Step37B 預設 60->90 局：
     # 60 局實測 175 樣本 <200 被拒，90 局預期約 260 點）
     parser.add_argument("--games", type=int,
@@ -462,6 +484,23 @@ if __name__ == "__main__":
         # CardDatabase 避免啟動等待/種子寫入）。
         from control_panel import run_control_panel
         sys.exit(run_control_panel())
+    if args.mode == "recognition-audit":
+        # Step82：以標註真實截圖量測 live 辨識路徑準確度，
+        # 自行建立 perception，不需 CardDatabase 種子寫入。
+        from recognition_audit import MANIFEST_PATH, run_audit
+        sys.exit(run_audit(
+            manifest_path=args.audit_manifest or MANIFEST_PATH,
+            min_accuracy=args.audit_min_accuracy))
+    if args.mode == "verify-cards":
+        # Step82：卡文比對自行讀 data/cards.json 並重抓官網
+        # 中/日文原文，不需 CardDatabase（避免種子寫入）。
+        from card_text_verify import run_verify
+        sys.exit(run_verify(
+            sample=args.verify_sample,
+            seed=args.seed if args.seed is not None else 82,
+            detail_sample=args.verify_detail_sample,
+            max_pages=args.max_pages,
+            save_official=args.verify_save_official))
     if args.mode == "manual-effects":
         # Step81：人工編寫工具自行讀 data/cards.json，
         # 不需 CardDatabase（避免種子寫入/啟動等待）。

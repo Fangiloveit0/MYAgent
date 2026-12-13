@@ -23,11 +23,21 @@ Nai 定版原則：**爬下來的卡文要用自然語言理解逐張轉成程�
 4. 驗證 python manual_authoring.py check manual_work/<card_id>.json
 -> 讀回摘要與卡文逐句對照；錯誤必修，警告逐項複核
 5. 提交 python manual_authoring.py submit manual_work/<card_id>.json
--> 寫入 effect_overrides.json（同卡重複拒絕）
+-> 寫入 effect_overrides.json（Step82：同卡已有舊覆寫時
+   新的人工編寫結果直接覆蓋舊筆，重複舊筆一併清除）
 6. 生效 python main.py --mode compile --provider local
 -> 人工覆寫優先於自動解析；看 effects_audit 覆蓋率
 7. 進度 python manual_authoring.py progress
 python manual_authoring.py verify-all
+```
+
+重做全部牌效前先清除舊覆寫（Step82）：
+
+```text
+python manual_authoring.py clear-overrides
+-> 舊檔封存為 effect_overrides.bak-<日期時間>.json（可還原），
+   overrides 清空；之後逐張 submit 新結果、重跑 compile 生效。
+   清除後未編寫卡暫退回自動解析，不要在清除後直接訓練。
 ```
 
 優先序：主流核心卡且自動解析未完成（P0）> 主流核心卡（P1）>
