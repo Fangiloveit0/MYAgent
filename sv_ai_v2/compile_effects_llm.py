@@ -10,6 +10,9 @@ from pydantic import BaseModel, Field
 from config import CARDS_DB_PATH
 from token_stats import build_token_stat_map, lookup_token
 from io_utils import atomic_write_json, read_json_with_backup
+from effect_overrides import (  # Step79 人工覆寫層
+    load_overrides, find_override, apply_override,
+    override_coverage)
 
 # Step72：句式 regex 已逾 re 預設快取上限（512），每次編譯
 # 全量重編 pattern（實測單卡 0.15s）。提高上限避免 cache thrash。
@@ -2868,6 +2871,8 @@ def effects_coverage(cards, latest_packs: int = 6) -> dict:
     # Step26A：以卡池本身建 token 表，具名召喚覆蓋率不低估
     token_stat_map, _amb = build_token_stat_map(values)
     with_text = fully = needs = skipped = skipped_text = 0
+    manual = 0
+    _overrides = load_overrides()
     for cid, card in items:
         text = (card.get("skill_text") or card.get("evo_skill_text")
                 or card.get("raw_text") or "").strip()
@@ -2878,14 +2883,18 @@ def effects_coverage(cards, latest_packs: int = 6) -> dict:
         if not text:
             continue
         with_text += 1
-        if compile_card_rule_based(card, token_stat_map)["needs_llm"]:
+        _comp = apply_manual_override(
+            card, compile_card_rule_based(card, token_stat_map),
+            _overrides)
+        manual += bool(_comp.get("manual_override"))
+        if _comp["needs_llm"]:
             needs += 1
         else:
             fully += 1
     return {"total": len(values), "with_text": with_text,
             "fully_parsed": fully, "needs_llm": needs,
             "no_text": len(values) - with_text - skipped_text,
-            "skipped_old_pack": skipped,
+            "skipped_old_pack": skipped, "manual_override": manual,
             "scope_method": scope["method"],
             "selected_set_ids": scope["selected_set_ids"],
             "coverage": (fully / with_text) if with_text else 1.0}
@@ -2962,6 +2971,8 @@ def effects_audit(cards, latest_packs: int = 6) -> dict:
     unparsed_categories = Counter()
     with_text = fully = needs = partial = no_actions = 0
     unsupported_branches = 0
+    manual = 0
+    _overrides = load_overrides()
     for cid, card in items:
         if cid in scope["skipped_ids"]:
             continue
@@ -2973,7 +2984,10 @@ def effects_audit(cards, latest_packs: int = 6) -> dict:
         set_id = _card_set_key(card) or "(unknown)"
         row = by_set.setdefault(set_id, {
             "with_text": 0, "fully_parsed": 0, "needs_llm": 0})
-        compiled = compile_card_rule_based(card, token_stat_map)
+        compiled = apply_manual_override(
+            card, compile_card_rule_based(card, token_stat_map),
+            _overrides)
+        manual += bool(compiled.get("manual_override"))
         with_text += 1
         row["with_text"] += 1
         card_actions = []
@@ -3018,6 +3032,8 @@ def effects_audit(cards, latest_packs: int = 6) -> dict:
         "needs_llm_partial_actions": partial,
         "needs_llm_no_actions": no_actions,
         "unsupported_branches": unsupported_branches,
+        "manual_override": manual,
+        "core_override": override_coverage(_overrides, cards=values),
     }
 
 
@@ -3034,6 +3050,12 @@ def format_effects_audit(audit: dict) -> str:
         f"needs_llm 中仍有 partial actions {audit.get('needs_llm_partial_actions', 0)} 張；"
         f"無 actions {audit.get('needs_llm_no_actions', 0)} 張；"
         f"未知條件/觸發安全抑制 branch {audit.get('unsupported_branches', 0)} 個",
+        f"人工覆寫（Step79，優先於自動解析）{audit.get('manual_override', 0)} 張；"
+        f"主流核心卡覆寫覆蓋 "
+        f"{len((audit.get('core_override') or {}).get('covered') or [])}/"
+        f"{(audit.get('core_override') or {}).get('core_total', 0)} 種"
+        f"（{(audit.get('core_override') or {}).get('coverage', 0):.1%}），"
+        "未覆寫核心卡仍靠自動解析、待逐張人工補齊",
         "",
         "逐彈覆蓋（card_set_id: 完整/有文字 = 覆蓋率，needs_llm）:",
     ]
@@ -3571,8 +3593,120 @@ def fill_token_stats(compiled: dict, token_stat_map=None) -> dict:
     return compiled
 
 
+# Step79：batch 進行中覆寫清單（process_single_card 共用，
+# 避免改函式簽名破壞既有呼叫端/mock）
+_ACTIVE_OVERRIDES = None
+
+# Step79：人工覆寫 schema 驗證。覆寫檔手寫最容易打錯列舉值，
+# 套用前逐欄驗證，錯誤直接拋出讓 compile 報錯，不靜默套用
+# 錯誤牌效（sim 對未知 action/trigger 會抑制，看似無效果）。
+import typing as _typing
+
+_OVERRIDE_TOP_FIELDS = {
+    "target_mode", "keywords", "evo_keywords", "is_earth_sigil",
+    "is_emblem", "branches", "untargetable", "immune_damage",
+    "cannot_attack", "double_attack", "cannot_be_attacked",
+    "cannot_be_destroyed_by_effects", "must_be_targeted",
+    "cannot_evolve", "needs_llm", "unparsed_segments",
+}
+_OVERRIDE_BRANCH_FIELDS = {
+    "trigger", "condition_type", "condition_threshold",
+    "condition_metric", "condition_op", "condition_card_name",
+    "choose_group", "act_cost", "act_repeatable", "partial",
+    "evolved_only", "actions",
+}
+_OVERRIDE_ACTION_FIELDS = {
+    "action_type", "value", "secondary_value", "keyword", "target",
+    "target_count", "hp_value", "token_name", "side", "value_source",
+    "secondary_source", "source", "filter_type", "filter_cost",
+    "filter_cost_max", "filter_cost_min", "filter_atk_min",
+    "filter_atk_max", "filter_hp_min", "filter_hp_max",
+    "filter_class_id", "distinct_name", "duration",
+}
+_KEYWORDS = {"storm", "rush", "ward", "bane", "drain", "ambush",
+             "intimidate", "barrier"}
+
+
+def validate_override_effects(effects: dict, label: str = ""):
+    """驗證人工覆寫 effects；錯誤拋 ValueError 明示欄位。"""
+    def err(msg):
+        raise ValueError(f"人工覆寫{label} schema 錯誤：{msg}")
+    if not isinstance(effects, dict):
+        err("effects 須為 dict")
+    unknown = set(effects) - _OVERRIDE_TOP_FIELDS
+    if unknown:
+        err(f"未知頂層欄位 {sorted(unknown)}")
+    if effects.get("target_mode", "none") not in (
+            "none", "opp_follower", "my_follower"):
+        err(f"target_mode={effects.get('target_mode')!r} 不合法")
+    for field in ("keywords", "evo_keywords"):
+        bad = set(effects.get(field) or []) - _KEYWORDS
+        if bad:
+            err(f"{field} 含未知關鍵字 {sorted(bad)}")
+    triggers = set(_typing.get_args(TriggerType))
+    conditions = set(_typing.get_args(ConditionType))
+    actions_t = set(_typing.get_args(ActionType))
+    targets = set(_typing.get_args(TargetType))
+    sources = set(_typing.get_args(ValueSource))
+    for i, br in enumerate(effects.get("branches") or []):
+        if not isinstance(br, dict):
+            err(f"branches[{i}] 須為 dict")
+        unknown = set(br) - _OVERRIDE_BRANCH_FIELDS
+        if unknown:
+            err(f"branches[{i}] 未知欄位 {sorted(unknown)}")
+        if br.get("trigger") not in triggers:
+            err(f"branches[{i}].trigger={br.get('trigger')!r} 不合法")
+        if br.get("condition_type", "none") not in conditions:
+            err(f"branches[{i}].condition_type="
+                f"{br.get('condition_type')!r} 不合法")
+        for j, act in enumerate(br.get("actions") or []):
+            if not isinstance(act, dict):
+                err(f"branches[{i}].actions[{j}] 須為 dict")
+            unknown = set(act) - _OVERRIDE_ACTION_FIELDS
+            if unknown:
+                err(f"branches[{i}].actions[{j}] 未知欄位 "
+                    f"{sorted(unknown)}")
+            if act.get("action_type") not in actions_t:
+                err(f"branches[{i}].actions[{j}].action_type="
+                    f"{act.get('action_type')!r} 不合法")
+            if act.get("target", "") not in targets:
+                err(f"branches[{i}].actions[{j}].target="
+                    f"{act.get('target')!r} 不合法")
+            if act.get("keyword", "") and \
+                    act["keyword"] not in _KEYWORDS:
+                err(f"branches[{i}].actions[{j}].keyword="
+                    f"{act['keyword']!r} 不合法")
+            for field in ("value_source", "secondary_source"):
+                if act.get(field, "") not in sources:
+                    err(f"branches[{i}].actions[{j}].{field}="
+                        f"{act.get(field)!r} 不合法")
+    return True
+
+
+def apply_manual_override(card: dict, compiled: dict,
+                          entries=None) -> dict:
+    """有人工覆寫則驗證後套用（優先於自動解析），無則原樣。
+
+    entries=None 時讀 effect_overrides.json。覆寫寫錯拋
+    ValueError，呼叫端（process_single_card）轉成該卡錯誤
+    明示，不靜默退回自動解析掩蓋人工錯誤。
+    """
+    if entries is None:
+        entries = _ACTIVE_OVERRIDES
+    if entries is None:
+        entries = load_overrides()
+    entry = find_override(card, entries)
+    if entry is None:
+        return compiled
+    validate_override_effects(
+        entry["effects"],
+        label=f"（{entry.get('names') or entry.get('card_ids')}）")
+    return apply_override(compiled, entry)
+
+
+
 def process_single_card(cid: str, card: dict, provider: str, model_name: str,
-                        token_stat_map=None) -> tuple[str, dict, str | None]:
+                        token_stat_map=None, overrides=None) -> tuple[str, dict, str | None]:
     card.pop("skipped_old_pack", None)  # Step34A 重新入選即清除
     # Step35A：raw_text 可能為 None/非字串（損壞資料）不 crash；
     # raw_text 空但 skill_text/evo_skill_text 有文時以該文編譯
@@ -3596,6 +3730,12 @@ def process_single_card(cid: str, card: dict, provider: str, model_name: str,
                     f"進化文：{_evo.strip()}")
     if not raw_text:
         empty_schema = {"target_mode": "none", "keywords": card.get("keywords", []), "is_earth_sigil": False, "branches": [], "needs_llm": False, "unparsed_segments": []}
+        # Step79：無卡文但有人工覆寫時仍套用（覆寫優先）
+        try:
+            empty_schema = apply_manual_override(
+                card, empty_schema, overrides)
+        except ValueError as e:
+            return cid, card, str(e)
         sync_legacy_effects(card, empty_schema)
         card["needs_llm"] = False
         return cid, card, None
@@ -3610,6 +3750,9 @@ def process_single_card(cid: str, card: dict, provider: str, model_name: str,
             else:
                 compiled = compile_card_rule_based(card, token_stat_map)
             fill_token_stats(compiled, token_stat_map)
+            # Step79：人工覆寫優先於自動/LLM 解析；覆寫寫錯
+            # 拋 ValueError 走下方重試後明示錯誤，不靜默退回
+            compiled = apply_manual_override(card, compiled, overrides)
             sync_legacy_effects(card, compiled)
             card["needs_llm"] = bool(compiled.get("needs_llm"))
             return cid, card, None
@@ -3648,6 +3791,36 @@ def _clamp_positive(value, default: int) -> int:
         return max(1, int(value))
     except (TypeError, ValueError):
         return max(1, int(default))
+
+
+def _apply_overrides_to_db(cards_db: dict, entries=None) -> int:
+    """對卡池全體補套人工覆寫，回傳實際變更張數。
+
+    已編譯卡改覆寫檔後不需 --force 全量重編；覆寫與現有
+    effects_v2 相同者不重寫。覆寫 schema 錯誤拋 ValueError。
+    """
+    entries = load_overrides() if entries is None else entries
+    if not entries:
+        return 0
+    changed = 0
+    for _cid, card in cards_db.items():
+        if not isinstance(card, dict):
+            continue
+        entry = find_override(card, entries)
+        if entry is None:
+            continue
+        compiled = apply_manual_override(
+            card, card.get("effects_v2") or {}, entries)
+        if compiled != card.get("effects_v2"):
+            sync_legacy_effects(card, compiled)
+            card["needs_llm"] = bool(compiled.get("needs_llm"))
+            card.pop("skipped_old_pack", None)
+            changed += 1
+    if changed:
+        print(f"[Compiler] 人工覆寫補套 {changed} 張"
+              "（優先於自動解析）")
+    return changed
+
 
 
 def batch_compile_database(provider: str, model_name: str, workers: int, force: bool, save_interval: int, latest_packs: int = 6) -> bool:
@@ -3704,6 +3877,18 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
         if isinstance(info, dict) and not info.get("skipped_old_pack"):
             apply_skipped_old_pack(info)
             skipped_changed = True
+    # Step79：人工覆寫載入（格式錯誤直接停，不帶錯牌效續跑）
+    try:
+        overrides = load_overrides()
+    except (OSError, ValueError) as e:
+        print(f"[Compiler] 錯誤：人工覆寫檔無法讀取（{e}）")
+        return False
+    global _ACTIVE_OVERRIDES
+    _ACTIVE_OVERRIDES = overrides
+    _core = override_coverage(overrides, cards=cards_db)
+    print(f"[Compiler] 人工覆寫 {len(overrides)} 筆；主流核心卡"
+          f"覆蓋 {len(_core['covered'])}/{_core['core_total']} 種"
+          f"（{_core['coverage']:.1%}），未覆寫者仍自動解析")
     targets = [
         (cid, info) for cid, info in cards_db.items()
         if cid in scope["compile_ids"]
@@ -3713,7 +3898,9 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
     ]
     print(f"[Compiler] 總卡數: {len(cards_db)} | 待編譯卡數: {len(targets)} | 引擎: {provider} ({model_name})")
     if not targets:
-        if skipped_changed:
+        # Step79：無待編譯仍補套人工覆寫（改覆寫檔不需 --force）
+        changed = _apply_overrides_to_db(cards_db, overrides)
+        if skipped_changed or changed:
             atomic_write_json(CARDS_DB_PATH, cards_db)
         print("[Compiler] 所有卡片皆已完成 v2 編譯，若需重新編譯請加上 --force 參數。")
         for line in format_coverage_summary(
@@ -3747,6 +3934,9 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
                 atomic_write_json(CARDS_DB_PATH, cards_db)
                 print(f"[Compiler] 進度: {completed}/{len(targets)} (失敗: {errors}) -> 已存檔")
 
+    # Step79：非待編譯卡（已編譯/舊彈跳過）補套人工覆寫
+    if _apply_overrides_to_db(cards_db, overrides):
+        atomic_write_json(CARDS_DB_PATH, cards_db)
     print(f"\n[Compiler] 批次編譯完成！成功: {completed - errors} 張，失敗: {errors} 張。")
     # Step 7: 覆蓋率統計印在最後（以編譯後卡表重算），避免捲走
     for line in format_coverage_summary(

@@ -1,0 +1,120 @@
+{
+  "overrides": [
+    {
+      "effects": {
+        "branches": [
+          {
+            "actions": [
+              {
+                "action_type": "buff_self",
+                "secondary_value": 1,
+                "target": "self",
+                "value": 2
+              }
+            ],
+            "condition_metric": "my_other_board_original_cost_1_count",
+            "condition_op": ">=",
+            "condition_threshold": 2,
+            "condition_type": "threshold",
+            "trigger": "self_entered"
+          }
+        ],
+        "keywords": [
+          "rush"
+        ],
+        "target_mode": "none"
+      },
+      "mode": "replace",
+      "names": [
+        "好奇的探鼠"
+      ],
+      "source": "Nai 截圖卡面查證（Step70）：1費1/1突進，其他原始消費1卡片2張以上入場+2/+1；進化3/2為身材非本體"
+    },
+    {
+      "effects": {
+        "branches": [
+          {
+            "actions": [
+              {
+                "action_type": "summon_from_deck",
+                "distinct_name": true,
+                "filter_class_id": 5,
+                "filter_cost_max": 2,
+                "filter_type": "follower",
+                "source": "deck",
+                "value": 2
+              }
+            ],
+            "condition_type": "none",
+            "trigger": "fanfare"
+          },
+          {
+            "actions": [
+              {
+                "action_type": "gain_keyword",
+                "filter_class_id": 5,
+                "keyword": "rush",
+                "target": "attacker"
+              }
+            ],
+            "condition_type": "none",
+            "trigger": "ally_follower_entered"
+          },
+          {
+            "actions": [
+              {
+                "action_type": "buff_all_ally",
+                "filter_class_id": 5,
+                "secondary_value": 2,
+                "target": "all_other_my_followers",
+                "value": 2
+              }
+            ],
+            "condition_type": "none",
+            "trigger": "super_evolve"
+          }
+        ],
+        "keywords": [],
+        "target_mode": "none"
+      },
+      "mode": "replace",
+      "names": [
+        "死境的弒滅者·徒姬",
+        "傍死のアナテマ・徒姫"
+      ],
+      "source": "Nai 截圖卡面查證（Step70/75）：6費5/4，入場隨機召喚2種牌堆2費以下夜魔從者、其他夜魔進場給突進、超進化其他夜魔全體+2/+2"
+    },
+    {
+      "effects": {
+        "branches": [
+          {
+            "actions": [
+              {
+                "action_type": "buff_self",
+                "secondary_value": 3,
+                "target": "self",
+                "value": 3
+              }
+            ],
+            "condition_card_name": "入神的實驗體",
+            "condition_metric": "my_other_same_name_entered_count",
+            "condition_op": ">=",
+            "condition_threshold": 5,
+            "condition_type": "threshold",
+            "trigger": "self_entered"
+          }
+        ],
+        "keywords": [
+          "rush"
+        ],
+        "target_mode": "none"
+      },
+      "mode": "replace",
+      "names": [
+        "入神的實驗體"
+      ],
+      "source": "Nai 截圖卡面查證（Step71）：2費2/2突進，本場其他同名進場5張以上入場+3/+3"
+    }
+  ],
+  "說明": "Step79 牌效人工覆寫層：主流核心卡逐張人工編寫，優先於規則式自動解析。每筆須註明 source（卡面/查證來源）。新增覆寫照既有格式加一筆，重跑 compile 即生效。核心卡清單與覆蓋率見 effect_overrides.override_coverage()。"
+}
