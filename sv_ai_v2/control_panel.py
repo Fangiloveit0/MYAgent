@@ -5554,6 +5554,13 @@ class ControlPanel(QWidget):
                 self.sandbox_model_combo.currentIndexChanged.connect(
                     lambda _i=0:
                     self._on_sandbox_model_changed())
+        self.sandbox_model_delete_btn = QPushButton("刪除模型")
+        self.sandbox_model_delete_btn.clicked.connect(
+            lambda checked=False:
+            self._on_delete_sandbox_model())
+        self.sandbox_model_delete_btn.setEnabled(False)
+        sandbox_model_row.addWidget(
+            self.sandbox_model_delete_btn)
         self.sandbox_model_hint = QLabel(
             "選定後推演/回饋訓練用此權重，更新寫回此檔；"
             "選備份檔訓練前自動備份")
@@ -7761,6 +7768,8 @@ class ControlPanel(QWidget):
         running = self._live_status().get("state") == "running"
         protected = [getattr(self, "_live_running_weights", None)] \
             if running else []
+        if self._sandbox_running():
+            protected.append(self._selected_sandbox_weights())
         try:
             from model_registry import (delete_model_backup,
                                         describe_model_file,
@@ -7790,9 +7799,102 @@ class ControlPanel(QWidget):
             return {"ok": False, "cancelled": True}
         result = delete_model_backup(
             path, self.base_dir, protected_paths=protected)
+        if result.get("ok"):
+            self._after_model_deleted(path)
         self._refresh_live_model_combo()
+        self._refresh_sandbox_model_combo()
         self.live_model_hint.setText(
             f"已刪除 {result.get('name', '')}" if result.get("ok")
+            else result.get("error", "刪除失敗"))
+        return result
+
+    def _sandbox_running(self):
+        t = getattr(self, "_sandbox_thread", None)
+        return bool(t is not None and t.is_alive())
+
+    def _after_model_deleted(self, path):
+        """Step128：刪的是沙盒選定模型時改回現役。"""
+        try:
+            from model_registry import (
+                current_weights_path,
+                load_sandbox_selected_model,
+                save_sandbox_selected_model)
+            selected = load_sandbox_selected_model(self.base_dir)
+            if selected and os.path.realpath(selected) == \
+                    os.path.realpath(path):
+                save_sandbox_selected_model(
+                    current_weights_path(self.base_dir),
+                    self.base_dir)
+        except Exception:
+            pass
+
+    def _update_sandbox_model_delete_enabled(self):
+        btn = getattr(self, "sandbox_model_delete_btn", None)
+        if btn is None:
+            return
+        path = self._selected_sandbox_weights()
+        try:
+            from model_registry import is_deletable_backup
+            ok = bool(path) and is_deletable_backup(
+                path, self.base_dir) and not (
+                    self._sandbox_running()) and not (
+                    self._live_status().get("state") == "running"
+                    and getattr(self, "_live_running_weights", None)
+                    and os.path.realpath(path) == os.path.realpath(
+                        self._live_running_weights))
+        except Exception:
+            ok = False
+        btn.setEnabled(ok)
+
+    def _on_delete_sandbox_model(self):
+        """Step128：沙盒頁刪備份（含自訂命名），確認後刪。"""
+        path = self._selected_sandbox_weights()
+        hint = self.sandbox_model_hint
+        if not path:
+            hint.setText("未選取模型，無法刪除")
+            return {"ok": False, "error": "未選取"}
+        if self._sandbox_running():
+            hint.setText("沙盒運行中不可刪除選定模型")
+            return {"ok": False, "error": "沙盒運行中"}
+        protected = []
+        if self._live_status().get("state") == "running":
+            protected.append(
+                getattr(self, "_live_running_weights", None))
+        try:
+            from model_registry import (delete_model_backup,
+                                        describe_model_file,
+                                        is_deletable_backup)
+            if not is_deletable_backup(path, self.base_dir):
+                msg = "只能刪除備份模型，現役不可刪"
+                hint.setText(msg)
+                return {"ok": False, "error": msg}
+            info = describe_model_file(path)
+        except Exception as e:
+            hint.setText(f"無法讀取模型資訊：{e}")
+            return {"ok": False, "error": str(e)}
+        confirmed = self._confirm_step(
+            "刪除模型參數",
+            f"確定刪除？此操作不可復原。\n檔名：{info['name']}\n"
+            f"大小：{info['size_mb']} MB（{info['size_bytes']} bytes）\n"
+            f"時間：{info['mtime']}",
+            "_sandbox_model_delete_armed",
+            self.sandbox_model_delete_btn,
+            "再按一次確認刪除", "刪除模型")
+        if confirmed is None:
+            hint.setText(f"待確認刪除 {info['name']}，再按一次確認")
+            return {"ok": False, "pending": True}
+        if not confirmed:
+            hint.setText("已取消刪除")
+            return {"ok": False, "cancelled": True}
+        result = delete_model_backup(
+            path, self.base_dir, protected_paths=protected)
+        if result.get("ok"):
+            self._after_model_deleted(path)
+        self._refresh_sandbox_model_combo()
+        self._refresh_live_model_combo()
+        hint.setText(
+            f"已刪除 {result.get('name', '')}"
+            if result.get("ok")
             else result.get("error", "刪除失敗"))
         return result
 
@@ -7845,6 +7947,7 @@ class ControlPanel(QWidget):
             getattr(self, "_sandbox_thread", None) is not None
             and self._sandbox_thread.is_alive())
         combo.setEnabled(not running)
+        self._update_sandbox_model_delete_enabled()
         return options
 
     def _selected_sandbox_weights(self):
