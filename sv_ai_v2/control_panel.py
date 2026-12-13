@@ -5627,6 +5627,14 @@ class ControlPanel(QWidget):
         leaderboard_row.addWidget(
             self._primary(self.sandbox_refresh_btn))
         layout.addLayout(leaderboard_row)
+        legend = QLabel(
+            '來源顏色：<span style="background:#ffd54d"><b>★使用者匯入</b></span> '
+            '<span style="background:#bbdefb">主流代表</span> '
+            '<span style="background:#e1bee7">變體</span> '
+            '<span style="background:#c8e6c9">生成/填補</span>')
+        legend.setObjectName("hintLabel")
+        layout.addWidget(legend)
+        self._build_sandbox_meta_selector(layout)
         self.sandbox_table = QTableWidget()
         self.sandbox_table.setColumnCount(9)
         self.sandbox_table.setHorizontalHeaderLabels(
@@ -6991,6 +6999,77 @@ class ControlPanel(QWidget):
         self._sandbox_speed_prev = prev
         label.setText(text)
 
+    def _sandbox_meta_options(self):
+        """14套主流 (slug,name)：draft json 名稱 slugify。"""
+        import json as _json
+        from variant_model import slugify_archetype_name
+        opts = []
+        try:
+            path = os.path.join(self.base_dir, "meta_decks",
+                                "meta_archetypes_draft.json")
+            with open(path, encoding="utf-8") as f:
+                data = _json.load(f)
+            for lst in data.values():
+                for arch in lst or []:
+                    name = str(arch.get("name") or "")
+                    if name:
+                        opts.append((slugify_archetype_name(name), name))
+        except Exception:
+            pass
+        return opts
+
+    def _build_sandbox_meta_selector(self, layout):
+        self.sandbox_meta_checks = {}
+        if QCheckBox is None:
+            return
+        from ladder_sandbox import load_selected_meta
+        selected = load_selected_meta(self.base_dir)
+        title = QLabel("選擇主流牌組訓練（匯入牌組不受影響）")
+        title.setObjectName("sectionLabel")
+        layout.addWidget(title)
+        row = QHBoxLayout()
+        for slug, name in self._sandbox_meta_options():
+            box = QCheckBox(name)
+            box.setChecked(selected is None or slug in selected)
+            box.stateChanged.connect(
+                lambda _s=0: self._on_meta_selection_changed())
+            self.sandbox_meta_checks[slug] = box
+            row.addWidget(box)
+        layout.addLayout(row)
+        btns = QHBoxLayout()
+        for label, val in (("全選", True), ("全不選", False)):
+            btn = QPushButton(label)
+            btn.clicked.connect(
+                lambda _c=False, v=val: self._set_all_meta(v))
+            btns.addWidget(btn)
+        self.sandbox_meta_status = QLabel("")
+        btns.addWidget(self.sandbox_meta_status)
+        layout.addLayout(btns)
+
+    def _set_all_meta(self, val):
+        for box in self.sandbox_meta_checks.values():
+            box.setChecked(val)
+        self._on_meta_selection_changed()
+
+    def _on_meta_selection_changed(self):
+        from ladder_sandbox import save_selected_meta
+        slugs = [s for s, b in self.sandbox_meta_checks.items()
+                 if b.isChecked()]
+        status = getattr(self, "sandbox_meta_status", None)
+        if not slugs:
+            if status is not None:
+                status.setText("至少勾選 1 套（未儲存）")
+            return False
+        try:
+            save_selected_meta(self.base_dir, slugs)
+        except Exception as e:
+            if status is not None:
+                status.setText(f"儲存失敗：{e}")
+            return False
+        if status is not None:
+            status.setText(f"已選 {len(slugs)} 套，下次重生生效")
+        return True
+
     def _fill_sandbox_table(self, rows):
         self.sandbox_table.setRowCount(len(rows))
         for i, row in enumerate(rows):
@@ -7003,8 +7082,19 @@ class ControlPanel(QWidget):
                       f"{row.get('wins')}-{row.get('losses')}"
                       f"-{row.get('draws')}", row.get("games"))
             for j, value in enumerate(values):
-                self.sandbox_table.setItem(
-                    i, j, QTableWidgetItem(str(value)))
+                item = QTableWidgetItem(str(value))
+                try:
+                    from ladder_sandbox import origin_color
+                    bg, fg, bold = origin_color(row.get("origin"))
+                    if QColor is not None:
+                        item.setBackground(QColor(bg))
+                        item.setForeground(QColor(fg))
+                    if bold and QFont is not None:
+                        font = QFont(); font.setBold(True)
+                        item.setFont(font)
+                except Exception:
+                    pass
+                self.sandbox_table.setItem(i, j, item)
 
     def _maybe_auto_refresh_sandbox(self, now=None, force=False):
         """推演中自動刷新排行榜（Step66，每 5 秒；log 到達

@@ -137,6 +137,51 @@ ORIGIN_LABELS = {
     "user_imported": "使用者匯入",
 }
 
+# Step126 排行榜來源配色：匯入醒目金底粗體，方便看強度
+ORIGIN_COLORS = {
+    "user_imported": ("#ffd54d", "#4e2600", True),
+    "representative": ("#bbdefb", "#0d2c54", False),
+    "variant": ("#e1bee7", "#3b1454", False),
+    "evolved_variant": ("#e1bee7", "#3b1454", False),
+}
+ORIGIN_COLOR_DEFAULT = ("#c8e6c9", "#173d1a", False)  # 生成/填補
+
+def origin_color(origin):
+    return ORIGIN_COLORS.get(str(origin or ""), ORIGIN_COLOR_DEFAULT)
+
+SELECTED_META_REL = os.path.join("data", "sandbox_selected_meta.json")
+
+def selected_meta_path(base_dir=None):
+    return os.path.join(base_dir or _CONFIG_BASE_DIR, SELECTED_META_REL)
+
+def load_selected_meta(base_dir=None):
+    """回勾選 slug set；無設定檔回 None（全選）。"""
+    try:
+        with open(selected_meta_path(base_dir), encoding="utf-8") as f:
+            data = json.load(f)
+        slugs = [str(x) for x in data.get("selected_slugs") or []]
+        return set(slugs) if slugs else None
+    except Exception:
+        return None
+
+def save_selected_meta(base_dir, slugs):
+    slugs = sorted({str(x) for x in slugs or [] if str(x)})
+    if not slugs:
+        raise ValueError("至少勾選 1 套主流牌組")
+    path = selected_meta_path(base_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"selected_slugs": slugs}, f, ensure_ascii=False)
+    os.replace(tmp, path)
+    return slugs
+
+def filter_meta_pool(meta_pool, selected):
+    if not selected:
+        return list(meta_pool or [])
+    return [a for a in meta_pool or []
+            if str(a.get("slug") or "") in selected]
+
 SANDBOX_HINT = (
     "天梯沙盒：每職業 AI 數量可調整（預設 10、範圍 "
     f"{MIN_AGENTS_PER_CLASS}-{MAX_AGENTS_PER_CLASS}），各拿一套"
@@ -873,6 +918,7 @@ def ensure_roster(state, db, meta_pool=None,
     deduplicate_agents(state)
     if user_decks is None:
         user_decks = load_user_decks(base_dir, db)
+    meta_pool = filter_meta_pool(meta_pool, load_selected_meta(base_dir))
     candidates = _candidates_by_class(meta_pool, user_decks)
     # 名額縮減封存者不算淘汰冷卻，之後調大可重新入選
     eliminated_fps = {e.get("fingerprint")
@@ -1771,6 +1817,7 @@ def _agent_summary(agent, all_crs=None) -> dict:
         "slug": agent.get("slug"),
         "origin": agent.get("origin"),
         "origin_label": origin_label(agent),
+        "origin_color": origin_color(agent.get("origin")),
         "parent_names": list(agent.get("parent_names") or []),
         "generation": int(agent.get("generation") or 0),
         "fingerprint": agent.get("fingerprint"),
@@ -2005,8 +2052,9 @@ def format_class_champions(state=None, db=None,
               else f"{champion['winrate'] * 100:.1f}%")
         lines.append("")
         lines.append(
-            f"【{champion['class_name']}第 1 名】{champion['name']}"
-            f"（{champion['origin_label']}）")
+            f"【{champion['class_name']}第 1 名】"
+            f"{'★' if champion.get('origin') == 'user_imported' else ''}"
+            f"{champion['name']}（{champion['origin_label']}）")
         lines.append(
             f"  CR {champion['cr']:.0f}（{champion['tier']}）｜"
             f"勝率 {wr}｜{champion['wins']} 勝 "
@@ -2784,8 +2832,13 @@ def regenerate_variants_from_meta(state, db, meta_pool=None,
     rotation_only=True 保證僅輪替合法、同名最新版
     （fail-closed）。回 ensure_roster 結果 + origins 統計。
     """
+    selected = load_selected_meta(base_dir)
+    if selected:
+        state["agents"] = [a for a in state.get("agents") or []
+                           if a.get("origin") == "user_imported"
+                           or str(a.get("slug") or "") in selected]
     reps_only = []
-    for arch in meta_pool or []:
+    for arch in filter_meta_pool(meta_pool, selected):
         arch = dict(arch)
         arch.pop("variants", None)
         reps_only.append(arch)
