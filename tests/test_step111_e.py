@@ -310,8 +310,15 @@ class ApproxRecheckTest(unittest.TestCase):
                            "branches": [
                                {"trigger": "card_played",
                                 "condition_type": "threshold",
+                                # Step115C：舊名
+                                # my_other_board_same_cost_as_context
+                                # 從未在 sim 實作（_metric 無此分支，
+                                # 未知 metric 恆回 0，分支永不觸發）；
+                                # Step111D 已改用實作的
+                                # field_other_same_cost_as_context
+                                #（雙邊戰場計數，見 10503210 覆寫）。
                                 "condition_metric":
-                                    "my_other_board_same_cost_as_context",
+                                    "field_other_same_cost_as_context",
                                 "condition_op": ">=",
                                 "condition_threshold": 1,
                                 "event_other": True,

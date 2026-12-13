@@ -512,6 +512,16 @@ class TestReplay112BUI(unittest.TestCase):
                   "agent_a_name": "皇家冠軍AI",
                   "agent_b_name": "巫師變體AI",
                   "cr_a": 1300, "cr_b": 1100})
+        if outcome == 0:
+            # Step115 D：seed=42 的真實對局以回合上限和局收場
+            #（outcome 0；sim TURN_LIMIT=25，未分勝負即判和，
+            # 見 module_2_simulator.TURN_LIMIT／record_game）。
+            # 勝負篩選測試需要一勝一負的資料對，故把第一局的
+            # 勝負欄位固定為 A 勝（僅供篩選覆蓋，不作對局內容
+            # 斷言；第二局改寫勝負的做法相同，見 _seed_two_replays）。
+            outcome = 1
+            replay["outcome"] = 1
+            replay["winner_name"] = replay["player_names"][0]
         replay["recorded_at"] = "2026-12-13T10:00:00"
         sr.append_replays([replay], base_dir=self.tmp.name)
         return outcome, replay

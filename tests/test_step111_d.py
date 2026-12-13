@@ -107,9 +107,32 @@ def _soldier_names(env, side=0):
 
 
 def _soldier_keywords(env, side=0, name="勇烈的士兵"):
-    return [set(f.keywords or [])
-            for f in env.boards[side]
-            if f.card_data["name"] == name]
+    # Step115C：Follower 沒有 keywords 屬性（關鍵字拆解為旗標，
+    # 見 module_2_simulator.Follower.__slots__／__init__），故由
+    # 印刷關鍵字（card_data keywords＋effects_v2.keywords）、暫時
+    # 授予清單與旗標還原有效關鍵字集。bane／drain 為布林旗標；
+    # storm／rush 無獨立旗標：本回合剛召喚者以攻擊權還原
+    # （突進：可攻擊、不可打臉；疾馳：可攻擊、可打臉）。
+    out = []
+    for f in env.boards[side]:
+        if f.card_data["name"] != name:
+            continue
+        kws = set(f.card_data.get("keywords") or [])
+        kws |= set((f.card_data.get("effects_v2") or {}).get(
+            "keywords") or [])
+        kws |= set(getattr(f, "temp_keywords", []) or [])
+        kws |= set(getattr(f, "temp_keywords_opp_end", []) or [])
+        for _flag in ("bane", "drain", "ward", "ambush", "barrier",
+                      "intimidate", "light_rune"):
+            if getattr(f, _flag, False):
+                kws.add(_flag)
+        if getattr(f, "entered_this_turn", False):
+            if getattr(f, "can_face", False):
+                kws.add("storm")
+            elif getattr(f, "can_attack", False):
+                kws.add("rush")
+        out.append(kws)
+    return out
 
 
 class TestStep111DP1TurnStartOrder(unittest.TestCase):

@@ -54,7 +54,9 @@ KEY_COMMANDS = {
     ],
     "install_shortcut.bat": [
         'set "SV_SRC=%~dp0"',
-        "for %%F in (start_live.bat update.bat start_train.bat) do (",
+        # Step114 E：捷徑新增 start_ui.bat（操作面板）與
+        # setup_all.bat（從零重訓），迴圈由 3 個 bat 擴為 5 個
+        "for %%F in (start_live.bat update.bat start_train.bat start_ui.bat setup_all.bat) do (",
     ],
     "start_live.bat": ["python main.py --mode live"],
     "start_train.bat": [

@@ -287,7 +287,16 @@ class TestStartTargetedWrapper(unittest.TestCase):
         seen = {}
 
         def fake_run(main_ids, main_name=None, db=None,
-                     episodes=200, workers=0, opponent_league=True):
+                     episodes=200, games_per_opponent=2,
+                     base_dir=None, log_callback=None,
+                     progress_callback=None, workers=0,
+                     opponent_league=True):
+            # Step115 D：wrapper 無條件傳入的 4 個 kwarg
+            #（games_per_opponent／base_dir／log_callback／
+            # progress_callback）自 Step112 起即在真後端簽名內，
+            # 故假後端也須接受；本測試探測的只是 should_stop——
+            # 假後端仍拒收它，wrapper 誤傳即報 TypeError。
+            # 刻意不用 **kwargs，免得失去「拒收」的探測力。
             seen["called"] = True
             return {"ok": True, "warnings": []}
 
