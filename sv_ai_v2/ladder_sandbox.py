@@ -2587,7 +2587,7 @@ def reset_all_agent_decks(base_dir=None, now=None) -> dict:
                 "kept": list(RESET_KEPT),
                 "message": f"模型備份失敗，已中止未刪除：{exc}"}
     stamp = time.strftime("%Y%m%d_%H%M%S",
-                          time.localtime(now) if now else None)
+                          time.localtime(now))
     staging = os.path.join(base, "data",
                            f".step118_reset_staging_{stamp}")
     seq = 2
@@ -2595,6 +2595,9 @@ def reset_all_agent_decks(base_dir=None, now=None) -> dict:
         staging = os.path.join(
             base, "data", f".step118_reset_staging_{stamp}_{seq}")
         seq += 1
+    # Step123：保留每職業名額設定，其餘歸零
+    _old = load_state(base)
+    _apc = (_old or {}).get("agents_per_class") or AGENTS_PER_CLASS
     targets = _reset_targets(base)
     meta_path = os.path.join(base, "data", "meta_archetypes.json")
     meta_original = None
@@ -2620,6 +2623,20 @@ def reset_all_agent_decks(base_dir=None, now=None) -> dict:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False)
             os.replace(tmp, meta_path)
+        # Step123：寫入歸零狀態並自驗，失敗走還原不假成功
+        fresh = default_state()
+        fresh["agents_per_class"] = parse_agents_per_class(_apc)
+        save_state(fresh, base)
+        check = load_state(base)
+        if not check or check.get("round") or \
+                check.get("total_games") or check.get("agents") or \
+                check.get("eliminated"):
+            raise RuntimeError("重設後狀態未歸零")
+        leftovers = [t for t in _reset_targets(base)
+                     if os.path.abspath(t) !=
+                     os.path.abspath(state_path(base))]
+        if leftovers:
+            raise RuntimeError(f"重設後仍有殘留：{leftovers}")
     except Exception as exc:
         for path, dst in reversed(moved):
             try:
@@ -2633,6 +2650,13 @@ def reset_all_agent_decks(base_dir=None, now=None) -> dict:
                     f.write(meta_original)
             except OSError:
                 pass
+        if not any(os.path.abspath(p) ==
+                   os.path.abspath(state_path(base))
+                   for p, _d in moved):
+            try:
+                os.remove(state_path(base))
+            except OSError:
+                pass
         _shutil.rmtree(staging, ignore_errors=True)
         return {"ok": False, "model_backup": model_backup,
                 "deleted": [], "kept": list(RESET_KEPT),
@@ -2644,7 +2668,7 @@ def reset_all_agent_decks(base_dir=None, now=None) -> dict:
     backup_text = model_backup or "尚無現役模型參數，未備份"
     return {"ok": True, "model_backup": model_backup,
             "deleted": deleted, "kept": list(RESET_KEPT),
-            "message": ("已重設所有 AI 的牌並清空變體；"
+            "message": ("已重設所有 AI 的牌並清空變體，沙盒歸零（第0輪/累計0局/淘汰0/CR全1500，下次啟動依主流重生）；"
                         f"模型備份：{backup_text}；"
                         f"刪除 {len(deleted)} 項；保留："
                         + "、".join(RESET_KEPT)

@@ -65,3 +65,6 @@ CR分差+沙盒重設+模型選擇（Nai要求，瘦身單人）：CR基礎±15�
 
 ## Step122
 沙盒重設按鈕常駐可見（Nai截圖看不到）：「重設AI牌組+清變體」由排行榜下方捲動區移到沙盒控制列（啟動/先跑一輪/停止/重設參數同排），加tooltip；確認對話框明示保留模型備份/高分主流/匯入牌組、刪除AI牌組與全部變體、重啟依主流重生僅輪替卡；接線仍呼叫ladder_sandbox.reset_all_agent_decks。新增test_step122 3項、同步test_step118按鈕文字，py_compile全過，待本機驗證。未推送。
+
+## Step123
+重設AI牌組+清變體失效修正（Nai實機：按後跑一輪CR/輪數/變體28份全沒變）：根因model_registry.backup_current_model與ladder_sandbox.reset_all_agent_decks的time.strftime(fmt, time.localtime(now) if now else None)在now=None（實機路徑）傳None給strftime必炸TypeError，備份失敗中止、什麼都沒刪；舊測試傳固定now未抓到且從未實跑。修為time.localtime(now)（None合法）；重設寫入歸零狀態（第0輪/累計0/淘汰0/名單空保留每職業名額，下次啟動依主流重生CR全1500）並自驗殘留，失敗還原不假成功；UI重設後清快取並refresh_summary更新頂部變體計數。實跑test_step123 3項+118 12項+121 7項+122 3項全過（118兩舊斷言同步）。待實機：更新後按重設應見歸零訊息、變體0份，再跑一輪第1輪。
