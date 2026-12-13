@@ -176,9 +176,9 @@ class TestMultiMaterialAutoFusion(unittest.TestCase):
         # Ω 入場曲照常發動：敵 5 血從者受 5 傷死亡，我方回復 5。
         self.assertEqual(env.boards[1], [])
         self.assertEqual(env.hp[0], 15)
-        # 殘留[近似]：出牌費用按變身前 α 計 5 費（Ω 官方 10 費），
-        # 現況釘住 cur_pp==5，完整修正待 mask 預判變身後費用。
-        self.assertEqual(env.cur_pp[0], 5)
+        # Step111D：出牌費用按變身後 Ω 計 10 費（原 [近似] 已修復），
+        # 10 PP 開局打出後 cur_pp==0。
+        self.assertEqual(env.cur_pp[0], 0)
 
     def test_single_kind_beta_no_transform(self):
         env = _env()

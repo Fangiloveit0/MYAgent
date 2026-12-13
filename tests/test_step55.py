@@ -235,12 +235,17 @@ class SimulatorDrawTest(unittest.TestCase):
         deck = _deck(db)
         return SVHeadlessEnv(deck, deck)
 
-    def test_simultaneous_death_is_draw(self):
+    def test_simultaneous_death_is_active_player_loss(self):
+        # Step111E：雙方生命同時歸零不再判和局。官方 Q&A（阿拉加維／
+        # 巴爾特紋章）：同時傷害由行動方先承受，行動方敗北。
+        # 本例為手設狀態（無首次致死記錄），以後備規則行動方敗北：
+        # step 開始時行動方為 player0，故 winner=1。
+        # 舊名 test_simultaneous_death_is_draw 釘住錯誤的和局預期，已更正。
         env = self._env()
         env.hp = [0, 0]
         env.step(158)
         self.assertTrue(env.done)
-        self.assertEqual(env.winner, -1)
+        self.assertEqual(env.winner, 1)
 
     def test_turn_cap_is_draw_not_second_player_win(self):
         env = self._env()

@@ -334,6 +334,10 @@ class TestStep99EDrawThenSummon(unittest.TestCase):
                          {"elf-a", "elf-b"})
 
     def test_hand_full_draw_burns_no_summon(self):
+        # Step111A/E：手牌滿時抽出的牌棄置於墓場（燒牌，官方規則），
+        # 不進手牌、不觸發 card_drawn、不召喚；牌庫仍消耗。
+        # 本例牌庫僅 1 張：第一次抽牌燒掉 elf-a，第二次抽牌時
+        # 牌庫已空 → 依官方規則該玩家敗北（hp=0）。
         env = _env()
         env.hands[0] = [_card("hand%d" % i, cost=1)
                         for i in range(9)]
@@ -342,15 +346,23 @@ class TestStep99EDrawThenSummon(unittest.TestCase):
             self._alien_card(), "fanfare", owner=0)
         self.assertEqual(len(env.hands[0]), 9)
         self.assertEqual(len(env.boards[0]), 0)
-        self.assertEqual(len(env.decks[0]), 1)
+        self.assertEqual(len(env.decks[0]), 0)
+        self.assertEqual(env.graveyard[0], 1)
+        self.assertEqual([c["name"] for c in env.graveyard_cards[0]],
+                         ["elf-a"])
+        self.assertEqual(env.hp[0], 0)
 
-    def test_empty_deck_noop(self):
+    def test_empty_deck_draw_loses(self):
+        # Step111A/E：必須抽牌而牌庫為空時該玩家敗北（官方規則）。
+        # 舊名 test_empty_deck_noop 釘住錯誤行為，已更正。
         env = _env()
         env.decks[0] = []
         env.execute_compiled_branches(
             self._alien_card(), "fanfare", owner=0)
         self.assertEqual(env.boards[0], [])
         self.assertEqual(env.hands[0], [])
+        self.assertEqual(env.hp[0], 0)
+        self.assertEqual(env._first_lethal, 0)
 
     def test_last_drawn_records_plain_draw(self):
         env = _env()

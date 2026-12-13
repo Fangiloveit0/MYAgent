@@ -156,6 +156,10 @@ ValueSource = Literal[
     "earth_sigils", "combo_count", "evidence_count", "rally_count",
     "hp_missing", "turn", "faith_count", "skybound_count",
     "my_amulet_count", "opp_amulet_count", "max_pp",  # Step72
+    # --- Step111 新增：手牌護符數（10761120 官方「手牌護符數」，
+    # 與 my_amulet_count 戰場護符＋土之印區分）、牌堆無重複
+    # （10971110 Highlander 條件；亦可作 condition_metric）---
+    "my_hand_amulet_count", "deck_no_duplicates",
     # --- Step87 新增 ---
     "spellboost_count", "self_atk", "self_hp", "self_cost",
     "artifact_kinds_entered", "prev_turn_attacked_leader",
