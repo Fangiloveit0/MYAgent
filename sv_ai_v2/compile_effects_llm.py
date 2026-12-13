@@ -46,6 +46,26 @@ TriggerType = Literal[
     "follower_damaged",         # 此從者受到傷害時
     "leader_damaged",           # 自己的主戰者受到傷害時
     "unsupported",              # 未知觸發：sim 不執行，避免誤歸入場
+    # --- Step87 新增 ---
+    "hand_spellboost",   # 手牌中：自己發動魔力增幅時
+    "hand_earth_rite",   # 手牌中：自己發動土之秘術時
+    "hand_amulet_act",   # 手牌中：自己進行護符策動時
+    "hand_evidence_act", # 手牌中：自己進行證據護符策動時
+    "hand_end_of_turn",  # 手牌中：自己回合結束時
+    "hand_fusion",       # 與此卡進行融合時（手牌中）
+    "discarded",         # 此卡被捨棄時
+    "clash",             # 交戰時（與從者戰鬥，攻擊/被攻擊皆）
+    "ally_evolved",      # 自己的從者進化時（常駐/紋章/信仰）
+    "enhance_played",    # 自己以爆能強化使用卡片時
+    "amulet_act",        # 場上：自己進行護符策動時
+    "evidence_act",      # 場上：自己進行證據護符策動時
+    "fusion_performed",  # 自己進行融合時（場上/紋章）
+    "amulet_fusion",     # 自己將護符卡進行融合時
+    "ally_card_vanished",# 自己卡片在戰場消失時（非破壞離場）
+    "sequential_end_of_turn", # 依序發動（sequence_index）
+    "leader_healed",     # 自己主戰者回復生命時
+    "ally_attack",       # 自己的從者攻擊時（紋章）
+    "self_buffed",       # 此卡攻/血因+增加時
 ]
 
 ConditionType = Literal[
@@ -81,6 +101,14 @@ TargetType = Literal[
     "all_opp_followers", "all_my_followers", "all_followers",
     "all_other_my_followers", "all_other_followers",
     "opp_leader", "my_leader", "both_leaders", "both_players",
+    # --- Step87 新增 ---
+    "entered_follower",      # 剛進場者（ally entered 的 context）
+    "just_summoned",         # 本分支剛召喚者（複數取全部剛召喚）
+    "just_added_hand",       # 本分支剛加入手牌者
+    "chosen_other_my_follower", "chosen_other_any_follower",
+    "random_other_my_follower",
+    "highest_atk_opp_follower", "lowest_hp_opp_follower",
+    "all_opp_followers_and_leader", "all_followers_and_leaders",
 ]
 
 # Step 22：變量數值來源（value_source 非空時，執行值 = 來源計數 * value，
@@ -91,6 +119,13 @@ ValueSource = Literal[
     "earth_sigils", "combo_count", "evidence_count", "rally_count",
     "hp_missing", "turn", "faith_count", "skybound_count",
     "my_amulet_count", "opp_amulet_count", "max_pp",  # Step72
+    # --- Step87 新增 ---
+    "spellboost_count", "self_atk", "self_hp", "self_cost",
+    "artifact_kinds_entered", "prev_turn_attacked_leader",
+    "my_evolved_board_count", "my_board_cost_ge5_count",
+    "evidence_acted_this_turn", "amulet_acted_this_turn",
+    "last_discarded_count", "opp_hp_missing", "combo_plus_one",
+    "my_board_original_cost_ge5_count",
 ]
 
 ActionType = Literal[
@@ -148,6 +183,24 @@ ActionType = Literal[
     "swap_hands",           # 與敵方交換手牌（雙方手牌互換）
     "gain_rally",           # 連携數 +value（計數器近似）
     "cost_increase_hand",   # target 陣營手牌費用 +value（filter_type 過濾）
+    # --- Step87 新增 ---
+    "gain_emblem",          # 獲得紋章（emblem_branches/countdown 定義）
+    "remove_emblems",       # 使紋章消失（side 決定陣營，空=全部）
+    "banish_amulet",        # 使護符消失（不觸發謝幕曲，side/all）
+    "adjust_countdown",     # 倒數 +/-value（self/同名/全部護符或紋章）
+    "distribute_damage",    # 分配 value 總量傷害（貪婪最優分配近似）
+    "swap_atk_hp",          # 攻防互換（self 場上或手牌中此卡）
+    "add_to_deck",          # 增加 value 張具名卡到牌堆
+    "buff_hand_follower",   # 手牌中從者 +value/+secondary（filter 過濾）
+    "gain_keyword_hand",    # 手牌中卡獲得 keyword（filter 過濾）
+    "copy_opp_deck_to_hand",# 隨機複製敵牌堆 value 張不同卡入手
+    "gain_combo",           # 連擊數 +value
+    "halve_opp_max_hp",     # 敵主戰者生命最大值減半
+    "banish_deck_cards",    # 牌堆符合 filter 者消失
+    "destroy_same_name_opp",# 破壞敵方與指定者同名全部
+    "set_leader_max_hp",    # 主戰者生命最大值變為 value（side）
+    "buff_deck_followers",  # 牌堆全部從者 +value/+secondary
+    "gain_graveyard",       # 墓地 +value
 ]
 
 
@@ -180,6 +233,22 @@ class AtomicAction(BaseModel):
     filter_class_id: int = Field(default=-1, description="職業過濾（0中立1精靈2皇家3巫師4龍族5夜魔6主教7超越者）；-1=不過濾")
     distinct_name: bool = Field(default=False, description="召喚/檢索須不同名稱")
     # --- Step26B 附加欄位 ---
+    # --- Step87 附加欄位 ---
+    filter_name: str = Field(default="", description="名稱過濾（子字串/全名）")
+    filter_trait: str = Field(default="", description="特徵過濾（創造物/巨像/士兵/死者/證據/夜魔等）")
+    filter_exclude_trait: str = Field(default="", description="排除特徵（非獵境者等）")
+    filter_keyword: str = Field(default="", description="關鍵字過濾（ward 等）")
+    filter_evolved: int = Field(default=-1, description="進化狀態過濾 -1不過濾 0進化前 1已進化")
+    filter_other: bool = Field(default=False, description="排除自身")
+    filter_fusion: bool = Field(default=False, description="只取擁有融合的卡")
+    base_value: int = Field(default=0, description="value_source 基礎值：執行值=base+來源*value")
+    generated_cost: int = Field(default=-1, description="生成卡費用覆寫；-1=原費用")
+    bonus_atk: int = Field(default=0, description="剛召喚/剛入手者額外攻擊力")
+    bonus_hp: int = Field(default=0, description="剛召喚/剛入手者額外生命值")
+    remove_last_words: bool = Field(default=False, description="生成/召喚者失去謝幕曲")
+    emblem_branches: list = Field(default_factory=list, description="gain_emblem 紋章分支定義")
+    emblem_countdown: int = Field(default=-1, description="紋章倒數；-1=無倒數")
+    target_count_source: ValueSource = Field(default="", description="target_count 變量來源")
     duration: Literal["", "until_end_of_turn", "next_turn",
                       "until_next_turn_end", "permanent"] = Field(
         default="", description="持續時間；空/permanent=永久（舊行為）、"
@@ -202,6 +271,17 @@ class ConditionalBranch(BaseModel):
     act_cost: int = Field(default=0, description="策動費用（PP）；trigger=act 時 sim 觸發前檢查並扣除，PP 不足不觸發")
     act_repeatable: bool = Field(default=False, description="可重複策動；sim 於回合開始依局面價值重複觸發（近似，見 module_2）")
     partial: bool = Field(default=False, description="Step74：段落僅部分解析（needs_llm）；sim 抑制高風險 partial branch")
+    # --- Step87 附加欄位 ---
+    unevolved_only: bool = Field(default=False, description="僅進化前生效")
+    once_per_turn: bool = Field(default=False, description="每回合限1次")
+    event_filter_name: str = Field(default="", description="事件對象名稱過濾")
+    event_filter_trait: str = Field(default="", description="事件對象特徵過濾")
+    event_filter_cost_min: int = Field(default=-1, description="事件對象費用下限")
+    event_filter_cost_max: int = Field(default=-1, description="事件對象費用上限")
+    event_filter_class_id: int = Field(default=-1, description="事件對象職業")
+    event_other: bool = Field(default=False, description="事件對象須為其他卡")
+    event_own_turn: bool = Field(default=False, description="僅自己回合觸發")
+    sequence_index: int = Field(default=0, description="依序發動序號（1起）")
 
 
 class CardCompiledSchema(BaseModel):
@@ -209,7 +289,7 @@ class CardCompiledSchema(BaseModel):
         default="none",
         description="打出此卡時是否需要手動指定單一目標；全體傷害或隨機目標填 none"
     )
-    keywords: list[Literal["storm", "rush", "ward", "bane", "drain", "ambush", "intimidate", "barrier"]] = Field(
+    keywords: list[Literal["storm", "rush", "ward", "bane", "drain", "ambush", "intimidate", "barrier", "light_rune"]] = Field(
         default_factory=list,
         description="卡片自帶的常駐關鍵字"
     )
@@ -233,6 +313,12 @@ class CardCompiledSchema(BaseModel):
         description="進化後形態常駐關鍵字（進化/超進化時套用）")
     cannot_evolve: bool = Field(
         default=False, description="不能進化（耗點進化/超進化皆不可）")
+    # --- Step87 常駐欄位 ---
+    countdown: int = Field(default=-1, description="倒數護符/紋章倒數；-1=無")
+    attack_count: int = Field(default=1, description="每回合可攻擊次數")
+    ignore_ward: bool = Field(default=False, description="可無視守護攻擊")
+    fusion_target: str = Field(default="", description="融合對象（卡片/護符卡/特徵）")
+    light_rune: bool = Field(default=False, description="光紋（常駐標記）")
 
 
 SYSTEM_PROMPT = """你是一個《闇影詩章：凌越世界（Shadowverse: Worlds Beyond）》卡牌規則編譯器。
@@ -3608,12 +3694,18 @@ _OVERRIDE_TOP_FIELDS = {
     "cannot_attack", "double_attack", "cannot_be_attacked",
     "cannot_be_destroyed_by_effects", "must_be_targeted",
     "cannot_evolve", "needs_llm", "unparsed_segments",
+    "countdown", "attack_count", "ignore_ward", "fusion_target",
+    "light_rune",
 }
 _OVERRIDE_BRANCH_FIELDS = {
     "trigger", "condition_type", "condition_threshold",
     "condition_metric", "condition_op", "condition_card_name",
     "choose_group", "act_cost", "act_repeatable", "partial",
-    "evolved_only", "actions",
+    "evolved_only", "actions", "unevolved_only", "once_per_turn",
+    "event_filter_name", "event_filter_trait",
+    "event_filter_cost_min", "event_filter_cost_max",
+    "event_filter_class_id", "event_other", "event_own_turn",
+    "sequence_index",
 }
 _OVERRIDE_ACTION_FIELDS = {
     "action_type", "value", "secondary_value", "keyword", "target",
@@ -3622,9 +3714,15 @@ _OVERRIDE_ACTION_FIELDS = {
     "filter_cost_max", "filter_cost_min", "filter_atk_min",
     "filter_atk_max", "filter_hp_min", "filter_hp_max",
     "filter_class_id", "distinct_name", "duration",
+    "filter_name", "filter_trait", "filter_keyword",
+    "filter_exclude_trait",
+    "filter_evolved", "filter_other", "filter_fusion",
+    "base_value", "generated_cost", "bonus_atk", "bonus_hp",
+    "remove_last_words", "emblem_branches", "emblem_countdown",
+    "target_count_source",
 }
 _KEYWORDS = {"storm", "rush", "ward", "bane", "drain", "ambush",
-             "intimidate", "barrier"}
+             "intimidate", "barrier", "light_rune"}
 
 
 def validate_override_effects(effects: dict, label: str = ""):
@@ -3676,10 +3774,15 @@ def validate_override_effects(effects: dict, label: str = ""):
                     act["keyword"] not in _KEYWORDS:
                 err(f"branches[{i}].actions[{j}].keyword="
                     f"{act['keyword']!r} 不合法")
-            for field in ("value_source", "secondary_source"):
+            for field in ("value_source", "secondary_source",
+                          "target_count_source"):
                 if act.get(field, "") not in sources:
                     err(f"branches[{i}].actions[{j}].{field}="
                         f"{act.get(field)!r} 不合法")
+            if act.get("emblem_branches"):
+                validate_override_effects(
+                    {"branches": act["emblem_branches"]},
+                    label=label + f" 紋章{act.get('token_name','')}")
     return True
 
 
