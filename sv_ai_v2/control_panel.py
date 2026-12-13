@@ -7311,8 +7311,11 @@ class ControlPanel(QWidget):
         from ladder_sandbox import reset_all_agent_decks
         result = reset_all_agent_decks(base_dir=self.base_dir)
         self.sandbox_log_box.setPlainText(result["message"])
+        self._sandbox_state_signature = None
+        self._sandbox_last_info = None
         self.refresh_sandbox()
         self.refresh_database()
+        self.refresh_summary()
         return result
 
 

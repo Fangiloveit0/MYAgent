@@ -42,7 +42,7 @@ def backup_current_model(base_dir=None, now=None):
     if not (os.path.isfile(src) and os.path.getsize(src) > 0):
         return None
     stamp = time.strftime("%Y%m%d_%H%M%S",
-                          time.localtime(now) if now else None)
+                          time.localtime(now))
     os.makedirs(backup_dir(base_dir), exist_ok=True)
     dst = os.path.join(backup_dir(base_dir),
                        f"sv_eval_model_v2_{stamp}.pt")

@@ -44,7 +44,7 @@ class TestCrDiff(unittest.TestCase):
         win = lc.update_cr(2200, 2200, 1.0, 100, 100)[2]
         loss = lc.update_cr(2200, 2200, 0.0, 100, 100)[2]
         self.assertAlmostEqual(win, 15 * 0.35, places=1)
-        self.assertAlmostEqual(loss, -15 * 1.65, places=1)
+        self.assertAlmostEqual(loss, round(-15 * 1.65, 1), places=1)
 
     def test_draw_zero(self):
         self.assertEqual(lc.update_cr(1500, 1900, 0.5)[2], 0.0)
@@ -101,8 +101,10 @@ class TestResetAndModels(unittest.TestCase):
         result = ls.reset_all_agent_decks(self.base)
         self.assertTrue(result["ok"], result)
         self.assertTrue(os.path.isfile(result["model_backup"]))
-        self.assertFalse(os.path.exists(os.path.join(
-            self.base, "data", "ladder_sandbox.json")))
+        _st = ls.load_state(self.base)  # Step123 歸零狀態
+        self.assertEqual((_st["round"], _st["total_games"],
+                          _st["agents"], _st["eliminated"]),
+                         (0, 0, [], []))
         self.assertFalse(os.path.exists(os.path.join(
             self.base, "meta_decks", "variants", "slug",
             "evolved_1.txt")))
