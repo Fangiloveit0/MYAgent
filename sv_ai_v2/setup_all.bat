@@ -112,12 +112,12 @@ python main.py --mode bench
 if errorlevel 1 set "WARN_BENCH=1"
 if "%WARN_BENCH%"=="1" echo [WARNING] bench did not succeed. Only latency measurement and recommended sims are affected, continuing. Please screenshot the bench output above and report it.
 echo.
-echo [6/7] Reset old model and sandbox CR, then train 1000 games from scratch. Longest step, please wait ...
+echo [6/7] Reset old model and sandbox CR, then train 1000 games from scratch with parallel workers. Longest step, please wait ...
 set "FAIL_STEP=[6/7] reset and train"
 set "FAIL_HINT=Reset or training failed, so calibrate is skipped. Dated backups are kept. Screenshot the error above and report it. Do not train by hand before the reset succeeds, or polluted old weights may load again."
 python reset_model_state.py
 if errorlevel 1 goto :fail
-python main.py --mode train --episodes 1000
+python main.py --mode train --episodes 1000 --workers -1
 if errorlevel 1 goto :fail
 echo.
 echo [7/7] Win rate calibration: calibrate 90 games. Self-play collection, several to over ten minutes ...

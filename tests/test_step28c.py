@@ -433,7 +433,7 @@ class TestTrainProgressAndBuffers(unittest.TestCase):
         self.assertIn("train_evaluator = make_torch_evaluator", src)
         self.assertIn("else train_evaluator", src)
         self.assertIn("opponent_evaluator if _is_opponent_turn", src)
-        self.assertIn("del buffer[:len(buffer) - 25000]", src)
+        self.assertIn("del buffer[:len(buffer) - REPLAY_BUFFER_CAP]", src)
         self.assertIn("episodes/sec", src)
 
 

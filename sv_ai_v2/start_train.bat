@@ -17,7 +17,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-python main.py --mode train --episodes %EPISODES% --resume
+python main.py --mode train --episodes %EPISODES% --resume --workers -1
 echo.
 echo Training ended. See the evaluation above, new vs old and random win rates. If it regressed, the old weights are kept automatically. If there is an error above, please screenshot it and report it.
 pause

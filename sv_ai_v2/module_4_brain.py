@@ -43,9 +43,18 @@ class SetEncoder(nn.Module):
         self.phi = nn.Sequential(nn.Linear(item_dim, hidden_dim), nn.LayerNorm(hidden_dim), nn.GELU())
         self.rho = nn.Sequential(nn.Linear(hidden_dim * 2, hidden_dim), nn.GELU())
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def encode_items(self, x: torch.Tensor):
+        """逐項 embedding（Step83 slot-aware policy 用）。
+
+        回傳 (h, mask)：h 為每 slot 的 phi 向量（空位清零），
+        保留 slot 身分供 policy head 逐項打分；池化路徑
+        forward 行為不變。
+        """
         mask = (x.abs().sum(dim=-1, keepdim=True) > 1e-6).float()
-        h = self.phi(x) * mask
+        return self.phi(x) * mask, mask
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h, mask = self.encode_items(x)
         mean_pool = h.sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
         max_pool = h.masked_fill(mask == 0, -1e9).max(dim=1)[0]
         max_pool = torch.where(mask.sum(dim=1) > 0, max_pool, torch.zeros_like(max_pool))
@@ -89,16 +98,72 @@ class SVAlphaNetV2(nn.Module):
         in_dim = GLOBAL_DIM + 64 * 3
         self.stem = nn.Sequential(nn.Linear(in_dim, hidden_dim), nn.LayerNorm(hidden_dim), nn.GELU())
         self.res = nn.Sequential(ResBlock(hidden_dim, self.dropout_rate), ResBlock(hidden_dim, self.dropout_rate), ResBlock(hidden_dim, self.dropout_rate))
-        self.policy_head = nn.Linear(hidden_dim, ACTION_SIZE)
+        # Step83 slot-aware policy head（架構級修正）：
+        # 舊版 DeepSets 池化後 Linear(hidden,160)，logits 對
+        # 手牌/場上 slot 置換不變，但 160 動作有 157 個是
+        # slot 索引（打第 i 張手牌、進化第 i 格、攻擊者 i），
+        # pi 目標在 slot 維度原理上不可學——模型分不出
+        # 「打哪張牌」，只能學動作類型先驗。新版以逐項
+        # embedding 與目標 embedding 配對打分，輸出仍
+        # ACTION_SIZE=160、動作編碼不變；state_dict 鍵名
+        # 改變，舊權重走 _load_weights 部分載入（trunk/
+        # value 保留、policy head 新初始化），須重訓。
+        self.ctx_proj = nn.Linear(hidden_dim, 64)
+        self.play_hand_proj = nn.Linear(64, 64)
+        self.play_target_proj = nn.Linear(64, 64)
+        self.play_target_bias = nn.Linear(64, 13)
+        self.opp_leader_proj = nn.Linear(hidden_dim, 64)
+        self.my_leader_proj = nn.Linear(hidden_dim, 64)
+        self.evolve_head = nn.Linear(64, 1)
+        self.super_evolve_head = nn.Linear(64, 1)
+        self.attacker_proj = nn.Linear(64, 64)
+        self.attack_target_proj = nn.Linear(64, 64)
+        self.attack_target_bias = nn.Linear(64, 6)
+        self.misc_head = nn.Linear(hidden_dim, 3)
         self.value_head = nn.Sequential(nn.Linear(hidden_dim, 64), nn.GELU(), nn.Linear(64, 1), nn.Tanh())
 
     def forward(self, g_vec, hand_mat, my_b_mat, opp_b_mat):
+        hand_items, _ = self.hand_enc.encode_items(hand_mat)
+        my_items, _ = self.my_board_enc.encode_items(my_b_mat)
+        opp_items, _ = self.opp_board_enc.encode_items(opp_b_mat)
         h_hand = self.hand_enc(hand_mat)
         h_my_b = self.my_board_enc(my_b_mat)
         h_opp_b = self.opp_board_enc(opp_b_mat)
         x = torch.cat([g_vec, h_hand, h_my_b, h_opp_b], dim=-1)
         feat = self.res(self.stem(x))
-        return self.policy_head(feat), self.value_head(feat).squeeze(-1)
+        ctx = self.ctx_proj(feat)  # (B,64) 全域脈絡
+        # 出牌 117 = 手牌 9 x 目標 13（0 無目標、1 敵主戰者、
+        # 2-6 敵場地、7 我主戰者、8-12 我場地，與契約一致）
+        targets = torch.cat([
+            ctx.unsqueeze(1),
+            self.opp_leader_proj(feat).unsqueeze(1),
+            opp_items,
+            self.my_leader_proj(feat).unsqueeze(1),
+            my_items,
+        ], dim=1)  # (B,13,64)
+        hand_q = self.play_hand_proj(hand_items + ctx.unsqueeze(1))
+        target_q = self.play_target_proj(targets)
+        play_logits = (torch.einsum("bhd,btd->bht", hand_q, target_q)
+                       / 8.0
+                       + self.play_target_bias(ctx).unsqueeze(1))
+        play_logits = play_logits.reshape(-1, 117)
+        board_ctx = my_items + ctx.unsqueeze(1)
+        evolve_logits = self.evolve_head(board_ctx).squeeze(-1)
+        super_logits = self.super_evolve_head(board_ctx).squeeze(-1)
+        # 攻擊 30 = 攻擊者 5 x 目標 6（0 敵主戰者、1-5 敵場地）
+        atk_targets = torch.cat([
+            self.opp_leader_proj(feat).unsqueeze(1), opp_items,
+        ], dim=1)  # (B,6,64)
+        attacker_q = self.attacker_proj(board_ctx)
+        atk_target_q = self.attack_target_proj(atk_targets)
+        attack_logits = (torch.einsum(
+            "bad,btd->bat", attacker_q, atk_target_q) / 8.0
+            + self.attack_target_bias(ctx).unsqueeze(1))
+        attack_logits = attack_logits.reshape(-1, 30)
+        logits = torch.cat([
+            play_logits, evolve_logits, super_logits,
+            attack_logits, self.misc_head(feat)], dim=-1)
+        return logits, self.value_head(feat).squeeze(-1)
 
 
 def _set_model_mode(model, training: bool):
@@ -169,8 +234,14 @@ TAU_FINAL = 0.1
 # MCTS 葉評估（traj 步 x sims 32 次 batch1 前向，約
 # 2000+ 次），8 次上限對 episode 耗時影響可忽略，同時
 # 避免對同一 buffer 過度重複更新造成過擬合/不穩定。
-TRAJ_STEPS_PER_UPDATE = 16
-MAX_UPDATES_PER_EPISODE = 8
+# Step83 審計量化：池 25000 在固定更新率下只增加陳舊度
+# （平均樣本年齡約 192 episodes），重用率與池大小無關。
+# 縮池至 8000（約 123 ep 窗口、平均年齡約 61 ep）並把
+# auto 更新升至 traj 每 8 步 1 次、上限 16（65 步約 8 次），
+# 新樣本更快被學、梯度成本相對 MCTS 蒐集可忽略。
+REPLAY_BUFFER_CAP = 8000
+TRAJ_STEPS_PER_UPDATE = 8
+MAX_UPDATES_PER_EPISODE = 16
 
 
 def apply_dirichlet_noise(priors, alpha: float = DIRICHLET_ALPHA,
@@ -1059,8 +1130,26 @@ def _load_weights(model, path, device) -> bool:
             state = torch.load(path, map_location=device, weights_only=True)
         except TypeError:
             state = torch.load(path, map_location=device)
-        model.load_state_dict(state)
-        return True
+        try:
+            model.load_state_dict(state)
+            return True
+        except Exception:
+            # Step83：架構變更（slot-aware policy head）時
+            # 部分載入形狀相符的 trunk/value 權重，policy
+            # head 新初始化；明示須重訓，不假裝完整載入。
+            current = model.state_dict()
+            compatible = {
+                k: v for k, v in dict(state).items()
+                if k in current
+                and getattr(v, "shape", None) == current[k].shape}
+            if not compatible:
+                raise
+            model.load_state_dict(compatible, strict=False)
+            print(f"[Brain V2] 警告：權重架構已變更，部分載入 "
+                  f"{len(compatible)}/{len(current)} 個相容參數"
+                  "（trunk/value），policy head 為新初始化，"
+                  "請重新訓練後再用於 live。", flush=True)
+            return True
     except Exception as e:
         print(f"[Brain V2] 警告：權重載入失敗（{e}），改從零訓練。"
               "若為舊 12 維權重請刪除 data/sv_eval_model_v2.pt。")
@@ -1637,79 +1726,110 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             _holdout_indices = []
     _validation_model = [None]
 
-    def _run_validation(ep):
-        """驗證勝率：目前模型 vs 訓練前凍結模型（貪婪）。
+    _last_validation_detail = [None]
 
+    def _run_validation(ep):
+        """驗證勝率：目前模型 vs 訓練前凍結模型。
+
+        Step83 重做量測（舊版 ep125-625 恆 50.0%）：
+        - 配對換座：每對同牌組、同 env seed 打兩局互換
+          先後手，消除洗牌與座位變異（舊版逐局不同 seed
+          且牌組索引與座位奇偶同步混淆）。
+        - 溫度採樣 policy（tau=0.7）取代裸貪婪 argmax：
+          從零初期 current/initial 貪婪功能等價（都傾向
+          結束回合/只打臉），鏡像驗證飽和成全和局或
+          座位全勝，勝率精確鎖死 50% 零判別力。
+        - 回傳 (score, detail)：detail 含勝/敗/和、先後手
+          拆分、平均終局回合/血量差；退化（和局率>=80%
+          或座位勝率>=90%）時 score=None 不餵 EarlyStopper、
+          不更新最佳快照，log 明示。
         targeted：主方牌組 vs 保留對手（無保留集時全部
-        對手，明示於 anti_overfit_info）；一般訓練：同牌組
-        鏡像對局輪替全部牌組，消除牌組對位偏差。先後手
-        交替、seed 依 episode 固定可重現。失敗回 None
+        對手）；一般訓練同牌組鏡像輪替。失敗回 (None, None)
         不計早停（不假裝驗證通過）。
         """
         if validation_fn is not None:
             try:
                 value = validation_fn(model, ep)
-                return None if value is None else float(value)
+                return (None if value is None else float(value)), None
             except Exception as e:
                 print(f"[Brain V2] 警告：驗證函式失敗（{e}），"
                       "本次不計早停。", flush=True)
-                return None
+                return None, None
         try:
-            from train_eval import make_greedy_policy
+            from anti_overfit import summarize_validation
+            from train_eval import make_sampled_policy
             if _validation_model[0] is None:
                 _vm = SVAlphaNetV2(dropout_rate=0.0).to(device)
                 _vm.load_state_dict(copy.deepcopy(_initial_state))
                 _set_model_mode(_vm, False)
                 _validation_model[0] = _vm
             _set_model_mode(model, False)
-            current_policy = make_greedy_policy(
-                make_torch_evaluator(model, device), db)
-            initial_policy = make_greedy_policy(
-                make_torch_evaluator(_validation_model[0], device),
-                db)
+            current_eval = make_torch_evaluator(model, device)
+            initial_eval = make_torch_evaluator(
+                _validation_model[0], device)
             rng = random.Random(
                 (int(seed or 0) * 1000003 + ep * 7919) % (2 ** 31))
-            wins = draws = 0
-            for g in range(_val_games):
+            records = []
+            pairs = (_val_games + 1) // 2
+            for pair in range(pairs):
                 if targeted:
                     pool = _holdout_indices or list(
                         range(len(opponent_names)))
-                    opp_deck = decks[pool[g % len(pool)] + 1]
+                    opp_deck = decks[pool[pair % len(pool)] + 1]
                     main_deck = decks[0]
                 else:
-                    main_deck = opp_deck = decks[g % len(decks)]
-                current_is_first = (g % 2 == 0)
-                deck_first, deck_second = (
-                    (main_deck, opp_deck) if current_is_first
-                    else (opp_deck, main_deck))
-                state = random.getstate()
-                random.seed(rng.randrange(2 ** 31))
-                try:
+                    main_deck = opp_deck = decks[pair % len(decks)]
+                pair_seed = rng.randrange(2 ** 31)
+                for seat in range(2):
+                    if len(records) >= _val_games:
+                        break
+                    current_is_first = (seat == 0)
+                    deck_first, deck_second = (
+                        (main_deck, opp_deck) if current_is_first
+                        else (opp_deck, main_deck))
+                    # 配對同 seed：洗牌/留換/隨機效果序列相同，
+                    # 只換座位與 policy 身分。
                     env = SVHeadlessEnv(list(deck_first),
                                         list(deck_second),
-                                        seed=rng.randrange(2 ** 31))
-                finally:
-                    random.setstate(state)
-                policies = ([current_policy, initial_policy]
-                            if current_is_first
-                            else [initial_policy, current_policy])
-                steps = 0
-                while not env.done and steps < 600:
-                    action = int(policies[env.active](
-                        env, env.active))
-                    if not env.step(action):
-                        env.step(158)
-                    steps += 1
-                current_player = 0 if current_is_first else 1
-                if env.winner == current_player:
-                    wins += 1
-                elif env.winner not in (0, 1):
-                    draws += 1
-            return (wins + 0.5 * draws) / _val_games
+                                        seed=pair_seed)
+                    current_policy = make_sampled_policy(
+                        current_eval, db, temperature=0.7,
+                        rng=random.Random(pair_seed ^ 0x5EED))
+                    initial_policy = make_sampled_policy(
+                        initial_eval, db, temperature=0.7,
+                        rng=random.Random(pair_seed ^ 0x1A17))
+                    policies = ([current_policy, initial_policy]
+                                if current_is_first
+                                else [initial_policy, current_policy])
+                    steps = 0
+                    while not env.done and steps < 600:
+                        action = int(policies[env.active](
+                            env, env.active))
+                        if not env.step(action):
+                            env.step(158)
+                        steps += 1
+                    current_player = 0 if current_is_first else 1
+                    if env.winner == current_player:
+                        result = 1
+                    elif env.winner in (0, 1):
+                        result = 0
+                    else:
+                        result = -1
+                    records.append({
+                        "result": result,
+                        "current_is_first": current_is_first,
+                        "steps": steps, "turn": env.turn,
+                        "hp_diff": (env.hp[current_player]
+                                    - env.hp[1 - current_player])})
+            detail = summarize_validation(records)
+            _last_validation_detail[0] = detail
+            if detail["degenerate"]:
+                return None, detail
+            return detail["winrate"], detail
         except Exception as e:
             print(f"[Brain V2] 警告：驗證對局失敗（{e}），"
                   "本次不計早停。", flush=True)
-            return None
+            return None, None
 
     def _anti_overfit_info():
         if targeted and targeted_stats is not None:
@@ -1745,6 +1865,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             "validation_skipped_reason":
                 _validation_skipped_reason,
             "validation": validation,
+            "last_validation_detail": _last_validation_detail[0],
             "diversity": diversity,
             "indicators": indicators,
             "episodes_done": _episodes_done[0],
@@ -1753,6 +1874,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         }
 
     buffer = []
+    # Step83 訓練診斷：loss/梯度範數/pi 形狀 EMA，驗證時
+    # 印出分辨「學不動」原因（loss 不降、梯度消失/爆炸、
+    # pi 塌縮到結束回合），舊版完全無此輸出。
+    _diag = {"loss_ema": None, "grad_norm_ema": None,
+             "pi_end_turn_ema": None, "pi_entropy_ema": None,
+             "updates": 0}
     # Step78：載入沙盒回饋樣本（缺檔明示，不假裝有資料）
     _sandbox_samples = []
     _sandbox_feedback = {
@@ -2071,10 +2198,20 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         if targeted_stats is not None:
             update_targeted_stats(targeted_stats, result)
         buffer.extend(result["samples"])
-        # Step28C：原地截斷取代 buffer[-25000:] 每 episode
-        # 複製整份 list（內容/順序相同，僅超限時搬移）。
-        if len(buffer) > 25000:
-            del buffer[:len(buffer) - 25000]
+        if result["samples"]:
+            _pis = np.array([x[1] for x in result["samples"]],
+                            dtype=np.float64)
+            _end_mass = float(_pis[:, 158].mean())
+            _ent = float(-(_pis * np.log(
+                np.maximum(_pis, 1e-12))).sum(axis=1).mean())
+            for _key, _value in (("pi_end_turn_ema", _end_mass),
+                                 ("pi_entropy_ema", _ent)):
+                _diag[_key] = (_value if _diag[_key] is None
+                               else 0.9 * _diag[_key]
+                               + 0.1 * _value)
+        # Step28C 原地截斷；Step83 上限 25000->8000 降陳舊度。
+        if len(buffer) > REPLAY_BUFFER_CAP:
+            del buffer[:len(buffer) - REPLAY_BUFFER_CAP]
         # Step41A：每 episode 多次梯度更新（auto 依 traj
         # 長度比例、上限 8；每次重新抽 batch），取代舊版
         # 每 episode 僅 1 次。梯度裁剪在 backward 後、
@@ -2116,22 +2253,58 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 loss = -(pi_b * F.log_softmax(logits, dim=-1)).sum(dim=-1).mean() + F.mse_loss(v_pred, z_b)
                 optimizer.zero_grad()
                 loss.backward()
-                clip_gradients(model, grad_clip_norm)
+                _gnorm = clip_gradients(model, grad_clip_norm)
                 optimizer.step()
                 episode_loss = float(loss.detach())
+                _diag["updates"] += 1
+                for _key, _value in (
+                        ("loss_ema", episode_loss),
+                        ("grad_norm_ema",
+                         float(_gnorm) if _gnorm is not None
+                         else None)):
+                    if _value is not None and math.isfinite(_value):
+                        _diag[_key] = (_value if _diag[_key] is None
+                                       else 0.95 * _diag[_key]
+                                       + 0.05 * _value)
         _set_model_mode(model, False)
         # Step55：驗證集早停（驗證勝率連續回落停+還原最佳）
         if (_validation_active and not _early_stop_flag[0]
                 and ep % _val_every == 0):
-            _val = _run_validation(ep)
+            print(f"[Brain V2] 訓練診斷 ep{ep}：loss "
+                  f"{_diag['loss_ema'] if _diag['loss_ema'] is None else round(_diag['loss_ema'], 4)}、"
+                  f"梯度範數 "
+                  f"{_diag['grad_norm_ema'] if _diag['grad_norm_ema'] is None else round(_diag['grad_norm_ema'], 4)}、"
+                  f"pi 結束回合質量 "
+                  f"{_diag['pi_end_turn_ema'] if _diag['pi_end_turn_ema'] is None else round(_diag['pi_end_turn_ema'], 3)}、"
+                  f"pi 熵 "
+                  f"{_diag['pi_entropy_ema'] if _diag['pi_entropy_ema'] is None else round(_diag['pi_entropy_ema'], 2)}、"
+                  f"累計更新 {_diag['updates']} 次、lr "
+                  f"{optimizer.param_groups[0]['lr']:.2e}",
+                  flush=True)
+            _val, _detail = _run_validation(ep)
+            from anti_overfit import format_validation_detail
+            _detail_text = format_validation_detail(_detail)
+            if _val is None and _detail_text:
+                # Step83 退化守衛：飽和勝率不餵 EarlyStopper
+                print(f"[Brain V2] 驗證 ep{ep}：{_detail_text}",
+                      flush=True)
             if _val is not None:
                 _decision = _stopper.update(ep, _val)
                 print(f"[Brain V2] 驗證 ep{ep}：勝率 "
                       f"{_val * 100:.1f}%（最佳 "
                       f"{_stopper.best_winrate * 100:.1f}% "
                       f"@ep{_stopper.best_episode}，回落計數 "
-                      f"{_stopper.bad_count}/{_stopper.patience}）",
+                      f"{_stopper.bad_count}/{_stopper.patience}，"
+                      f"連續未創新高 "
+                      f"{_stopper.plateau_count} 次）"
+                      + (f"；{_detail_text}" if _detail_text else ""),
                       flush=True)
+                if _stopper.plateau_count >= 3:
+                    print("[Brain V2] 警告：驗證勝率連續 "
+                          f"{_stopper.plateau_count} 次未創新高，"
+                          "模型可能停滯或驗證判別力不足；"
+                          "請看上方勝/敗/和拆分與 loss 診斷。",
+                          flush=True)
                 if _decision["is_best"]:
                     _best_state[0] = copy.deepcopy(
                         model.state_dict())
@@ -2326,6 +2499,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 _league_summary["pool_size"]
     else:
         model._league_info = None
+    model._training_diagnostics = dict(_diag)
     model._sandbox_feedback_info = dict(_sandbox_feedback)
     if targeted_stats is not None:
         targeted_stats["sandbox_feedback"] = dict(

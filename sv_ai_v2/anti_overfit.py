@@ -31,7 +31,7 @@ import math
 
 DEFAULT_WEIGHT_DECAY = 1e-4
 DEFAULT_DROPOUT_RATE = 0.10
-DEFAULT_VAL_GAMES = 20
+DEFAULT_VAL_GAMES = 40  # Step83: 配對換座 20 對，20 局噪聲過大
 DEFAULT_EARLY_STOP_PATIENCE = 3
 DEFAULT_EARLY_STOP_MIN_DELTA = 0.02
 DEFAULT_VALIDATION_FRACTION = 0.2
@@ -135,6 +135,7 @@ class EarlyStopper:
         self.last_winrate = None
         self.last_episode = None
         self.bad_count = 0
+        self.plateau_count = 0
         self.validations = 0
         self.stopped = False
         self.history = []
@@ -163,13 +164,16 @@ class EarlyStopper:
             self.best_winrate = value
             self.best_episode = ep
             self.bad_count = 0
+            self.plateau_count = 0
         elif value < self.best_winrate - self.min_delta:
             self.bad_count += 1
+            self.plateau_count += 1
         else:
-            # 最佳附近噪聲帶內：不計 bad 也不重置累計？
-            # 重置使緩慢回落需累積超過 min_delta 才開始計，
-            # 之後連續低於門檻才停，符合噪聲容忍設計。
-            self.bad_count = 0
+            # Step83：噪聲帶內（含與最佳恰好相等）不計 bad，
+            # 但也不再重置 bad_count——舊版平手重置使恆 50%
+            # 永遠不早停、best_episode 永遠凍結在第一次驗證。
+            # plateau_count 記錄連續未創新高次數供停滯警告。
+            self.plateau_count += 1
         should_stop = bool(self.enabled
                            and self.bad_count >= self.patience)
         if should_stop:
@@ -177,7 +181,8 @@ class EarlyStopper:
         return {"is_best": is_best, "should_stop": should_stop,
                 "best_winrate": self.best_winrate,
                 "best_episode": self.best_episode,
-                "bad_count": self.bad_count}
+                "bad_count": self.bad_count,
+                "plateau_count": self.plateau_count}
 
     def summary(self) -> dict:
         return {"enabled": self.enabled,
@@ -189,8 +194,87 @@ class EarlyStopper:
                 "last_winrate": self.last_winrate,
                 "last_episode": self.last_episode,
                 "bad_count": self.bad_count,
+                "plateau_count": self.plateau_count,
                 "stopped": self.stopped,
                 "history": list(self.history)}
+
+
+# Step83：驗證退化門檻。和局率或座位勝率近乎確定時，
+# 鏡像+交替座位的勝率被精確鎖死在 50%，對模型實力
+# 零敏感度（ep125-625 五連 50.0% 根因），不得餵
+# EarlyStopper 當最佳紀錄。
+DEGENERATE_DRAW_RATE = 0.8
+DEGENERATE_SEAT_WIN_RATE = 0.9
+
+
+def summarize_validation(records) -> dict:
+    """驗證對局拆分彙總（純函式，Step83）。
+
+    records 每筆：result（1 目前勝/0 目前敗/-1 和）、
+    current_is_first、steps、turn、hp_diff（目前-對手
+    終局血量差）。回傳勝/敗/和、勝率、先後手拆分、
+    先手勝率（座位效應）、和局率、平均步數/回合/血量差
+    與退化判定。無紀錄回 games=0、winrate=None 不捏造。
+    """
+    rows = list(records or [])
+    games = len(rows)
+    wins = sum(1 for r in rows if r.get("result") == 1)
+    losses = sum(1 for r in rows if r.get("result") == 0)
+    draws = games - wins - losses
+    first = [r for r in rows if r.get("current_is_first")]
+    second = [r for r in rows if not r.get("current_is_first")]
+    first_wins = sum(1 for r in first if r.get("result") == 1)
+    second_wins = sum(1 for r in second if r.get("result") == 1)
+    # 先手方勝場 = 目前先手勝 + 目前後手敗
+    seat_first_wins = first_wins + sum(
+        1 for r in second if r.get("result") == 0)
+    decisive = wins + losses
+    draw_rate = draws / games if games else None
+    seat_rate = (seat_first_wins / decisive) if decisive else None
+    degenerate = bool(games and (
+        (draw_rate is not None
+         and draw_rate >= DEGENERATE_DRAW_RATE)
+        or (seat_rate is not None and decisive >= 10
+            and (seat_rate >= DEGENERATE_SEAT_WIN_RATE
+                 or seat_rate <= 1 - DEGENERATE_SEAT_WIN_RATE))))
+    def _avg(key):
+        vals = [float(r[key]) for r in rows if r.get(key) is not None]
+        return round(sum(vals) / len(vals), 2) if vals else None
+    return {
+        "games": games, "wins": wins, "losses": losses,
+        "draws": draws,
+        "winrate": round((wins + 0.5 * draws) / games, 4)
+        if games else None,
+        "draw_rate": round(draw_rate, 4)
+        if draw_rate is not None else None,
+        "first_games": len(first), "first_wins": first_wins,
+        "second_games": len(second), "second_wins": second_wins,
+        "seat_first_win_rate": round(seat_rate, 4)
+        if seat_rate is not None else None,
+        "avg_steps": _avg("steps"), "avg_turn": _avg("turn"),
+        "avg_hp_diff": _avg("hp_diff"),
+        "degenerate": degenerate,
+    }
+
+
+def format_validation_detail(summary) -> str:
+    """驗證拆分一行文字（純函式）；無資料回空字串。"""
+    if not summary or not summary.get("games"):
+        return ""
+    text = (f"{summary['wins']}勝{summary['losses']}敗"
+            f"{summary['draws']}和，先手"
+            f"{summary['first_wins']}/{summary['first_games']}勝、"
+            f"後手{summary['second_wins']}/"
+            f"{summary['second_games']}勝")
+    if summary.get("avg_turn") is not None:
+        text += f"，平均終局回合{summary['avg_turn']:.1f}"
+    if summary.get("avg_hp_diff") is not None:
+        text += f"，平均血量差{summary['avg_hp_diff']:+.1f}"
+    if summary.get("degenerate"):
+        text += ("，警告：驗證退化（和局率或座位勝率飽和，"
+                 "勝率被鎖死不具判別力），本次不計早停、"
+                 "不更新最佳快照")
+    return text
 
 
 def opponent_diversity(game_counts) -> dict:

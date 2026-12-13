@@ -40,7 +40,7 @@ KEY_COMMANDS = {
         "python main.py --mode build-meta",
         "python main.py --mode bench",
         "python reset_model_state.py",
-        "python main.py --mode train --episodes 1000",
+        "python main.py --mode train --episodes 1000 --workers -1",
         "python main.py --mode calibrate --games 90",
         # 結束碼在檔案中的出現順序：警告續行 2、全成功 0、致命 1
         "exit /b 2",
@@ -59,7 +59,7 @@ KEY_COMMANDS = {
     "start_live.bat": ["python main.py --mode live"],
     "start_train.bat": [
         "set EPISODES=500",
-        "python main.py --mode train --episodes %EPISODES% --resume",
+        "python main.py --mode train --episodes %EPISODES% --resume --workers -1",
     ],
     "update.bat": [
         "git checkout main",
