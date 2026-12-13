@@ -46,8 +46,8 @@ class TestCrDiff(unittest.TestCase):
         self.assertAlmostEqual(win, 15 * 0.35, places=1)
         self.assertAlmostEqual(loss, round(-15 * 1.65, 1), places=1)
 
-    def test_draw_zero(self):
-        self.assertEqual(lc.update_cr(1500, 1900, 0.5)[2], 0.0)
+    def test_draw_both_deduct(self):
+        self.assertLess(lc.update_cr(1500, 1900, 0.5)[2], 0.0)
 
 
 def _write(path, text="x"):

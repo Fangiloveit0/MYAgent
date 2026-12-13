@@ -33,20 +33,21 @@ import math
 
 WIN_REWARD = 1.0
 LOSS_REWARD = -1.0
-DRAW_REWARD = 0.0
+DRAW_REWARD = -0.3  # Step132 和局雙方各扣（非零和，防拖和）
 HP_SHAPING_WEIGHT = 0.10
 BOARD_SHAPING_WEIGHT = 0.05
-TURN_EFFICIENCY_WEIGHT = 0.05
-MAX_TURNS = 25
+TURN_EFFICIENCY_WEIGHT = 0.10  # Step132 加強
+MAX_TURNS = 40
+EFFICIENCY_HORIZON = 20  # 多數對局10回合內分勝負，效率以20回合遞減
 # state shaping（血量+場面）上限，沿用 Step3 的 ±0.15
 STATE_SHAPING_CAP = round(HP_SHAPING_WEIGHT + BOARD_SHAPING_WEIGHT, 10)
 # 全部 shaping（再加回合效率）上限 ±0.20
 SHAPING_CAP = round(STATE_SHAPING_CAP + TURN_EFFICIENCY_WEIGHT, 10)
 
 REWARD_MECHANISM_HINT = (
-    "獎勵機制（正反方零和對稱）：勝+1／敗-1／和0，"
+    "獎勵機制（正反方零和對稱）：勝+1／敗-1／和-0.3（雙方各扣防拖），"
     "加血量差 shaping（±0.10）、場面 shaping（±0.05）"
-    "與回合效率獎勵（越早分勝負幅度越大，上限±0.05）；"
+    "與回合效率獎勵（越早分勝負幅度越大，上限±0.10）；"
     "正方獎勵恰為反方相反數，雙方用同一套公式學習。")
 
 
@@ -109,17 +110,18 @@ def turn_efficiency(winner, player, turn,
     放棄勝負（落後拖延最多省 0.05，贏下仍差約 2）。
     """
     outcome = outcome_reward(winner, player)
-    if outcome == 0.0:
-        return 0.0
     try:
         t = float(turn)
-        cap = float(max_turns)
+        cap = float(EFFICIENCY_HORIZON)
     except (TypeError, ValueError):
         return 0.0
     if cap <= 0 or math.isnan(t):
         return 0.0
     remaining = _clamp(1.0 - t / cap, 0.0, 1.0)
-    return outcome * TURN_EFFICIENCY_WEIGHT * remaining
+    if winner not in (0, 1):  # 和局拖越久額外扣越多（雙方）
+        return -0.05 * _clamp(t / float(MAX_TURNS), 0.0, 1.0)
+    sign = 1.0 if outcome > 0 else -1.0
+    return sign * TURN_EFFICIENCY_WEIGHT * remaining
 
 
 def reward_breakdown(winner, player, hp, board_values, turn,
@@ -192,8 +194,8 @@ def empty_reward_stats() -> dict:
 def _update_side(stats_side, breakdown):
     stats_side["games"] += 1
     outcome = breakdown.get("outcome", 0.0)
-    key = ("wins" if outcome > 0 else
-           "losses" if outcome < 0 else "draws")
+    key = ("wins" if outcome > 0.5 else
+           "losses" if outcome < -0.5 else "draws")
     stats_side[key] += 1
     for field in ("outcome", "hp_shaping", "board_shaping",
                   "efficiency", "raw", "target"):

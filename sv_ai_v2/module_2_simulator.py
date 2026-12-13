@@ -11,7 +11,7 @@ from mulligan import mulligan_replace_indices
 # Step111E：回合上限（訓練用人工上限，非官方規則——官方無回合
 # 數上限）。超過時判和局僅為防止訓練對局無限延長；live 評估
 # 與規則稽核應排除此分支。
-TURN_LIMIT = 25
+TURN_LIMIT = 40
 
 # Step111E：召喚用護符衍生物表（official_cht/ja 核對，分支內容
 # 逐字照抄各卡本體覆寫；召喚不觸發入場曲，故只含常駐／謝幕曲
@@ -6436,8 +6436,10 @@ class SVHeadlessEnv:
                 self.winner = 0
             elif self.hp[0] <= 0:
                 self.winner = 1
-            else:  # turn > TURN_LIMIT 未分勝負
-                self.winner = -1
+            else:  # Step132 超限依血量裁定（高者勝、同血和）
+                self.winner = (0 if self.hp[0] > self.hp[1]
+                               else 1 if self.hp[1] > self.hp[0]
+                               else -1)
         return True
 
     def encode_structured_state(self, db: CardDatabase) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
