@@ -198,6 +198,7 @@ class ConditionalBranch(BaseModel):
     # --- Step25B 策動附加欄位（預設 0/False=舊行為：免費、一次性）---
     act_cost: int = Field(default=0, description="策動費用（PP）；trigger=act 時 sim 觸發前檢查並扣除，PP 不足不觸發")
     act_repeatable: bool = Field(default=False, description="可重複策動；sim 於回合開始依局面價值重複觸發（近似，見 module_2）")
+    partial: bool = Field(default=False, description="Step74：段落僅部分解析（needs_llm）；sim 抑制高風險 partial branch")
 
 
 class CardCompiledSchema(BaseModel):
@@ -210,6 +211,7 @@ class CardCompiledSchema(BaseModel):
         description="卡片自帶的常駐關鍵字"
     )
     is_earth_sigil: bool = Field(default=False, description="此卡片本身是否具有「土之印」屬性")
+    is_emblem: bool = Field(default=False, description="Step74：此卡片本身是否為紋章（主戰者常駐，不佔格）")
     branches: list[ConditionalBranch] = Field(default_factory=list, description="所有效果與超進化/連擊/土印/葬送分支")
     # --- Step 22 常駐限制旗標（預設 False=舊行為）---
     untargetable: bool = Field(default=False, description="不能被指定為能力目標（mask 排除，隨機/全體不受影響）")
@@ -332,6 +334,45 @@ _KEYWORD_ZH = {"疾馳": "storm", "突進": "rush", "守護": "ward",
 # 觸發標記 → trigger（長標記優先，避免「超進化時」被「進化時」吃掉；
 # Step22 新增回合開始/敵方回合/策動/被攻擊/擊殺/我方死亡觸發）
 _TRIGGER_MARKERS = [
+    # Step74：未知/錯邊觸發安全抑制（長標記優先於子字串，
+    # 原誤歸 fanfare 或 trigger 錯邊僅標記仍執行）
+    ("每個玩家的回合結束時", "unsupported"),
+    ("每個玩家的回合開始時", "unsupported"),
+    ("每個玩家回合結束時", "unsupported"),
+    ("每個玩家回合開始時", "unsupported"),
+    ("自己的其他從者超進化時", "unsupported"),
+    ("自己的其他從者進化時", "unsupported"),
+    ("自己的從者超進化時", "unsupported"),
+    ("自己的從者進化時", "unsupported"),
+    ("敵方從者超進化時", "unsupported"),
+    ("敵方從者進化時", "unsupported"),
+    ("其他從者超進化時", "unsupported"),
+    ("其他從者進化時", "unsupported"),
+    ("敵方主戰者受到傷害時", "unsupported"),
+    ("敵方從者被破壞時", "unsupported"),
+    ("敵方的從者被破壞時", "unsupported"),
+    ("自己的護符被破壞時", "unsupported"),
+    ("敵方護符被破壞時", "unsupported"),
+    ("護符被破壞時", "unsupported"),
+    ("自己使用護符時", "unsupported"),
+    ("敵方使用護符時", "unsupported"),
+    ("使用護符時", "unsupported"),
+    ("自己捨棄手牌時", "unsupported"),
+    ("敵方捨棄手牌時", "unsupported"),
+    ("捨棄手牌時", "unsupported"),
+    ("此從者攻擊後", "unsupported"),
+    ("這張卡片攻擊後", "unsupported"),
+    ("對戰開始時", "unsupported"),
+    ("遊戲開始時", "unsupported"),
+    ("敵方抽取卡片時", "unsupported"),
+    ("敵方抽牌時", "unsupported"),
+    # Step74：進化後=進化觸發賦予（非主動進化自身）
+    ("此從者超進化後", "super_evolve"),
+    ("這張卡片超進化後", "super_evolve"),
+    ("自身超進化後", "super_evolve"),
+    ("此從者進化後", "evolve"),
+    ("這張卡片進化後", "evolve"),
+    ("自身進化後", "evolve"),
     # Step34A：被破壞=謝幕曲（原誤歸 fanfare）、攻擊對象限定
     # 近似 strike、對手同義詞（compile 入口另正規化對手->敵方）
     ("攻擊並破壞敵方從者時", "strike_destroy"),
@@ -566,9 +607,13 @@ _VALUE_SOURCES = [
     (r"(?:自己(?:的)?)?墓地(?:卡片)?數量|墓地的卡片數量", "my_graveyard"),
     (r"土之印數量|土之印的數量", "earth_sigils"),
     (r"連擊數|本回合已使用(?:的)?卡片(?:張數|數量|數)", "combo_count"),
-    (r"(?:自己(?:的)?)?場上護符(?:的)?數量|自己的護符數量", "my_amulet_count"),
-    (r"敵方場上護符(?:的)?數量|敵方的護符數量", "opp_amulet_count"),
-    (r"(?:自己的)?PP最大值", "max_pp"),
+    # Step74：敵方護符須先於我方裸片語（場上護符數量會吃掉
+    # 敵方前綴誤映射 my_amulet_count）；PP最大值同理加守衛
+    (r"敵方場上護符(?:的)?數量|敵方的護符數量|敵方護符數量",
+     "opp_amulet_count"),
+    (r"(?:自己(?:的)?)?(?<!敵方)場上護符(?:的)?數量|自己的護符數量",
+     "my_amulet_count"),
+    (r"(?:自己的)?(?<!敵方)PP最大值", "max_pp"),
     # Step34A
     (r"證據數量|證據數", "evidence_count"),
     (r"連携數量|連携數", "rally_count"),
@@ -580,6 +625,14 @@ _VALUE_SOURCES = [
 def _value_source_of(text):
     if "被破壞" in text or "捨棄" in text:
         return ""  # 本回合被破壞/捨棄數量無計數器，不臆測
+    # Step74：敵方 PP 最大值無 value_source、合計/倍數/加減
+    # 運算無欄位承載（X 定義的倍數另由 _extract_actions 處理），
+    # 回空字串使呼叫端標 needs_llm，不靜默丟運算/錯邊。
+    if re.search(r"敵方[^。；;，,]{0,6}PP最大值", text):
+        return ""
+    if re.search(r"合計|總和|相加|\d+\s*倍|乘以|除以"
+                 r"|(?:加|減|＋|\+|－|-)\s*\d+", text):
+        return ""
     for pat, src in _VALUE_SOURCES:
         if re.search(pat, text):
             return src
@@ -606,35 +659,55 @@ def _extract_actions(segment: str, token_stat_map=None):
     _CF = r"(?:費用(?:為)?\d+(?:以下|以上|至\d+|到\d+)?的)?"
 
     # --- 變量數值（先處理，避免常數句式誤吃 X）---
-    var_src = ""
+    var_src, var_mult = "", 1
     if m := re.search(r"X\s*為([^。；;]+)", seg):
-        var_src = _value_source_of(m.group(1))
-        if not var_src:
-            needs_llm = True
+        _xdef = m.group(1)
+        if re.search(r"合計|總和|相加", _xdef):
+            # Step74：我方+敵方場上從者合計=all_board_count；
+            # 其他合計無欄位承載，標 needs_llm 不靜默取一邊
+            if re.search(r"自己的?場上從者數量|自己的從者數量", _xdef) \
+                    and re.search(r"敵方場上從者數量|敵方從者數量",
+                                  _xdef):
+                var_src = "all_board_count"
+            else:
+                needs_llm = True
+        elif mm := re.search(r"(\d+)\s*倍", _xdef):
+            # Step74：X=數量*N 以 value 倍率承載（原丟倍數）
+            var_mult = int(mm.group(1))
+            var_src = _value_source_of(_xdef[:mm.start()])
+            if not var_src:
+                needs_llm = True
+        else:
+            # 加/減偏移與敵方 PP 最大值由 _value_source_of
+            # 回空字串 -> needs_llm 且不產生錯誤數量的 var 動作
+            var_src = _value_source_of(_xdef)
+            if not var_src:
+                needs_llm = True
     if var_src:
         if re.search(r"敵方主戰者[^。；;]*?X\s*點傷害", seg):
-            acts.append(_act("dmg_face", 1, target="opp_leader",
+            acts.append(_act("dmg_face", var_mult, target="opp_leader",
                              value_source=var_src))
         if re.search(r"獲得\+X/\+X", seg):
-            acts.append(_act("buff_self", 1, 1, target="self",
-                             value_source=var_src, secondary_source=var_src))
+            acts.append(_act("buff_self", var_mult, var_mult,
+                             target="self", value_source=var_src,
+                             secondary_source=var_src))
         elif re.search(r"獲得\+X/\+0", seg):
-            acts.append(_act("buff_self", 1, 0, target="self",
+            acts.append(_act("buff_self", var_mult, 0, target="self",
                              value_source=var_src))
         elif re.search(r"獲得\+0/\+X", seg):
-            acts.append(_act("buff_self", 0, 1, target="self",
+            acts.append(_act("buff_self", 0, var_mult, target="self",
                              secondary_source=var_src))
         # Step34A：全體/指定 X 點、抽 X 張
         if re.search(r"敵方全體從者[^。；;]*?X\s*點傷害", seg):
-            acts.append(_act("dmg_follower", 1,
+            acts.append(_act("dmg_follower", var_mult,
                              target="all_opp_followers",
                              value_source=var_src))
         elif re.search(r"(?:1個敵方從者|敵方從者)[^。；;]*?X\s*點傷害", seg):
-            acts.append(_act("dmg_follower", 1,
+            acts.append(_act("dmg_follower", var_mult,
                              target="chosen_opp_follower",
                              value_source=var_src))
         if re.search(r"(?:抽取|抽)X\s*張", seg):
-            acts.append(_act("draw", 1, value_source=var_src))
+            acts.append(_act("draw", var_mult, value_source=var_src))
     if m := re.search(r"(?:1個敵方從者|敵方從者)[^。；;]*?等同於([^。；;，,]+?)的傷害", seg):
         src = _value_source_of(m.group(1))
         if src:
@@ -674,12 +747,12 @@ def _extract_actions(segment: str, token_stat_map=None):
     if var_src:
         if m := re.search(r"召喚X個(\d+)/(\d+)", seg):
             # Step72：召喚數量=X，secondary_source 供 sim 計數
-            acts.append(_act("summon_follower", int(m.group(1)), 1,
+            acts.append(_act("summon_follower", int(m.group(1)), var_mult,
                              hp_value=int(m.group(2))
                              if int(m.group(2)) != int(m.group(1)) else 0,
                              secondary_source=var_src))
         if re.search(r"(?:破壞|消滅)X個敵方從者", seg):
-            acts.append(_act("destroy_opp_follower", 1,
+            acts.append(_act("destroy_opp_follower", var_mult,
                              target="chosen_opp_follower",
                              value_source=var_src))
 
@@ -969,14 +1042,34 @@ def _extract_actions(segment: str, token_stat_map=None):
                                  int(m.group(2)), target=tgt,
                                  duration=duration))
             buff_found = True
+    # Step74：隨機增益（原誤作 chosen/全體）：給予隨機N個…、
+    # 隨機N個…獲得、隨機自己的從者獲得（無個數=隨機1個）
+    for m in re.finditer(
+            r"(?:給予|賦予)?隨機" + _NUM + r"個(敵方|自己的|我方)?"
+            r"從者[^。；;]*?([+-]\d+)/([+-]?\d+)", seg):
+        tgt = ("random_my_follower" if m.group(2) in ("自己的", "我方")
+               else "random_opp_follower" if m.group(2) == "敵方"
+               else "random_follower")
+        acts.append(_act("buff_follower", int(m.group(3)),
+                         int(m.group(4)), target=tgt,
+                         target_count=_n(m.group(1)), duration=duration))
+        buff_found = True
+    if not buff_found and (m := re.search(
+            r"隨機(?:的)?(敵方|自己的|我方)從者[^。；;]*?"
+            r"([+-]\d+)/([+-]?\d+)", seg)):
+        tgt = ("random_my_follower" if m.group(1) in ("自己的", "我方")
+               else "random_opp_follower")
+        acts.append(_act("buff_follower", int(m.group(2)),
+                         int(m.group(3)), target=tgt, duration=duration))
+        buff_found = True
     # 自己的從者獲得+X/+Y（全體意涵，原誤歸 buff_self）
     if not buff_found and (m := re.search(
-            r"(?<!1個)自己的從者獲得\+(\d+)/\+(\d+)", seg)):
+            r"(?<!1個)(?<!隨機)自己的從者獲得\+(\d+)/\+(\d+)", seg)):
         acts.append(_act("buff_all_ally", m.group(1), m.group(2),
                          target="all_my_followers", duration=duration))
         buff_found = True
     for m in re.finditer(
-            r"(?:1個" + _CF + r"自己的" + _CF + r"從者|自己的1個" + _CF
+            r"(?:(?<!隨機)1個" + _CF + r"自己的" + _CF + r"從者|自己的1個" + _CF
             + r"從者|指定1個" + _CF + r"自己的" + _CF + r"從者|其(?!他)|該從者)"
             r"[^。；;]*?\+(\d+)/\+(\d+)", seg):
         acts.append(_act("buff_ally", m.group(1), m.group(2),
@@ -993,13 +1086,13 @@ def _extract_actions(segment: str, token_stat_map=None):
         buff_found = True
     # 減益（敵方/我方 -x/-y，含 -3/0）；Step34A 敵方正增益與
     # 我方指定減益（原誤歸 buff_self / 未解析）
-    for m in re.finditer(r"(?:1個" + _CF + r"敵方" + _CF + r"從者|(?<!所有)(?<!全體)敵方" + _CF + r"從者)[^。；;]*?([+-]\d+)/([+-]?\d+)", seg):
+    for m in re.finditer(r"(?:(?<!隨機)1個" + _CF + r"敵方" + _CF + r"從者|(?<!所有)(?<!全體)(?<!1個)敵方" + _CF + r"從者)[^。；;]*?([+-]\d+)/([+-]?\d+)", seg):
         acts.append(_act("buff_follower", int(m.group(1)),
                          int(m.group(2)),
                          target="chosen_opp_follower", duration=duration,
                          **_filter_cost_kwargs(m.group(0))))
         buff_found = True
-    for m in re.finditer(r"(?:1個" + _CF + r"自己的" + _CF + r"從者|自己的1個" + _CF
+    for m in re.finditer(r"(?:(?<!隨機)1個" + _CF + r"自己的" + _CF + r"從者|自己的1個" + _CF
                          + r"從者)[^。；;]*?-(\d+)/(-?)(\d+)", seg):
         acts.append(_act("buff_follower", -int(m.group(1)),
                          -int(m.group(3)) if m.group(2) else int(m.group(3)),
@@ -1129,7 +1222,7 @@ def _extract_actions(segment: str, token_stat_map=None):
     # --- 召喚（HP/token 身分/陣營/關鍵字）---
     summoned = copied or deck_summoned
     for m in re.finditer(
-            r"(在敵方場上)?(?:召喚|叫出|特殊召喚)" + _NUM
+            r"(在敵方場上|使敵方(?:場上)?|讓敵方(?:場上)?)?(?:召喚|叫出|特殊召喚)" + _NUM
             + r"個[^。；;]*?(\d+)/(\d+)(?:並具有【?([^】的]+)】?)?的?([^。；;，,]+?)?(?=與\d+個|。|；|;|，|,|$)",
             seg):
         count, atk, hp = _n(m.group(2)), int(m.group(3)), int(m.group(4))
@@ -1158,7 +1251,7 @@ def _extract_actions(segment: str, token_stat_map=None):
     if not summoned and len(re.findall(
             r"(?:召喚|與)" + _NUM + r"個「[^」]+」", seg)) < 2 and \
             (m := re.search(
-            r"(在敵方場上)?(?:召喚|叫出|特殊召喚)" + _NUM
+            r"(在敵方場上|使敵方(?:場上)?|讓敵方(?:場上)?)?(?:召喚|叫出|特殊召喚)" + _NUM
             + r"個「([^」]+)」", seg)):
         # Step26A 具名衍生物查 TOKEN_STAT_MAP/卡池表：查到填
         # 正確身材（關鍵字僅能填一，action schema 限制；多關鍵字
@@ -1182,7 +1275,10 @@ def _extract_actions(segment: str, token_stat_map=None):
     if not summoned and (m := re.search(r"(?:召喚|叫出|特殊召喚)" + _NUM + r"個", seg)) \
             and not seg[m.end():].startswith("土之印"):
         # Step72：召喚土之印由 add_earth_sigil 處理，不加 1/1 佔位
-        acts.append(_act("summon_follower", 0, _n(m.group(1))))
+        acts.append(_act("summon_follower", 0, _n(m.group(1)),
+                         side="opp" if re.search(
+                             r"(?:使|讓)敵方(?:場上)?(?:召喚|叫出)",
+                             seg) else ""))
         needs_llm = True
 
     # --- 檢索 / 加入手牌 ---
@@ -1329,6 +1425,11 @@ def _extract_actions(segment: str, token_stat_map=None):
                  + r"|(?:此從者|這張卡片)" + _RET, seg):
         # Step72：自身回手（謝幕曲回手等）
         acts.append(_act("bounce_follower", target="self"))
+    if re.search(r"敵方[^。；;]{0,12}從者返回(?:自己的|我方)手牌", seg):
+        # Step74：敵方從者回「自己」手牌=奪取入我方手牌，
+        # bounce 近似回持有者（敵方）語意相反，標 needs_llm
+        # 使 branch partial 供 sim 抑制，不靜默。
+        needs_llm = True
     if m := re.search(r"(?:放逐(?:敵方全體|所有敵方|全體敵方)" + _CF
                       + r"從者|將敵方全體" + _CF + r"從者放逐)", seg):
         acts.append(_act("banish_follower", target="all_opp_followers",
@@ -1480,6 +1581,19 @@ def _extract_actions(segment: str, token_stat_map=None):
                          **({"filter_cost_min": int(m.group(2))}
                             if m.group(3) == "以上"
                             else {"filter_cost_max": int(m.group(2))})))
+    elif re.search(r"(?:捨棄|棄置)(?:手牌中)?(?:費用|攻擊力|生命值)"
+                   r"(?:最高|最低)的(?:卡片|卡|從者|法術|護符)", seg):
+        # Step74：最高/最低 filter 無欄位承載；保留 discard
+        # 數量並標 needs_llm，compile 端另抑制收益 branch
+        # （原捨棄段消失、收益免費靜默執行）。
+        acts.append(_act("discard_hand", 1))
+        needs_llm = True
+    elif m := re.search(r"(?:捨棄|棄置)" + _NUM
+                        + r"張(法術|從者|護符)(?:卡片|卡)", seg):
+        # Step74：捨棄1張法術卡（原未解析、收益免費）
+        acts.append(_act("discard_hand", _n(m.group(1)),
+                         filter_type={"法術": "spell", "從者": "follower",
+                                      "護符": "amulet"}[m.group(2)]))
     elif re.search(r"(?:捨棄|棄置)該(法術|從者|護符|卡片)", seg):
         _k = re.search(r"(?:捨棄|棄置)該(法術|從者|護符|卡片)", seg).group(1)
         acts.append(_act("discard_hand", 1,
@@ -1508,7 +1622,20 @@ def _extract_actions(segment: str, token_stat_map=None):
 
     # --- 給予關鍵字（全體/指定/自身；Step34A 敵方目標）---
     for zh, en in _KEYWORD_ZH.items():
-        if re.search(rf"(?:給予|賦予)(?:敵方全體從者|所有敵方從者)[^。；;]{{0,6}}【?{zh}】?", seg) or \
+        if m := re.search(rf"(?:給予|賦予)?隨機{_NUM}個(敵方|自己的|我方)?從者[^。；;]{{0,8}}【?{zh}】?", seg):
+            # Step74：隨機目標賦予關鍵字（原誤歸自身 self）
+            tgt = ("random_my_follower" if m.group(2) in ("自己的", "我方")
+                   else "random_opp_follower" if m.group(2) == "敵方"
+                   else "random_follower")
+            acts.append(_act("gain_keyword", keyword=en, target=tgt,
+                             target_count=_n(m.group(1)),
+                             duration=duration))
+        elif m := re.search(rf"隨機(?:的)?(敵方|自己的|我方)從者[^。；;]{{0,8}}【?{zh}】?", seg):
+            tgt = ("random_my_follower" if m.group(1) in ("自己的", "我方")
+                   else "random_opp_follower")
+            acts.append(_act("gain_keyword", keyword=en, target=tgt,
+                             duration=duration))
+        elif re.search(rf"(?:給予|賦予)(?:敵方全體從者|所有敵方從者)[^。；;]{{0,6}}【?{zh}】?", seg) or \
                 re.search(rf"(?:敵方全體從者|所有敵方從者)[^。；;]{{0,8}}?(?:獲得|給予|賦予)[^。；;]{{0,6}}【?{zh}】?", seg):
             acts.append(_act("gain_keyword", keyword=en,
                              target="all_opp_followers", duration=duration))
@@ -1701,8 +1828,10 @@ def _extract_actions(segment: str, token_stat_map=None):
             acts.append(_act(atype, target="chosen_my_follower"))
         elif re.search(rf"使1個敵方從者{verb}", seg):
             acts.append(_act(atype, target="chosen_opp_follower"))
-        elif re.search(rf"(?:使)?(?:自身|此從者|這張卡片?|這個從者){verb}", seg) \
+        elif re.search(rf"(?:使)?(?:自身|此從者|這張卡片?|這個從者){verb}(?![後時狀態])", seg) \
                 and "時" not in seg.split(verb)[0][-3:]:
+            # Step74：進化後/進化時/進化狀態是觸發或條件，
+            # 不主動進化自身（原「此從者進化後」誤加 evolve）
             acts.append(_act(atype, target="self"))
     # 多指定目標：破壞N個/給予N個各M點（N>=2，第一個用指定槽，
     # 其餘 sim 選最佳合法目標，不重複）
@@ -1866,6 +1995,87 @@ def _condition_card_name(segment: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+_MECHANIC_COND_PATTERNS = [
+    r"連擊[_\s]*\d+", r"土之秘術[_\s]*\d+", r"死靈術[_\s]*\d+",
+    r"證據[_\s]*\d+", r"連携[_\s]*\d+", r"融合[_\s]*\d+",
+    r"信仰[_\s]*\d+", r"協作[_\s]*\d+", r"爆能強化[_\s]*\d+",
+    r"激奏[_\s]*\d+", r"結晶[_\s]*\d+", r"解放奧義", r"(?<!解放)奧義",
+    r"葬送", r"覺醒", r"魔力增幅\d+次以上",
+    r"若自己已超進化|處於超進化狀態|已超進化",
+    r"本回合[^。]*已使用[^。]*?\d+張以上",
+    r"本回合已進行連携|已進行連携",
+]
+
+_THRESHOLD_CLAUSE_PATTERNS = [
+    r"敵方(?:的)?生命值(?:為)?\d+(?:以下|以上)",
+    r"(?<!敵方)(?:自己的)?生命值(?:為)?\d+(?:以下|以上)",
+    r"敵方手牌(?:為|有)?\d+張(?:以上|以下)",
+    r"(?<!敵方)手牌(?:為|有)?\d+張(?:以上|以下)",
+    r"敵方(?:場上)?從者(?:為|有)?\d+個(?:以上|以下)",
+    r"(?:自己(?:的)?(?:場上)?從者|自己的從者)(?:為|有)?\d+個(?:以上|以下)",
+    r"場上有\d+個以上的自己的從者",
+    r"敵方場上有\d+個以上的從者",
+    r"敵方墓地(?:為|有)?\d+張(?:以上|以下)",
+    r"(?<!敵方)(?:自己的|自己)?墓地(?:為|有)?\d+張(?:以上|以下)",
+    r"墓地有\d+張以上",
+    r"土之印(?:為|有)?\d+個以上",
+    r"PP最大值(?:為)?\d+以上",
+    r"敵方(?:場上|戰場上)沒有從者",
+    r"(?:自己的場上|自己場上|(?<!敵方)場上)沒有(?:自己的)?從者",
+    r"敵方手牌(?:為)?0張|敵方沒有手牌",
+    r"(?<!敵方)手牌(?:為)?0張|沒有手牌",
+    r"場上有土之印|場上有護符|敵方場上有守護從者|敵方場上有護符",
+    r"手牌中有(?:法術|從者)",
+    r"(?:自己的)?墓地有從者|敵方墓地有從者",
+    r"原始(?:消費|費用)(?:為)?\d+的(?:卡片|從者)(?:張數|數量)?(?:為|有)?\d+(?:張|個)?以上",
+    r"已進入戰場的其他(?:[『「《][^』」》]+[』」》]|同名(?:卡片|從者)?)(?:張數|數量)?(?:為|有)?\d+(?:張|個)?以上",
+]
+
+
+def _has_multiple_conditions(segment: str) -> bool:
+    """Step74：雙條件偵測（原只留第一個、第二個靜默遺失）。
+
+    僅認明確型態，避免動作片語誤判：機制標頭（連擊_2 等）
+    + 若/如果門檻子句、若子句內 >=2 個門檻、若子句以且/
+    並且連接兩述詞、或 >=2 種機制標頭。命中時呼叫端標
+    needs_llm + condition=unsupported 抑制，不臆測合併。
+    """
+    mech = [pat for pat in _MECHANIC_COND_PATTERNS
+            if re.search(pat, segment)]
+    # 解放奧義與奧義同屬一機制，不重複計
+    if len(mech) >= 2:
+        return True
+    clause = ""
+    if m := re.search(r"(?:若|如果)([^。；;]{0,80}?)(?:，|,|則)",
+                      segment):
+        clause = m.group(1)
+    elif m := re.match(r"\s*([^。；;，,]{0,60}?)(?:時，|時,)",
+                       segment):
+        clause = m.group(1)
+    if not clause:
+        return False
+    hits = []
+    for pat in _THRESHOLD_CLAUSE_PATTERNS:
+        for mm in re.finditer(pat, clause):
+            hits.append((mm.start(), mm.end()))
+    # 去除重疊命中（同一片語被多 pattern 命中只計一次）
+    hits.sort()
+    merged = []
+    for start, end in hits:
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    if len(merged) >= 2:
+        return True
+    if mech and merged:
+        return True
+    if merged and re.search(r"且|並且|同時", clause):
+        # 且連接的第二述詞未被門檻 pattern 認出，仍是雙條件
+        return True
+    return False
+
+
 def _segment_condition(segment: str):
     """段落條件 → (condition_type, threshold, metric, op)。
 
@@ -1876,6 +2086,12 @@ def _segment_condition(segment: str):
     # 現有 action 編碼不能選形態 -> unsupported 安全抑制，
     # 不在正常打出時誤觸；爆能強化 sim 扣差額 PP）
     if re.search(r"激奏[_\s]*\d+|結晶[_\s]*\d+", segment):
+        return "unsupported", 0, "", ">="
+    # Step74：替代形態無數字（激奏：/結晶：/爆能強化：）原
+    # 誤歸 fanfare 無條件執行；無費用數字無法建模，抑制。
+    if re.search(r"(?:^|[。；;，,\s【])(?:激奏|結晶|爆能強化)"
+                 r"(?![_\s]*\d)\s*[：:]", segment) or \
+            re.search(r"^(?:激奏|結晶|爆能強化)(?![_\s]*\d)", segment.strip()):
         return "unsupported", 0, "", ">="
     if m := re.search(r"爆能強化[_\s]*(\d+)", segment):
         return "enhance", int(m.group(1)), "", ">="
@@ -1954,9 +2170,16 @@ def _segment_condition(segment: str):
     if re.search(r"(?:自己的場上|自己場上|(?<!敵方)場上)沒有(?:自己的)?從者",
                  segment):
         return "threshold", 0, "my_board", "=="
-    if re.search(r"手牌(?:為)?0張|沒有手牌|手牌沒有卡片", segment):
+    # Step74：敵方空手須先於我方裸片語（原誤 my_hand）
+    if re.search(r"敵方手牌(?:為)?0張|敵方沒有手牌|敵方手牌沒有卡片",
+                 segment):
+        return "threshold", 0, "opp_hand", "=="
+    if re.search(r"(?<!敵方)手牌(?:為)?0張|(?<!敵方)沒有手牌"
+                 r"|(?<!敵方)手牌沒有卡片", segment):
         return "threshold", 0, "my_hand", "=="
-    if re.search(r"(?:自己的)?墓地有從者", segment):
+    if re.search(r"敵方墓地有從者", segment):
+        return "threshold", 1, "opp_graveyard", ">="
+    if re.search(r"(?:自己的)?(?<!敵方)墓地有從者", segment):
         # 近似：墓地計數含法術，以 >=1 代替有從者（報告明示）
         return "threshold", 1, "my_graveyard", ">="
     if m := re.search(r"場上有(\d+)個以上的自己的從者|自己的從者(\d+)個以上", segment):
@@ -1978,6 +2201,31 @@ def _segment_condition(segment: str):
         return "threshold", int(m.group(1)), "my_board", ">="
     if m := re.search(r"敵方墓地(?:有|為)?(\d+)張以上", segment):
         return "threshold", int(m.group(1)), "opp_graveyard", ">="
+    # Step74：「以下」metric 補齊（無「若」字也要守衛，
+    # 原條件遺失無條件執行）；敵方片語先於我方裸片語。
+    if m := re.search(r"敵方手牌(?:為|有)?(\d+)張以下", segment):
+        return "threshold", int(m.group(1)), "opp_hand", "<="
+    if m := re.search(r"敵方(?:場上|戰場上)?從者(?:為|有)?(\d+)個以下"
+                      r"|敵方場上有(\d+)個以下的從者", segment):
+        return "threshold", int(m.group(1) or m.group(2)), \
+            "opp_board", "<="
+    if m := re.search(r"(?:自己(?:的)?(?:場上|戰場上)?從者|自己的從者)"
+                      r"(?:為|有)?(\d+)個以下"
+                      r"|自己(?:的)?場上有(\d+)個以下的(?:自己的)?從者",
+                      segment):
+        return "threshold", int(m.group(1) or m.group(2)), \
+            "my_board", "<="
+    if m := re.search(r"(?:自己的|自己)從者(?:為|有)?(\d+)個以上"
+                      r"|自己(?:的)?場上從者(?:為|有)?(\d+)個以上",
+                      segment):
+        return "threshold", int(m.group(1) or m.group(2)), \
+            "my_board", ">="
+    if m := re.search(r"敵方墓地(?:卡片)?(?:為|有)?(\d+)張以下",
+                      segment):
+        return "threshold", int(m.group(1)), "opp_graveyard", "<="
+    if m := re.search(r"(?:自己的|自己)?(?<!敵方)墓地(?:卡片)?"
+                      r"(?:為|有)?(\d+)張以下", segment):
+        return "threshold", int(m.group(1)), "my_graveyard", "<="
     if m := re.search(r"敵方(?:的)?(?:主戰者)?生命值(?:為)?(\d+)(?:時|，|,)",
                       segment):
         return "threshold", int(m.group(1)), "opp_hp", "=="
@@ -2057,13 +2305,15 @@ def _split_segments(raw_text: str):
     raw_text = re.sub(
         r"([。；;])(?=(?:激奏|結晶|爆能強化|連擊|土之秘術|死靈術|證據"
         r"|連携|融合|信仰|協作)[_\s]*\d+\s*[：:]"
+        r"|(?:激奏|結晶|爆能強化)\s*[：:]"  # Step74 無數字替代形態
         r"|(?:解放奧義|奧義|葬送|覺醒)\s*[：:])",
         lambda m: m.group(1) + "\x00SEG\x00", raw_text)
     pattern = "(" + "|".join(re.escape(m) for m, _ in _TRIGGER_MARKERS) + ")"
     parts = re.split(pattern, raw_text)
     marker_trigger = dict(_TRIGGER_MARKERS)
     segments, current, class_prefix = [], "fanfare", ""
-    for part in parts:
+    override_next = False
+    for idx, part in enumerate(parts):
         if "\x00SEG\x00" in part:
             # 條件句切段：句號前屬前段、後屬新段（同 trigger）
             before, _, after = part.partition("\x00SEG\x00")
@@ -2074,7 +2324,9 @@ def _split_segments(raw_text: str):
                 segments.append((current, after))
             continue
         if part in marker_trigger:
-            current = marker_trigger[part]
+            current = ("unsupported" if override_next
+                       else marker_trigger[part])
+            override_next = False
             # Step70：職業限定進場觸發的職業詞在標記內被切掉，
             # 以前綴保留供 action filter_class_id 判定
             class_prefix = next(
@@ -2082,6 +2334,33 @@ def _split_segments(raw_text: str):
                 if current == "ally_follower_entered" else ""
             continue
         if part and part.strip(" 。；;，,"):
+            # Step74：觸發前綴殘渣（敵方抽牌時/自己的其他從者
+            # 進化時/每個玩家的回合結束時等）原 trigger 錯邊
+            # 只標記仍執行。標記前同句尾巴是主語殘渣時，下一
+            # 段改 unsupported；關鍵字/連擊前綴與自身主語
+            # （此從者進化時）不算殘渣。
+            nxt = parts[idx + 1] if idx + 1 < len(parts) else None
+            if nxt in marker_trigger:
+                tail = re.split(r"[。；;]", part)[-1].strip()
+                head = part[:len(part) - len(tail)] \
+                    if tail and part.endswith(tail) else part
+                self_subject = bool(re.fullmatch(
+                    r"(?:當|每當)?(?:此從者|這張卡片?|自身|自己)",
+                    tail)) and marker_trigger[nxt] in (
+                    "evolve", "super_evolve", "strike", "attacked",
+                    "follower_damaged", "last_words")
+                if tail and not self_subject and re.fullmatch(
+                        r"(?:當|每當)?(?:敵方|自己的其他|自己的|自己"
+                        r"|每個玩家的?|其他|此從者|這張卡片?|自身)"
+                        r"[^。；;，,]{0,12}", tail) and \
+                        not re.search(r"獲得|給予|抽|破壞|召喚|回復"
+                                      r"|傷害|捨棄|返回",
+                                      tail):
+                    if head.strip(" 。；;，,"):
+                        segments.append((current, class_prefix + head))
+                    class_prefix = ""
+                    override_next = True
+                    continue
             segments.append((current, class_prefix + part))
             class_prefix = ""
     return segments
@@ -2229,10 +2508,12 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
     pending_cond = None  # 觸發標記前的條件前綴（連擊_2 入場曲…）
     choose_counter = 0
     last_cond = ("none", 0, "", ">=")
-    # Step72：；否則，… 拆為反轉條件的獨立段（原兩邊同條件全執行）
+    # Step72/74：；否則，… 拆為反轉條件的獨立段（原兩邊同
+    # 條件全執行）；Step74 擴充「，否則」與「；反之，」型態
     _segments = []
     for _trig, _seg in _split_segments(raw_text):
-        _m = re.split(r"[；;。]\s*否則\s*[，,]?", _seg)
+        _m = re.split(r"[；;。，,]\s*(?:否則\s*[，,]?\s*"
+                      r"|反之\s*[，,：:]\s*)", _seg, maxsplit=1)
         if len(_m) == 2 and _m[0].strip() and _m[1].strip():
             _segments.append((_trig, _m[0]))
             _segments.append((_trig, "\x00ELSE\x00" + _m[1]))
@@ -2287,13 +2568,36 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
             pending_cond = (cond_type, cond_val, cond_metric, cond_op,
                             cond_card_name)
             continue
+        # Step74：pending 條件（連擊_2 前綴）+ 段內另一條件
+        # = 雙條件，原 pending 靜默遺失
+        multi_cond = bool(pending_cond and cond_type != "none")
         if pending_cond and cond_type == "none":
             (cond_type, cond_val, cond_metric, cond_op,
              cond_card_name) = pending_cond
         pending_cond = None
         cond_fields = ({"condition_card_name": cond_card_name}
                        if cond_card_name else {})
+        # Step74：雙條件（生命門檻且手牌門檻、連擊+門檻等）
+        # 無法以單一 condition 承載，抑制並標記，不靜默丟棄
+        # 第二條件。else 段條件已反轉，不重複判定。
+        if not multi_cond and cond_type != "unsupported":
+            multi_cond = _has_multiple_conditions(segment)
+        if multi_cond:
+            cond_type, cond_val, cond_metric, cond_op = \
+                "unsupported", 0, "", ">="
+            cond_fields = {}
         last_cond = (cond_type, cond_val, cond_metric, cond_op)
+        # Step74：未知「…時，/…後，」觸發守衛（使用護符時、
+        # 捨棄手牌時、對戰開始時等原誤歸 fanfare）。已知
+        # condition 的門檻時句（敵方手牌為3張以下時、魔力
+        # 增幅3次以上時）由 cond_type 非 none 豁免。
+        _trig_m = re.match(r"\s*(?:當|每當)?([^。；;，,]{2,24}?)"
+                           r"(?:時|後)\s*[，,]", segment)
+        if trigger == "fanfare" and _trig_m and not re.search(
+                r"以下|以上|為\d|沒有|增幅|覺醒|超進化狀態"
+                r"|已進化|未進化|有土之印|有護符|有從者|有守護"
+                r"|手牌中有", _trig_m.group(1)):
+            trigger = "unsupported"
 
         # Step22 choose-one：拆選項為同 choose_group 的多個 branch，
         # sim 依局面價值選最佳選項（Step25B）；選項解析不全仍標記。
@@ -2306,7 +2610,13 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                 opt.replace("其", f"1個{_side}從者", 1)
                 for opt in re.split(r"[，,]或", m.group(2))]
         choose_two = bool(re.search(
-            r"選擇(?:以下)?[2兩](?:項|個模式|個效果)", segment))
+            r"(?:選擇|任選)(?:以下)?[2兩](?:項|個模式|個效果|個)",
+            segment))
+        # Step74：選擇模式標頭（選擇1項：/任選2項：/從以下
+        # 效果中選擇1個發動：等，原 choose_group=0 全執行）
+        choose_header = bool(re.search(
+            r"(?:選擇|任選)[^。；;：:]{0,16}?(?:項|模式|效果|發動)",
+            segment))
         if not option_texts and (m := re.search(
                 r"選擇1個(自己的|敵方)從者[，,]使其獲得"
                 r"(" + "|".join(_KEYWORD_ZH) + r")或("
@@ -2314,28 +2624,42 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
             # Step72：選關鍵字二選一（原兩關鍵字全給自身）
             option_texts = [f"給予1個{m.group(1)}從者{m.group(2)}",
                             f"給予1個{m.group(1)}從者{m.group(3)}"]
-        if "選擇" in segment and not option_texts:
-            body = re.sub(r"^[^：:]*選擇[^：:]*[：:]", "", segment.strip())
+        if ("選擇" in segment or "任選" in segment) \
+                and not option_texts:
+            body = re.sub(r"^[^：:]*?(?:選擇|任選)[^：:]*[：:]",
+                          "", segment.strip())
             body = re.sub(r"^選擇1個(?:自己的|敵方)?從者[，,]", "選擇目標，", body) \
                 if "；或" in body or ";或" in body else body
             # Step72：條列選項（•…。•…）與「從以下效果中選擇1個
             # 發動：A；B」原會全選項一起執行（靜默誤解析）
+            # Step74：選擇1項：A、B。/任選2項：A、B、C 以、分隔，
+            # 從以下效果中選擇1個發動：A。B。以。分隔
+            _header_colon = choose_header and \
+                ("：" in segment or ":" in segment)
             if "•" in body or "・" in body:
-                body = re.sub(r"^[^•・]*選擇[^•・]*?(?=[•・])", "", body)
+                body = re.sub(r"^[^•・]*(?:選擇|任選)[^•・]*?(?=[•・])",
+                              "", body)
                 parts = [p for p in re.split(r"[•・]", body)
                          if p.strip(" 。；;，,")]
-            elif (re.search(r"選擇[^。；;]{0,12}發動", segment)
-                    or re.search(r"選擇[^。；;]{0,12}(?:模式|項|效果)",
-                                 segment)) and "；" in body:
+            elif _header_colon and ("；" in body or ";" in body):
                 # Step72：模式選項以；分隔（或僅在末項前）
                 parts = re.split(r"[；;](?:或)?", body)
+            elif _header_colon and "、" in body:
+                parts = [re.sub(r"^或", "", p.strip())
+                         for p in re.split(r"、", body)]
+            elif _header_colon and "。" in body.strip(" 。"):
+                parts = re.split(r"。", body)
             else:
                 parts = re.split(r"[；;]或|[，,]或", body)
+            parts = [p for p in parts if p.strip(" 。；;，,")]
             if len(parts) >= 2:
                 option_texts = parts
         if option_texts:
             choose_counter += 1
-            seg_llm = False
+            seg_llm = bool(choose_two or multi_cond
+                           or cond_type == "unsupported"
+                           or trigger == "unsupported")
+            _group_start = len(branches)
             for opt in option_texts:
                 opt = opt.strip(" 。；;，,")
                 if opt.startswith("選擇目標"):
@@ -2353,15 +2677,30 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                     "choose_group": choose_counter, "actions": acts,
                     **cond_fields, **act_fields})
                 seg_llm = seg_llm or opt_llm
-            if seg_llm or choose_two:
-                # 選擇2項以 choose-one 近似執行，必須標記
+            if seg_llm:
+                # 選擇2項以 choose-one 近似執行，必須標記；
+                # Step74：任一選項 partial/缺失時全群組標
+                # partial，供 sim 抑制高風險 partial 群組
                 needs_llm = True
                 unparsed.append(segment.strip())
+                for _br in branches[_group_start:]:
+                    _br["partial"] = True
             continue
 
         acts, seg_llm = _extract_actions(segment, token_stat_map)
-        if "選擇" in segment and "模式" in segment:
-            seg_llm = True  # 選擇模式但拆不出 >=2 選項，不臆測
+        if multi_cond:
+            seg_llm = True
+        if choose_header and ("：" in segment or ":" in segment
+                              or "模式" in segment):
+            # 選擇模式但拆不出 >=2 選項，不臆測全執行
+            seg_llm = True
+            cond_type = "unsupported"
+        if re.search(r"(?:捨棄|棄置)(?:手牌中)?(?:費用|攻擊力|生命值)"
+                     r"(?:最高|最低)的", segment):
+            # Step74：捨棄 filter 無法正確建模時抑制收益
+            # branch（原捨棄段消失、收益免費）
+            seg_llm = True
+            cond_type = "unsupported"
         # Step22/70: 未知「若…」條件守衛——已知 condition 已由
         # _segment_condition 覆蓋；未覆蓋者標 needs_llm 且
         # condition=unsupported，sim 不無條件執行 partial。
@@ -2382,6 +2721,9 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
             residue = re.sub(pat, "", residue)
         residue = residue.strip(" 。；;，,、")
         if acts:
+            # Step74：seg_llm 的 branch 加 partial 標記，
+            # 供模擬器抑制高風險 partial（純收益白嫖/代價無收益）
+            _partial = {"partial": True} if seg_llm else {}
             branches.append({"trigger": trigger,
                              "condition_type": cond_type,
                              "condition_threshold": cond_val,
@@ -2389,15 +2731,28 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                              "condition_op": cond_op,
                              "choose_group": 0,
                              "actions": acts, **cond_fields,
-                             **act_fields})
+                             **act_fields, **_partial})
             if seg_llm:
                 needs_llm = True
                 unparsed.append(segment.strip())
         elif residue:
             needs_llm = True
             unparsed.append(segment.strip())
+    # Step74 防禦驗證器：長技能文字卻無 branches/keywords/
+    # static flags/is_sigil 且未標 needs_llm，必是整段靜默
+    # 遺失，強制標記並記錄 unparsed。
+    if len(raw_text) > 40 and not branches and not keywords \
+            and not any(static_flags.values()) and not is_sigil \
+            and not needs_llm:
+        needs_llm = True
+        unparsed.append(raw_text.strip())
+    # Step74：紋章本體判定（【紋章】標記或卡名含紋章）；
+    # 「獲得紋章」是賦予效果非本體，不在此標記。
+    is_emblem = ("【紋章】" in raw_text
+                 or "紋章" in (card_name or ""))
     return {"target_mode": target_mode, "keywords": keywords,
-            "is_earth_sigil": is_sigil, "branches": branches,
+            "is_earth_sigil": is_sigil, "is_emblem": is_emblem,
+            "branches": branches,
             **static_flags,
             "needs_llm": needs_llm, "unparsed_segments": unparsed}
 
@@ -2648,6 +3003,9 @@ NEEDS_LLM_REPORT_PATH = os.path.join(
     os.path.dirname(CARDS_DB_PATH), "needs_llm_report.txt")
 EFFECTS_AUDIT_REPORT_PATH = os.path.join(
     os.path.dirname(CARDS_DB_PATH), "effects_audit_report.txt")
+# Step74：爬蟲資料驗證報告（欄位完整/卡包篩選/重複/缺漏）
+DATA_VALIDATION_REPORT_PATH = os.path.join(
+    os.path.dirname(CARDS_DB_PATH), "data_validation_report.txt")
 LATEST_SET_COUNT = 6
 
 
@@ -2834,6 +3192,23 @@ def write_effects_audit_report(cards, path=None) -> tuple:
     return path, audit
 
 
+def write_data_validation_report(cards, path=None) -> tuple:
+    """寫出 data/data_validation_report.txt（Step74 爬蟲驗證）。
+
+    回 (路徑, result dict)。驗證模組缺席/失敗拋例外由呼叫端
+    降級警告，不推翻 compile 結果。
+    """
+    from data_validation import (format_data_validation_report,
+                                 validate_card_pool)
+    path = path or DATA_VALIDATION_REPORT_PATH
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    result = validate_card_pool(cards, latest_packs=LATEST_SET_COUNT)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(format_data_validation_report(result))
+    return path, result
+
+
 def _emit_needs_llm_report(cards_db):
     """batch 成功（含無待編譯）後寫清單/稽核並印路徑/張數。
 
@@ -2857,6 +3232,15 @@ def _emit_needs_llm_report(cards_db):
           f"{audit['fully_parsed']}/{audit['with_text']} "
           f"({audit['coverage']:.1%})，needs_llm "
           f"{audit['needs_llm']} -> {audit_path}")
+    try:
+        dv_path, dv = write_data_validation_report(cards_db)
+    except Exception as e:  # 驗證為輔助產物，失敗不推翻 compile
+        print(f"[Compiler] 警告：資料驗證報告寫入失敗（{e}），"
+              "卡片編譯結果不受影響。")
+        return
+    print("[Compiler] 爬蟲資料驗證："
+          f"錯誤 {dv.get('counts', {}).get('errors', 0)}、"
+          f"警告 {dv.get('counts', {}).get('warnings', 0)} -> {dv_path}")
 
 
 
