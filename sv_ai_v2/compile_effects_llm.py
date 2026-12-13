@@ -2536,6 +2536,23 @@ def _target_mode_of(raw_text: str) -> str:
     return "none"
 
 
+# Step88：舊版 cards.json 可能是舊版 clean_skill_text 建的，
+# skill_text 仍殘留 <hr>/<ev>/<sev>/<ridx>/<nobr>；在此再轉
+# 一次，與 module_1_database.clean_skill_text 的
+# _SKILL_SEMANTIC_RES 同義（<hr>/<ev>/<sev> 改換行、<ridx>
+# 改換行保留（1）（2）編號、<nobr> 刪標籤留內文；刻意不轉
+# 成 • 選項符號，以免「指定1個模式」被靜默誤解析成全執行）。
+# 刻意不 import module_1_database（會拉入 cv2/httpx）。
+_LEGACY_SKILL_TAG_RES = [
+    (re.compile(r"<\s*hr\s*/?>", re.IGNORECASE), "\n"),
+    (re.compile(r"</?\s*(?:ev|sev)\s*>", re.IGNORECASE), "\n"),
+    (re.compile(r"<\s*ridx(?:\s*=\s*\d+)?\s*>", re.IGNORECASE),
+     "\n"),
+    (re.compile(r"</\s*ridx\s*>", re.IGNORECASE), "\n"),
+    (re.compile(r"</?\s*nobr\s*>", re.IGNORECASE), ""),
+]
+
+
 def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                                  card_type: str = "",
                                  token_stat_map=None) -> dict:
@@ -2546,6 +2563,8 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
     （靜態 TOKEN_STAT_MAP 墊底）；查不到維持 needs_llm。
     """
     raw_text = raw_text.strip() if isinstance(raw_text, str) else ""
+    for _pat, _rep in _LEGACY_SKILL_TAG_RES:
+        raw_text = _pat.sub(_rep, raw_text)
     # Step34A：對手同義詞正規化（對手主戰者/對手的從者/對手回合）
     raw_text = raw_text.replace("對手的", "敵方").replace("對手", "敵方")
     # 常駐關鍵字：排除「獲得X」的暫時賦予後仍出現者

@@ -872,7 +872,28 @@ _SKILL_TAG_RE = re.compile(
     r"</?(?:color|b|i|u|s|strong|em|span|font|a|small|sup|sub|"
     r"ruby|rt|rp)(?:[\s=][^>]*)?/?>", re.IGNORECASE)
 _SKILL_BLOCK_RE = re.compile(
-    r"<br\s*/?>|</(?:p|div|li|tr)>", re.IGNORECASE)
+    r"<hr\s*/?>|<br\s*/?>|</(?:p|div|li|tr)>", re.IGNORECASE)
+
+# Step88：語意標籤轉換（轉換、非刪除；內文一律保留）。
+# 官網原文的 <hr> 是段落分隔、<ev>/<sev> 包住進化/超進化段、
+# <ridx=N> 是編號選項、<nobr> 純排版。舊版 clean_skill_text
+# 只認 color/b/i 等排版標籤，這四種標籤原樣殘留，被
+# compile 的 _split_segments 黏到前後段尾，變成
+# 「發動。」、「突進」這類殘段而標 needs_llm。
+# 轉換規則：<hr> 與 <ev>/<sev> 開合標籤改換行（段落邊界，
+# 內文自己的【進化時】/【超進化時】/「當這張卡片進化時」
+# 繼續驅動切段，不另行注入觸發標記）；<ridx=N> 與 </ridx>
+# 改換行但保留內文的（1）（2）編號與順序——刻意不轉成
+# compile 的 • 選項符號，以免「指定1個模式」這類未建模
+# 的 choose-one 被靜默誤解析成兩個選項全執行，仍標
+# needs_llm 但未解析段落是乾淨中文；<nobr> 刪標籤留內文。
+_SKILL_SEMANTIC_RES = [
+    (re.compile(r"</?\s*(?:ev|sev)\s*>", re.IGNORECASE), "\n"),
+    (re.compile(r"<\s*ridx(?:\s*=\s*\d+)?\s*>", re.IGNORECASE),
+     "\n"),
+    (re.compile(r"</\s*ridx\s*>", re.IGNORECASE), "\n"),
+    (re.compile(r"</?\s*nobr\s*>", re.IGNORECASE), ""),
+]
 
 
 def clean_skill_text(text) -> str:
@@ -885,6 +906,9 @@ def clean_skill_text(text) -> str:
     &lt;color&gt;疾馳&lt;/color&gt; 會在剝標籤後才還原成
     字面標籤殘留；同時正規化 CRLF、全形/NBSP 空白與零寬字元。
     「攻擊力<3」這類比較符號不是標籤，保留。
+
+    Step88：<hr>/<ev>/<sev>/<ridx>/<nobr> 依上方
+    _SKILL_SEMANTIC_RES 轉換（見該處註解），不粗暴刪除。
     """
     if not text:
         return ""
@@ -897,6 +921,8 @@ def clean_skill_text(text) -> str:
     cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
     cleaned = cleaned.replace("\u200b", "").replace("\ufeff", "")
     cleaned = _SKILL_BLOCK_RE.sub("\n", cleaned)
+    for _pat, _rep in _SKILL_SEMANTIC_RES:
+        cleaned = _pat.sub(_rep, cleaned)
     cleaned = _SKILL_TAG_RE.sub("", cleaned)
     cleaned = re.sub(r"[ \t\u00a0\u3000]+", " ", cleaned)
     cleaned = re.sub(r" *\n *", "\n", cleaned)
