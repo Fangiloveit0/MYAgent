@@ -831,7 +831,35 @@ def replay_board_view(replay, index=-1) -> dict:
 # ------------------------------------------------------------------
 
 ANIMATION_FRAME_MS = 450       # 高亮影格停留
-ANIMATION_AUTOPLAY_MS = 1100   # 自動播放每步間隔
+ANIMATION_AUTOPLAY_MS = 1100   # 自動播放每步間隔（1x）
+REPLAY_SPEEDS = (0.5, 1.0, 1.5, 2.0, 4.0)  # Step119 倍速選項
+
+
+def normalize_replay_speed(speed) -> float:
+    """倍速正規化：只接受 REPLAY_SPEEDS，其餘退回 1.0。"""
+    try:
+        value = float(speed)
+    except (TypeError, ValueError):
+        return 1.0
+    return value if value in REPLAY_SPEEDS else 1.0
+
+
+def autoplay_interval_ms(speed=1.0) -> int:
+    """自動播放每步間隔（ms）：1x=1100，倍速越高越短。"""
+    return max(1, int(round(
+        ANIMATION_AUTOPLAY_MS / normalize_replay_speed(speed))))
+
+
+def scaled_animation_ms(duration_ms, speed=1.0) -> int:
+    """動畫影格停留依倍速縮放（0 保持 0）。"""
+    try:
+        duration = int(duration_ms)
+    except (TypeError, ValueError):
+        return 0
+    if duration <= 0:
+        return 0
+    return max(1, int(round(
+        duration / normalize_replay_speed(speed))))
 
 
 def _hp_deltas(before, after) -> list:

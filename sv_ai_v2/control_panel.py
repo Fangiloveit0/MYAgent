@@ -130,6 +130,10 @@ try:
         from PyQt6.QtWidgets import QMessageBox
     except Exception:
         QMessageBox = None
+    try:  # Step119 回放大彈窗；缺席時按鈕明示不可用
+        from PyQt6.QtWidgets import QDialog, QSlider
+    except Exception:
+        QDialog = QSlider = None
     try:  # Step64 沙盒分頁捲動 + CR 圓餅圖；缺席時文字圖例備援
         from PyQt6.QtWidgets import QScrollArea
         from PyQt6.QtCore import QRectF
@@ -144,6 +148,7 @@ except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     QFrame = QHeaderView = QProgressBar = Qt = QFont = None
     QComboBox = None
     QCheckBox = None
+    QDialog = QSlider = None
     QScrollArea = QRectF = QColor = QPainter = QPen = None
 
 
@@ -247,6 +252,10 @@ QLabel#emblemCard { color:#1c1c1e; font-size:13px;
 QLabel#boardBanner { color:#ffffff; font-size:20px; font-weight:800;
   background:#7d3ff2; border:2px solid #ffd60a; border-radius:12px;
   padding:8px 12px; }
+QDialog#replayDialog { background:#f2f2f7; }
+QDialog#replayDialog QLabel { font-size:18px; }
+QDialog#replayDialog QPushButton { font-size:17px; padding:8px 16px; }
+QDialog#replayDialog QComboBox { font-size:17px; padding:6px 12px; }
 QLabel#followerCardHighlight { color:#1c1c1e; font-size:13px;
   font-weight:700; background:#ffe58a; border:3px solid #ffd60a;
   border-radius:10px; padding:6px 8px; }
@@ -3479,6 +3488,274 @@ class SandboxPieChart(QWidget):
             legend_y += 30
 
 
+class ReplayPlayerDialog(QDialog if QDialog is not None else object):
+    """Step119 回放額外彈窗：大視窗戰場/手牌/訊息 + 自動播放。
+
+    沿用既有回放資料、replay_board_view 與 animation_frames；
+    關閉時停 timer 並把步數/倍速同步回主面板。
+    """
+
+    def __init__(self, panel, replay, index=-1, speed=1.0):
+        if QDialog is not None:
+            super().__init__(panel)
+        self.panel = panel
+        self.replay = replay
+        self.index = int(index)
+        from sandbox_replay import normalize_replay_speed
+        self.speed = normalize_replay_speed(speed)
+        self.playing = False
+        self._timer = None
+        try:
+            self.setObjectName("replayDialog")
+            self.setWindowTitle("對局回放（大視窗）")
+            self.resize(1280, 860)
+            self.setMinimumSize(960, 640)
+        except Exception:
+            pass
+        layout = QVBoxLayout()
+        self.board_widget = QWidget()
+        self.board_widget.setObjectName("gameBoard")
+        self.board_layout = QVBoxLayout()
+        self.board_widget.setLayout(self.board_layout)
+        layout.addWidget(self.board_widget)
+        self.message_box = QTextEdit()
+        try:
+            self.message_box.setReadOnly(True)
+            self.message_box.setMaximumHeight(140)
+        except Exception:
+            pass
+        layout.addWidget(self.message_box)
+        # 進度：滑桿可拖曳跳步（缺席退回進度條/標籤）
+        self.progress_slider = None
+        self.progress_bar = None
+        total = len((replay or {}).get("steps") or [])
+        if QSlider is not None:
+            try:
+                slider = QSlider(Qt.Orientation.Horizontal) \
+                    if Qt is not None else QSlider()
+                slider.setRange(-1, max(-1, total - 1))
+                slider.valueChanged.connect(self._on_seek)
+                self.progress_slider = slider
+                layout.addWidget(slider)
+            except Exception:
+                self.progress_slider = None
+        if self.progress_slider is None and QProgressBar is not None:
+            try:
+                bar = QProgressBar()
+                bar.setRange(0, max(1, total))
+                self.progress_bar = bar
+                layout.addWidget(bar)
+            except Exception:
+                self.progress_bar = None
+        row = QHBoxLayout()
+        self.prev_btn = QPushButton("上一步")
+        self.prev_btn.clicked.connect(
+            lambda checked=False: self.step(-1))
+        row.addWidget(self.prev_btn)
+        self.play_btn = QPushButton("▶ 播放")
+        self.play_btn.clicked.connect(
+            lambda checked=False: self.toggle_play())
+        row.addWidget(self.play_btn)
+        self.next_btn = QPushButton("下一步")
+        self.next_btn.clicked.connect(
+            lambda checked=False: self.step(1))
+        row.addWidget(self.next_btn)
+        self.speed_combo = panel._replay_speed_combo_widget()
+        # 彈窗下拉改接自己的 handler（不與主面板重複觸發）
+        try:
+            self.speed_combo.currentIndexChanged.disconnect()
+        except Exception:
+            pass
+        try:
+            self.speed_combo.currentIndexChanged.connect(
+                self._on_speed_changed)
+            from sandbox_replay import REPLAY_SPEEDS
+            self.speed_combo.setCurrentIndex(
+                list(REPLAY_SPEEDS).index(self.speed))
+        except Exception:
+            pass
+        row.addWidget(self.speed_combo)
+        self.position_label = QLabel("尚無回放")
+        row.addWidget(self.position_label)
+        self.close_btn = QPushButton("關閉")
+        self.close_btn.clicked.connect(
+            lambda checked=False: self.close())
+        row.addWidget(self.close_btn)
+        layout.addLayout(row)
+        try:
+            self.setLayout(layout)
+        except Exception:
+            pass
+        self.show_step()
+
+    # -- 播放控制 -------------------------------------------------
+    def _total(self):
+        return len((self.replay or {}).get("steps") or [])
+
+    def _on_seek(self, value):
+        self.stop()
+        self.index = max(-1, min(int(value), self._total() - 1))
+        self.show_step()
+
+    def _on_speed_changed(self, *_args):
+        speed = None
+        data = getattr(self.speed_combo, "currentData", None)
+        if callable(data):
+            try:
+                speed = data()
+            except Exception:
+                speed = None
+        if speed is None:
+            text = getattr(self.speed_combo, "currentText", None)
+            if callable(text):
+                try:
+                    speed = float(str(text()).rstrip("x"))
+                except Exception:
+                    speed = None
+        return self.set_speed(speed)
+
+    def set_speed(self, speed):
+        from sandbox_replay import normalize_replay_speed
+        self.speed = normalize_replay_speed(speed)
+        # 同步主面板（其 _set_replay_speed 也會回寫本下拉，同值無害）
+        try:
+            self.panel._replay_speed = self.speed
+            combo = getattr(self.panel,
+                            "sandbox_replay_speed_combo", None)
+            from sandbox_replay import REPLAY_SPEEDS
+            if combo is not None:
+                combo.setCurrentIndex(
+                    list(REPLAY_SPEEDS).index(self.speed))
+        except Exception:
+            pass
+        return self.speed
+
+    def step(self, delta):
+        self.stop()
+        self.index = max(-1, min(self.index + int(delta),
+                                 self._total() - 1))
+        self.show_step()
+        return self.index
+
+    def toggle_play(self):
+        if self.playing:
+            self.stop()
+            return False
+        if self.index >= self._total() - 1:
+            self.index = -1  # 結局重播
+        self.playing = True
+        try:
+            self.play_btn.setText("⏸ 暫停")
+        except Exception:
+            pass
+        self._advance()
+        return True
+
+    def _advance(self):
+        if not self.playing:
+            return
+        nxt = self.index + 1
+        if nxt >= self._total():
+            self.stop()
+            return
+        self.index = nxt
+        self.show_step()
+        if self.index >= self._total() - 1:
+            self.stop()
+            return
+        from sandbox_replay import autoplay_interval_ms
+        if QTimer is not None:
+            if self._timer is None:
+                self._timer = QTimer(self)
+                self._timer.setSingleShot(True)
+                self._timer.timeout.connect(self._advance)
+            self._timer.start(autoplay_interval_ms(self.speed))
+
+    def stop(self):
+        self.playing = False
+        timer = self._timer
+        stop = getattr(timer, "stop", None)
+        if callable(stop):
+            try:
+                stop()
+            except Exception:
+                pass
+        try:
+            self.play_btn.setText("▶ 播放")
+        except Exception:
+            pass
+
+    def show_step(self):
+        from sandbox_replay import (animation_frames,
+                                    format_replay_step,
+                                    replay_board_view,
+                                    scaled_animation_ms)
+        view = replay_board_view(self.replay, self.index)
+        self.panel._render_sandbox_board(
+            view, layout=self.board_layout)
+        try:
+            self.message_box.setPlainText(
+                format_replay_step(self.replay, self.index))
+        except Exception:
+            pass
+        total = self._total()
+        try:
+            self.position_label.setText(
+                "開局" if self.index < 0
+                else f"第 {self.index + 1}/{total} 步")
+        except Exception:
+            pass
+        for widget, value in (
+                (self.progress_slider, self.index),
+                (self.progress_bar, max(0, self.index + 1))):
+            if widget is None:
+                continue
+            try:
+                widget.blockSignals(True)
+                widget.setValue(value)
+                widget.blockSignals(False)
+            except Exception:
+                pass
+        # 動畫影格（倍速縮放）；無 QTimer 直接定格
+        frames = animation_frames(self.replay, self.index)
+        if frames and QTimer is not None:
+            def apply_frame(pos):
+                if pos >= len(frames):
+                    self.panel._replay_anim_frame = None
+                    return
+                frame = frames[pos]
+                self.panel._replay_anim_frame = (
+                    None if frame["phase"] == "settle" else frame)
+                self.panel._render_sandbox_board(
+                    view, layout=self.board_layout)
+                if frame["duration_ms"] > 0:
+                    QTimer.singleShot(
+                        scaled_animation_ms(frame["duration_ms"],
+                                            self.speed),
+                        lambda: apply_frame(pos + 1))
+            try:
+                apply_frame(0)
+            except Exception:
+                self.panel._replay_anim_frame = None
+        return view
+
+    def closeEvent(self, event=None):
+        """關閉停 timer，步數/倍速同步回主面板。"""
+        self.stop()
+        try:
+            self.panel._sandbox_replay_index = self.index
+            self.panel._replay_speed = self.speed
+            self.panel._replay_popup = None
+            self.panel._show_sandbox_replay_step()
+        except Exception:
+            pass
+        if event is not None:
+            try:
+                event.accept()
+            except Exception:
+                pass
+
+
 class ControlPanel(QWidget):
     """操作 UI 主視窗。deck_manager 可注入（測試 / main 共用）。"""
 
@@ -5485,6 +5762,16 @@ class ControlPanel(QWidget):
         self.sandbox_replay_play_btn.clicked.connect(
             lambda checked=False: self._toggle_replay_autoplay())
         step_row.addWidget(self.sandbox_replay_play_btn)
+        # Step119：倍速（內嵌與彈窗共用）+ 額外大彈窗
+        self._replay_speed = 1.0
+        self.sandbox_replay_speed_combo = \
+            self._replay_speed_combo_widget()
+        step_row.addWidget(self.sandbox_replay_speed_combo)
+        self.sandbox_replay_popup_btn = QPushButton("彈窗大視窗")
+        self.sandbox_replay_popup_btn.clicked.connect(
+            lambda checked=False: self._open_replay_popup())
+        step_row.addWidget(self.sandbox_replay_popup_btn)
+        self._replay_popup = None
         self._replay_autoplay = False
         self._replay_anim_frame = None
         self.sandbox_replay_position_label = QLabel("尚無回放")
@@ -6053,7 +6340,8 @@ class ControlPanel(QWidget):
             text += f"\n{card['type_label']}"
         return text
 
-    def _board_label(self, text, object_name, tooltip=None):
+    def _board_label(self, text, object_name, tooltip=None,
+                     collect=True):
         label = QLabel(text)
         label.setObjectName(object_name)
         try:
@@ -6065,12 +6353,14 @@ class ControlPanel(QWidget):
                 label.setToolTip(tooltip)
             except Exception:
                 pass
-        self._sandbox_board_texts.append(text)
+        if collect:
+            self._sandbox_board_texts.append(text)
         return label
 
-    def _clear_sandbox_board(self):
-        layout = getattr(self, "_sandbox_board_layout", None)
-        self._sandbox_board_texts = []
+    def _clear_sandbox_board(self, layout=None):
+        if layout is None:
+            layout = getattr(self, "_sandbox_board_layout", None)
+            self._sandbox_board_texts = []
         if layout is None:
             return
         try:
@@ -6143,9 +6433,12 @@ class ControlPanel(QWidget):
             text += f"（倒數 {countdown}）"
         return text
 
-    def _add_player_rows(self, player, hand_first):
-        """一方版面列：主戰者列/手牌列/場面列（順序依上下方）。"""
-        layout = self._sandbox_board_layout
+    def _add_player_rows(self, player, hand_first, layout=None):
+        """一方版面列：主戰者列/手牌列/場面列（順序依上下方）。
+        Step119：layout 可傳彈窗版面，共用同一繪製。"""
+        collect = layout is None
+        if layout is None:
+            layout = self._sandbox_board_layout
         leader_text = self._leader_bar_text(player)
         frame = getattr(self, "_replay_anim_frame", None)
         for delta in (frame or {}).get("hp_deltas") or []:
@@ -6156,7 +6449,7 @@ class ControlPanel(QWidget):
             self._anim_zone_style(
                 "leader", player.get("index"), None,
                 "leaderBarActive" if player.get("active")
-                else "leaderBar"))
+                else "leaderBar"), collect=collect)
         hand_row = QHBoxLayout()
         if player.get("hand"):
             for hand_index, card in enumerate(player["hand"]):
@@ -6166,10 +6459,10 @@ class ControlPanel(QWidget):
                         "hand", player.get("index"), hand_index,
                         "handCardPlayable" if card.get("playable")
                         else "handCard"),
-                    tooltip=card.get("name")))
+                    tooltip=card.get("name"), collect=collect))
         else:
             hand_row.addWidget(self._board_label(
-                "（無手牌）", "boardDelta"))
+                "（無手牌）", "boardDelta", collect=collect))
         try:
             hand_row.addStretch(1)
         except Exception:
@@ -6185,9 +6478,10 @@ class ControlPanel(QWidget):
                     "board", player.get("index"), board_index,
                     "followerCardReady" if ready
                     else "followerCard"),
-                tooltip=follower.get("name")))
+                tooltip=follower.get("name"), collect=collect))
         for _ in range(int(player.get("empty_slots") or 0)):
-            board_row.addWidget(self._board_label("・", "emptySlot"))
+            board_row.addWidget(self._board_label(
+                "・", "emptySlot", collect=collect))
         # Step112B：護符／紋章列（A 線 view model 欄位；舊快照
         # 無此鍵時為空列，不顯示、不補假資料），緊貼場面列。
         extra_row = None
@@ -6198,11 +6492,11 @@ class ControlPanel(QWidget):
             for amulet in amulets:
                 extra_row.addWidget(self._board_label(
                     "護符：" + self._amulet_text(amulet),
-                    "amuletCard", tooltip=amulet.get("name")))
+                    "amuletCard", tooltip=amulet.get("name"), collect=collect))
             for emblem in emblems:
                 extra_row.addWidget(self._board_label(
                     "紋章：" + self._emblem_text(emblem),
-                    "emblemCard", tooltip=emblem.get("name")))
+                    "emblemCard", tooltip=emblem.get("name"), collect=collect))
             try:
                 extra_row.addStretch(1)
             except Exception:
@@ -6220,46 +6514,161 @@ class ControlPanel(QWidget):
             else:
                 layout.addWidget(row)
 
-    def _render_sandbox_board(self, view, message=None):
+    def _render_sandbox_board(self, view, message=None,
+                              layout=None):
         """繪製仿遊戲畫面：對手在上、我方在下，重要訊息即可。
 
         view 為 sandbox_replay.replay_board_view() 結果；
         None/empty 時顯示 message 佔位（尚無回放/推演中）。
         """
-        if getattr(self, "_sandbox_board_layout", None) is None:
-            return None
-        self._clear_sandbox_board()
-        self._sandbox_board_view = view
-        layout = self._sandbox_board_layout
+        collect = layout is None
+        if layout is None:
+            if getattr(self, "_sandbox_board_layout", None) is None:
+                return None
+            layout = self._sandbox_board_layout
+            self._sandbox_board_view = view
+        self._clear_sandbox_board(layout)
         if not view or view.get("empty"):
             layout.addWidget(self._board_label(
                 message or "尚無對局展示：按「現場推演一局」"
                            "即時打一局展示訓練成果。",
-                "boardEmpty"))
+                "boardEmpty", collect=collect))
             return view
         layout.addWidget(self._board_label(
             f"{view.get('title')}｜回合 {view.get('turn')}"
-            f"｜{view.get('position_text')}", "boardTitle"))
+            f"｜{view.get('position_text')}", "boardTitle", collect=collect))
         action = str(view.get("action_text") or "")
         if view.get("finished"):
             action += f"｜對局結束，勝者：{view.get('winner_name')}"
-        layout.addWidget(self._board_label(action, "boardAction"))
+        layout.addWidget(self._board_label(action, "boardAction", collect=collect))
         frame = getattr(self, "_replay_anim_frame", None)
         if frame and frame.get("banner"):
             layout.addWidget(self._board_label(
-                frame["banner"], "boardBanner"))
+                frame["banner"], "boardBanner", collect=collect))
         if view.get("delta_text"):
             layout.addWidget(self._board_label(
-                view["delta_text"], "boardDelta"))
-        self._add_player_rows(view["top"], hand_first=True)
+                view["delta_text"], "boardDelta", collect=collect))
+        self._add_player_rows(view["top"], hand_first=True,
+                              layout=layout)
         active_name = ("top" if view["top"].get("active")
                        else "bottom")
         layout.addWidget(self._board_label(
             "▲ 對手行動中 ───── 戰場 ─────"
             if active_name == "top" else
-            "───── 戰場 ───── ▼ 我方行動中", "boardCenter"))
-        self._add_player_rows(view["bottom"], hand_first=False)
+            "───── 戰場 ───── ▼ 我方行動中", "boardCenter", collect=collect))
+        self._add_player_rows(view["bottom"], hand_first=False,
+                              layout=layout)
         return view
+
+    # -- Step119 倍速/彈窗 --------------------------------------
+    def _replay_speed_combo_widget(self):
+        """倍速下拉（0.5/1/1.5/2/4x）；缺 QComboBox 退回按鈕輪替。"""
+        from sandbox_replay import REPLAY_SPEEDS
+        if QComboBox is not None:
+            combo = QComboBox()
+            for speed in REPLAY_SPEEDS:
+                label = f"{speed:g}x"
+                try:
+                    combo.addItem(label, speed)
+                except Exception:
+                    combo.addItem(label)
+            try:
+                combo.setCurrentIndex(
+                    list(REPLAY_SPEEDS).index(1.0))
+                combo.currentIndexChanged.connect(
+                    self._on_replay_speed_changed)
+            except Exception:
+                pass
+            return combo
+        btn = QPushButton("倍速 1x")
+        btn.clicked.connect(
+            lambda checked=False: self._cycle_replay_speed())
+        return btn
+
+    def _cycle_replay_speed(self):
+        from sandbox_replay import REPLAY_SPEEDS
+        speeds = list(REPLAY_SPEEDS)
+        cur = getattr(self, "_replay_speed", 1.0)
+        nxt = speeds[(speeds.index(cur) + 1) % len(speeds)] \
+            if cur in speeds else 1.0
+        self._set_replay_speed(nxt)
+        return nxt
+
+    def _on_replay_speed_changed(self, *_args):
+        combo = getattr(self, "sandbox_replay_speed_combo", None)
+        speed = None
+        data = getattr(combo, "currentData", None)
+        if callable(data):
+            try:
+                speed = data()
+            except Exception:
+                speed = None
+        if speed is None:
+            text = getattr(combo, "currentText", None)
+            if callable(text):
+                try:
+                    speed = float(str(text()).rstrip("x"))
+                except Exception:
+                    speed = None
+        return self._set_replay_speed(speed)
+
+    def _set_replay_speed(self, speed):
+        """設定倍速並同步內嵌/彈窗下拉；播放中下一個間隔生效。"""
+        from sandbox_replay import (REPLAY_SPEEDS,
+                                    normalize_replay_speed)
+        self._replay_speed = normalize_replay_speed(speed)
+        for combo in (getattr(self, "sandbox_replay_speed_combo",
+                              None),
+                      getattr(getattr(self, "_replay_popup", None),
+                              "speed_combo", None)):
+            if combo is None:
+                continue
+            try:
+                combo.setCurrentIndex(
+                    list(REPLAY_SPEEDS).index(self._replay_speed))
+            except Exception:
+                try:
+                    combo.setText(f"倍速 {self._replay_speed:g}x")
+                except Exception:
+                    pass
+        return self._replay_speed
+
+    def _open_replay_popup(self):
+        """開啟額外大彈窗播放目前回放（獨立 QDialog）。"""
+        self._stop_replay_autoplay()
+        replay = getattr(self, "_sandbox_replay", None)
+        if replay is None:
+            replay = self._selected_sandbox_replay()
+            self._sandbox_replay = replay
+        if replay is None:
+            box = getattr(self, "sandbox_replay_box", None)
+            if box is not None:
+                box.setPlainText(
+                    "尚無對局展示：先現場推演一局或選取"
+                    "精選對局，再開彈窗大視窗。")
+            return None
+        if QDialog is None:
+            box = getattr(self, "sandbox_replay_box", None)
+            if box is not None:
+                box.setPlainText("彈窗不可用：目前環境無 QDialog。")
+            return None
+        popup = getattr(self, "_replay_popup", None)
+        if popup is not None:
+            try:
+                popup.close()
+            except Exception:
+                pass
+        popup = ReplayPlayerDialog(
+            self, replay,
+            index=int(getattr(self, "_sandbox_replay_index", -1)),
+            speed=getattr(self, "_replay_speed", 1.0))
+        self._replay_popup = popup
+        try:
+            popup.show()
+            popup.raise_()
+        except Exception:
+            pass
+        return popup
 
     # -- Step76 回放動畫/自動播放 --------------------------------
     def _stop_replay_autoplay(self):
@@ -6317,7 +6726,7 @@ class ControlPanel(QWidget):
         if index >= len(steps) - 1:
             self._stop_replay_autoplay()
             return
-        from sandbox_replay import ANIMATION_AUTOPLAY_MS
+        from sandbox_replay import autoplay_interval_ms
         if QTimer is not None:
             timer = self.__dict__.get("_replay_timer")
             if timer is None:
@@ -6325,12 +6734,15 @@ class ControlPanel(QWidget):
                 timer.setSingleShot(True)
                 timer.timeout.connect(self._advance_replay_autoplay)
                 self._replay_timer = timer
-            timer.start(ANIMATION_AUTOPLAY_MS)
+            timer.start(autoplay_interval_ms(
+                getattr(self, "_replay_speed", 1.0)))
 
     def _play_step_animation(self, replay, index):
         """依序套用影格（highlight→impact→settle）；無 QTimer
         或 stub 環境直接定格，不阻塞逐步檢視。"""
-        from sandbox_replay import animation_frames, replay_board_view
+        from sandbox_replay import (animation_frames,
+                                    replay_board_view,
+                                    scaled_animation_ms)
         frames = animation_frames(replay, index)
         self._replay_anim_frame = None
         if not frames or QTimer is None:
@@ -6347,7 +6759,9 @@ class ControlPanel(QWidget):
             self._render_sandbox_board(view)
             if frame["duration_ms"] > 0:
                 QTimer.singleShot(
-                    frame["duration_ms"],
+                    scaled_animation_ms(
+                        frame["duration_ms"],
+                        getattr(self, "_replay_speed", 1.0)),
                     lambda: apply_frame(pos + 1))
 
         try:

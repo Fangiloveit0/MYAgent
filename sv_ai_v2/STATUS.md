@@ -53,3 +53,6 @@ crawl/verify 語言 context 修正（Nai verify-cards 官網回日文、本機�
 
 ## Step118
 CR分差+沙盒重設+模型選擇（Nai要求，瘦身單人）：CR基礎±15，分差每40分調整1分封頂10（低分贏最多+25、高分贏最少+5、輸方反向同額零和，和局0），再套Step70分段壓縮與2400上限，cr_scale_version=4不遷移既有分數（+500遷移僅v<3）。沙盒新增「重設所有AI的牌並清空變體」按鈕（確認對話框）：先時間命名備份模型至data/model_backups/sv_eval_model_v2_YYYYMMDD_HHMMSS.pt（不覆寫，失敗中止），staging搬移刪沙盒狀態/全部variants牌表/meta variants條目/回放/buffer，失敗還原不半清；保留主流構築、匯入牌組、訓練牌組、現役與備份模型。regenerate_variants_from_meta重啟依代表主流交叉/突變重生變體（忽略殘留variants，rotation_only fail-closed同名最新版）。打牌助手分頁新增模型參數下拉（現役+時間備份+舊.bak，無則明示尚無），選定經live_assistant --weights 傳main/TacticalBrainV2。新增model_registry.py、test_step118 12項（待本機驗證，同步test_step58舊Elo斷言），py_compile全過。核心契約未變。未推送。setup_all重訓仍PAUSED。
+
+## Step119
+回放自動播放倍速+額外彈窗（Nai要求原版太小，瘦身單人）：倍速0.5/1/1.5/2/4x（sandbox_replay REPLAY_SPEEDS/normalize_replay_speed/autoplay_interval_ms/scaled_animation_ms，1x每步1100ms、動畫影格同步縮放，內嵌與彈窗下拉互相同步，播放中改速下一個間隔生效）。沙盒回放列新增「彈窗大視窗」按鈕，開啟獨立ReplayPlayerDialog（QDialog，1280x860、最小960x640，放大戰場/手牌/訊息字體），含播放/暫停/上一步/下一步/倍速/進度滑桿拖曳跳步（缺席退進度條）/步數標籤/關閉；共用replay_board_view+animation_frames與主面板戰場繪製（layout參數，不複製版面），關閉停timer並同步步數/倍速回主面板。無回放/QDialog缺席明示不假開。新增test_step119 8項（待本機驗證），py_compile全過。核心契約未變。未推送。setup_all重訓仍PAUSED。
