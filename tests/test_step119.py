@@ -52,8 +52,8 @@ class TestReplayPopupWiring(unittest.TestCase):
     def test_dialog_class_and_size(self):
         self.assertIn("class ReplayPlayerDialog", self.cp)
         self.assertIn("QDialog if QDialog is not None", self.cp)
-        self.assertIn("self.resize(1280, 860)", self.cp)
-        self.assertIn("setMinimumSize(960, 640)", self.cp)
+        self.assertIn("REPLAY_DIALOG_DEFAULT_SIZE = (960, 640)", self.cp)
+        self.assertIn("REPLAY_DIALOG_MIN_SIZE = (640, 480)", self.cp)
 
     def test_dialog_controls(self):
         for token in ("上一步", "下一步", "▶ 播放", "⏸ 暫停",
@@ -72,7 +72,7 @@ class TestReplayPopupWiring(unittest.TestCase):
     def test_inline_speed_and_popup_button(self):
         self.assertIn("sandbox_replay_speed_combo", self.cp)
         self.assertIn("sandbox_replay_popup_btn", self.cp)
-        self.assertIn("彈窗大視窗", self.cp)
+        self.assertIn("彈窗播放", self.cp)
         self.assertIn("autoplay_interval_ms(", self.cp)
         self.assertIn("scaled_animation_ms(", self.cp)
         # 彈窗共用戰場繪製（layout 參數），不複製一份版面
