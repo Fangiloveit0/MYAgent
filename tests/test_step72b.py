@@ -287,7 +287,8 @@ class TestKeywordAndCombatFixes(unittest.TestCase):
         env.boards[0] = [f]
         mask = env.get_legal_mask()
         self.assertEqual(mask[117], 0)
-        self.assertEqual(mask[122], 1)
+        # Step75：已進化者不可再超進化（原斷言1為bug）
+        self.assertEqual(mask[122], 0)
         f.super_evolved = True
         self.assertEqual(env.get_legal_mask()[122], 0)
 
