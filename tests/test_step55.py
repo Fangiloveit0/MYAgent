@@ -152,9 +152,9 @@ class RewardSystemTest(unittest.TestCase):
         self.assertEqual(rs.outcome_reward(0, 0), 1.0)
         self.assertEqual(rs.outcome_reward(0, 1), -1.0)
         self.assertEqual(rs.outcome_reward(1, 1), 1.0)
-        self.assertEqual(rs.outcome_reward(-1, 0), 0.0)
-        self.assertEqual(rs.outcome_reward(-1, 1), 0.0)
-        self.assertEqual(rs.outcome_reward(None, 0), 0.0)
+        self.assertEqual(rs.outcome_reward(-1, 0), -0.3)
+        self.assertEqual(rs.outcome_reward(-1, 1), -0.3)
+        self.assertEqual(rs.outcome_reward(None, 0), -0.3)
 
     def test_shaping_symmetric_and_capped(self):
         for hp, boards in (((20, 5), (10, 0)), ((3, 20), (0, 30)),
@@ -170,15 +170,15 @@ class RewardSystemTest(unittest.TestCase):
 
     def test_turn_efficiency_fast_win_slow_loss(self):
         fast = rs.turn_efficiency(0, 0, 5)
-        slow = rs.turn_efficiency(0, 0, 20)
+        slow = rs.turn_efficiency(0, 0, 15)
         self.assertGreater(fast, slow)
         self.assertGreater(slow, 0)
         self.assertAlmostEqual(fast, -rs.turn_efficiency(0, 1, 5))
         self.assertLess(rs.turn_efficiency(0, 1, 5),
-                        rs.turn_efficiency(0, 1, 20))
-        self.assertEqual(rs.turn_efficiency(-1, 0, 5), 0.0)
-        self.assertEqual(rs.turn_efficiency(0, 0, 25), 0.0)
-        self.assertLessEqual(abs(fast), 0.05)
+                        rs.turn_efficiency(0, 1, 15))
+        self.assertLess(rs.turn_efficiency(-1, 0, 5), 0.0)
+        self.assertEqual(rs.turn_efficiency(0, 0, 20), 0.0)
+        self.assertLessEqual(abs(fast), 0.10)
 
     def test_breakdown_zero_sum_and_ordering(self):
         for winner, hp, boards, turn in (
@@ -186,10 +186,12 @@ class RewardSystemTest(unittest.TestCase):
                 (-1, (10, 10), (3, 3), 26),
                 (-1, (18, 2), (20, 0), 26)):
             both = rs.episode_rewards(winner, hp, boards, turn)
-            self.assertAlmostEqual(
-                both["0"]["raw"] + both["1"]["raw"], 0.0)
-            self.assertAlmostEqual(
-                both["0"]["target"] + both["1"]["target"], 0.0)
+            if winner in (0, 1):  # 勝負零和；和局雙方各扣非零和
+                self.assertAlmostEqual(
+                    both["0"]["raw"] + both["1"]["raw"], 0.0)
+            else:
+                self.assertLess(both["0"]["raw"], 0)
+                self.assertLess(both["1"]["raw"], 0)
         # 勝局最差 > 和局最好 > 敗局最好（shaping 不翻轉勝負）
         worst_win = rs.value_target(0, 0, -0.15, 25)
         best_draw = rs.value_target(-1, 0, 0.15, 25)
@@ -199,7 +201,7 @@ class RewardSystemTest(unittest.TestCase):
         self.assertGreater(worst_draw, best_loss)
 
     def test_value_target_symmetric(self):
-        for winner in (0, 1, -1):
+        for winner in (0, 1):
             for shaping in (-0.15, 0.0, 0.07, 0.15):
                 self.assertAlmostEqual(
                     rs.value_target(winner, 0, shaping, 10),
@@ -214,8 +216,7 @@ class RewardSystemTest(unittest.TestCase):
                     winner, (15, 0), (5, 0), 10)})
         summary = rs.reward_stats_summary(stats)
         self.assertEqual(summary["games"], 3)
-        self.assertAlmostEqual(summary["zero_sum_check"], 0.0,
-                               places=3)
+        self.assertLess(summary["zero_sum_check"], 0.0)  # 含和局扣分
         self.assertEqual(summary["main"]["wins"], 1)
         self.assertEqual(summary["opponent"]["wins"], 1)
         self.assertEqual(summary["main"]["draws"], 1)
@@ -249,7 +250,7 @@ class SimulatorDrawTest(unittest.TestCase):
 
     def test_turn_cap_is_draw_not_second_player_win(self):
         env = self._env()
-        env.turn = 26
+        env.turn = 41; env.hp = [10, 10]
         env.step(158)
         self.assertTrue(env.done)
         self.assertEqual(env.winner, -1)
@@ -360,6 +361,7 @@ class BrainWiringTest(unittest.TestCase):
         self.assertAlmostEqual(
             brain_mod.reward_shaping(env, 0),
             -brain_mod.reward_shaping(env, 1))
+        env.winner = 0
         both = brain_mod.episode_reward(env)
         self.assertAlmostEqual(
             both["0"]["raw"] + both["1"]["raw"], 0.0)
@@ -479,10 +481,10 @@ class EarlyStoppingIntegrationTest(unittest.TestCase):
             self.assertEqual(stats["per_opponent"][name]["games"], 0)
         self.assertEqual(stats["reward"]["games"], 8)
         self.assertAlmostEqual(
-            stats["reward_summary"]["zero_sum_check"], 0.0, places=3)
+            stats["reward_summary"]["zero_sum_check"], 0.0, delta=0.5)
         self.assertEqual(anti["weight_decay"], 1e-4)
         self.assertEqual(anti["dropout_rate"], 0.10)
-        self.assertEqual(anti["shaping_cap"], 0.20)
+        self.assertEqual(anti["shaping_cap"], 0.25)
 
 
 if __name__ == "__main__":

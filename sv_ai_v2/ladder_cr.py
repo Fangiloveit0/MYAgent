@@ -192,6 +192,7 @@ def _scaled_delta(cr, base_delta) -> float:
 
 
 BASE_CR_DELTA = 15.0
+DRAW_CR_PENALTY = 5.0
 MAX_DIFF_ADJUST = 10.0
 DIFF_PER_POINT = 40.0  # 分差 400 封頂調整 10
 
@@ -221,7 +222,7 @@ def update_cr(cr_a, cr_b, score_a, games_a=0, games_b=0):
 
     Step118：基礎 ±15 納入分差（見 win_delta_magnitude），
     再依各自 CR 套分段壓縮、clamp 至 [100, 2400]。
-    和局基礎增減 0。回 (new_a, new_b, delta_a)。
+    和局雙方各扣 5（非零和，防拖和）。回 (new_a, new_b, delta_a)。
     games 參數保留相容（K 係數不再決定基礎分）。
     """
     cr_a, cr_b = float(cr_a), float(cr_b)
@@ -232,8 +233,10 @@ def update_cr(cr_a, cr_b, score_a, games_a=0, games_b=0):
     elif score_a < 0.5:
         mag = win_delta_magnitude(cr_b, cr_a)
         base = -mag if score_a == 0.0 else -mag * (1 - 2 * score_a)
-    else:
-        base = 0.0
+    else:  # Step132 和局雙方各扣小分
+        new_a = _clamp_cr(cr_a + _scaled_delta(cr_a, -DRAW_CR_PENALTY))
+        new_b = _clamp_cr(cr_b + _scaled_delta(cr_b, -DRAW_CR_PENALTY))
+        return new_a, new_b, round(new_a - cr_a, 1)
     new_a = _clamp_cr(cr_a + _scaled_delta(cr_a, base))
     new_b = _clamp_cr(cr_b + _scaled_delta(cr_b, -base))
     return new_a, new_b, round(new_a - cr_a, 1)
