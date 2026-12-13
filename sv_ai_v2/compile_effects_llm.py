@@ -224,6 +224,12 @@ class CardCompiledSchema(BaseModel):
         default=False, description="不會被能力破壞（戰鬥/必殺仍可破壞）")
     must_be_targeted: bool = Field(
         default=False, description="敵方能力只能選擇此從者")
+    # --- Step75 進化形態（evo_skill_text）---
+    evo_keywords: list = Field(
+        default_factory=list,
+        description="進化後形態常駐關鍵字（進化/超進化時套用）")
+    cannot_evolve: bool = Field(
+        default=False, description="不能進化（耗點進化/超進化皆不可）")
 
 
 SYSTEM_PROMPT = """你是一個《闇影詩章：凌越世界（Shadowverse: Worlds Beyond）》卡牌規則編譯器。
@@ -237,6 +243,8 @@ SYSTEM_PROMPT = """你是一個《闇影詩章：凌越世界（Shadowverse: Wor
 5. 超進化分支：
    - 若為「超進化時 ...」，設定 trigger="super_evolve", condition_type="none"。
    - 若為「入場曲 ...；若自己已超進化，則額外...」，前者為 condition_type="none"，後者為 trigger="fanfare", condition_type="super_evolved_state"。
+   - 「進化時 ...」設定 trigger="evolve"（超進化時兩者皆觸發，由模擬器處理，勿自行複製分支）。
+   - 輸入若分「本體文/進化文」兩段：進化文的常駐關鍵字填 evo_keywords（勿填 keywords），進化文的謝幕曲/攻擊時等非進化觸發分支加 evolved_only=true。
 6. 目標模式判定：只有明確寫「給予1個敵方從者...」或「破壞1個敵方從者」時 target_mode 才填 "opp_follower"；寫「給予1個自己的從者...」填 "my_follower"；寫「隨機1個」或「全體」一律填 "none"。
 7. 無能力白板卡請回傳空的 keywords 與 branches 陣列。
 8. Step22 目標語意：隨機/全體/雙方目標填 action.target（如 random_opp_follower、
@@ -1016,7 +1024,11 @@ def _extract_actions(segment: str, token_stat_map=None):
              r"[^。；;]*?([+-]\d+)/([+-]?\d+)", "all_opp_followers"),
             (r"(?:自己的其他" + _CLASS_PAT + r"?從者(?:全體)?"
              r"|其他自己的" + _CLASS_PAT + r"?從者"
-             r"|自己戰場上其他" + _CLASS_PAT + r"?從者全體)"
+             r"|自己戰場上其他" + _CLASS_PAT + r"?從者全體"
+             # Step75：徒姬句式「自己戰場上全部的其他從者卡+2/+2」
+             # 原落入 buff_self（自己戰場上...自己 匹配）
+             r"|(?:使)?自己戰場上全部的其他" + _CLASS_PAT + r"?從者卡?"
+             r"|(?:使)?自己戰場上的其他" + _CLASS_PAT + r"?從者卡?全部)"
              r"[^。；;]*?([+-]\d+)/([+-]?\d+)", "all_other_my_followers"),
             (r"(?:其他所有從者|其他全體從者|所有其他從者)"
              r"[^。；;]*?([+-]\d+)/([+-]?\d+)", "all_other_followers"),
@@ -2127,6 +2139,14 @@ def _segment_condition(segment: str):
         return "burial_rite", 1, "", ">="
     if "覺醒" in segment:
         return "overflow", 7, "", ">="
+    # Step75：超進化狀態分流——自身/場上存在/主戰者歷史
+    # 原一律映射全場歷史（超進化者離場後仍成立誤判）
+    if re.search(r"(?:此從者|這張卡片?|自身)(?:處於|已|是)?超進化"
+                 r"(?:狀態)?", segment):
+        return "threshold", 1, "self_super_evolved", ">="
+    if re.search(r"(?:自己)?(?:戰場上|場上)有(?:超進化|已超進化)"
+                 r"(?:的)?從者|有超進化從者", segment):
+        return "threshold", 1, "my_super_evolved_on_board", ">="
     if re.search(r"若自己已超進化|處於超進化狀態|已超進化", segment):
         return "super_evolved_state", 0, "", ">="
     if m := re.search(r"魔力增幅(\d+)次以上", segment):
@@ -2485,12 +2505,27 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
     static_text = re.sub(
         r"(?:獲得|給予|賦予)【?" + _kw + r"】?(?:與【?" + _kw + r"】?)+",
         "", static_text)
+    # Step75 F6：獲得+X/+Y與【守護】/或【必殺】/觸發段內裸關鍵字
+    # 皆為賦予，非常駐（原洩漏為進化前即有守護）
+    static_text = re.sub(
+        r"(?:獲得|給予|賦予)[^。；;]{0,16}?與【?(?:" + _kw + r")】?",
+        "", static_text)
+    static_text = re.sub(r"或【?(?:" + _kw + r")】?", "", static_text)
+    static_text = re.sub(
+        r"【(?:進化時|超進化時|入場曲|謝幕曲)】\s*【?(?:" + _kw
+        + r")】?\s*(?=[。；;]|$)", "", static_text)
     keywords = [en for zh, en in _KEYWORD_ZH.items() if zh in static_text]
     keywords = list(dict.fromkeys(keywords))
     is_sigil = ("【土之印】" in raw_text or "土之印" in (card_name or "")
                 or (card_type == "amulet" and "土之印" in raw_text
                     and "土之秘術" not in raw_text))
-    target_mode = _target_mode_of(raw_text)
+    # Step75 F5：target_mode 只看入場曲/法術段；進化/超進化/
+    # 謝幕曲段的指定目標不污染出牌指定（原無入場曲卡被迫
+    # 指定目標打出、甚至不開放無目標打出）
+    _tm_text = re.sub(
+        r"【(?:進化時|超進化時|謝幕曲)】[^。；;]*(?:[。；;]|$)",
+        "", raw_text)
+    target_mode = _target_mode_of(_tm_text)
     # Step72：授予指定/全體從者的不能攻擊/不能被攻擊/光紋等
     # 不是自身常駐（原誤設 self 旗標），先剝除再判定。
     _static_src = re.sub(
@@ -2754,6 +2789,9 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
             "is_earth_sigil": is_sigil, "is_emblem": is_emblem,
             "branches": branches,
             **static_flags,
+            # Step75：不能進化旗標（原只標 needs_llm，sim 無從擋）
+            "cannot_evolve": bool(re.search(
+                r"(?:此從者|這張卡片?|自身)?不能(?:超)?進化", raw_text)),
             "needs_llm": needs_llm, "unparsed_segments": unparsed}
 
 
@@ -2771,9 +2809,34 @@ def compile_card_rule_based(card: dict, token_stat_map=None) -> dict:
         if evo and evo != skill:
             evo_compiled = compile_with_local_heuristic(
                 evo, token_stat_map=token_stat_map)
+            # Step75 F1：進化形態常駐關鍵字/靜態旗標不再丟棄，
+            # 存 evo_* 供 sim 進化時套用（原守護/必殺靜默消失）
+            compiled["evo_keywords"] = list(
+                evo_compiled.get("keywords") or [])
+            for _flag in ("untargetable", "immune_damage",
+                          "cannot_attack", "double_attack",
+                          "cannot_be_attacked",
+                          "cannot_be_destroyed_by_effects",
+                          "must_be_targeted"):
+                if evo_compiled.get(_flag):
+                    compiled["evo_" + _flag] = True
+            if evo_compiled.get("cannot_evolve"):
+                compiled["cannot_evolve"] = True
+            # Step75 F7：choose_group 偏移防與本體組碰撞（原
+            # 兩組各選1變4選1）
+            _offset = max([int(b.get("choose_group", 0))
+                           for b in compiled["branches"]] + [0])
             for br in evo_compiled["branches"]:
+                br = dict(br)
+                if int(br.get("choose_group", 0)) > 0:
+                    br["choose_group"] = \
+                        int(br["choose_group"]) + _offset
                 if br["trigger"] == "fanfare":
                     br = {**br, "trigger": "evolve"}
+                elif br["trigger"] not in ("evolve", "super_evolve"):
+                    # Step75 F2：進化形態的謝幕曲/攻擊時等只在
+                    # 已進化時生效（原未進化死亡也觸發）
+                    br["evolved_only"] = True
                 if br not in compiled["branches"]:
                     compiled["branches"].append(br)
             compiled["needs_llm"] = (compiled["needs_llm"]
@@ -2806,7 +2869,8 @@ def effects_coverage(cards, latest_packs: int = 6) -> dict:
     token_stat_map, _amb = build_token_stat_map(values)
     with_text = fully = needs = skipped = skipped_text = 0
     for cid, card in items:
-        text = (card.get("skill_text") or card.get("raw_text") or "").strip()
+        text = (card.get("skill_text") or card.get("evo_skill_text")
+                or card.get("raw_text") or "").strip()
         if cid in scope["skipped_ids"]:
             skipped += 1
             skipped_text += bool(text)
@@ -3519,6 +3583,17 @@ def process_single_card(cid: str, card: dict, provider: str, model_name: str,
         if isinstance(value, str) and value.strip():
             raw_text = value.strip()
             break
+    # Step75 F4：LLM 路徑原本只餵第一個非空文，skill 存在時
+    # evo 文永遠不進 prompt（進化效果靜默遺失）。分段標示
+    # 本體文/進化文一併餵入；local 路徑走 compile_card_rule_based
+    # 不受影響。
+    _skill = card.get("skill_text")
+    _evo = card.get("evo_skill_text")
+    if isinstance(_skill, str) and _skill.strip() \
+            and isinstance(_evo, str) and _evo.strip() \
+            and _evo.strip() != _skill.strip():
+        raw_text = (f"本體文：{_skill.strip()}\n"
+                    f"進化文：{_evo.strip()}")
     if not raw_text:
         empty_schema = {"target_mode": "none", "keywords": card.get("keywords", []), "is_earth_sigil": False, "branches": [], "needs_llm": False, "unparsed_segments": []}
         sync_legacy_effects(card, empty_schema)

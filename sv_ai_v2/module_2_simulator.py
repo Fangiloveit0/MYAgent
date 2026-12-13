@@ -133,6 +133,7 @@ class Follower:
         # 被沉默或變身後重算攻擊權用）
         "silenced", "entered_this_turn", "temp_silence_state",
         "attacked_this_turn",  # Step74 攻擊刷新防護
+        "cannot_evolve",  # Step75 不能進化
     )
 
     def __init__(self, card: dict, summon_sick: bool = True):
@@ -156,8 +157,13 @@ class Follower:
         self.drain = "drain" in kw
         self.ambush = "ambush" in kw
         self.intimidate = "intimidate" in kw
-        self.evolved = bool(card.get("evolved", False))
         self.super_evolved = bool(card.get("super_evolved", False))
+        # Step75：超進化者視為已進化（原不一致狀態可再進化）
+        self.evolved = bool(card.get("evolved", False)) \
+            or self.super_evolved
+        self.cannot_evolve = bool(
+            (card.get("effects_v2") or {}).get(
+                "cannot_evolve", card.get("cannot_evolve", False)))
         self.sevo_face = int(card.get("effects", {}).get("sevo_face", 0))
         self.immune_turn = False
         v2 = card.get("effects_v2") or {}
@@ -364,6 +370,7 @@ class Follower:
             f.silenced = self.silenced
             f.entered_this_turn = self.entered_this_turn
             f.attacked_this_turn = self.attacked_this_turn
+            f.cannot_evolve = self.cannot_evolve
             f.temp_silence_state = (
                 {**self.temp_silence_state,
                  "temp_keywords": list(
@@ -396,6 +403,8 @@ class Follower:
                 self, "entered_this_turn", False)
             f.attacked_this_turn = getattr(
                 self, "attacked_this_turn", False)
+            f.cannot_evolve = getattr(
+                self, "cannot_evolve", False)
             _tss = getattr(self, "temp_silence_state", None)
             f.temp_silence_state = (
                 {**_tss, "temp_keywords": list(
@@ -560,6 +569,8 @@ class SVHeadlessEnv:
         # amulet_count 仍為計數真相（感知/手刻 env 可只有計數，
         # entities 為已知身分的子集）。
         "amulet_entities", "emblems",
+        # Step75：本回合是否已耗點進化/超進化（合計上限1次）
+        "evolved_this_turn",
         # Step28C：_ensure_state 已補齊旗標（熱路徑免逐欄 getattr）
         "_state_ready",
     )
@@ -597,6 +608,7 @@ class SVHeadlessEnv:
         self.amulet_count = [0, 0]
         self.graveyard_cards = [[], []]
         self.evolve_count = [0, 0]
+        self.evolved_this_turn = [False, False]
         self.entered_name_counts = [{}, {}]
         self.mulligan_replaced = [0, 0]
         self.amulet_entities = [[], []]
@@ -706,6 +718,8 @@ class SVHeadlessEnv:
         env.graveyard_cards = [list(x) for x in getattr(
             self, "graveyard_cards", [[], []])]
         env.evolve_count = list(getattr(self, "evolve_count", [0, 0]))
+        env.evolved_this_turn = list(getattr(
+            self, "evolved_this_turn", [False, False]))
         env.entered_name_counts = [
             dict(x) for x in getattr(
                 self, "entered_name_counts", [{}, {}])]
@@ -747,6 +761,7 @@ class SVHeadlessEnv:
                 ("amulet_count", [0, 0]),
                 ("graveyard_cards", [[], []]),
                 ("evolve_count", [0, 0]),
+                ("evolved_this_turn", [False, False]),
                 ("entered_name_counts", [{}, {}]),
                 ("mulligan_replaced", [0, 0]),
                 ("amulet_entities", [[], []]),
@@ -851,6 +866,12 @@ class SVHeadlessEnv:
         if name == "self_evolved":
             return int(bool(self_follower is not None
                             and getattr(self_follower, "evolved", False)))
+        if name == "self_super_evolved":
+            return int(bool(self_follower is not None and getattr(
+                self_follower, "super_evolved", False)))
+        if name == "my_super_evolved_on_board":
+            return sum(1 for f in self.boards[p]
+                       if getattr(f, "super_evolved", False))
         if name == "hp_missing":
             return max(0, self.max_hp_leader[p] - self.hp[p])
         # Step70：自己場上「其他」原始消費為 N 的卡片數。
@@ -1229,16 +1250,20 @@ class SVHeadlessEnv:
 
         can_evo = (p == 0 and self.turn >= 5) or (p == 1 and self.turn >= 4)
         can_sevo = (p == 0 and self.turn >= 7) or (p == 1 and self.turn >= 6)
+        # Step75 官方規則：耗點進化/超進化每回合合計上限1次，
+        # 同回合不可進化+超進化（原無上限，可單回合傾瀉
+        # 2EP+2SEP）；超進化只能對未進化者（原已進化再超
+        # 進化疊加+5/+5）；不能進化/hp<=0 者不可進化。
+        _evo_used = bool(getattr(
+            self, "evolved_this_turn", [False, False])[p])
         for i in range(len(board)):
-            # Step72B：已進化者不可再進化、已超進化者不可再
-            # 超進化（原版 mask 未檢查，可重複進化同一從者）；
-            # 已進化者仍可超進化（與效果進化 action 一致）。
-            if can_evo and self.ep[p] > 0 and not getattr(
-                    board[i], "evolved", False):
+            _f = board[i]
+            _ok = (not _evo_used and _f.hp > 0
+                   and not getattr(_f, "evolved", False)
+                   and not getattr(_f, "cannot_evolve", False))
+            if can_evo and self.ep[p] > 0 and _ok:
                 mask[117 + i] = 1.0
-            if can_sevo and self.sep[p] > 0 \
-                    and not board[i].immune_turn \
-                    and not getattr(board[i], "super_evolved", False):
+            if can_sevo and self.sep[p] > 0 and _ok:
                 mask[122 + i] = 1.0
 
         def _attackable(t):
@@ -1955,10 +1980,34 @@ class SVHeadlessEnv:
                 self._trigger_depth -= 1
         return amount
 
+    def _apply_evo_form(self, follower):
+        """Step75：套用進化形態常駐關鍵字/靜態旗標
+        （effects_v2.evo_keywords/evo_*，Step75 編譯器新增；
+        舊資料無此欄位時 no-op）。"""
+        v2 = (follower.card_data or {}).get("effects_v2") or {}
+        for kw in v2.get("evo_keywords") or []:
+            follower.apply_keyword(kw)
+        for flag in ("untargetable", "immune_damage",
+                     "cannot_attack", "double_attack",
+                     "cannot_be_attacked",
+                     "cannot_be_destroyed_by_effects",
+                     "must_be_targeted"):
+            if v2.get("evo_" + flag):
+                setattr(follower, flag, True)
+
+    def _is_invincible(self, side, follower) -> bool:
+        """Step75 超進化無敵衍生判定：控制者回合中傷害歸零
+        且不被能力破壞（官方規則，每個自己回合皆然，不限
+        超進化當回合；沉默後失去）。原 immune_turn 旗標只在
+        超進化當回合有效、感知層對雙方一律設旗標誤免傷。"""
+        return bool(getattr(follower, "super_evolved", False)
+                    and side == self.active
+                    and not getattr(follower, "silenced", False))
+
     def _damage_follower(self, side, follower, amount) -> int:
         """Step70 統一從者傷害：免傷/障壁（首次歸零並失去）。"""
         if amount <= 0 or getattr(follower, "immune_damage", False) \
-                or getattr(follower, "immune_turn", False):
+                or self._is_invincible(side, follower):
             return 0
         if getattr(follower, "barrier", False):
             follower.barrier = False
@@ -2070,6 +2119,19 @@ class SVHeadlessEnv:
                     self_follower, "silenced", False):
                 break  # 執行中被沉默：後續分支不再發動
             if br.get("trigger") != trigger:
+                continue
+            # Step75 F2：進化形態分支（evolved_only）只在已
+            # 進化時生效；已進化且有同 trigger 進化形態分支
+            # 時，本體分支被取代不重複執行（謝幕曲抽1+抽2）。
+            _evolved = bool(self_follower is not None and getattr(
+                self_follower, "evolved", False))
+            if br.get("evolved_only") and not _evolved:
+                continue
+            if _evolved and not br.get("evolved_only") \
+                    and trigger not in ("evolve", "super_evolve") \
+                    and any(b.get("evolved_only")
+                            and b.get("trigger") == trigger
+                            for b in v2.get("branches", [])):
                 continue
             # Step74（Gemini P1）：partial branch 高風險抑制
             # ——含代價類 action（捨牌/洗手/交換/融合/增費）
@@ -2272,11 +2334,12 @@ class SVHeadlessEnv:
                     self._cleanup_dead_followers(opp)
                 elif atype in ("destroy_opp_follower", "destroy_follower"):
                     for _side, f in targets("chosen_opp_follower"):
-                        # Step72B：超進化免傷（immune_turn）只免
-                        # 傷害，不免能力破壞（原版誤擋破壞）。
+                        # Step75：超進化者於控制者回合不被能力
+                        # 破壞（官方規則；Step72B 註解有誤）。
                         if not getattr(
                                 f, "cannot_be_destroyed_by_effects",
-                                False):
+                                False) and not self._is_invincible(
+                                _side, f):
                             f.hp = 0
                     self._cleanup_dead_followers(p)
                     self._cleanup_dead_followers(opp)
@@ -2565,15 +2628,17 @@ class SVHeadlessEnv:
                     # 超進化時關鍵字分支（研究確認兩者分開）
                     sup = atype == "super_evolve_follower"
                     for side, f in targets("chosen_my_follower"):
-                        if sup and f.super_evolved:
-                            continue
-                        if not sup and f.evolved:
+                        # Step75：已進化者不可再（超）進化
+                        # （原效果超進化可疊加+5/+5）
+                        if f.evolved or getattr(
+                                f, "cannot_evolve", False):
                             continue
                         gain = 3 if sup else 2
                         f.atk += gain; f.hp += gain; f.max_hp += gain
                         if not getattr(f, "attacked_this_turn", False):
                             f.can_attack = True
                         f.evolved = True
+                        self._apply_evo_form(f)
                         if sup:
                             f.super_evolved = True
                             f.immune_turn = True
@@ -2875,6 +2940,7 @@ class SVHeadlessEnv:
 
         elif 117 <= action <= 121:
             self.ep[p] -= 1
+            self.evolved_this_turn[p] = True
             f = self.boards[p][action - 117]
             f.atk += 2
             f.hp += 2
@@ -2882,11 +2948,13 @@ class SVHeadlessEnv:
             if not getattr(f, "attacked_this_turn", False):
                 f.can_attack = True
             f.evolved = True
+            self._apply_evo_form(f)
             self.evolve_count[p] += 1
             self.execute_compiled_branches(f.card_data, trigger="evolve", owner=p, self_follower=f)
 
         elif 122 <= action <= 126:
             self.sep[p] -= 1
+            self.evolved_this_turn[p] = True
             self.has_super_evolved[p] = True
             f = self.boards[p][action - 122]
             f.atk += 3
@@ -2897,9 +2965,20 @@ class SVHeadlessEnv:
             f.immune_turn = True
             f.evolved = True
             f.super_evolved = True
+            self._apply_evo_form(f)
             self.evolve_count[p] += 1
-            if f.card_data.get("effects_v2"):
+            # Step75 官方規則：超進化同時觸發【進化時】與
+            # 【超進化時】（原只觸發超進化時，進化效果遺失）
+            _v2 = f.card_data.get("effects_v2") or {}
+            if _v2:
+                self.execute_compiled_branches(f.card_data, trigger="evolve", owner=p, self_follower=f)
                 self.execute_compiled_branches(f.card_data, trigger="super_evolve", owner=p, self_follower=f)
+                # legacy sevo_face fallback：v2 無 super_evolve
+                # 分支時不漏傷（有分支時已由分支結算不重複）
+                if f.sevo_face and not any(
+                        b.get("trigger") == "super_evolve"
+                        for b in _v2.get("branches", [])):
+                    self._damage_leader(opp, f.sevo_face)
             else:
                 self._damage_leader(opp, f.sevo_face)
 
@@ -2946,6 +3025,12 @@ class SVHeadlessEnv:
                 # Step23: strike/attacked 已擊殺 defender，不幽靈反擊，
                 # 補 strike_destroy；drain 依實際傷害（0）不回復。
                 defender_died = defender is not None
+                # Step75：超進化追擊1傷含攻擊時能力破壞，
+                # 綁超進化身分（原只綁 immune_turn 戰鬥擊殺）
+                if defender_died and getattr(
+                        attacker, "super_evolved", False) \
+                        and not getattr(attacker, "silenced", False):
+                    self._damage_leader(opp, 1)
                 self._cleanup_dead_followers(p)
                 self._cleanup_dead_followers(opp)
                 if defender_died and attacker.hp > 0:
@@ -2958,14 +3043,17 @@ class SVHeadlessEnv:
                 if attacker.drain and dealt > 0:
                     self.hp[p] = min(self.max_hp_leader[p],
                                      self.hp[p] + dealt)
-                if not attacker.immune_turn:
+                if not self._is_invincible(p, attacker):
                     self._damage_follower(p, attacker, defender.atk)
                     if defender.bane and dealt > 0:
                         attacker.hp = 0
-                if attacker.bane and dealt > 0:
+                if attacker.bane and dealt > 0 \
+                        and not self._is_invincible(opp, defender):
                     defender.hp = 0
                 defender_died = defender.hp <= 0
-                if defender_died and attacker.immune_turn:
+                if defender_died and getattr(
+                        attacker, "super_evolved", False) \
+                        and not getattr(attacker, "silenced", False):
                     self._damage_leader(opp, 1)
 
                 self._cleanup_dead_followers(p)
@@ -3033,12 +3121,19 @@ class SVHeadlessEnv:
                 - self.pp_lock_next[self.active])
             self.pp_lock_next[self.active] = 0
 
+            # Step75：新回合重置耗點進化次數；超進化免傷
+            # 旗標依控制者回合刷新（編碼通道用，真相為
+            # _is_invincible 衍生判定）
+            self.evolved_this_turn[self.active] = False
             for f in self.boards[self.active]:
                 f.can_attack = True
                 f.can_face = True
                 f.extra_attack_used = False
                 f.entered_this_turn = False
                 f.attacked_this_turn = False
+                f.immune_turn = bool(getattr(
+                    f, "super_evolved", False)
+                    and not getattr(f, "silenced", False))
 
             if self.decks[self.active] and len(self.hands[self.active]) < MAX_HAND:
                 # Step72B：回合抽牌同樣觸發 card_drawn

@@ -2825,7 +2825,10 @@ class ScreenPerception:
                 f = Follower({**c_info, "atk": atk, "hp": hp if hp > 0 else 1},
                              summon_sick=False)
                 if self._color_ratio(slot_img, HSV_PURPLE_SEVO) > 0.05:
-                    f.immune_turn = True
+                    # Step75：超進化無敵只在控制者回合；快照
+                    # 為我方回合，對手超進化者不免傷（原雙方
+                    # 一律 immune，Alt+S 誤判打不動對手）
+                    f.immune_turn = side_idx == 0
                     f.evolved = True
                     f.super_evolved = True
                     # 場上出現超進化無敵外框 -> 記錄該方已超進化

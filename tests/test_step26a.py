@@ -136,6 +136,11 @@ class TestBoardEncoding(unittest.TestCase):
         e.boards[0] = [Follower(card("a")), Follower(card("b"))]
         self.assertTrue(e.step(117))  # 進化第1格
         self.assertEqual(e.boards[0][0].to_feature_vector()[11], 0.5)
+        # Step75：耗點進化/超進化每回合合計上限1次，同回合
+        # 不可再超進化（原測試把 bug 寫成預期）；重置旗標
+        # 模擬下一回合後再超進化第2格驗證編碼。
+        self.assertFalse(e.step(123))
+        e.evolved_this_turn[0] = False
         self.assertTrue(e.step(123))  # 超進化第2格
         v = e.boards[0][1].to_feature_vector()
         self.assertEqual((v[11], v[14]), (1.0, 1.0))  # 超進化+immune_turn
