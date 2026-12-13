@@ -1374,7 +1374,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                          DEFAULT_EARLY_STOP_PATIENCE),
                      early_stop_min_delta: float = (
                          DEFAULT_EARLY_STOP_MIN_DELTA),
-                     validation_fn=None):
+                     validation_fn=None,
+                     extra_opponent_decks=None,
+                     sandbox_replay_buffer: bool = True,
+                     sandbox_buffer_base_dir: str = None,
+                     sandbox_buffer_max_samples: int = 8192,
+                     sandbox_buffer_fraction: float = 0.25):
     """自我對弈訓練：優先用 meta_archetypes 真實構築，fallback 隨機。
 
     value target 加入 reward shaping（血量差/場面價值，±0.15）。
@@ -1436,6 +1441,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     見 model._anti_overfit_info / _reward_stats 與
     targeted_stats["reward"]/["anti_overfit"]。
     無真實 torch（stub）時驗證早停明示未執行。
+    Step78 共用模型閉環：extra_opponent_decks（沙盒高 CR
+    構築）加入 targeted 對手輪替；sandbox_replay_buffer
+    載入沙盒模型對局樣本，梯度 batch 混入
+    sandbox_buffer_fraction 比例（預設 25%），與 MCTS
+    自我對局樣本共同更新同一權重。統計見
+    model._sandbox_feedback_info。
     """
     if seed is not None:
         random.seed(seed)
@@ -1474,6 +1485,33 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         print(f"[Brain V2] 構築警告：{w}")
     decks = [cards for _name, cards in named_decks]
     opponent_names = [name for name, _cards in named_decks]
+    # Step78：沙盒高 CR 構築加入對手池（targeted 輪替與
+    # 評估皆涵蓋，訓練學沙盒環境的強牌組）。格式接受
+    # {name, deck_ids} dict 或 (name, deck_ids) tuple。
+    _extra_opponents_added = []
+    if targeted and extra_opponent_decks:
+        for entry in extra_opponent_decks:
+            if isinstance(entry, dict):
+                extra_name = entry.get("name") or "沙盒對手"
+                extra_ids = entry.get("deck_ids") or []
+            else:
+                extra_name, extra_ids = entry[0], entry[1]
+            extra_deck, extra_warns = sanitize_deck_ids(
+                list(extra_ids), db)
+            for w in extra_warns:
+                print(f"[Brain V2] 構築警告：[{extra_name}] {w}")
+            if len(extra_deck) < 20:
+                print(f"[Brain V2] 警告：沙盒對手 {extra_name} "
+                      "有效卡不足，略過不加入訓練池。")
+                continue
+            unique_name = str(extra_name)
+            suffix = 2
+            while unique_name in opponent_names:
+                unique_name = f"{extra_name}#{suffix}"
+                suffix += 1
+            decks.append(extra_deck)
+            opponent_names.append(unique_name)
+            _extra_opponents_added.append(unique_name)
     source = "meta_archetypes 真實構築"
     # Step 23：Nai 使用牌組固定加入配對輪替（置首，評估輪替
     # 必含該牌組對局）；解析失敗僅警告，不阻斷訓練。
@@ -1715,6 +1753,33 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         }
 
     buffer = []
+    # Step78：載入沙盒回饋樣本（缺檔明示，不假裝有資料）
+    _sandbox_samples = []
+    _sandbox_feedback = {
+        "enabled": bool(sandbox_replay_buffer),
+        "available": 0, "loaded": 0, "used_draws": 0,
+        "updates_with_sandbox": 0,
+        "fraction": float(sandbox_buffer_fraction or 0),
+        "extra_opponents": list(_extra_opponents_added),
+        "error": None}
+    if sandbox_replay_buffer:
+        try:
+            from shared_model import load_training_samples
+            _sandbox_samples, _buffer_info = load_training_samples(
+                base_dir=sandbox_buffer_base_dir,
+                limit=sandbox_buffer_max_samples)
+            _sandbox_feedback["available"] = _buffer_info.get(
+                "available", 0)
+            _sandbox_feedback["loaded"] = _buffer_info.get(
+                "loaded", 0)
+            _sandbox_feedback["path"] = _buffer_info.get("path")
+            _sandbox_feedback["metadata"] = _buffer_info.get(
+                "metadata")
+            if not _sandbox_samples:
+                _sandbox_feedback["error"] = _buffer_info.get(
+                    "error")
+        except Exception as e:
+            _sandbox_feedback["error"] = str(e)
     print(f"[Brain V2] 開始 DeepSets 置換不變網路自我對弈訓練 "
           f"(裝置: {device}, GLOBAL_DIM: {GLOBAL_DIM}, "
           f"牌組來源: {source} x{len(decks)})", flush=True)
@@ -1784,6 +1849,20 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
              if _validation_active else
              f"驗證集早停未執行（{_validation_skipped_reason}）")
           + "、對手多樣性（主流+變體+league）。", flush=True)
+    if sandbox_replay_buffer:
+        if _sandbox_samples:
+            print(f"[Brain V2] Step78 沙盒回饋：載入 "
+                  f"{len(_sandbox_samples)} 筆沙盒模型對局樣本，"
+                  f"梯度 batch 混入 "
+                  f"{float(sandbox_buffer_fraction or 0) * 100:.0f}%"
+                  + (f"；沙盒高 CR 對手 "
+                     f"{len(_extra_opponents_added)} 套加入輪替"
+                     if _extra_opponents_added else "")
+                  + "。", flush=True)
+        else:
+            print("[Brain V2] Step78 沙盒回饋：尚無沙盒樣本"
+                  f"（{_sandbox_feedback.get('error')}），"
+                  "本輪僅 MCTS 自我對局訓練。", flush=True)
     if str(device) == "cpu":
         print("[Brain V2] 提示：CPU 訓練較慢，每個 episode 含多次 "
               "MCTS 搜尋，可能需數十秒至數分鐘；進度會逐 episode "
@@ -2004,9 +2083,29 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             result["steps"], updates_per_episode)
         episode_loss = None
         _set_model_mode(model, True)  # 梯度更新開 dropout
-        if len(buffer) >= 128:
+        if len(buffer) + len(_sandbox_samples) >= 128 \
+                and buffer:
             for _ in range(n_updates):
-                batch = random.sample(buffer, 128)
+                # Step78：batch 混入沙盒回饋樣本（比例夾
+                # 0..0.5，避免舊策略樣本淹沒 MCTS 新樣本）
+                fraction = max(0.0, min(
+                    0.5, float(sandbox_buffer_fraction or 0)))
+                n_sandbox = min(
+                    len(_sandbox_samples),
+                    int(round(128 * fraction)))
+                n_self = 128 - n_sandbox
+                if len(buffer) < n_self:
+                    n_sandbox = min(len(_sandbox_samples),
+                                    128 - len(buffer))
+                    n_self = 128 - n_sandbox
+                batch = random.sample(buffer, n_self)
+                if n_sandbox:
+                    batch += random.sample(
+                        _sandbox_samples, n_sandbox)
+                    random.shuffle(batch)
+                    _sandbox_feedback["used_draws"] += n_sandbox
+                    _sandbox_feedback[
+                        "updates_with_sandbox"] += 1
                 g_b = torch.tensor(np.array([x[0][0] for x in batch], dtype=np.float32), device=device)
                 hm_b = torch.tensor(np.array([x[0][1] for x in batch], dtype=np.float32), device=device)
                 mb_b = torch.tensor(np.array([x[0][2] for x in batch], dtype=np.float32), device=device)
@@ -2227,6 +2326,10 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 _league_summary["pool_size"]
     else:
         model._league_info = None
+    model._sandbox_feedback_info = dict(_sandbox_feedback)
+    if targeted_stats is not None:
+        targeted_stats["sandbox_feedback"] = dict(
+            _sandbox_feedback)
     model._targeted_stats = targeted_stats
     # Step 18: 結束自動評估；退步時還原舊權重（見 run_train_evaluation）
     if eval_games and int(eval_games) > 0:

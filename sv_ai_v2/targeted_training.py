@@ -34,6 +34,12 @@ weight decay、dropout（僅梯度更新）、驗證保留對手
 Step58 天梯 CR：對手依 CR 接近程度排序配對（權重
 明示），訓練後評估結果記入 ladder_cr（模型與對手
 構築零和增減分、段位），結果顯示 CR 變化。
+
+Step78 共用同一 AI 閉環：沙盒高 CR 構築加入針對性
+訓練對手池（評估+訓練輪替）、沙盒模型對局 buffer
+樣本混入梯度更新、訓練完成後同步沙盒 CR（策略已變
+向 1500 壓縮重新定位，之後沙盒以新權重批次推演）。
+sandbox_feedback=False 可停用整組閉環。
 """
 import json
 import os
@@ -212,6 +218,17 @@ def format_targeted_result(result: dict) -> str:
             f"訓練中主方勝率：{pct(stats['winrate'])}"
             f"（{stats.get('wins', 0)}勝{stats.get('losses', 0)}敗"
             f"{stats.get('draws', 0)}和）")
+    feedback = result.get("sandbox_feedback") or {}
+    if feedback:
+        lines.append(
+            "沙盒相輔相成：高 CR 對手 "
+            f"{len(feedback.get('opponents_added') or [])} 套"
+            "加入訓練/評估、回饋樣本載入 "
+            f"{feedback.get('loaded', 0)} 筆"
+            f"（梯度抽用 {feedback.get('used_draws', 0)} 次）")
+    sync = result.get("sandbox_sync") or {}
+    if sync.get("reason"):
+        lines.append(f"沙盒 CR 同步：{sync['reason']}")
     ladder = result.get("ladder")
     if ladder:
         from ladder_cr import format_ladder_summary
@@ -239,7 +256,9 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                           archetypes_path=None, workers=0,
                           opponent_league=True,
                           weight_decay=None, dropout_rate=None,
-                          early_stopping=True, ladder=True) -> dict:
+                          early_stopping=True, ladder=True,
+                          sandbox_feedback=True,
+                          sandbox_opponent_limit=14) -> dict:
     """針對性訓練完整流程：前評估 -> targeted 訓練 -> 後評估。
 
     train_fn/evaluate_fn 可注入（測試用）。失敗明示不假裝成功；
@@ -254,7 +273,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
               "league_info": None, "reward_info": None,
               "anti_overfit_info": None,
               "episodes_per_sec": None, "ladder": None,
-              "ladder_state": None, "matchmaking": None}
+              "ladder_state": None, "matchmaking": None,
+              "sandbox_feedback": None, "sandbox_sync": None}
     main_ids = [str(c) for c in (main_deck_ids or [])]
     if len(main_ids) != 40:
         result["error"] = (
@@ -268,6 +288,40 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
             db = CardDatabase()
         entries, warnings = opponent_entries(db, archetypes_path)
         result["warnings"].extend(warnings)
+        # Step78：沙盒高 CR 構築加入對手池（指紋/牌表去重，
+        # 與主流代表相同者不重複計）
+        sandbox_entries = []
+        if sandbox_feedback:
+            try:
+                from ladder_sandbox import (deck_fingerprint,
+                                            load_state)
+                from shared_model import sandbox_opponent_entries
+                sandbox_state = load_state(base_dir)
+                known = {deck_fingerprint(e["deck_ids"])
+                         for e in entries}
+                for entry in sandbox_opponent_entries(
+                        sandbox_state,
+                        limit=sandbox_opponent_limit):
+                    fp = entry.get("fingerprint") or \
+                        deck_fingerprint(entry["deck_ids"])
+                    if fp in known:
+                        continue
+                    known.add(fp)
+                    sandbox_entries.append(entry)
+                entries.extend(sandbox_entries)
+                if sandbox_entries and log_callback:
+                    log_callback(
+                        "沙盒相輔相成：高 CR 構築 "
+                        f"{len(sandbox_entries)} 套加入針對性"
+                        "訓練對手池（各職業冠軍優先）")
+            except Exception as e:
+                result["warnings"].append(
+                    f"沙盒對手載入失敗（不影響訓練）：{e}")
+        result["sandbox_feedback"] = {
+            "enabled": bool(sandbox_feedback),
+            "opponents_added": [e["name"]
+                                for e in sandbox_entries],
+            "loaded": 0, "used_draws": 0}
         result["opponent_count"] = len(entries)
         if not entries:
             result["error"] = "主流對手池為空"
@@ -342,6 +396,13 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                            ("early_stopping", early_stopping)):
                 if _v is not None and _k in params:
                     extra[_k] = _v
+            if "extra_opponent_decks" in params:
+                extra["extra_opponent_decks"] = sandbox_entries
+            if "sandbox_replay_buffer" in params:
+                extra["sandbox_replay_buffer"] = bool(
+                    sandbox_feedback)
+            if "sandbox_buffer_base_dir" in params:
+                extra["sandbox_buffer_base_dir"] = base_dir
             stats = train_fn(main_ids, result["main_name"],
                              result["episodes"], progress_callback,
                              **extra)
@@ -357,7 +418,10 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                     ("weight_decay", weight_decay),
                     ("dropout_rate", dropout_rate))
                    if v is not None},
-                early_stopping=bool(early_stopping))
+                early_stopping=bool(early_stopping),
+                extra_opponent_decks=sandbox_entries,
+                sandbox_replay_buffer=bool(sandbox_feedback),
+                sandbox_buffer_base_dir=base_dir)
             stats = getattr(model, "_targeted_stats", None)
             result["league_info"] = getattr(
                 model, "_league_info", None)
@@ -370,6 +434,15 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                 result["parallel_info"] = parallel
                 result["episodes_per_sec"] = parallel.get(
                     "episodes_per_sec")
+        feedback_info = None
+        if isinstance(stats, dict):
+            feedback_info = stats.get("sandbox_feedback")
+        if feedback_info:
+            result["sandbox_feedback"].update(feedback_info)
+            # opponents_added 以實際加入訓練池者為準
+            if feedback_info.get("extra_opponents") is not None:
+                result["sandbox_feedback"]["opponents_added"] = \
+                    feedback_info["extra_opponents"]
         result["training_stats"] = stats
         if isinstance(stats, dict) and stats.get("ok") is False:
             result["error"] = stats.get("error") or "針對性訓練失敗"
@@ -405,6 +478,23 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
             except Exception as e:
                 result["warnings"].append(
                     f"天梯 CR 更新失敗（不影響訓練）：{e}")
+        if sandbox_feedback:
+            try:
+                from shared_model import (
+                    sync_sandbox_after_training)
+                result["sandbox_sync"] = \
+                    sync_sandbox_after_training(
+                        base_dir=base_dir,
+                        main_name=result["main_name"],
+                        main_deck_ids=main_ids)
+                if log_callback and result["sandbox_sync"].get(
+                        "reason"):
+                    log_callback(
+                        "沙盒 CR 同步："
+                        + result["sandbox_sync"]["reason"])
+            except Exception as e:
+                result["warnings"].append(
+                    f"沙盒 CR 同步失敗（不影響訓練）：{e}")
         result["ok"] = True
     except Exception as e:
         result["error"] = f"針對性訓練失敗：{e}"
@@ -430,6 +520,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
             "reward": (result.get("training_stats") or {}).get(
                 "reward_summary") or result.get("reward_info"),
             "ladder": result.get("ladder"),
+            "sandbox_feedback": result.get("sandbox_feedback"),
+            "sandbox_sync": result.get("sandbox_sync"),
             "anti_overfit": (result.get("training_stats")
                              or {}).get("anti_overfit")
             or result.get("anti_overfit_info"),

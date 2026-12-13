@@ -47,7 +47,8 @@ python main.py --mode train --episodes 500
 → `python main.py --mode build-meta` → `python main.py --mode bench`
 → `python reset_model_state.py`（Step73 模型參數重設：舊權重、checkpoint、
 `.prev`/`.candidate` 與舊 `calibration.json` 改名加日期時間後綴備份保留、
-現役位置清空；沙盒狀態先備份再保留名單/牌組、只把全體 CR 重置為 1500
+現役位置清空；沙盒回饋 buffer 同步日期備份封存（舊樣本不混入新訓練）；
+沙盒狀態先備份再保留名單/牌組、只把全體 CR 重置為 1500
 並歸零戰績，模型天梯 CR 同步備份重置）
 → `python main.py --mode train --episodes 1000`（從零訓練，不加 `--resume`；
 只拿掉 `--resume` 仍會載入舊權重檔，故必須先重設移走現役權重）
@@ -84,6 +85,8 @@ calibrate 不必重訓）。結束碼：0 全成功、1 致命停點、2 跑完�
 | `python main.py --mode match-report` | 對局紀錄統計（勝率/對手構築分布/辨識信心） |
 | `python main.py --mode calibrate [--games 90] [--sample-every 10] [--seed N]` | 勝率校準：自我對局蒐集 value/勝負擬合 Platt/isotonic，存 `data/calibration.json`（需先 train 有權重；樣本 n<200 或 <20 局拒絕擬合）；live 勝率改顯示校準值並標示「校準·自我對局X局」，重訓更換權重後校準自動失效需重跑 |
 | `python main.py --mode live [--sims N]` | sims 手動覆寫（預設讀 ismcts_config 並依實測微調，目標 Alt+S < 1 秒） |
+| `python main.py --mode sandbox [--hours 8] [--sandbox-agents 10] [--sandbox-policy model\|heuristic] [--sandbox-batch-size N]` | 天梯沙盒：預設以與針對性訓練相同模型批次推演（同一 AI，CUDA 整批上 GPU；無權重降級貪婪並明示），對局樣本存入回饋 buffer |
+| `python main.py --mode train --targeted [--no-sandbox-feedback]` | 針對性訓練：沙盒高 CR 構築加入對手池、回饋樣本混入梯度更新，訓練後沙盒 CR 向 1500 壓縮以新模型重新定位（--no-sandbox-feedback 停用閉環） |
 
 ## 快捷鍵（live 模式）
 
