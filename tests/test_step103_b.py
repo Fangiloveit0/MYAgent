@@ -292,7 +292,7 @@ class TestMightyMarch(unittest.TestCase):
 
     def test_entry_shape_and_order(self):
         entries = _load_entries()
-        self.assertEqual(len(entries), 395)
+        self.assertEqual(len(entries), 398)  # Step124 +3
         ids = [e["card_ids"][0] for e in entries]
         self.assertEqual(ids, sorted(ids))
         pos = ids.index(10622310)

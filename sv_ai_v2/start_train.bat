@@ -6,7 +6,7 @@ cd /d "%~dp0"
 echo ============================================
 echo  sv_ai_v2 offline training
 echo ============================================
-echo Uses 13 meta decks plus your Evidence Royal deck, first 60%% uniform, last 40%% your deck weighted x3, about 1 second per game on CPU.
+echo Uses 14 meta decks plus your Evidence Royal deck, first 60%% uniform, last 40%% your deck weighted x3, about 1 second per game on CPU.
 echo You can keep using the computer while training. Interrupted training can resume.
 echo.
 set EPISODES=500

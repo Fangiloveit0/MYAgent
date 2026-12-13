@@ -337,9 +337,9 @@ class BackendTest(unittest.TestCase):
         db = cp.list_training_database(self.base)
         self.assertEqual(db["summary"]["total"], 0)
 
-    def test_real_meta_decks_13_and_28_variants(self):
+    def test_real_meta_decks_14_and_28_variants(self):
         db = cp.list_training_database(SRC)
-        self.assertEqual(db["summary"]["meta_count"], 13)
+        self.assertEqual(db["summary"]["meta_count"], 14)
         self.assertEqual(db["summary"]["variant_count"], 28)
 
     def test_training_status_missing_files(self):

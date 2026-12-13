@@ -4,7 +4,7 @@
 非法日期不猜）、30/60 天門檻邊界、40 張完整性（多種
 數量寫法/無數量行）、data/meta_archetypes.json deck_ids
 填滿檢查（缺檔/空/未滿 40/null/壞 JSON/名稱對不上）、
-狀態表與建議輸出、真實 meta_decks 13 套、main.py
+狀態表與建議輸出、真實 meta_decks 14 套、main.py
 --mode check-meta 接線，以及純本地不連網（無網路 import）。
 執行：python3 tests/test_step35b.py（在 step35/ 目錄下）
 """
@@ -271,16 +271,16 @@ class TestCheckMetaIntegration(unittest.TestCase):
 
 
 class TestRealMetaDecksAndWiring(unittest.TestCase):
-    def test_real_13_decks_fresh_and_complete_on_collect_day(self):
+    def test_real_14_decks_fresh_and_complete_on_collect_day(self):
         with tempfile.TemporaryDirectory() as tmp:
             report = check_meta(
                 os.path.join(SRC, "meta_decks"),
                 os.path.join(tmp, "meta_archetypes.json"),
-                today=TODAY)
-        self.assertEqual(len(report["decks"]), 13)
+                today=date(2026, 12, 13))  # Step124 護符主教蒐集日
+        self.assertEqual(len(report["decks"]), 14)
         for d in report["decks"]:
             self.assertEqual(d["status"], "ok", d)
-            self.assertEqual(d["collected_date"], "2026-12-12", d)
+            self.assertIn(d["collected_date"], ("2026-12-12", "2026-12-13"), d)  # Step124 護符主教 12-13 蒐集
             self.assertEqual(d["total"], 40, d)
             self.assertTrue(d["source_url"], d)
         # 本工作區無 data/meta_archetypes.json：整體待處理、

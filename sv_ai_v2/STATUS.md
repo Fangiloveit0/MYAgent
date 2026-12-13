@@ -68,3 +68,6 @@ CR分差+沙盒重設+模型選擇（Nai要求，瘦身單人）：CR基礎±15�
 
 ## Step123
 重設AI牌組+清變體失效修正（Nai實機：按後跑一輪CR/輪數/變體28份全沒變）：根因model_registry.backup_current_model與ladder_sandbox.reset_all_agent_decks的time.strftime(fmt, time.localtime(now) if now else None)在now=None（實機路徑）傳None給strftime必炸TypeError，備份失敗中止、什麼都沒刪；舊測試傳固定now未抓到且從未實跑。修為time.localtime(now)（None合法）；重設寫入歸零狀態（第0輪/累計0/淘汰0/名單空保留每職業名額，下次啟動依主流重生CR全1500）並自驗殘留，失敗還原不假成功；UI重設後清快取並refresh_summary更新頂部變體計數。實跑test_step123 3項+118 12項+121 7項+122 3項全過（118兩舊斷言同步）。待實機：更新後按重設應見歸零訊息、變體0份，再跑一輪第1輪。
+
+## Step124
+護符主教新增第14套主流（Nai問主流是否缺護符資料）：查證既有13套牌表本身含護符（8套共34張，對official_ja統計type2/3），管線未排除（type映射2/3=amulet、build_meta deck_ids、變體池deck_pool_ids、sim護符佔格/倒數/策動皆正常），缺的是護符主教構築。新增Amulet Havencraft（GameWith監獄ビショップ https://gamewith.jp/shadowverse-wb/580404 ，頁面更新2026-12-08、2026-12-13蒐集，40張：從者16/法術2/護符22=type2護符13+type3倒數9，逐張對官網核名全輪替合法）：meta_decks/14_amulet_havencraft.txt+draft class6（prior兔子0.6/護符0.4估計分拆，合計1.0），build-meta/沙盒代表名單自動納入。16種卡13種已有人工覆寫，缺3種（海蝕三叉戟/崇奉的怯懦者/神紋猶拉緹奧）依官網中日原文逐張人工補寫，覆寫395->398筆、核心卡名169->183。實跑test_step124 6項+同步12/16/19/35b/38/43a/86/87/102_b/103_a1/103_b/103_d/123全過。待實機：build-meta確認14套40/40、沙盒主教名單含護符主教代表。

@@ -92,7 +92,7 @@ def _guide_commands(prefix: str) -> dict:
         "compile": (f"{prefix} --mode compile --provider local",
                     "編譯卡片效果（本機規則式，不需 API 金鑰）"),
         "meta": (f"{prefix} --mode build-meta",
-                 "建立 13 套主流構築對應 data/meta_archetypes.json"),
+                 "建立 14 套主流構築對應 data/meta_archetypes.json"),
         "deck": (f"{prefix} --mode import-deck "
                  "--file meta_decks\\06_midrange_abysscraft.txt",
                  "匯入使用中牌組（請換成你自己的牌表路徑）"),

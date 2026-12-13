@@ -564,13 +564,13 @@ class TestTrainingVariants(unittest.TestCase):
 
 
 class TestRealDraftVariantDirs(unittest.TestCase):
-    def test_thirteen_archetypes_have_variant_dir(self):
+    def test_fourteen_archetypes_have_variant_dir(self):
         path = os.path.join(
             SRC, "meta_decks", "meta_archetypes_draft.json")
         with open(path, encoding="utf-8") as f:
             draft = json.load(f)
         archs = [a for lst in draft.values() for a in lst]
-        self.assertEqual(len(archs), 13)
+        self.assertEqual(len(archs), 14)
         for arch in archs:
             self.assertEqual(
                 arch["variant_dir"],

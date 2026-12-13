@@ -3129,6 +3129,39 @@
   },
   {
    "card_ids": [
+    10661110
+   ],
+   "names": [
+    "崇奉的怯懦者",
+    "崇奉の怯者"
+   ],
+   "mode": "replace",
+   "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step124",
+   "reading_notes": "從者5費4/5。進場時回復自己主戰者2(heal my_leader,fanfare)。常駐必殺bane+守護ward,進化文相同。",
+   "effects": {
+    "target_mode": "none",
+    "keywords": [
+     "bane",
+     "ward"
+    ],
+    "evo_keywords": [],
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "heal",
+        "target": "my_leader",
+        "value": 2
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "card_ids": [
     10661210
    ],
    "effects": {
@@ -6463,6 +6496,53 @@
    ],
    "reading_notes": "守護。入場曲：自己戰場上的護符卡為3張以上時，使自己進化並獲得障壁。謝幕曲：回復主戰者3點生命。",
    "source": "Step96 官方原文"
+  },
+  {
+   "card_ids": [
+    10763210
+   ],
+   "names": [
+    "海蝕三叉戟",
+    "海蝕の三叉槍"
+   ],
+   "mode": "replace",
+   "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step124",
+   "reading_notes": "護符(type2)。入場曲指定1張敵方從者給4傷(dmg_follower chosen_opp_follower,target_mode=opp_follower)。策動(0費,不可重複)破壞自身(destroy_amulet target=self)指定1張敵方從者給2傷；策動指定目標 sim 近似自選。",
+   "effects": {
+    "target_mode": "opp_follower",
+    "keywords": [],
+    "evo_keywords": [],
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 4
+       }
+      ]
+     },
+     {
+      "trigger": "act",
+      "condition_type": "none",
+      "act_cost": 0,
+      "act_repeatable": false,
+      "actions": [
+       {
+        "action_type": "destroy_amulet",
+        "target": "self"
+       },
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 2
+       }
+      ]
+     }
+    ]
+   }
   },
   {
    "card_ids": [
@@ -12761,6 +12841,56 @@
    ],
    "reading_notes": "逐段理解：常駐守護。入場曲：回復自己的主戰者2點生命。主戰者回血觸發（自己的回合）：隨機破壞1張敵方從者卡（自己的入場曲回血亦會觸發）。超進化時：發動與入場曲相同的能力（回復2點）。Step101 重核修正：evo_keywords 由 [ward] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例；sim _apply_evo_form 重授已有關鍵字無效果，故 [] 正確）。官方原文：official_cht/ja 10963110。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
+  },
+  {
+   "card_ids": [
+    10963210
+   ],
+   "names": [
+    "神紋猶拉緹奧",
+    "神紋ユラティオ"
+   ],
+   "mode": "replace",
+   "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step124",
+   "reading_notes": "護符(type2)6費。入場曲破壞戰場全部從者(destroy_follower target=all_followers,含我方)。消費1策動破壞自身,抽1,回復主戰者1。",
+   "effects": {
+    "target_mode": "none",
+    "keywords": [],
+    "evo_keywords": [],
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "destroy_follower",
+        "target": "all_followers"
+       }
+      ]
+     },
+     {
+      "trigger": "act",
+      "condition_type": "none",
+      "act_cost": 1,
+      "act_repeatable": false,
+      "actions": [
+       {
+        "action_type": "destroy_amulet",
+        "target": "self"
+       },
+       {
+        "action_type": "draw",
+        "value": 1
+       },
+       {
+        "action_type": "heal",
+        "target": "my_leader",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   }
   },
   {
    "card_ids": [
