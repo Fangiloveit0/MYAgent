@@ -86,12 +86,15 @@ def evaluate_main_vs_opponents(main_deck_ids, db, entries=None,
                                games_per_opponent=DEFAULT_GAMES_PER_OPPONENT,
                                policy=None, evaluator=None,
                                seed=None, archetypes_path=None,
-                               log_callback=None) -> dict:
+                               log_callback=None,
+                               should_stop=None) -> dict:
     """主方 vs 每位對手各 N 局（先/後攻交替）。
 
     回傳 {winrate, games, wins, losses, draws,
           per_opponent: {name: {...}}, warnings}；
     對手池為空時 winrate=None 不捏造。
+    should_stop() 回 True 時在對手邊界提前結束，回傳
+    stopped=True 的部分結果（已打完的對手勝率保留）。
     """
     from evolution import _play_one_game, _resolve_policy
     cards = getattr(db, "cards", db)
@@ -99,7 +102,8 @@ def evaluate_main_vs_opponents(main_deck_ids, db, entries=None,
     if entries is None:
         entries, warnings = opponent_entries(db, archetypes_path)
     result = {"winrate": None, "games": 0, "wins": 0, "losses": 0,
-              "draws": 0, "per_opponent": {}, "warnings": warnings}
+              "draws": 0, "per_opponent": {}, "warnings": warnings,
+              "stopped": False}
     games_per = max(1, int(games_per_opponent or 1))
     if not entries:
         warnings.append("對手池為空：請先 crawl + build-meta")
@@ -107,6 +111,13 @@ def evaluate_main_vs_opponents(main_deck_ids, db, entries=None,
     pol = _resolve_policy(db, policy=policy, evaluator=evaluator)
     rng = random.Random(seed)
     for entry in entries:
+        if should_stop is not None and should_stop():
+            result["stopped"] = True
+            if result["games"]:
+                result["winrate"] = round(
+                    (result["wins"] + 0.5 * result["draws"])
+                    / result["games"], 4)
+            return result
         stat = {"name": entry["name"], "archetype": entry["archetype"],
                 "games": 0, "wins": 0, "losses": 0, "draws": 0,
                 "winrate": None}
@@ -171,6 +182,26 @@ def compare_evaluations(before, after) -> dict:
 def format_targeted_result(result: dict) -> str:
     """針對性訓練結果顯示（純函式）。"""
     result = result or {}
+    if result.get("stopped"):
+        lines = ["針對性訓練已停止（使用者要求停止）。"]
+        before = result.get("before") or {}
+        if before.get("winrate") is not None:
+            lines.append(
+                f"停止前訓練前評估整體勝率："
+                f"{before['winrate'] * 100:.1f}%"
+                f"（{before.get('games', 0)} 局）")
+        stats = result.get("training_stats") or {}
+        if stats.get("winrate") is not None:
+            lines.append(
+                f"停止前訓練中主方勝率："
+                f"{stats['winrate'] * 100:.1f}%"
+                f"（{stats.get('wins', 0)}勝"
+                f"{stats.get('losses', 0)}敗"
+                f"{stats.get('draws', 0)}和）")
+        lines.append(
+            "訓練後評估未執行；已完成的訓練進度以最近一次 "
+            "checkpoint 為準，重新啟動會接續（resume）。")
+        return "\n".join(lines)
     if not result.get("ok"):
         lines = [f"針對性訓練未完成：{result.get('error') or '原因未明'}"]
         if result.get("guidance"):
@@ -258,11 +289,16 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                           weight_decay=None, dropout_rate=None,
                           early_stopping=True, ladder=True,
                           sandbox_feedback=True,
-                          sandbox_opponent_limit=14) -> dict:
+                          sandbox_opponent_limit=14,
+                          should_stop=None) -> dict:
     """針對性訓練完整流程：前評估 -> targeted 訓練 -> 後評估。
 
     train_fn/evaluate_fn 可注入（測試用）。失敗明示不假裝成功；
     成功存一筆 data/targeted_training.jsonl。
+    should_stop() 回 True 時在階段邊界提前結束（前/後評估為
+    對手邊界，訓練中為 episode 邊界——train_fn 接受時傳入，
+    否則只在訓練前後檢查），回傳 stopped=True 的結果，
+    不寫完成紀錄、不跑訓練後評估。
     """
     result = {"ok": False, "main_name": main_name or "使用中牌組",
               "episodes": int(episodes or 0), "opponent_count": 0,
@@ -274,7 +310,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
               "anti_overfit_info": None,
               "episodes_per_sec": None, "ladder": None,
               "ladder_state": None, "matchmaking": None,
-              "sandbox_feedback": None, "sandbox_sync": None}
+              "sandbox_feedback": None, "sandbox_sync": None,
+              "stopped": False}
     main_ids = [str(c) for c in (main_deck_ids or [])]
     if len(main_ids) != 40:
         result["error"] = (
@@ -374,7 +411,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                 main_ids, db, entries=entries,
                 games_per_opponent=games_per_opponent,
                 evaluator=evaluator, seed=seed,
-                log_callback=log_callback)
+                log_callback=log_callback,
+                should_stop=should_stop)
 
         if log_callback:
             log_callback(
@@ -382,6 +420,11 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                 f"對手 {len(entries)} 套主流+變體，"
                 "先做訓練前評估…")
         result["before"] = evaluate()
+        if (result["before"] or {}).get("stopped") or (
+                should_stop is not None and should_stop()):
+            result["stopped"] = True
+            result["error"] = "使用者停止訓練"
+            return result
 
         if train_fn is not None:
             import inspect
@@ -389,6 +432,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
             extra = {}
             if "workers" in params:
                 extra["workers"] = workers
+            if "should_stop" in params:
+                extra["should_stop"] = should_stop
             if "opponent_league" in params:
                 extra["opponent_league"] = bool(opponent_league)
             for _k, _v in (("weight_decay", weight_decay),
@@ -421,7 +466,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                 early_stopping=bool(early_stopping),
                 extra_opponent_decks=sandbox_entries,
                 sandbox_replay_buffer=bool(sandbox_feedback),
-                sandbox_buffer_base_dir=base_dir)
+                sandbox_buffer_base_dir=base_dir,
+                should_stop=should_stop)
             stats = getattr(model, "_targeted_stats", None)
             result["league_info"] = getattr(
                 model, "_league_info", None)
@@ -429,6 +475,8 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                 model, "_reward_stats", None)
             result["anti_overfit_info"] = getattr(
                 model, "_anti_overfit_info", None)
+            result["stopped"] = bool(
+                getattr(model, "_user_stopped", False))
             parallel = getattr(model, "_parallel_info", None)
             if isinstance(parallel, dict):
                 result["parallel_info"] = parallel
@@ -444,6 +492,12 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
                 result["sandbox_feedback"]["opponents_added"] = \
                     feedback_info["extra_opponents"]
         result["training_stats"] = stats
+        if result.get("stopped") or (
+                should_stop is not None and should_stop()) or (
+                isinstance(stats, dict) and stats.get("stopped")):
+            result["stopped"] = True
+            result["error"] = "使用者停止訓練"
+            return result
         if isinstance(stats, dict) and stats.get("ok") is False:
             result["error"] = stats.get("error") or "針對性訓練失敗"
             return result

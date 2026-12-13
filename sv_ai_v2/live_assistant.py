@@ -231,13 +231,13 @@ def format_live_status(status) -> str:
 # (功能, 現況, 建議優先級)；供報告與 UI 提示引用，不假裝已實作。
 UI_FEATURE_INVENTORY = (
     ("打牌助手開啟/停止（live overlay）", "Step80 新增第 7 分頁+頂部按鈕", "已完成"),
-    ("感知診斷 diag（一鍵截圖辨識檢查）", "CLI --mode diag，UI 無入口", "高"),
+    ("感知診斷 diag（一鍵截圖辨識檢查）", "CLI --mode diag；UI 第 7 分頁「診斷與報告」", "高"),
     ("勝率校準 calibrate", "CLI --mode calibrate，UI 只顯示狀態", "高"),
     ("效能 bench（Alt+S sims 推薦）", "CLI --mode bench，UI 無入口", "中"),
-    ("實戰勝率報告 match-report", "CLI --mode match-report，UI 只顯示統計", "中"),
-    ("主流構築過期檢查 check-meta", "CLI --mode check-meta，UI 無入口", "中"),
+    ("實戰勝率報告 match-report", "CLI --mode match-report；UI 第 7 分頁「診斷與報告」", "中"),
+    ("主流構築過期檢查 check-meta", "CLI --mode check-meta；UI 第 7 分頁「診斷與報告」", "中"),
     ("重爬卡池+重編牌效 crawl/compile", "setup_all.bat，UI 無一鍵", "中"),
-    ("牌效稽核報告檢視（needs_llm/人工覆寫覆蓋）", "data/*.txt 產出，UI 無檢視", "高"),
+    ("牌效稽核報告檢視（needs_llm/人工覆寫覆蓋）", "data/*.txt 產出；UI 第 7 分頁「診斷與報告」檢視", "高"),
     ("環境變化警報（主流/變體更新提醒）", "未實作", "低"),
     ("桌面捷徑/打包 exe", "install_shortcut.bat/build_exe.bat，UI 無入口", "低"),
 )

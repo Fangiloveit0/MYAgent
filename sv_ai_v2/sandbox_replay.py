@@ -20,6 +20,14 @@ Nai 選加沙盒對局回放：沙盒推演時記錄冠軍/精選對局的
   env.emblems；舊回放無此鍵，讀取時以空列對待，不補假
   資料）；護符實體 {card, countdown}、紋章 dict（name／
   countdown）只取顯示欄位，不存 effects_v2 全文。
+- Step114 D（P1-8）：回放格式 v2——頂層加 deck_ids（雙方
+  40 張牌表，a/b 對應 outcome 的 A/B 方）與 effects_v2
+  對照表（amulets 以 card_id、emblems 以名稱查；錄製時
+  自 env 收集、缺 effects_v2 者不記）；每步加 events
+  欄位（逐筆事件清單，結構 {kind, text, card_name?,
+  value?, player?}）。sim 的 step() 只回 bool、不對外
+  揭露觸發歸因，故現階段 events 為空列（格式預留，見
+  REPORT_D）；舊格式（v1，無此三欄）讀取不受影響。
 - 回放檔與沙盒狀態分開存 data/sandbox_replays.json
   （原子寫入、上限 30 局、id 去重），沙盒 checkpoint
   不被回放拖慢；重置沙盒時回放一併封存不刪除。
@@ -259,6 +267,10 @@ def record_game(deck_ids_a, deck_ids_b, cards, policy,
     outcome 1=A 勝 / 0=和 / -1=A 敗，與
     evolution._play_one_game 同種子同 policy 結果一致。
     meta 供沙盒填入雙方 AI 名稱/職業/CR 等，併入 replay。
+    Step114 D（格式 v2）：頂層加 deck_ids（雙方牌表）與
+    effects_v2（護符／紋章效果對照表），每步加 events
+    欄位（逐筆事件清單；現階段 sim 不揭露觸發歸因，
+    為空列，僅作格式預留）。
     """
     from module_2_simulator import SVHeadlessEnv
     deck_a = [cards[cid] for cid in deck_ids_a]
@@ -274,10 +286,13 @@ def record_game(deck_ids_a, deck_ids_b, cards, policy,
     meta = dict(meta or {})
     player_names = meta.get("player_names") or ["玩家1", "玩家2"]
     replay = {
-        "version": 1,
+        "version": 2,
         "seed": seed,
         "a_is_first": bool(a_is_first),
         "player_names": list(player_names),
+        "deck_ids": {"a": [str(c) for c in deck_ids_a],
+                     "b": [str(c) for c in deck_ids_b]},
+        "effects_v2": {"amulets": {}, "emblems": {}},
         "initial": snapshot_env(env),
         "steps": [],
         "outcome": 0,
@@ -285,6 +300,37 @@ def record_game(deck_ids_a, deck_ids_b, cards, policy,
         "turns": _int(getattr(env, "turn", 1), 1),
         "meta": meta,
     }
+
+    def _collect_effects():
+        """收集護符／紋章 effects_v2（只記首次見到的）。
+
+        護符卡 dict（compile 寫入 card["effects_v2"]）與紋章
+        dict（gain_emblem 寫入 effects_v2）皆在 env 上可取；
+        缺 effects_v2 者不記、不編造。深拷貝避免後續 sim
+        變動污染已錄製的對照表。
+        """
+        import copy as _copy
+        table = replay.setdefault(
+            "effects_v2", {"amulets": {}, "emblems": {}})
+        amulet_entities = getattr(env, "amulet_entities", None) \
+            or [[], []]
+        emblems = getattr(env, "emblems", None) or [[], []]
+        for side in (0, 1):
+            for entity in amulet_entities[side]:
+                card = (entity or {}).get("card") or {}
+                fx = card.get("effects_v2")
+                cid = str(card.get("id") or "")
+                if fx is not None and cid \
+                        and cid not in table["amulets"]:
+                    table["amulets"][cid] = _copy.deepcopy(fx)
+            for emblem in emblems[side]:
+                fx = (emblem or {}).get("effects_v2")
+                name = str((emblem or {}).get("name") or "")
+                if fx is not None and name \
+                        and name not in table["emblems"]:
+                    table["emblems"][name] = _copy.deepcopy(fx)
+
+    _collect_effects()
 
     def append_step(action, label, actor, illegal=False):
         replay["steps"].append({
@@ -297,8 +343,10 @@ def record_game(deck_ids_a, deck_ids_b, cards, policy,
             "action": int(action),
             "label": label,
             "illegal": bool(illegal),
+            "events": [],
             "snapshot": snapshot_env(env),
         })
+        _collect_effects()
 
     steps = 0
     while not env.done and steps < int(max_steps):
