@@ -42,9 +42,10 @@ from module_1_database import (
     CRAWL_MAX_RETRIES, CRAWL_PAGE_DELAY_SEC,
     DEFAULT_CRAWL_MAX_PAGES,
     CardDatabase, _edit_distance, api_page_offsets,
-    build_card_list_api_url, deck_copy_cap, is_deck_card,
-    normalize_card_name, should_continue_api_pagination,
-    try_parse_card_payload,
+    assess_card_items_language, build_card_list_api_url,
+    deck_copy_cap, establish_language_context, is_deck_card,
+    new_language_context, normalize_card_name,
+    should_continue_api_pagination, try_parse_card_payload,
 )
 
 # Step 31：BASE_DIR 來自 config（frozen 時為 exe 目錄，與
@@ -652,12 +653,12 @@ def fetch_api_names(lang="ja", max_pages=DEFAULT_CRAWL_MAX_PAGES,
               "請先 pip install -r requirements.txt 並執行 "
               "python -m playwright install chromium")
         return {}
-    locale = {"ja": "ja-JP", "cht": "zh-TW"}.get(lang)
     accept = {"ja": "ja-JP,ja;q=0.9",
               "cht": "zh-TW,zh;q=0.9"}.get(lang, "ja-JP,ja;q=0.9")
     list_url = JA_CARD_LIST_URL if lang == "ja" else \
         "https://shadowverse-wb.com/cht/deck/cardslist/?page=1"
     items_by_id = {}
+    language_failed = False
     with sync_playwright() as p:
         # Step 32 G6：Chromium 未安裝時 launch 拋例外；友善
         # 失敗回 {}（呼叫端以本機對照續行並列缺漏），不 traceback。
@@ -672,17 +673,38 @@ def fetch_api_names(lang="ja", max_pages=DEFAULT_CRAWL_MAX_PAGES,
                   "不含瀏覽器），或改用已備好的 data 資料。"
                   "本次改以本機對照續行。")
             return {}
-        context = browser.new_context(locale=locale) if locale \
-            else browser.new_context()
+        context = new_language_context(browser, lang)
         page = context.new_page()
-        try:
-            page.goto(list_url, wait_until="networkidle",
-                      timeout=30000)
-            page.wait_for_timeout(400)
-        except Exception as exc:
-            print(f"[BuildMeta] 列表頁開啟失敗（{type(exc).__name__}），"
-                  "仍嘗試直接請求 API（預設回日文）。")
-        for offset in api_page_offsets(max_pages):
+        # Step84：等頁面自身 CardList 回應驗證語言，第一頁
+        # 直接採用；語言確證錯誤回 {} 不冒充目標語言卡名。
+        established = establish_language_context(
+            page, list_url, lang, log=print)
+        if established["assessment"] and \
+                not established["assessment"]["ok"]:
+            print(f"[BuildMeta] 語言 context 建立失敗"
+                  f"（{established['error']}），本次不使用 "
+                  "API 卡名，改以本機對照續行。")
+            browser.close()
+            return {}
+        offsets = api_page_offsets(max_pages)
+        if established["ok"] and established["items"]:
+            for item in established["items"]:
+                cid = str(item.get("card_id") or item.get("id")
+                          or "")
+                if cid:
+                    items_by_id.setdefault(cid, item)
+            print(f"[BuildMeta] API offset=0 完成（頁面自身回應，"
+                  f"語言已驗證），本頁 "
+                  f"{len(established['items'])} 張，累計 "
+                  f"{len(items_by_id)} 張")
+            if not should_continue_api_pagination(
+                    len(established["items"])):
+                offsets = []
+            else:
+                offsets = offsets[1:]
+                if page_delay > 0:
+                    time.sleep(page_delay)
+        for offset in offsets:
             url = build_card_list_api_url(offset)
             items, ok = [], False
             for attempt in range(CRAWL_MAX_RETRIES + 1):
@@ -695,7 +717,19 @@ def fetch_api_names(lang="ja", max_pages=DEFAULT_CRAWL_MAX_PAGES,
                     items, error = try_parse_card_payload(
                         resp.text(), url=url, image_lang="cht")
                     if not error:
-                        ok = True
+                        assessment = \
+                            assess_card_items_language(items, lang)
+                        if assessment["ok"]:
+                            ok = True
+                            break
+                        print(f"[BuildMeta] API offset={offset} "
+                              f"語言錯誤：{assessment['reason']}，"
+                              "重建語言 context 重試")
+                        language_failed = True
+                        if attempt < CRAWL_MAX_RETRIES:
+                            establish_language_context(
+                                page, list_url, lang, log=print)
+                            continue
                         break
                     print(f"[BuildMeta] API offset={offset} 解析失敗"
                           f"：{error}")
@@ -718,6 +752,9 @@ def fetch_api_names(lang="ja", max_pages=DEFAULT_CRAWL_MAX_PAGES,
             if page_delay > 0:
                 time.sleep(page_delay)
         browser.close()
+    if language_failed and items_by_id:
+        print("[BuildMeta] 警告：部分分頁語言錯誤已丟棄，"
+              f"僅使用已驗證語言的 {len(items_by_id)} 張對照。")
     return items_by_id
 
 
