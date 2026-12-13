@@ -23,7 +23,7 @@ python -m playwright install chromium
 ```powershell
 python main.py --mode crawl --max-pages 60  # 抓取官網完整卡片資料庫（不足一頁自動停）
 python main.py --mode compile --provider local  # 效果編譯（更新後重跑；亦可 python compile_effects_llm.py --provider local）
-python main.py --mode build-meta   # 13 套主流構築 card_id 對應
+python main.py --mode build-meta   # 14 套主流構築 card_id 對應
 python main.py --mode import-deck --file meta_decks\06_midrange_abysscraft.txt
 python main.py --mode train --episodes 500
 ```

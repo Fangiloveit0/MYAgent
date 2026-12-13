@@ -249,9 +249,9 @@ def card(cid="1", cost=1, typ="follower", **kw):
 
 
 class TestMetaDecks16(unittest.TestCase):
-    def test_thirteen_decks_total_40(self):
+    def test_fourteen_decks_total_40(self):
         files = sorted(glob.glob(os.path.join(META_DIR, "[0-9][0-9]_*.txt")))
-        self.assertEqual(len(files), 13)
+        self.assertEqual(len(files), 14)
         for f in files:
             total = 0
             for line in open(f, encoding="utf-8"):
@@ -264,7 +264,7 @@ class TestMetaDecks16(unittest.TestCase):
     def test_draft_priors_sum_one_and_totals(self):
         draft = json.load(open(os.path.join(
             META_DIR, "meta_archetypes_draft.json"), encoding="utf-8"))
-        self.assertEqual(sum(len(v) for v in draft.values()), 13)
+        self.assertEqual(sum(len(v) for v in draft.values()), 14)
         for cid, archs in draft.items():
             self.assertAlmostEqual(sum(a["prior"] for a in archs), 1.0,
                                    places=6, msg=cid)

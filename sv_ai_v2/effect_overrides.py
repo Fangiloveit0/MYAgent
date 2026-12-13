@@ -149,7 +149,7 @@ def apply_override(compiled: dict, entry: dict) -> dict:
 
 
 def core_card_names(meta_dir=None) -> dict:
-    """主流 13 套代表構築的核心卡清單 {卡名: [牌組...]}。
+    """主流 14 套代表構築的核心卡清單 {卡名: [牌組...]}。
 
     供覆寫覆蓋率盤點：哪些核心卡已有人工覆寫、哪些仍靠
     自動解析（待逐張補）。只讀代表構築 .txt，不含 variants。

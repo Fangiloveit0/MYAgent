@@ -1,6 +1,6 @@
 """Step 43B：自我演進變體引擎（evolution）。
 
-以現有主流構築（13 套代表表 + meta_decks/variants/ 變體，
+以現有主流構築（14 套代表表 + meta_decks/variants/ 變體，
 經 data/meta_archetypes.json 的 deck_ids 載入）為母體，用遺傳
 算法（突變 / 交叉 / 合法性修復）產生新變體，以模擬器自我對局
 （貪婪策略，或呼叫端提供的 brain evaluator/policy）對主流池
