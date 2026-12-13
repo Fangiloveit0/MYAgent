@@ -51,7 +51,7 @@ binaries = []
 hiddenimports = [
     # 本專案模組（main 為入口，其餘多為延遲 import）
     "bench", "build_meta", "calibration", "check_meta",
-    "auto_update", "class_icon", "control_panel", "deck_import", "evolution", "targeted_training", "league_training", "reward_system", "anti_overfit", "ladder_cr", "overnight_training", "ladder_sandbox", "sandbox_replay", "shared_model", "effect_overrides", "live_assistant",
+    "auto_update", "class_icon", "control_panel", "deck_import", "evolution", "targeted_training", "league_training", "reward_system", "anti_overfit", "ladder_cr", "overnight_training", "ladder_sandbox", "sandbox_replay", "shared_model", "effect_overrides", "live_assistant", "manual_authoring",
     "compile_effects_llm",
     "config", "curriculum", "explain", "io_utils", "ismcts_config",
     "launcher", "match_log", "match_report", "reset_model_state",

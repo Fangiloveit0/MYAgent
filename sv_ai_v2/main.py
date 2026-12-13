@@ -192,7 +192,7 @@ if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()
     parser = argparse.ArgumentParser(description="Shadowverse: Worlds Beyond AI Suite v2.0")
-    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "check-meta", "bench", "match-report", "calibrate", "ui", "sandbox"],
+    parser.add_argument("--mode", choices=["crawl", "compile", "train", "live", "diag", "import-deck", "build-meta", "check-meta", "bench", "match-report", "calibrate", "ui", "sandbox", "manual-effects"],
                         default="live",
                         help="diag: 手牌辨識診斷，存 data/hand_crop_*.png "
                              "並印出 pHash 候選距離；"
@@ -212,11 +212,28 @@ if __name__ == "__main__":
                              "主流/變體構築依CR配對，CR<1500淘汰"
                              "填補新變體，整夜推演看排行榜；預設以"
                              "與針對性訓練相同模型批次推演，無權重"
-                             "降級貪婪並明示）")
+                             "降級貪婪並明示）；"
+                             "manual-effects: 牌效逐張人工編寫（Step81，"
+                             "--manual-cmd queue/template/check/submit/"
+                             "progress/verify-all，工具不自動生成牌效，"
+                             "見 MANUAL_EFFECTS.md）")
     # Step 35B：check-meta 指定「今天」以便重現檢查結果
     parser.add_argument("--check-date", type=str, default=None,
                         help="check-meta: 指定今天 YYYY-MM-DD"
                              "（預設本機日期）")
+    # Step81：牌效逐張人工編寫（manual_authoring.py）
+    parser.add_argument("--manual-cmd", type=str, default="queue",
+                        choices=["queue", "show", "template",
+                                 "check", "submit", "progress",
+                                 "verify-all"],
+                        help="manual-effects: 子指令（預設 queue）")
+    parser.add_argument("--manual-target", type=str, default="",
+                        help="manual-effects: 卡名/card_id"
+                             "（show/template）或工作表路徑"
+                             "（check/submit）")
+    parser.add_argument("--manual-limit", type=int, default=20,
+                        help="manual-effects queue: 顯示張數"
+                             "（預設 20）")
     # Step 32：勝率校準蒐集參數（Step37B 預設 60->90 局：
     # 60 局實測 175 樣本 <200 被拒，90 局預期約 260 點）
     parser.add_argument("--games", type=int,
@@ -445,6 +462,17 @@ if __name__ == "__main__":
         # CardDatabase 避免啟動等待/種子寫入）。
         from control_panel import run_control_panel
         sys.exit(run_control_panel())
+    if args.mode == "manual-effects":
+        # Step81：人工編寫工具自行讀 data/cards.json，
+        # 不需 CardDatabase（避免種子寫入/啟動等待）。
+        from manual_authoring import run_manual_authoring
+        if args.manual_cmd in ("show", "template"):
+            sys.exit(run_manual_authoring(
+                args.manual_cmd, card_query=args.manual_target,
+                limit=args.manual_limit))
+        sys.exit(run_manual_authoring(
+            args.manual_cmd, file_path=args.manual_target,
+            limit=args.manual_limit))
     db = CardDatabase()
     if args.mode == "build-meta":
         from build_meta import build_meta

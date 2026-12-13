@@ -87,6 +87,7 @@ calibrate 不必重訓）。結束碼：0 全成功、1 致命停點、2 跑完�
 | `python main.py --mode live [--sims N]` | sims 手動覆寫（預設讀 ismcts_config 並依實測微調，目標 Alt+S < 1 秒） |
 | `python main.py --mode sandbox [--hours 8] [--sandbox-agents 10] [--sandbox-policy model\|heuristic] [--sandbox-batch-size N]` | 天梯沙盒：預設以與針對性訓練相同模型批次推演（同一 AI，CUDA 整批上 GPU；無權重降級貪婪並明示），對局樣本存入回饋 buffer |
 | `python main.py --mode train --targeted [--no-sandbox-feedback]` | 針對性訓練：沙盒高 CR 構築加入對手池、回饋樣本混入梯度更新，訓練後沙盒 CR 向 1500 壓縮以新模型重新定位（--no-sandbox-feedback 停用閉環） |
+| `python main.py --mode manual-effects --manual-cmd queue\|template\|check\|submit\|progress\|verify-all [--manual-target <卡名/工作表>]` | 牌效逐張人工編寫（Step81）：卡文自然語言理解後人工填寫覆寫，工具只排佇列/給範本/驗證讀回，不自動生成牌效；流程見 `MANUAL_EFFECTS.md` |
 
 ## 快捷鍵（live 模式）
 
