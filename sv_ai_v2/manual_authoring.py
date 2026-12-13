@@ -71,6 +71,18 @@ _KEYWORD_ZH = {
     "storm": "疾馳", "rush": "突進", "ward": "守護",
     "bane": "必殺", "drain": "吸血", "ambush": "潛伏",
     "intimidate": "威壓", "barrier": "障壁",
+    # Step91：double_attack 可授予（90034350 宏大的回歸；顯示用二回攻擊）
+    "double_attack": "二回攻擊",
+    # Step103 A1：triple_attack 可授予（10654110 枯渴的神魔‧阿爾梅斯
+    # 超進化時授予自身；顯示用三回攻擊）
+    "triple_attack": "三回攻擊",
+    # Step103 A1：cannot_attack 可授予（10821120 寡言的暗殺者‧夏莉
+    # 進化時授予指定敵方從者；顯示用不能攻擊，與 sandbox_replay 譯名一致）
+    "cannot_attack": "不能攻擊",
+    # Step99C：light_rune 補中文對照（10603110 徘徊黑暗的野獸
+    # 隨機池含光紋；此前 _KEYWORDS 有 light_rune 但此表缺漏，
+    # 讀回摘要會顯示英文原名）
+    "light_rune": "光紋",
 }
 _TRIGGER_ZH = {
     "fanfare": "入場曲/使用時", "evolve": "進化時",
@@ -88,6 +100,9 @@ _TRIGGER_ZH = {
     "card_drawn": "抽牌時", "follower_damaged": "此從者受傷時",
     "leader_damaged": "我方主戰者受傷時",
     "unsupported": "未支援觸發（sim 不執行）",
+    # --- Step99B 新增 ---
+    "hand_fusion": "與此卡進行融合時（目標角色）",
+    "hand_fused_as_material": "此卡被當作融合素材時（素材角色）",
 }
 _CONDITION_ZH = {
     "none": "無條件", "combo": "連擊", "earth_rite": "土之秘術",
@@ -97,6 +112,9 @@ _CONDITION_ZH = {
     "rally": "連携", "fusion": "融合", "threshold": "門檻",
     "enhance": "爆能強化", "faith": "信仰", "skybound": "奧義",
     "rally_this_turn": "本回合連携",
+    "target_is_my_amulet": "指定目標為自己的護符卡",
+    # --- Step99E 新增 ---
+    "used_costs_cover_1_to_8": "本局已使用卡片原始消費含 1～8 全部",
     "unsupported": "未支援條件（sim 不發動）",
 }
 _TARGET_ZH = {
@@ -105,9 +123,16 @@ _TARGET_ZH = {
     "chosen_opp_follower": "指定敵方從者",
     "chosen_my_follower": "指定我方從者",
     "chosen_any_follower": "指定任一從者",
+    # Step102A：戰場卡片指定（含護符）
+    "chosen_opp_card": "指定敵方戰場卡片",
+    "chosen_my_card": "指定我方戰場卡片",
+    "chosen_any_card": "指定任一戰場卡片",
     "random_opp_follower": "隨機敵方從者",
     "random_my_follower": "隨機我方從者",
     "random_follower": "隨機從者",
+    # Step103A2：手牌指定（單張）
+    "chosen_my_hand_follower": "指定自己手牌從者",
+    "chosen_my_hand_spellboost": "指定自己手牌魔力增幅時卡片",
     "all_opp_followers": "敵方全體從者",
     "all_my_followers": "我方全體從者",
     "all_followers": "雙方全體從者",
@@ -338,17 +363,33 @@ def _describe_action(act: dict) -> str:
         parts.append(f"數值={v}/{sv}" if sv else f"數值={v}")
     if act.get("value_source"):
         parts.append(f"變量來源={act['value_source']}")
+    if act.get("secondary_source"):
+        parts.append(f"次要變量來源={act['secondary_source']}")
+    if act.get("filter_last_words"):
+        # Step99A：bool 值 True==1，通用迴圈的 `val not in
+        # (..., 1)` 會誤排除，故在此明示。
+        parts.append("filter_last_words=true")
     if kw:
         parts.append(f"關鍵字={kw}")
+    if act.get("keyword_pool"):
+        parts.append("隨機關鍵字池=" + "、".join(
+            _KEYWORD_ZH.get(k, k)
+            for k in act["keyword_pool"]))
+    if act.get("filter_damaged"):
+        parts.append("只取已受傷")
     if act.get("token_name"):
         parts.append(f"衍生物={act['token_name']}")
     for key in ("filter_type", "filter_cost", "filter_cost_max",
                 "filter_cost_min", "filter_class_id",
-                "distinct_name", "source", "duration",
+                "filter_name", "distinct_name", "source", "duration",
                 "target_count", "hp_value"):
         val = act.get(key)
-        if val not in (None, "", -1, False, 1) or (
-                key == "target_count" and val not in (None, 1)):
+        # Step99E：值 1 只有 target_count 是預設（不印），其餘
+        # 欄位的 1 皆有意義（filter_class_id=1 精靈、
+        # filter_cost=1、distinct_name=True），須印出；舊版
+        # 一律排除 1，會使上述欄位在讀回時靜默消失。
+        if val not in (None, "", -1, False) and not (
+                key == "target_count" and val == 1):
             parts.append(f"{key}={val}")
     return " ".join(parts)
 
@@ -372,7 +413,9 @@ def describe_effects(effects: dict) -> list:
                          "cannot_attack", "double_attack",
                          "cannot_be_attacked",
                          "cannot_be_destroyed_by_effects",
-                         "must_be_targeted", "cannot_evolve")
+                         "must_be_targeted", "cannot_evolve",
+                         # Step99B：無法使用（90071210/20 核）
+                         "unusable")
              if effects.get(k)]
     if flags:
         lines.append("常駐旗標：" + "、".join(flags))
@@ -396,6 +439,9 @@ def describe_effects(effects: dict) -> list:
             extra.append("僅進化後")
         if br.get("choose_group"):
             extra.append(f"選擇群組{br['choose_group']}")
+        if br.get("random_group"):
+            extra.append(f"隨機群組{br['random_group']}"
+                         f"（挑{br.get('random_pick', 0) or 1}個）")
         if br.get("act_cost"):
             extra.append(f"策動費用{br['act_cost']}PP")
         head = f"分支{i + 1}【{trig}】條件：{cond_zh}"
@@ -498,6 +544,11 @@ def check_worksheet(ws: dict) -> dict:
             for act in br.get("actions") or []:
                 if isinstance(act, dict) and act.get("keyword"):
                     used_kw.add(act["keyword"])
+                # Step99C：隨機池關鍵字亦計入已用關鍵字
+                if isinstance(act, dict):
+                    used_kw |= {k for k in
+                                (act.get("keyword_pool") or [])
+                                if isinstance(k, str)}
     for kw in sorted(used_kw):
         zh = _KEYWORD_ZH.get(kw, kw)
         if zh not in text:

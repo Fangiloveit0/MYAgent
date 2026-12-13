@@ -53,6 +53,13 @@ TriggerType = Literal[
     "hand_evidence_act", # 手牌中：自己進行證據護符策動時
     "hand_end_of_turn",  # 手牌中：自己回合結束時
     "hand_fusion",       # 與此卡進行融合時（手牌中）
+    # --- Step99B 新增 ---
+    # hand_fusion 是「目標角色」觸發（打出融合卡時，在被打出的
+    # 目標卡上執行；素材卡自身的 hand_fusion 不發動——素材若
+    # 沿用 hand_fusion，瑟霏等卡被當素材時會誤觸目標效果）。
+    # 素材角色融合時另用 hand_fused_as_material（90071210/20
+    # 未來/過往之核：被當素材消耗時變身，留在手牌）。
+    "hand_fused_as_material",  # 手牌中：此卡被當作融合素材消耗時
     "discarded",         # 此卡被捨棄時
     "clash",             # 交戰時（與從者戰鬥，攻擊/被攻擊皆）
     "ally_evolved",      # 自己的從者進化時（常駐/紋章/信仰）
@@ -62,6 +69,8 @@ TriggerType = Literal[
     "fusion_performed",  # 自己進行融合時（場上/紋章）
     "amulet_fusion",     # 自己將護符卡進行融合時
     "ally_card_vanished",# 自己卡片在戰場消失時（非破壞離場）
+    "ally_amulet_destroyed", # 自己的護符卡被破壞時（Step99 D2）
+    "opp_card_vanished", # 敵方從者卡在戰場上消失時（Step99 D2）
     "sequential_end_of_turn", # 依序發動（sequence_index）
     "leader_healed",     # 自己主戰者回復生命時
     "ally_attack",       # 自己的從者攻擊時（紋章）
@@ -88,6 +97,19 @@ ConditionType = Literal[
     "skybound",   # 奧義/解放奧義：回合+進化次數 >= threshold
     "rally_this_turn",  # 本回合已進行連携（Step72 補 Literal，原遺漏）
     "unsupported",  # 未知/替代費用條件：sim 不發動，避免無條件誤觸
+    # --- Step99A 新增 ---
+    "target_is_my_amulet",  # Step99A：本 trigger 內先前破壞動作
+    # 指定的目標是自己的護符卡（讀 _last_target_is_my_amulet
+    # 旗標；破壞分支須排在本分支之前，見 module_2 說明）
+    # --- Step99 D1 新增 ---
+    "strike_vs_follower",  # 攻擊時：本次攻擊目標為從者（非主戰者；10704110）
+    # --- Step99E 新增 ---
+    "used_costs_cover_1_to_8",  # 本局自己已使用的卡片原始消費
+    # 包含 1～8 的全部數值（10903210 崩亂的監獄‧阿茲弗特
+    # 回合結束自毀條件；sim 以 used_costs 集合判定，
+    # threshold 無意義，慣例填 1；metric
+    # used_costs_covered_count + threshold 8 + op "==" 為
+    # 等價寫法，惟正規寫法用本條件）。
 ]
 
 # Step 22：action 層目標語意。"" 為舊資料預設，sim 依 action_type
@@ -97,6 +119,12 @@ ConditionType = Literal[
 TargetType = Literal[
     "", "self", "attacker",
     "chosen_opp_follower", "chosen_my_follower", "chosen_any_follower",
+    # --- Step102A 新增：戰場卡片指定（含護符）---
+    # 戰場實體（從者＋護符）每方上限 5，與既有出牌指定槽位數
+    # （敵方 t=2..6、我方 t=8..12）一致，故以「合併實體索引」
+    # 編碼，不動 ACTION_SIZE=160。見 module_2_simulator
+    # _board_entities / _resolve_targets chosen_*_card。
+    "chosen_any_card", "chosen_opp_card", "chosen_my_card",
     "random_opp_follower", "random_my_follower", "random_follower",
     "all_opp_followers", "all_my_followers", "all_followers",
     "all_other_my_followers", "all_other_followers",
@@ -109,6 +137,15 @@ TargetType = Literal[
     "random_other_my_follower",
     "highest_atk_opp_follower", "lowest_hp_opp_follower",
     "all_opp_followers_and_leader", "all_followers_and_leaders",
+    # --- Step103A2 新增：手牌指定（單張）---
+    # 手牌指定無 ACTION_SIZE 槽位（t_idx 只編戰場目標），故
+    # sim 以啟發式選取最佳手牌（見 module_2_simulator
+    # buff_hand_follower_single / spellboost_hand_single），
+    # target 僅標示選擇語意與 validator 准入，不經
+    # _resolve_targets（手牌 dict 非戰場 Follower）。
+    "chosen_my_hand_follower",  # 指定自己手牌中 1 張從者卡
+    "chosen_my_hand_spellboost",  # 指定自己手牌中 1 張擁有
+    # 【魔力增幅時】的卡片
 ]
 
 # Step 22：變量數值來源（value_source 非空時，執行值 = 來源計數 * value，
@@ -126,6 +163,23 @@ ValueSource = Literal[
     "evidence_acted_this_turn", "amulet_acted_this_turn",
     "last_discarded_count", "opp_hp_missing", "combo_plus_one",
     "my_board_original_cost_ge5_count",
+    # --- Step99A 新增：本回合被破壞的式神從者原始攻/血合計
+    # （90034120 式神‧貴人進場 +X/+Y；sim 在從者破壞路徑
+    # _cleanup_dead_followers 累計，回合開始歸零）---
+    "destroyed_shikigami_atk_sum_turn",
+    "destroyed_shikigami_hp_sum_turn",
+    # --- Step99B 新增 ---
+    "self_fusion_cost_sum", "fused_count", "self_fusion_kind_count",
+    # --- Step99 D1 新增 ---
+    "board_count_diff",  # 敵方戰場從者數 − 己方戰場從者數，下限 0（10811110）
+    "hp_lead",  # 己方主戰者生命 − 敵方主戰者生命，可為負（10851130）
+    "last_shuffled_count",  # 最近一次 shuffle_hand_to_deck 洗回張數（10932120）
+    # --- Step99E 新增 ---
+    "used_costs_covered_count",  # 本局已使用的卡片原始費用中
+    # 1～8 已覆蓋的數值個數（10903210；_metric 由 used_costs
+    # 集合計數；threshold 條件可用此 metric + threshold 8
+    # + op "==" 表達，惟正規寫法為專用條件
+    # used_costs_cover_1_to_8，見 ConditionType）。
 ]
 
 ActionType = Literal[
@@ -151,6 +205,7 @@ ActionType = Literal[
     "add_to_hand",          # 生成/回收 value 張卡加入手牌（source/token_name 近似）
     "tutor",                # 從牌庫檢索符合 filter 的卡加入手牌
     "copy_follower",        # 複製 target 從者召喚到我方場上
+    "summon_last_vanished", # Step99 D2：召喚最後消失的敵方從者複製體到我方場上（11064120）
     "copy_to_hand",         # 將此卡（或 target 從者原卡）複製加入手牌
     "bounce_follower",      # target 從者返回持有者手牌
     "banish_follower",      # 放逐 target 從者（不進墓地、不觸發謝幕曲）
@@ -162,6 +217,7 @@ ActionType = Literal[
     "set_cost_self",        # 此卡費用變為 value（靜態，可帶 condition）
     "draw_until",           # 抽牌直到手牌有 value 張
     "discard_hand",         # 捨棄 value 張手牌（rng 隨機近似玩家選擇）
+    "banish_hand",          # Step91：手牌消失 value 張（消費最低者優先，同費用隨機；不進墓地、不觸發捨棄）
     "shuffle_hand_to_deck", # value 張手牌洗回牌庫（rng 隨機近似）
     "steal_follower",       # 奪取 target 敵方從者操控權
     "gain_max_hp",          # 我方主戰者生命上限 +value 並回復 value
@@ -201,6 +257,61 @@ ActionType = Literal[
     "set_leader_max_hp",    # 主戰者生命最大值變為 value（side）
     "buff_deck_followers",  # 牌堆全部從者 +value/+secondary
     "gain_graveyard",       # 墓地 +value
+    # --- Step99A 新增（已破壞池機制，皆不移除墓地真卡）---
+    "copy_from_destroyed",  # 從自己已破壞池隨機複製符合 filter
+    # 的卡 1 張（value 張）加入手牌；破壞池為空不發動。
+    # 與 add_to_hand source=graveyard 不同：不移除真卡、
+    # 不扣墓地計數（10803110、10871130）。
+    "summon_from_destroyed",  # 從自己已破壞池隨機召喚符合
+    # filter 的卡到戰場；value=種類數、distinct_name=不同名
+    # 各 1 張；filter_type=amulet 時登記為護符實體（含倒數/
+    # 謝幕曲）；filter_last_words 只取有謝幕曲者。
+    # （10663210、10664110、10903210）
+    # --- Step99B 新增 ---
+    "faith_random_split",   # 天晶的深淵（90034330）：將當前信仰值
+                            # 隨機拆為 X+Y+Z（合計=faith_count）：
+                            # 剛召喚者 +X/+X、回復主戰者 Y、敵主戰者受 Z 傷
+    "transform_self_in_hand",  # 手牌/出牌前變身：原地改寫執行中
+                            # 卡片 dict 為 token_name 形態（hand_fusion /
+                            # hand_fused_as_material 分支用；場上從者
+                            # 變身仍用 transform_follower）
+    # --- Step99C 新增（隨機相關機制）---
+    "gain_random_keywords",  # 由 keyword_pool 無放回隨機抽 value 個授予
+    "trigger_fanfare",      # 再次發動入場曲（10604110 分支(4)遞迴觸發）
+    # --- Step99 D1 新增 ---
+    "mark_vanish",  # 使 target 從者獲得無法攻擊，並於其持有者回合
+                    # 結束時消失（不觸發謝幕曲；10704110）
+    # --- Step99E 新增 ---
+    "transform_hand_card",  # 手牌變身：指定（近似見 sim）自己手牌
+    # 1 張，原地改寫為敵方牌堆隨機 1 張卡的複製（不移除敵方
+    # 牌堆真卡；10602210 蒙受侵略的世界，策動）。
+    "copy_opp_hand_to_hand",  # 隨機複製敵方手牌 value 張不同名卡
+    # 加入自己手牌（不移除敵方手牌真卡；10912120 溫泉度假村
+    # 的獼猴）。與 copy_opp_deck_to_hand 對稱，來源是敵方
+    # 手牌——source 欄位語意皆以執行方為準（"hand" 在
+    # summon_from_deck 指自己手牌），無「敵方手牌」值，
+    # 故另立 action，不硬套 source。
+    "draw_then_summon_drawn",  # 抽 1 張；若為精靈從者卡則召喚到
+    # 戰場（不觸發入場曲，觸發進場類能力，與 summon_from_deck
+    # 同例），否則留手牌（11014120 播撒生命的異種；發動 2 次
+    # 時同一分支內寫 2 次，見 Step 100 草稿）。
+    "grant_last_words",  # 使 target 從者獲得謝幕曲（10953310 驅趕
+    # 死神）：在目標從者上附加 last_words 分支，召喚 1 張與
+    # 目標同名的卡片到戰場（value=次數，預設 1；實作見
+    # summon_same_name 與 Follower.granted_branches）。
+    "summon_same_name",  # 召喚 1 張與 context 從者（授予謝幕曲時
+    # 死亡的目標從者）同名的卡片複本到戰場。僅供 granted
+    # last_words 分支內部使用（sim 執行時以 context_follower
+    # 傳遞身分）；覆寫檔不直接寫此 action。
+    # --- Step103A2 新增：單張手牌指定 ---
+    "buff_hand_follower_single",  # 指定 1 張自己手牌中的從者卡
+    # +value/+secondary_value（啟發式選取最佳目標，見 sim；
+    # 與 buff_hand_follower 全體版區分，10853110）。
+    "spellboost_hand_single",  # 指定 1 張自己手牌中擁有
+    # 【魔力增幅時】的卡片，使其發動 value 次魔力增幅：
+    # 該卡 spellboost_count +value，並其 hand_spellboost
+    # 分支觸發 value 次（與 spellboost_hand 全體版區分，
+    # 10931120）。
 ]
 
 
@@ -208,7 +319,7 @@ class AtomicAction(BaseModel):
     action_type: ActionType
     value: int = Field(default=0, description="主要數值：傷害量、抽牌數、回復量、跳費數或攻擊力增益")
     secondary_value: int = Field(default=0, description="次要數值：生命值增益或召喚從者數量")
-    keyword: str = Field(default="", description="關鍵字名稱：storm, rush, ward, bane, drain, ambush, intimidate, barrier")
+    keyword: str = Field(default="", description="關鍵字名稱：storm, rush, ward, bane, drain, ambush, intimidate, barrier, light_rune, double_attack（Step91 可授予）、triple_attack（Step103 A1 可授予）、cannot_attack（Step103 A1/D 可授予）")
     # --- Step 22 附加欄位（皆有預設，舊 cards.json 缺欄位仍可讀）---
     target: TargetType = Field(default="", description="目標語意；空=依 action_type 與出牌指定推斷（舊行為）")
     target_count: int = Field(default=1, description="隨機目標個數")
@@ -241,6 +352,11 @@ class AtomicAction(BaseModel):
     filter_evolved: int = Field(default=-1, description="進化狀態過濾 -1不過濾 0進化前 1已進化")
     filter_other: bool = Field(default=False, description="排除自身")
     filter_fusion: bool = Field(default=False, description="只取擁有融合的卡")
+    # --- Step99A 附加欄位 ---
+    filter_last_words: bool = Field(
+        default=False, description="只取擁有謝幕曲的卡"
+        "（summon_from_destroyed 10663210/10664110："
+        "effects_v2 branches 含 trigger=last_words 者）")
     base_value: int = Field(default=0, description="value_source 基礎值：執行值=base+來源*value")
     generated_cost: int = Field(default=-1, description="生成卡費用覆寫；-1=原費用")
     bonus_atk: int = Field(default=0, description="剛召喚/剛入手者額外攻擊力")
@@ -250,11 +366,25 @@ class AtomicAction(BaseModel):
     emblem_countdown: int = Field(default=-1, description="紋章倒數；-1=無倒數")
     target_count_source: ValueSource = Field(default="", description="target_count 變量來源")
     duration: Literal["", "until_end_of_turn", "next_turn",
-                      "until_next_turn_end", "permanent"] = Field(
+                      "until_next_turn_end", "permanent",
+                      "until_end_of_opponent_turn",
+                      "until_opp_end_of_turn"] = Field(
         default="", description="持續時間；空/permanent=永久（舊行為）、"
         "until_end_of_turn=本回合（任一玩家回合結束到期）、"
         "next_turn=下個自己的回合、"
-        "until_next_turn_end=直到下個自己的回合結束（費用修正）")
+        "until_next_turn_end=直到下個自己的回合結束（費用修正）、"
+        "until_end_of_opponent_turn/until_opp_end_of_turn="
+        "到敵方回合結束為止（費用修正專用新軌，見 module_2；"
+        "Step103 A1 起關鍵字授予亦可用，如 10821120 夏莉，"
+        "見 module_2 temp_keywords_opp_end）")
+    # --- Step99C 附加欄位 ---
+    keyword_pool: list = Field(
+        default_factory=list,
+        description="gain_random_keywords 候選關鍵字池"
+                    "（validator 檢查每項皆在 _KEYWORDS 內）")
+    filter_damaged: bool = Field(
+        default=False,
+        description="只取已受到傷害的從者（當前 hp < max_hp）")
 
 
 class ConditionalBranch(BaseModel):
@@ -279,13 +409,40 @@ class ConditionalBranch(BaseModel):
     event_filter_cost_min: int = Field(default=-1, description="事件對象費用下限")
     event_filter_cost_max: int = Field(default=-1, description="事件對象費用上限")
     event_filter_class_id: int = Field(default=-1, description="事件對象職業")
+    # --- Step103D 新增 ---
+    event_filter_type: str = Field(default="", description="事件對象類型過濾（follower/spell/amulet；11004110 紋章僅從者卡使用時觸發，sim 以 _card_filter_ok 比對 context_card 的 type）")
     event_other: bool = Field(default=False, description="事件對象須為其他卡")
     event_own_turn: bool = Field(default=False, description="僅自己回合觸發")
+    # --- Step103B 附加欄位（10864110 躍進的姊妹紋章）---
+    event_filter_super_evolved: bool = Field(
+        default=False,
+        description="事件攻擊者須為已超進化（僅 ally_attack／"
+                    "strike 觸發有效：ally_attack 取 context_follower、"
+                    "strike 取 self_follower；其餘觸發視為不滿足）")
+    event_target_is_follower: bool = Field(
+        default=False,
+        description="本次攻擊目標須為從者（僅 ally_attack 觸發有效，"
+                    "讀 step() 攻擊流程所設 _last_attack_vs_follower；"
+                    "其餘觸發視為不滿足）")
     sequence_index: int = Field(default=0, description="依序發動序號（1起）")
+    # --- Step99C 附加欄位（隨機挑選，與 choose_group 擇優選一區分）---
+    random_group: int = Field(
+        default=0,
+        description="隨機挑選群組 id；0=非隨機，>0 同群組為候選池，"
+                    "執行時 sim 以 rng 無放回隨機挑 random_pick 個執行")
+    random_pick: int = Field(
+        default=0,
+        description="random_group 每次執行的挑選個數；<=0 視為 1，"
+                    ">= 候選數時全取（同組各分支應填相同值，取最大值）")
 
 
 class CardCompiledSchema(BaseModel):
-    target_mode: Literal["none", "opp_follower", "my_follower"] = Field(
+    target_mode: Literal["none", "opp_follower", "my_follower",
+                         # Step102A：戰場卡片指定（含護符）。出牌
+                         # 指定槽位沿用既有 5 格/方（合併實體索引），
+                         # 不動 ACTION_SIZE；super_evolve 等非出牌
+                         # 觸發無目標槽位，sim 以啟發式決定目標。
+                         "any_card", "opp_card", "my_card"] = Field(
         default="none",
         description="打出此卡時是否需要手動指定單一目標；全體傷害或隨機目標填 none"
     )
@@ -319,6 +476,11 @@ class CardCompiledSchema(BaseModel):
     ignore_ward: bool = Field(default=False, description="可無視守護攻擊")
     fusion_target: str = Field(default="", description="融合對象（卡片/護符卡/特徵）")
     light_rune: bool = Field(default=False, description="光紋（常駐標記）")
+    # --- Step99B 常駐旗標 ---
+    unusable: bool = Field(
+        default=False,
+        description="無法使用（90071210/20 未來/過往之核）："
+                    "sim 出牌流程拒絕打出，legal mask 不列出")
 
 
 SYSTEM_PROMPT = """你是一個《闇影詩章：凌越世界（Shadowverse: Worlds Beyond）》卡牌規則編譯器。
@@ -334,7 +496,7 @@ SYSTEM_PROMPT = """你是一個《闇影詩章：凌越世界（Shadowverse: Wor
    - 若為「入場曲 ...；若自己已超進化，則額外...」，前者為 condition_type="none"，後者為 trigger="fanfare", condition_type="super_evolved_state"。
    - 「進化時 ...」設定 trigger="evolve"（超進化時兩者皆觸發，由模擬器處理，勿自行複製分支）。
    - 輸入若分「本體文/進化文」兩段：進化文的常駐關鍵字填 evo_keywords（勿填 keywords），進化文的謝幕曲/攻擊時等非進化觸發分支加 evolved_only=true。
-6. 目標模式判定：只有明確寫「給予1個敵方從者...」或「破壞1個敵方從者」時 target_mode 才填 "opp_follower"；寫「給予1個自己的從者...」填 "my_follower"；寫「隨機1個」或「全體」一律填 "none"。
+6. 目標模式判定：只有明確寫「給予1個敵方從者...」或「破壞1個敵方從者」時 target_mode 才填 "opp_follower"；寫「給予1個自己的從者...」填 "my_follower"；寫「隨機1個」或「全體」一律填 "none"。Step102A：寫「指定1張戰場上的卡片」（從者或護符皆可）填 "any_card"；寫「指定1張敵方戰場上的卡片」填 "opp_card"；寫「指定1張自己戰場上的卡片」填 "my_card"；對應 action.target 用 chosen_any_card / chosen_opp_card / chosen_my_card（破壞/放逐動作依目標實體類型分派，從者走從者路徑、護符走護符路徑）。注意：target_mode 只描述「出牌時」的指定；超進化時等非出牌觸發的指定不在此填（sim 以啟發式決定目標）。
 7. 無能力白板卡請回傳空的 keywords 與 branches 陣列。
 8. Step22 目標語意：隨機/全體/雙方目標填 action.target（如 random_opp_follower、
    all_followers、both_leaders），隨機個數填 target_count；指定單體填 chosen_*。
@@ -377,7 +539,27 @@ SYSTEM_PROMPT = """你是一個《闇影詩章：凌越世界（Shadowverse: Wor
     手牌費用+N 用 cost_increase_hand（target=opp_leader/my_leader）；
     任一從者指定 target="chosen_any_follower"；其他所有從者
     target="all_other_followers"；紋章/倒數/封印/不能使用卡片
-    無對應 action，不得臆測（規則式標 needs_llm）。"""
+    無對應 action，不得臆測（規則式標 needs_llm）。
+13. Step99A 已破壞池機制（墓地身分在 sim 的 graveyard_cards）：
+    「將1張與本次對戰中自己已被破壞的從者卡同名的卡片增加到
+    手牌」用 copy_from_destroyed（filter_type="follower"，
+    創造物加 filter_trait="創造物"；複製、不移除墓地真卡）；
+    「隨機召喚1張與已被破壞的卡同名的卡片到戰場」用
+    summon_from_destroyed（value=種類數、distinct_name=true
+    時不同名各1張；護符加 filter_type="amulet"；「原始消費2
+    以下且擁有謝幕曲」加 filter_cost_max=2、
+    filter_last_words=true；同樣不移除墓地真卡）。
+    「指定1張戰場上的其他卡片。將其破壞。如果指定的是自己的
+    護符卡，則……」拆兩分支：破壞用 destroy_follower
+    target="chosen_any_follower"（動作編碼只能指定從者，護符
+    目標無法指定，見限制）；獎勵分支 condition_type=
+    "target_is_my_amulet"，須排在破壞分支之後（sim 以旗標傳遞，
+    從者被破壞時不發動，保守低估）。
+    「本回合中自己已被破壞的式神從者原始攻擊力/生命值合計」
+    用 buff_self + value_source=
+    "destroyed_shikigami_atk_sum_turn"、secondary_source=
+    "destroyed_shikigami_hp_sum_turn"（value 與 secondary_value
+    皆填 1 作倍率，trigger="self_entered"）。"""
 
 
 def compile_with_gemini(card_payload: str, model_name: str) -> dict:
@@ -482,6 +664,11 @@ _TRIGGER_MARKERS = [
     ("攻擊主戰者時", "strike"),
     ("攻擊從者時", "strike"),
     ("自己的從者被破壞時", "ally_follower_destroyed"),
+    # Step99 D2：護符被破壞 / 敵方從者消失觸發（10964120 / 11064120）
+    ("當自己的護符卡被破壞時", "ally_amulet_destroyed"),
+    ("自己的護符卡被破壞時", "ally_amulet_destroyed"),
+    ("當敵方的從者卡在戰場上消失時", "opp_card_vanished"),
+    ("敵方的從者卡在戰場上消失時", "opp_card_vanished"),
     # Step70：進場/使用/抽牌/受傷觸發（長標記優先於進場時）
     # Step70 職業限定進場觸發（徒姬：其他夜魔從者進場給突進）
     *[("當自己的其他" + c + "從者進入戰場時",
@@ -2525,6 +2712,23 @@ def _target_mode_of(raw_text: str) -> str:
         r"(?:使|沉默)1個" + cf + r"自己的" + cf + r"從者失去所有能力",
         r"沉默1個" + cf + r"自己的" + cf + r"從者",
     ]
+    # Step102A：戰場卡片指定（從者或護符）先於從者指定判斷——
+    # 「敵方戰場上的從者卡或護符卡」含「從者」字樣，若先跑
+    # opp_pats 會誤判為 opp_follower。卡片指定以「卡片」結尾、
+    # 不含「從者卡」單指從者為準。
+    card_pats = [
+        (r"(?:指定|選擇)1張戰場上的(?:其他)?卡片", "any_card"),
+        (r"(?:指定|選擇)1張敵方戰場上的卡片", "opp_card"),
+        (r"(?:指定|選擇)1張(?:自己|我方)戰場上的卡片", "my_card"),
+        (r"(?:指定|選擇)1張敵方戰場上的(?:從者卡或護符卡|護符卡或從者卡)",
+         "opp_card"),
+        (r"(?:指定|選擇)1張(?:自己|我方)戰場上的(?:從者卡或護符卡|護符卡或從者卡)",
+         "my_card"),
+    ]
+    for pat, mode in card_pats:
+        for m in re.finditer(pat, raw_text):
+            if "隨機" not in raw_text[max(0, m.start() - 4):m.start() + 4]:
+                return mode
     for pat in opp_pats:
         for m in re.finditer(pat, raw_text):
             if "隨機" not in raw_text[max(0, m.start() - 4):m.start() + 4]:
@@ -3627,12 +3831,21 @@ def apply_skipped_old_pack(card: dict) -> dict:
 def sync_legacy_effects(card: dict, compiled: dict):
     legacy = {"draw": 0, "dmg_face": 0, "dmg_follower": 0, "heal": 0, "ramp": 0, "buff_atk": 0, "buff_hp": 0, "sevo_face": 0}
     seen_choose = set()
+    seen_random = set()  # Step99C：random_group legacy 同 choose_group
     for br in compiled.get("branches", []):
         group = int(br.get("choose_group", 0))
         if group > 0:
             if group in seen_choose:
                 continue  # legacy 欄位只計第一選項（sim 依局面選最佳）
             seen_choose.add(group)
+        rgroup = int(br.get("random_group", 0) or 0)
+        if rgroup > 0:
+            # (trigger, group) 為鍵：fanfare 與 super_evolve
+            # 共用 random_group 時各計第一選項，不互相遮擋
+            rkey = (br.get("trigger"), rgroup)
+            if rkey in seen_random:
+                continue  # legacy 只計第一選項（隨機挑選期望值不展開）
+            seen_random.add(rkey)
         if br["trigger"] == "fanfare" and br["condition_type"] == "none":
             for act in br["actions"]:
                 if act.get("value_source"):
@@ -3714,7 +3927,10 @@ _OVERRIDE_TOP_FIELDS = {
     "cannot_be_destroyed_by_effects", "must_be_targeted",
     "cannot_evolve", "needs_llm", "unparsed_segments",
     "countdown", "attack_count", "ignore_ward", "fusion_target",
-    "light_rune",
+    "light_rune", "unusable",
+    # Step102B：fusion_target_names（精確融合素材卡名清單，
+    # 如 90073110 的 ["破滅的創造物β", "破滅的創造物γ"]）。
+    "fusion_target_names",
 }
 _OVERRIDE_BRANCH_FIELDS = {
     "trigger", "condition_type", "condition_threshold",
@@ -3723,8 +3939,11 @@ _OVERRIDE_BRANCH_FIELDS = {
     "evolved_only", "actions", "unevolved_only", "once_per_turn",
     "event_filter_name", "event_filter_trait",
     "event_filter_cost_min", "event_filter_cost_max",
-    "event_filter_class_id", "event_other", "event_own_turn",
-    "sequence_index",
+    "event_filter_class_id", "event_filter_type", "event_other",
+    "event_own_turn",
+    # Step103B：10864110 躍進的姊妹紋章（超進化攻擊者＋打從者）
+    "event_filter_super_evolved", "event_target_is_follower",
+    "sequence_index", "random_group", "random_pick",
 }
 _OVERRIDE_ACTION_FIELDS = {
     "action_type", "value", "secondary_value", "keyword", "target",
@@ -3738,10 +3957,24 @@ _OVERRIDE_ACTION_FIELDS = {
     "filter_evolved", "filter_other", "filter_fusion",
     "base_value", "generated_cost", "bonus_atk", "bonus_hp",
     "remove_last_words", "emblem_branches", "emblem_countdown",
-    "target_count_source",
+    "target_count_source", "filter_last_words",
+    "keyword_pool", "filter_damaged",
 }
+# Step91：double_attack 納入可授予關鍵字（90034350 宏大的回歸以
+# gain_keyword 授予指定從者；sim 的 Follower.apply_keyword 與
+# remove_temp_effects 已支援 double_attack，舊版只差 validator 擋下）。
+# Step103 A1：triple_attack 納入可授予關鍵字（10654110 枯渴的神魔‧
+# 阿爾梅斯超進化時授予自身；sim 的 apply_keyword / remove_keyword /
+# remove_temp_effects 同步支援，attack_count 拉到 3、到期還原）。
+# Step103 A1：cannot_attack 納入可授予關鍵字（10821120 寡言的暗殺者‧
+# 夏莉進化時授予指定敵方從者；sim 的 apply_keyword 已有 cannot_attack
+# 分支，remove_temp_effects 經 temp_keywords_opp_end 到敵方回合結束
+# 才到期——此前 validator 擋下，覆寫寫不進去）。
 _KEYWORDS = {"storm", "rush", "ward", "bane", "drain", "ambush",
-             "intimidate", "barrier", "light_rune"}
+             "intimidate", "barrier", "light_rune", "double_attack",
+             # Step103D：cannot_attack 亦由 11004110 紋章以
+             # gain_keyword 授予使用從者（與 Step91 double_attack 同例）。
+             "triple_attack", "cannot_attack"}
 
 
 def validate_override_effects(effects: dict, label: str = ""):
@@ -3754,7 +3987,9 @@ def validate_override_effects(effects: dict, label: str = ""):
     if unknown:
         err(f"未知頂層欄位 {sorted(unknown)}")
     if effects.get("target_mode", "none") not in (
-            "none", "opp_follower", "my_follower"):
+            "none", "opp_follower", "my_follower",
+            # Step102A：戰場卡片指定（含護符）
+            "any_card", "opp_card", "my_card"):
         err(f"target_mode={effects.get('target_mode')!r} 不合法")
     for field in ("keywords", "evo_keywords"):
         bad = set(effects.get(field) or []) - _KEYWORDS
@@ -3776,6 +4011,12 @@ def validate_override_effects(effects: dict, label: str = ""):
         if br.get("condition_type", "none") not in conditions:
             err(f"branches[{i}].condition_type="
                 f"{br.get('condition_type')!r} 不合法")
+        # Step99C：random_group/random_pick 須為非負整數；
+        # random_pick<=0 時 sim 視為 1，不在此擋下
+        for _field in ("random_group", "random_pick"):
+            _v = br.get(_field, 0)
+            if not isinstance(_v, int) or isinstance(_v, bool) or _v < 0:
+                err(f"branches[{i}].{_field}={_v!r} 須為非負整數")
         for j, act in enumerate(br.get("actions") or []):
             if not isinstance(act, dict):
                 err(f"branches[{i}].actions[{j}] 須為 dict")
@@ -3789,10 +4030,40 @@ def validate_override_effects(effects: dict, label: str = ""):
             if act.get("target", "") not in targets:
                 err(f"branches[{i}].actions[{j}].target="
                     f"{act.get('target')!r} 不合法")
+            # Step102A：chosen_*_card 護符實體僅 destroy/
+            # banish 動作分派處理；其餘動作收到護符實體會誤
+            # 用（見 module_2_simulator._resolve_targets），
+            # 在此擋下。
+            if act.get("target", "") in (
+                    "chosen_any_card", "chosen_opp_card",
+                    "chosen_my_card") and act.get(
+                    "action_type") not in (
+                    "destroy_follower", "destroy_opp_follower",
+                    "banish_follower"):
+                err(f"branches[{i}].actions[{j}].target="
+                    f"{act.get('target')!r} 僅 destroy_follower/"
+                    f"destroy_opp_follower/banish_follower 可用"
+                    f"（護符實體分派僅此三動作支援）")
             if act.get("keyword", "") and \
                     act["keyword"] not in _KEYWORDS:
                 err(f"branches[{i}].actions[{j}].keyword="
                     f"{act['keyword']!r} 不合法")
+            # Step99C：gain_random_keywords 候選池須為 list，
+            # 每項皆在 _KEYWORDS 內（池可為空：執行時不授予，
+            # 不報錯）；filter_damaged 須為 bool
+            if act.get("action_type") == "gain_random_keywords":
+                _pool = act.get("keyword_pool", [])
+                if not isinstance(_pool, list):
+                    err(f"branches[{i}].actions[{j}].keyword_pool "
+                        f"須為 list")
+                _bad = [k for k in _pool if k not in _KEYWORDS]
+                if _bad:
+                    err(f"branches[{i}].actions[{j}].keyword_pool "
+                        f"含未知關鍵字 {sorted(_bad)}")
+            if "filter_damaged" in act and not isinstance(
+                    act["filter_damaged"], bool):
+                err(f"branches[{i}].actions[{j}].filter_damaged "
+                    f"須為 bool")
             for field in ("value_source", "secondary_source",
                           "target_count_source"):
                 if act.get(field, "") not in sources:
