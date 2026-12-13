@@ -316,7 +316,9 @@ class TestParseRawCardWb(unittest.TestCase):
         self.assertEqual(card["type"], "follower")
         self.assertIn("ward", card["keywords"])  # 清理後關鍵字保留
         self.assertEqual(card["evo_skill_text"], "進化時 抽取1張卡片。")
-        self.assertIn("進化時", card["raw_text"])
+        # Step74：raw_text 只含本體文，進化文不污染本體
+        # （原合併使進化關鍵字/效果誤入本體）
+        self.assertNotIn("進化時", card["raw_text"])
 
     def test_parse_numeric_wb_type_directly(self):
         # 未經 extract、type 直接為 WB 數字編號

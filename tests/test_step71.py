@@ -248,7 +248,8 @@ class TestOpeningMulligan(unittest.TestCase):
                   for i in range(20)]
                  + [self._plain_card(f"b-high-{i}", 9)
                     for i in range(20)])
-        env = SVHeadlessEnv(deck0, deck1)
+        # Step74：開局洗牌改 env.rng（seed 決定性），明示 seed
+        env = SVHeadlessEnv(deck0, deck1, seed=71)
         self.assertEqual([len(env.hands[0]), len(env.hands[1])],
                          [5, 4])
         self.assertEqual([len(env.decks[0]), len(env.decks[1])],

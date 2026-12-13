@@ -170,18 +170,22 @@ def board_query_fractions() -> list:
 
 
 def _stat_variants(card: dict) -> list:
-    """卡片可能的 (atk, hp) 基準值：本體 + 進化後（evo_atk/evo_life）。"""
+    """卡片可能的 (atk, hp) 基準值：本體 + 進化後（evo_atk/evo_life）。
+
+    Step74D：進化身材只缺一邊時不以 0 補齊成假 variant
+    （舊版 evo 只有 life=5 會產生 (0, 5) 參與辨識消歧）；
+    本體 atk/hp 標 missing_fields（佔位值）時亦不作基準。
+    """
     variants = []
-    try:
-        variants.append((int(card.get("atk", 0)), int(card.get("hp", 0))))
-    except (TypeError, ValueError):
-        pass
-    if card.get("evo_atk") is not None or card.get("evo_life") is not None:
-        try:
-            variants.append((int(card.get("evo_atk", 0)),
-                             int(card.get("evo_life", 0))))
-        except (TypeError, ValueError):
-            pass
+    missing = set(card.get("missing_fields") or [])
+    atk, hp = _strict_int(card.get("atk")), _strict_int(card.get("hp"))
+    if atk is not None and hp is not None \
+            and "atk" not in missing and "hp" not in missing:
+        variants.append((atk, hp))
+    evo_atk = _strict_int(card.get("evo_atk"))
+    evo_life = _strict_int(card.get("evo_life"))
+    if evo_atk is not None and evo_life is not None:
+        variants.append((evo_atk, evo_life))
     return variants
 
 
@@ -416,19 +420,41 @@ _TYPE_ALIASES = {
     "從者": "follower", "護符": "amulet", "法術": "spell",
 }
 
-_SKILL_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
+# Step74D：只剝除已知排版標籤。舊版剝除所有 <字母...>，會把
+# 「PP<cost>減少」這類非排版標記整段刪掉；未知標記保留原文，
+# 讓 data_validation 的 html_tag_residue 明示而非靜默遺失。
+_SKILL_TAG_RE = re.compile(
+    r"</?(?:color|b|i|u|s|strong|em|span|font|a|small|sup|sub|"
+    r"ruby|rt|rp)(?:[\s=][^>]*)?/?>", re.IGNORECASE)
+_SKILL_BLOCK_RE = re.compile(
+    r"<br\s*/?>|</(?:p|div|li|tr)>", re.IGNORECASE)
 
 
 def clean_skill_text(text) -> str:
     """清理技能文字標籤（純函式）：去除 <color=Keyword>、</color>
-    等 HTML-like 標籤但保留標籤內的關鍵字文字，供 effects 編譯
-    與關鍵字偵測；<br> 轉換行，HTML entity 還原。"""
+    等已知排版標籤但保留標籤內的關鍵字文字與【】標記，供
+    effects 編譯與關鍵字偵測；<br>/段落結尾轉換行（保留段落
+    邊界，不把兩段黏成一句造成條件污染）。
+
+    Step74D：先還原 HTML entity 再剝標籤，否則
+    &lt;color&gt;疾馳&lt;/color&gt; 會在剝標籤後才還原成
+    字面標籤殘留；同時正規化 CRLF、全形/NBSP 空白與零寬字元。
+    「攻擊力<3」這類比較符號不是標籤，保留。
+    """
     if not text:
         return ""
-    cleaned = re.sub(r"<br\s*/?>", "\n", str(text), flags=re.IGNORECASE)
+    cleaned = str(text)
+    for _ in range(2):  # 雙重編碼 &amp;lt; 至多還原兩層
+        unescaped = unescape(cleaned)
+        if unescaped == cleaned:
+            break
+        cleaned = unescaped
+    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = cleaned.replace("\u200b", "").replace("\ufeff", "")
+    cleaned = _SKILL_BLOCK_RE.sub("\n", cleaned)
     cleaned = _SKILL_TAG_RE.sub("", cleaned)
-    cleaned = unescape(cleaned)
-    cleaned = re.sub(r"[ \t]+", " ", cleaned)
+    cleaned = re.sub(r"[ \t\u00a0\u3000]+", " ", cleaned)
+    cleaned = re.sub(r" *\n *", "\n", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
 
@@ -438,6 +464,61 @@ def _safe_int(value, default: int = 0) -> int:
         return int(float(value))
     except (TypeError, ValueError):
         return default
+
+
+def _strict_int(value):
+    """嚴格整數解析（純函式）：回 int 或 None（缺漏/無效）。
+
+    Step74D：bool（True→1）、非整數 float（1.5→1 截斷）、
+    任意字串一律視為無效，不以 _safe_int 的寬容轉換掩蓋
+    欄位錯位；整數值 float 與數字字串仍接受（舊 portal 形狀）。
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str) and re.fullmatch(
+            r"[+-]?\d+", value.strip()):
+        return int(value.strip())
+    return None
+
+
+def _strict_bool(value):
+    """嚴格 bool 解析：回 True/False 或 None（無效）。
+
+    bool("false") 為 True 是舊版 is_token 掩蓋 bug 的根源。
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "1"):
+            return True
+        if lowered in ("false", "0"):
+            return False
+    return None
+
+
+def _first_strict_int(raw: dict, keys):
+    """依別名優先序取第一個嚴格整數（純函式）。
+
+    回 (value_or_None, conflict_bool)：別名存在但無效
+    （None/空字串/垃圾）不掩蓋後面別名的有效值；多個別名
+    有效但數值不同標 conflict，仍取優先序第一個。
+    """
+    values = []
+    for key in keys:
+        if key in raw:
+            parsed = _strict_int(raw.get(key))
+            if parsed is not None:
+                values.append(parsed)
+    if not values:
+        return None, False
+    return values[0], len(set(values)) > 1
 
 
 _STATIC_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
@@ -496,9 +577,18 @@ def _extract_wb_card_items(data: dict,
 
     data.card_details 為 {card_id: {common, evo, style_card_list}}，
     data.cards 為 {card_id: {related_card_ids,
-    specific_effect_card_ids}}。common+evo 合併為一筆 raw card，
+    specific_effect_card_ids}}。本體欄位（name/cost/atk/life/
+    type/class/skill_text）一律只取 common；evo 只存
+    evo_atk/evo_life/evo_skill_text/evo_card_image_hash，
+    絕不 fallback 補本體（探鼠型 common 1/1、evo 3/2 驗證）。
     type/class 映射到既有語意並保留 raw_type/raw_class 原始值，
     skill_text 清除標籤，卡圖 URL 由 card_image_hash 組裝。
+
+    Step74D 缺漏明示：common 缺欄位/無效值時數值欄保留 0
+    佔位（下游相容）但列入 missing_fields，不再假裝 0 費/
+    中立/0 攻；evo 缺一邊身材不補 0；outer key 與
+    common.card_id 不一致標 field_conflicts 並以 key 為準
+    （避免錯位 id 覆寫其他卡）。
     """
     details = data.get("card_details")
     if not isinstance(details, dict) or not details:
@@ -516,26 +606,59 @@ def _extract_wb_card_items(data: dict,
         evo = detail.get("evo")
         if not isinstance(evo, dict):
             evo = {}
-        cid = str(common.get("card_id") or key or "").strip()
+        key_id = str(key or "").strip()
+        common_id = str(common.get("card_id") or "").strip()
+        conflicts = []
+        if key_id and common_id and key_id != common_id:
+            conflicts.append("card_id")
+            cid = key_id if key_id.isdigit() else common_id
+        else:
+            cid = common_id or key_id
         if not cid:
             continue
         meta = cards_meta.get(key) or cards_meta.get(cid) or {}
         if not isinstance(meta, dict):
             meta = {}
+        missing = []
+        name = common.get("name")
+        name = name.strip() if isinstance(name, str) else ""
+        if not name:
+            missing.append("name")
+        cost = _strict_int(common.get("cost"))
+        atk = _strict_int(common.get("atk"))
+        life = _strict_int(common.get("life"))
+        for field, value in (("cost", cost), ("atk", atk),
+                             ("hp", life)):
+            if value is None:
+                missing.append(field)
         raw_type = common.get("type")
-        type_num = _safe_int(raw_type, -1)
-        class_num = _safe_int(common.get("class"), 0)
+        type_num = _strict_int(raw_type)
+        if type_num is None:
+            missing.append("type")
+        class_num = _strict_int(common.get("class"))
+        if class_num is None:
+            missing.append("class_id")
+            class_num = 0
+        is_token = _strict_bool(common.get("is_token", False))
+        if is_token is None:
+            missing.append("is_token")
+            is_token = False
+        rotation = _strict_bool(
+            common.get("is_include_rotation", False))
+        if rotation is None:
+            missing.append("is_include_rotation")
+            rotation = False
         skill_text = clean_skill_text(common.get("skill_text"))
         evo_skill_text = clean_skill_text(evo.get("skill_text"))
         image_hash = common.get("card_image_hash") or ""
-        items.append({
+        item = {
             "card_id": cid,
-            "name": common.get("name") or "",
-            "card_name": common.get("name") or "",
-            "cost": _safe_int(common.get("cost"), 0),
-            "atk": _safe_int(common.get("atk"), 0),
-            "life": _safe_int(common.get("life"), 0),
-            "hp": _safe_int(common.get("life"), 0),
+            "name": name,
+            "card_name": name,
+            "cost": cost if cost is not None else 0,
+            "atk": atk if atk is not None else 0,
+            "life": life if life is not None else 0,
+            "hp": life if life is not None else 0,
             "type": WB_TYPE_MAP.get(type_num, "unknown"),
             "raw_type": raw_type,
             "char_type": WB_TYPE_TO_CHAR_TYPE.get(type_num, 0),
@@ -555,9 +678,8 @@ def _extract_wb_card_items(data: dict,
             "rarity": common.get("rarity"),
             "tribes": common.get("tribes") or [],
             "deck_enabled_num": common.get("deck_enabled_num"),
-            "is_token": bool(common.get("is_token", False)),
-            "is_include_rotation": bool(
-                common.get("is_include_rotation", False)),
+            "is_token": is_token,
+            "is_include_rotation": rotation,
             "original_card_id": common.get("original_card_id"),
             "related_card_ids": _normalize_id_list(
                 meta.get("related_card_ids")),
@@ -565,11 +687,25 @@ def _extract_wb_card_items(data: dict,
                 meta.get("specific_effect_card_ids")),
             "style_card_list": detail.get("style_card_list") or [],
             "source": "api",
-        })
-        if "atk" in evo:
-            items[-1]["evo_atk"] = _safe_int(evo.get("atk"), 0)
-        if "life" in evo:
-            items[-1]["evo_life"] = _safe_int(evo.get("life"), 0)
+        }
+        # evo 身材只存 evo_*，缺/無效不補 0（假 variant 根源）。
+        # 兩邊皆缺是 API 形狀（evo 只有 skill/hash）不標缺漏；
+        # 只缺一邊才是欄位錯位訊號，標 missing。
+        evo_atk = _strict_int(evo.get("atk"))
+        evo_life = _strict_int(evo.get("life"))
+        if evo_atk is not None:
+            item["evo_atk"] = evo_atk
+        elif evo_life is not None or "atk" in evo:
+            missing.append("evo_atk")
+        if evo_life is not None:
+            item["evo_life"] = evo_life
+        elif evo_atk is not None or "life" in evo:
+            missing.append("evo_life")
+        if missing:
+            item["missing_fields"] = missing
+        if conflicts:
+            item["field_conflicts"] = conflicts
+        items.append(item)
     return items
 
 
@@ -607,6 +743,48 @@ def extract_card_items(payload,
     return []
 
 
+def _merge_skill_parts(parts) -> str:
+    """合併同一側（本體或進化）的技能別名文字（純函式）。
+
+    skill_text/skill_disc 是同一段文字的別名而非兩段效果：
+    同值去重、一方為另一方子字串（截斷版）只留完整版，
+    真正互補的不同段落以換行分隔（不用空格黏連，避免
+    前段條件與後段效果黏成一句）。本體與進化永不在此合併。
+    """
+    cleaned = list(dict.fromkeys(
+        p for p in (clean_skill_text(p) for p in parts) if p))
+    kept = [p for p in cleaned
+            if not any(p != other and p in other for other in cleaned)]
+    return "\n".join(kept)
+
+
+def _resolve_card_type(raw: dict):
+    """解析卡片類型（純函式）：回 (type, missing_bool)。
+
+    優先序 type（別名/WB 數字）→ raw_type（WB 數字）→
+    char_type（舊 portal 數字）。Step74D：缺漏/垃圾值/
+    未知 char_type 一律 "unknown" 並標 missing，不再預設
+    follower 掩蓋；未知 WB 編號（如 9）標 unknown 但不算
+    missing（原始編號已保留可查）。
+    """
+    raw_type = raw.get("type")
+    if isinstance(raw_type, str):
+        lowered = raw_type.strip().lower()
+        if lowered in _TYPE_ALIASES:
+            return _TYPE_ALIASES[lowered], False
+    type_num = _strict_int(raw_type)
+    if type_num is not None:
+        return WB_TYPE_MAP.get(type_num, "unknown"), False
+    raw_num = _strict_int(raw.get("raw_type"))
+    if raw_num is not None:
+        return WB_TYPE_MAP.get(raw_num, "unknown"), False
+    char_num = _strict_int(raw.get("char_type"))
+    if char_num:  # 0 為 extract 的未知佔位，視同缺漏
+        return CHAR_TYPE_MAP.get(char_num, "unknown"), \
+            char_num not in CHAR_TYPE_MAP
+    return "unknown", True
+
+
 def parse_raw_card(raw: dict, phash_str: str = "") -> dict | None:
     """把一筆官網原始卡片資料轉為內部 cards.json 格式（純函式）。
 
@@ -615,61 +793,109 @@ def parse_raw_card(raw: dict, phash_str: str = "") -> dict | None:
     3 護符）或舊 char_type 數字。技能文字統一清除標籤。
     WB API 的 metadata（raw_type/raw_class、hash、構築限制、
     related/specific ids 等）原樣保留。無 id 回 None。
+
+    Step74D 本體/進化分離與缺漏明示：
+    - raw_text/skill_text 只含本體文；evo_skill_text 獨立保留。
+      keywords/target/legacy effects 只由本體文推導，進化才有
+      的疾馳/傷害不再污染本體（舊版合併進 raw_text 後推導）。
+    - name/cost/atk/hp/class_id/type 缺漏或無效時保留下游
+      相容佔位（Card_<id>/1/0/0/0/unknown）但列入
+      missing_fields；raw 自帶 missing_fields（detail/extract
+      佔位值）一併傳遞，不再被預設值掩蓋。別名有效值衝突
+      列入 field_conflicts。
     """
     if not isinstance(raw, dict):
         return None
     cid = str(raw.get("card_id") or raw.get("id") or "").strip()
     if not cid:
         return None
-    skill_parts = [
-        clean_skill_text(raw.get(k))
-        for k in ("skill_disc", "skill_text")
-        if raw.get(k)
-    ]
-    evo_parts = [
-        clean_skill_text(raw.get(k))
-        for k in ("evo_skill_disc", "evo_skill_text")
-        if raw.get(k)
-    ]
-    # skill_disc 與 skill_text 可能同值（API 合併結果），去重保序
-    skill_parts = list(dict.fromkeys(p for p in skill_parts if p))
-    evo_parts = list(dict.fromkeys(p for p in evo_parts if p))
-    skill_text = " ".join(skill_parts + evo_parts).strip() \
-        or clean_skill_text(raw.get("raw_text") or raw.get("skill"))
-    raw_type = raw.get("type")
-    if isinstance(raw_type, str) and raw_type.lower() in _TYPE_ALIASES:
-        c_type = _TYPE_ALIASES[raw_type.lower()]
-    elif raw_type in _TYPE_ALIASES:
-        c_type = _TYPE_ALIASES[raw_type]
-    elif isinstance(raw_type, (int, float)) or (
-            isinstance(raw_type, str) and raw_type.strip().isdigit()):
-        # 數字 type 為 WB 編號（舊 portal 用 char_type 欄位，不衝突）
-        c_type = WB_TYPE_MAP.get(_safe_int(raw_type, -1), "unknown")
-    elif raw.get("raw_type") is not None:
-        c_type = WB_TYPE_MAP.get(_safe_int(raw.get("raw_type"), -1),
-                                 "unknown")
-    elif raw_type == "unknown":
-        c_type = "unknown"
-    else:
-        c_type = CHAR_TYPE_MAP.get(_safe_int(raw.get("char_type"), 1),
-                                   "follower")
-    class_value = next(
-        (raw[k] for k in ("clan", "class_id", "class", "raw_class")
-         if raw.get(k) is not None), 0)
-    target, effects = compile_card_effects(skill_text, c_type)
+    raw_missing = {f for f in (raw.get("missing_fields") or [])
+                   if isinstance(f, str)}
+    conflicts = [f for f in (raw.get("field_conflicts") or [])
+                 if isinstance(f, str)]
+
+    def _conflict(field):
+        if field not in conflicts:
+            conflicts.append(field)
+
+    body_text = _merge_skill_parts(
+        [raw.get("skill_disc"), raw.get("skill_text")])
+    evo_text = _merge_skill_parts(
+        [raw.get("evo_skill_disc"), raw.get("evo_skill_text")])
+    if not body_text:
+        fallback = clean_skill_text(
+            raw.get("raw_text") or raw.get("skill"))
+        if fallback and evo_text and evo_text in fallback:
+            # 舊格式 raw_text 為本體+進化合併文：剔除進化段，
+            # 剩餘才是本體；剔完為空表示本體本來就無文。
+            fallback = fallback.replace(evo_text, "").strip(" \n")
+        body_text = fallback
+    c_type, type_missing = _resolve_card_type(raw)
+    if "type" in raw_missing:
+        type_missing = True
+
+    names = [v.strip() for v in (raw.get("card_name"), raw.get("name"))
+             if isinstance(v, str) and v.strip()]
+    if len(set(names)) > 1:
+        _conflict("name")
+    name = names[0] if names else f"Card_{cid}"
+
+    cost, cost_conflict = _first_strict_int(raw, ("cost",))
+    atk, atk_conflict = _first_strict_int(raw, ("atk",))
+    hp, hp_conflict = _first_strict_int(raw, ("life", "hp"))
+    class_id, class_conflict = _first_strict_int(
+        raw, ("clan", "class_id", "class", "raw_class"))
+    for field, conflict in (("cost", cost_conflict),
+                            ("atk", atk_conflict), ("hp", hp_conflict),
+                            ("class_id", class_conflict)):
+        if conflict:
+            _conflict(field)
+    # raw 已標 missing 者其值為佔位，不當真值
+    if "cost" in raw_missing:
+        cost = None
+    if "atk" in raw_missing:
+        atk = None
+    if "hp" in raw_missing:
+        hp = None
+    if "class_id" in raw_missing:
+        class_id = None
+
+    missing = []
+    if not names:
+        missing.append("name")
+    if cost is None:
+        missing.append("cost")
+    # 法術/護符攻防不適用，0 為語意值不標缺漏；從者/未知才標
+    if atk is None and c_type not in ("spell", "amulet"):
+        missing.append("atk")
+    if hp is None and c_type not in ("spell", "amulet"):
+        missing.append("hp")
+    if type_missing:
+        missing.append("type")
+    if class_id is None:
+        missing.append("class_id")
+    for field in sorted(raw_missing):
+        if field not in missing and field not in (
+                "name", "cost", "atk", "hp", "type", "class_id"):
+            if field == "skill" and body_text:
+                continue
+            missing.append(field)
+
+    target, effects = compile_card_effects(body_text, c_type)
     card = {
         "id": cid,
-        "name": raw.get("card_name") or raw.get("name") or f"Card_{cid}",
-        "class_id": _safe_int(class_value, 0),
-        "cost": _safe_int(raw.get("cost"), 1),
-        "atk": _safe_int(raw.get("atk"), 0),
-        "hp": _safe_int(raw.get("life", raw.get("hp")), 0),
+        "name": name,
+        "class_id": class_id if class_id is not None else 0,
+        "cost": cost if cost is not None else 1,
+        "atk": atk if atk is not None else 0,
+        "hp": hp if hp is not None else 0,
         "type": c_type,
         "target": target,
         "phash": phash_str,
-        "keywords": [v for k, v in KEYWORD_MAP.items() if k in skill_text],
+        "keywords": [v for k, v in KEYWORD_MAP.items()
+                     if k in body_text],
         "effects": effects,
-        "raw_text": skill_text,
+        "raw_text": body_text,
     }
     # 保留 WB API metadata（存在才寫入，不污染種子/舊格式卡片）
     for key in ("name_ja", "raw_type", "raw_class", "card_set_id",
@@ -678,14 +904,35 @@ def parse_raw_card(raw: dict, phash_str: str = "") -> dict | None:
                 "is_include_rotation", "original_card_id",
                 "related_card_ids", "specific_effect_card_ids",
                 "style_card_list", "card_image_hash",
-                "evo_card_image_hash", "evo_atk", "evo_life"):
+                "evo_card_image_hash"):
         if raw.get(key) is not None:
             card[key] = raw[key]
+    # evo 身材嚴格解析：無效值不保留成假身材，只缺一邊標缺漏
+    evo_atk = _strict_int(raw.get("evo_atk"))
+    evo_life = _strict_int(raw.get("evo_life"))
+    if evo_atk is not None:
+        card["evo_atk"] = evo_atk
+    elif evo_life is not None or raw.get("evo_atk") is not None:
+        if "evo_atk" not in missing:
+            missing.append("evo_atk")
+    if evo_life is not None:
+        card["evo_life"] = evo_life
+    elif evo_atk is not None or raw.get("evo_life") is not None:
+        if "evo_life" not in missing:
+            missing.append("evo_life")
     card["is_deck_card"] = is_deck_card(card)
-    if skill_parts:
-        card["skill_text"] = " ".join(skill_parts)
-    if evo_parts:
-        card["evo_skill_text"] = " ".join(evo_parts)
+    if body_text:
+        card["skill_text"] = body_text
+    if evo_text:
+        card["evo_skill_text"] = evo_text
+    if missing:
+        card["missing_fields"] = missing
+    if conflicts:
+        card["field_conflicts"] = conflicts
+    ambiguous = [f for f in (raw.get("ambiguous_fields") or [])
+                 if isinstance(f, str)]
+    if ambiguous:
+        card["ambiguous_fields"] = ambiguous
     image_url = card_image_url(raw)
     if image_url:
         card["image_url"] = image_url
@@ -847,112 +1094,512 @@ class _TextExtractor(HTMLParser):
             self._heading.append(text)
 
 
-def _label_value(lines, labels):
-    """找「標籤：值」或標籤下一行即值（寬容匹配）。"""
+def _label_occurrences(lines, labels, allow_digit_suffix=False):
+    """找標籤出現位置（純函式，Step74D 嚴格邊界）。
+
+    回 [{index, value, evo}]：value 為同行值（空字串表示值在
+    下一行）。標籤後必須是行尾、冒號或空白——舊版前綴匹配
+    會把「技能說明」的「說明」當技能值、「攻擊力（進化後）：3」
+    當本體攻擊；後者改標 evo=True 歸進化欄位。
+    """
+    occurrences = []
+    ordered = sorted(labels, key=len, reverse=True)
     for i, line in enumerate(lines):
-        for label in labels:
-            if line == label and i + 1 < len(lines):
-                return lines[i + 1]
-            m = re.match(rf"^{re.escape(label)}\s*[:：]?\s*(.+)$", line,
-                         re.IGNORECASE)
-            if m and m.group(1).strip() and m.group(1).strip() != line:
-                return m.group(1).strip()
+        text = line.strip()
+        for label in ordered:
+            esc = re.escape(label)
+            m = re.match(
+                rf"^(?:進化後\s*)?{esc}\s*[（(]進化後[）)]\s*[:：]?\s*(.*)$",
+                text, re.IGNORECASE)
+            if m:
+                occurrences.append({"index": i, "value": m.group(1).strip(),
+                                    "evo": True})
+                break
+            m = re.match(rf"^進化後\s*{esc}\s*[:：]?\s*(.*)$",
+                         text, re.IGNORECASE)
+            if m:
+                occurrences.append({"index": i, "value": m.group(1).strip(),
+                                    "evo": True})
+                break
+            if text.lower() == label.lower():
+                occurrences.append({"index": i, "value": "", "evo": False})
+                break
+            m = re.match(rf"^{esc}\s*[:：]\s*(.*)$", text, re.IGNORECASE)
+            if m:
+                occurrences.append({"index": i, "value": m.group(1).strip(),
+                                    "evo": False})
+                break
+            m = re.match(rf"^{esc}\s+(.+)$", text, re.IGNORECASE)
+            if m:
+                occurrences.append({"index": i, "value": m.group(1).strip(),
+                                    "evo": False})
+                break
+            if allow_digit_suffix:
+                m = re.match(rf"^{esc}(\d.*)$", text, re.IGNORECASE)
+                if m:
+                    occurrences.append(
+                        {"index": i, "value": m.group(1).strip(),
+                         "evo": False})
+                    break
+    return occurrences
+
+
+def _label_value(lines, labels):
+    """找第一個本體「標籤：值」或標籤下一行即值（純函式）。"""
+    for occ in _label_occurrences(lines, labels):
+        if occ["evo"]:
+            continue
+        if occ["value"]:
+            return occ["value"]
+        nxt = occ["index"] + 1
+        if nxt < len(lines):
+            return lines[nxt].strip()
     return ""
 
 
+_EVO_HEADING_RE = re.compile(
+    r"^(?:進化後(?:卡片|形態|狀態)?|進化形態|進化卡|進化|"
+    r"Evolved(?:\s+Form)?|Evolution)\s*[:：]?$", re.IGNORECASE)
+_RELATED_HEADING_RE = re.compile(
+    r"^(?:相關卡片?|關聯卡片?|風格卡片?|相關|關聯|"
+    r"Related(?:\s+Cards?)?|Style(?:\s+Cards?)?)\s*[:：]?$",
+    re.IGNORECASE)
+_BODY_HEADING_RE = re.compile(
+    r"^(?:本體|卡片詳情|基本資訊|卡片資訊|Card\s+Details?)\s*[:：]?$",
+    re.IGNORECASE)
+
+
+def _split_detail_sections(lines):
+    """依區段標題切分詳情頁文字行（純函式）。
+
+    回 {"body": [...], "evo": [...], "related": [...]}。
+    進化/相關區段的標籤值不歸本體（舊版首命中會把進化版
+    或關聯卡的攻防當本體）。技能文中的「進化時 …」不是
+    區段標題，不切分。
+    """
+    sections = {"body": [], "evo": [], "related": []}
+    current = "body"
+    for line in lines:
+        text = line.strip()
+        if _EVO_HEADING_RE.match(text):
+            current = "evo"
+            continue
+        if _RELATED_HEADING_RE.match(text):
+            current = "related"
+            continue
+        if _BODY_HEADING_RE.match(text):
+            current = "body"
+            continue
+        sections[current].append(line)
+    return sections
+
+
+def _balanced_object_end(text, start):
+    """回傳 text[start]=='{' 的平衡 '}' 後一位置，失敗回 -1。"""
+    depth = 0
+    in_string = False
+    escaped = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return -1
+
+
+def _embedded_card_scope(html_text, card_id):
+    """從內嵌 JSON 找本卡作用域（純函式，Step74D）。
+
+    回 (body_dict, evo_dict) 或 (None, None)。只接受：
+    common/evo 結構（common.card_id 若存在須與目標一致）、
+    或 card_id 與目標一致的扁平物件。舊版全域 regex 首命中
+    會抓到排在前面的進化區塊/關聯卡欄位。
+    """
+    scripts = re.findall(r"<script[^>]*>(.*?)</script>", html_text,
+                         re.IGNORECASE | re.DOTALL)
+    sources = scripts if scripts else [html_text]
+    candidates = []  # (priority, body, evo) priority 小者優先
+    attempts = 0
+    for source in sources:
+        for m in re.finditer(r"\{", source):
+            if attempts >= 300:
+                break
+            start = m.start()
+            end = _balanced_object_end(source, start)
+            if end < 0 or end - start > 500000:
+                continue
+            span = source[start:end]
+            if '"card_id"' not in span and '"common"' not in span:
+                continue
+            attempts += 1
+            try:
+                parsed = json.loads(span)
+            except Exception:
+                continue
+            if not isinstance(parsed, dict):
+                continue
+            stack = [parsed]
+            while stack:
+                node = stack.pop()
+                if not isinstance(node, dict):
+                    continue
+                common = node.get("common")
+                if isinstance(common, dict):
+                    common_id = str(common.get("card_id") or "").strip()
+                    if not common_id or common_id == str(card_id):
+                        evo = node.get("evo")
+                        candidates.append((
+                            0 if common_id else 1, common,
+                            evo if isinstance(evo, dict) else {}))
+                node_id = str(node.get("card_id") or "").strip()
+                if node_id == str(card_id) and not isinstance(
+                        common, dict):
+                    evo = node.get("evo")
+                    candidates.append((
+                        2, node, evo if isinstance(evo, dict) else {}))
+                stack.extend(v for v in node.values()
+                             if isinstance(v, dict))
+                for value in node.values():
+                    if isinstance(value, list):
+                        stack.extend(v for v in value
+                                     if isinstance(v, dict))
+    if not candidates:
+        return None, None
+    candidates.sort(key=lambda c: c[0])
+    return candidates[0][1], candidates[0][2]
+
+
+_DETAIL_STOP_LABELS = [
+    "費用", "消費PP", "Cost", "攻擊力", "攻擊", "Attack", "ATK",
+    "生命值", "生命", "體力", "Life", "HP", "類型", "種類", "Type",
+    "Card Type", "職業", "Class", "技能", "能力", "卡片能力",
+    "Skill", "Card Skill", "卡包", "稀有度", "種族", "插畫", "聲優",
+    "Rarity", "Tribe", "Card Set",
+]
+
+
+def _is_detail_stop_line(line) -> bool:
+    text = line.strip()
+    if _EVO_HEADING_RE.match(text) or _RELATED_HEADING_RE.match(text) \
+            or _BODY_HEADING_RE.match(text):
+        return True
+    if "©" in text or "隱私" in text or "使用條款" in text:
+        return True
+    return bool(_label_occurrences([text], _DETAIL_STOP_LABELS,
+                                   allow_digit_suffix=True))
+
+
+def _detail_skill_from_labels(lines, labels):
+    """從標籤抓技能文含多行續行（純函式）。
+
+    回 (body_skill, evo_skill)。舊版只取標籤值一行，多行
+    技能（入場曲+謝幕曲分行）後段被截斷；續行收集到下一個
+    已知標籤/區段/頁尾為止，以換行保留段落邊界。
+    """
+    body_parts, evo_parts = [], []
+    for occ in _label_occurrences(lines, labels):
+        parts = [occ["value"]] if occ["value"] else []
+        for nxt in range(occ["index"] + 1, len(lines)):
+            line = lines[nxt].strip()
+            if _is_detail_stop_line(line):
+                break
+            parts.append(line)
+        text = clean_skill_text("\n".join(p for p in parts if p))
+        if not text:
+            continue
+        target = evo_parts if occ["evo"] else body_parts
+        if text not in target and not any(text in p for p in target):
+            target.append(text)
+    return "\n".join(body_parts), "\n".join(evo_parts)
+
+
 def parse_card_detail_html(html_text: str, card_id) -> dict:
-    """從卡片詳情頁 HTML 解析欄位（純函式，寬容解析）。
+    """從卡片詳情頁 HTML 解析欄位（純函式，寬容但不錯位）。
 
     回傳可直接餵 parse_raw_card 的 raw dict，外加 missing_fields
-    （抓不到的欄位清單，供統計）。策略依序：
-    1. 內嵌 JSON 欄位（card_name/cost/atk/life/skill_disc 等）；
-    2. h1/title 卡名；3. 中英文標籤（費用/Cost、攻擊/Attack、
-    生命/Life、類型/Type、職業/Class、技能/Skill）；
-    4. 全文關鍵字（從者/護符/法術、職業名）與攻防「N/M」模式。
+    與 ambiguous_fields（多個不同候選值、拒絕猜測的欄位）。
+    策略依序：
+    1. 內嵌 JSON 本卡作用域（common/evo 結構或 card_id 一致
+       的扁平物件）；無作用域時僅接受全域唯一值的欄位，
+       有進化/關聯卡結構時不做全域首命中。
+    2. h1/title 卡名。
+    3. 本體區段標籤（費用/攻擊/生命/類型/職業/技能，含多行
+       技能續行）；進化區段/進化標籤值只歸 evo_* 欄位，
+       相關卡區段忽略。類型只認類型標籤，不從技能文猜
+       （舊版法術文提到「敵方從者」會被誤判從者）。
+    4. 攻防「N/M」嚴格模式（標籤緊鄰數字或整行 N/M），
+       與已知單邊攻/防不一致的配對不混搭補另一邊。
     """
     raw = {"card_id": str(card_id)}
     if not html_text:
         raw["missing_fields"] = ["name", "cost", "atk", "hp",
                                  "type", "class_id", "skill"]
         return raw
+    ambiguous = []
 
-    # 1. 內嵌 JSON 欄位
-    for key in ("card_name", "name", "skill_disc", "evo_skill_disc",
-                "card_image_url"):
-        m = re.search(rf'"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"', html_text)
-        if m:
-            try:
-                raw[key] = json.loads(f'"{m.group(1)}"')
-            except Exception:
-                raw[key] = unescape(m.group(1))
-    for key in ("cost", "atk", "life", "hp", "char_type", "clan"):
-        m = re.search(rf'"{key}"\s*:\s*"?(\d+)"?', html_text)
-        if m:
-            raw[key] = int(m.group(1))
-    img_m = _CARD_IMAGE_RE.search(html_text)
-    if img_m and not raw.get("card_image_url"):
-        raw["card_image_url"] = img_m.group(0)
+    def _mark_ambiguous(field):
+        if field not in ambiguous:
+            ambiguous.append(field)
+
+    def _apply_scope(body, evo):
+        name = body.get("card_name") or body.get("name")
+        if isinstance(name, str) and name.strip():
+            raw["card_name"] = name.strip()
+        for key in ("skill_disc", "skill_text"):
+            if isinstance(body.get(key), str) and body[key].strip():
+                raw[key] = body[key]
+        for key in ("evo_skill_disc", "evo_skill_text"):
+            if isinstance(body.get(key), str) and body[key].strip():
+                raw[key] = body[key]
+        for key in ("cost", "atk", "life", "hp", "char_type"):
+            value = _strict_int(body.get(key))
+            if value is not None:
+                raw[key] = value
+        type_value = body.get("type")
+        if _strict_int(type_value) is not None or (
+                isinstance(type_value, str)
+                and type_value.strip().lower() in _TYPE_ALIASES):
+            raw["type"] = type_value
+        class_value = _strict_int(body.get("clan"))
+        if class_value is None:
+            class_value = _strict_int(body.get("class"))
+        if class_value is not None:
+            raw["clan"] = class_value
+        elif isinstance(body.get("class"), str):
+            mapped = _CLASS_NAME_MAP.get(body["class"].strip().lower())
+            if mapped is not None:
+                raw["clan"] = mapped
+        if isinstance(body.get("card_image_url"), str) \
+                and body["card_image_url"].startswith("http"):
+            raw["card_image_url"] = body["card_image_url"]
+        elif body.get("card_image_hash"):
+            raw["card_image_hash"] = body["card_image_hash"]
+        # evo 作用域只歸 evo_*，name/cost/type/class 不外溢
+        evo_atk = _strict_int(evo.get("atk"))
+        evo_life = _strict_int(evo.get("life"))
+        if evo_atk is not None:
+            raw["evo_atk"] = evo_atk
+        if evo_life is not None:
+            raw["evo_life"] = evo_life
+        for src, dst in (("skill_disc", "evo_skill_disc"),
+                         ("skill_text", "evo_skill_text")):
+            if isinstance(evo.get(src), str) and evo[src].strip() \
+                    and dst not in raw:
+                raw[dst] = evo[src]
+        if evo.get("card_image_hash"):
+            raw["evo_card_image_hash"] = evo["card_image_hash"]
+
+    # 1. 內嵌 JSON：本卡作用域優先；無作用域只接受唯一值
+    body_scope, evo_scope = _embedded_card_scope(html_text, card_id)
+    if body_scope is not None:
+        _apply_scope(body_scope, evo_scope or {})
+    else:
+        foreign_ids = {m for m in re.findall(
+            r'"card_id"\s*:\s*"?(\d+)"?', html_text)
+            if m != str(card_id)}
+        has_structure = bool(re.search(
+            r'"(?:common|evo)"\s*:', html_text))
+        if foreign_ids or has_structure:
+            # 有進化/關聯卡結構卻解析不出作用域：全域首命中
+            # 必錯位，寧可 missing 也不猜。
+            for field in ("name", "cost", "atk", "hp", "skill"):
+                _mark_ambiguous(field)
+        else:
+            for key in ("card_name", "name", "skill_disc",
+                        "skill_text", "evo_skill_disc",
+                        "evo_skill_text", "card_image_url"):
+                values = set()
+                for m in re.finditer(
+                        rf'"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"', html_text):
+                    try:
+                        values.add(json.loads(f'"{m.group(1)}"'))
+                    except Exception:
+                        values.add(unescape(m.group(1)))
+                values.discard("")
+                if len(values) == 1:
+                    raw[key] = values.pop()
+                elif len(values) > 1:
+                    _mark_ambiguous(key)
+            for key in ("cost", "atk", "life", "hp", "char_type",
+                        "clan", "class", "type"):
+                values = {int(m.group(1)) for m in re.finditer(
+                    rf'"{key}"\s*:\s*"?(\d+)"?', html_text)}
+                if len(values) == 1:
+                    raw["clan" if key == "class" else key] = values.pop()
+                elif len(values) > 1:
+                    _mark_ambiguous(key)
+    if not raw.get("card_image_url") and not raw.get("card_image_hash"):
+        images = list(dict.fromkeys(_CARD_IMAGE_RE.findall(html_text)))
+        if len(images) == 1:
+            raw["card_image_url"] = images[0]
+        elif len(images) > 1:
+            _mark_ambiguous("card_image_url")
 
     extractor = _TextExtractor()
     try:
         extractor.feed(html_text)
     except Exception:
         pass
-    lines = extractor.lines
-    full_text = "\n".join(lines)
+    sections = _split_detail_sections(extractor.lines)
+    body_lines, evo_lines = sections["body"], sections["evo"]
 
     # 2. 卡名
     if not raw.get("card_name") and not raw.get("name"):
         for heading in extractor.headings:
             name = re.split(r"[|｜\-–—]", heading)[0].strip()
-            if name and "shadowverse" not in name.lower():
+            if name and "shadowverse" not in name.lower() \
+                    and not _EVO_HEADING_RE.match(name) \
+                    and not _RELATED_HEADING_RE.match(name):
                 raw["card_name"] = name
                 break
 
-    # 3. 標籤值
-    def _int_from(labels, *keys):
-        if any(k in raw for k in keys):
-            return
-        value = _label_value(lines, labels)
-        m = re.search(r"\d+", value or "")
-        if m:
-            raw[keys[0]] = int(m.group(0))
+    # 3. 標籤值（本體區段；進化標籤/區段歸 evo_*）
+    def _int_values(lines, labels):
+        values, evo_values = set(), set()
+        for occ in _label_occurrences(lines, labels,
+                                      allow_digit_suffix=True):
+            text = occ["value"]
+            if not text and occ["index"] + 1 < len(lines):
+                text = lines[occ["index"] + 1].strip()
+            m = re.fullmatch(r"(\d+)\s*(?:點|費|PP)?", text or "",
+                             re.IGNORECASE)
+            if m:
+                (evo_values if occ["evo"] else values).add(
+                    int(m.group(1)))
+        return values, evo_values
 
-    _int_from(["費用", "消費PP", "Cost"], "cost")
-    _int_from(["攻擊力", "攻擊", "Attack", "ATK"], "atk")
-    _int_from(["生命值", "生命", "體力", "Life", "HP"], "life", "hp")
-    if "atk" not in raw or ("life" not in raw and "hp" not in raw):
-        m = re.search(r"(?:攻擊|攻防|ATK)[^\d]{0,6}(\d+)\s*/\s*(\d+)",
-                      full_text, re.IGNORECASE)
-        if m:
-            raw.setdefault("atk", int(m.group(1)))
-            raw.setdefault("life", int(m.group(2)))
+    def _int_from(labels, field, raw_key, evo_key=None):
+        values, evo_values = _int_values(body_lines, labels)
+        evo_section_values, _ = _int_values(evo_lines, labels)
+        evo_values |= evo_section_values
+        if raw_key not in raw and not (
+                field == "hp" and "life" in raw):
+            if len(values) == 1:
+                raw[raw_key] = values.pop()
+            elif len(values) > 1:
+                _mark_ambiguous(field)
+        if evo_key and evo_key not in raw:
+            if len(evo_values) == 1:
+                raw[evo_key] = evo_values.pop()
+            elif len(evo_values) > 1:
+                _mark_ambiguous(evo_key)
 
-    type_value = _label_value(lines, ["類型", "種類", "Type", "Card Type"])
-    type_text = type_value or full_text
-    for zh, en in (("從者", "follower"), ("護符", "amulet"),
-                   ("法術", "spell")):
-        if zh in type_text or en in type_text.lower():
-            raw.setdefault("type", en)
-            break
+    _int_from(["費用", "消費PP", "Cost"], "cost", "cost")
+    _int_from(["攻擊力", "攻擊", "Attack", "ATK"], "atk", "atk",
+              evo_key="evo_atk")
+    _int_from(["生命值", "生命", "體力", "Life", "HP"], "hp", "life",
+              evo_key="evo_life")
 
-    class_value = _label_value(lines, ["職業", "Class"])
-    class_text = (class_value or "").lower()
-    for name, cid in _CLASS_NAME_MAP.items():
-        if name in class_text:
-            raw.setdefault("clan", cid)
-            break
-    if "clan" not in raw and class_value:
-        m = re.search(r"\d+", class_value)
-        if m:
-            raw["clan"] = int(m.group(0))
+    # 4. 攻防 N/M：標籤緊鄰或整行；進化配對歸 evo，不混搭
+    def _stat_pairs(lines):
+        pairs, evo_pairs = set(), set()
+        for line in lines:
+            text = line.strip()
+            m = re.fullmatch(r"(\d+)\s*/\s*(\d+)", text)
+            if m:
+                pairs.add((int(m.group(1)), int(m.group(2))))
+                continue
+            for m in re.finditer(
+                    r"(?:攻擊力|攻擊|攻防|ATK)\s*[:：]?\s*"
+                    r"(\d+)\s*/\s*(\d+)", text, re.IGNORECASE):
+                pair = (int(m.group(1)), int(m.group(2)))
+                if "進化" in text[:m.start()]:
+                    evo_pairs.add(pair)
+                else:
+                    pairs.add(pair)
+        return pairs, evo_pairs
 
-    if not raw.get("skill_disc"):
-        skill = _label_value(
-            lines, ["技能", "能力", "卡片能力", "Skill", "Card Skill"])
-        # 標籤值若只是短詞（多半誤抓），視為未抓到
-        if skill and len(skill) >= 2:
+    pairs, evo_pairs = _stat_pairs(body_lines)
+    evo_section_pairs, _ = _stat_pairs(evo_lines)
+    evo_pairs |= evo_section_pairs
+    if len(pairs) > 1:
+        _mark_ambiguous("atk")
+        _mark_ambiguous("hp")
+    elif pairs:
+        pair_atk, pair_life = pairs.pop()
+        known_atk = raw.get("atk")
+        known_life = raw.get("life", raw.get("hp"))
+        if known_atk is None and known_life is None:
+            raw["atk"], raw["life"] = pair_atk, pair_life
+        elif known_atk == pair_atk and known_life is None:
+            raw["life"] = pair_life
+        elif known_life == pair_life and known_atk is None:
+            raw["atk"] = pair_atk
+        # 與已知單邊不一致：配對多半是進化/條件身材，不混搭
+    if len(evo_pairs) == 1:
+        pair_atk, pair_life = evo_pairs.pop()
+        raw.setdefault("evo_atk", pair_atk)
+        raw.setdefault("evo_life", pair_life)
+    elif len(evo_pairs) > 1:
+        _mark_ambiguous("evo_atk")
+        _mark_ambiguous("evo_life")
+
+    if "type" not in raw and "char_type" not in raw:
+        type_values = set()
+        for occ in _label_occurrences(
+                body_lines, ["類型", "種類", "Type", "Card Type"]):
+            if occ["evo"]:
+                continue
+            text = occ["value"]
+            if not text and occ["index"] + 1 < len(body_lines):
+                text = body_lines[occ["index"] + 1].strip()
+            for zh, en in (("從者", "follower"), ("護符", "amulet"),
+                           ("法術", "spell")):
+                if zh in text or en in text.lower():
+                    type_values.add(en)
+        if len(type_values) == 1:
+            raw["type"] = type_values.pop()
+        elif len(type_values) > 1:
+            _mark_ambiguous("type")
+
+    if "clan" not in raw:
+        class_values = set()
+        for occ in _label_occurrences(body_lines, ["職業", "Class"]):
+            if occ["evo"]:
+                continue
+            text = occ["value"]
+            if not text and occ["index"] + 1 < len(body_lines):
+                text = body_lines[occ["index"] + 1].strip()
+            lowered = text.lower()
+            found = {cid for name, cid in _CLASS_NAME_MAP.items()
+                     if name in lowered}
+            if found:
+                class_values |= found
+            elif re.fullmatch(r"\d+", text or ""):
+                class_values.add(int(text))
+        if len(class_values) == 1:
+            raw["clan"] = class_values.pop()
+        elif len(class_values) > 1:
+            _mark_ambiguous("class_id")
+
+    if not raw.get("skill_disc") and not raw.get("skill_text"):
+        skill, evo_skill = _detail_skill_from_labels(
+            body_lines,
+            ["技能", "能力", "卡片能力", "Skill", "Card Skill"])
+        if skill:
             raw["skill_disc"] = skill
+        if evo_skill and not raw.get("evo_skill_disc") \
+                and not raw.get("evo_skill_text"):
+            raw["evo_skill_disc"] = evo_skill
+    if not raw.get("evo_skill_disc") and not raw.get("evo_skill_text"):
+        evo_skill, _ = _detail_skill_from_labels(
+            evo_lines,
+            ["技能", "能力", "卡片能力", "Skill", "Card Skill"])
+        if evo_skill:
+            raw["evo_skill_disc"] = evo_skill
 
     missing = []
     if not raw.get("card_name") and not raw.get("name"):
@@ -967,9 +1614,11 @@ def parse_card_detail_html(html_text: str, card_id) -> dict:
         missing.append("type")
     if "clan" not in raw:
         missing.append("class_id")
-    if not raw.get("skill_disc"):
+    if not raw.get("skill_disc") and not raw.get("skill_text"):
         missing.append("skill")
     raw["missing_fields"] = missing
+    if ambiguous:
+        raw["ambiguous_fields"] = ambiguous
     return raw
 
 
