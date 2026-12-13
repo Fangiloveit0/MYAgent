@@ -134,12 +134,14 @@ ORIGIN_LABELS = {
     "refill_variant": "填補變體",
     "refill_crossover": "填補交叉",
     "refill_mutant": "填補突變",
+    "user_imported": "使用者匯入",
 }
 
 SANDBOX_HINT = (
     "天梯沙盒：每職業 AI 數量可調整（預設 10、範圍 "
     f"{MIN_AGENTS_PER_CLASS}-{MAX_AGENTS_PER_CLASS}），各拿一套"
-    "主流/變體構築，依 CR 接近程度配對如真實天梯，勝負 "
+    "主流/變體構築（資料庫已匯入與使用中牌組亦納入，"
+    "使用中優先保留），依 CR 接近程度配對如真實天梯，勝負 "
     "Elo 增減分（CR 最高 2400，1650 起分段壓縮：分越高"
     "贏加分越少、輸扣分越多）；CR 跌破 1500 且打滿 30 局"
     "者自動淘汰，"
@@ -363,7 +365,8 @@ def deduplicate_agents(state) -> list:
     for fp, group in by_fp.items():
         ranked = sorted(
             group,
-            key=lambda a: (float(a.get("cr") or 0),
+            key=lambda a: (a.get("origin") == "user_imported",
+                           float(a.get("cr") or 0),
                            agent_winrate(a) or 0,
                            int(a.get("games") or 0)),
             reverse=True)
@@ -649,13 +652,93 @@ def _append_log(base_dir, message):
 # 族群建立 / 填補
 # ------------------------------------------------------------------
 
-def _candidates_by_class(meta_pool) -> dict:
-    """主流池 -> {class_id: [candidate]}，代表表優先、變體依
-    weight 排序，指紋去重。candidate: name/archetype/slug/
-    class_id/deck_ids/origin。"""
+def _infer_class(deck_ids, db):
+    cards = getattr(db, "cards", None) or {}
+    counts = Counter()
+    for cid in deck_ids or []:
+        card = cards.get(str(cid))
+        if not isinstance(card, dict):
+            continue
+        for f in ("class_id", "clan", "class", "raw_class"):
+            try:
+                v = int(card.get(f))
+            except (TypeError, ValueError):
+                continue
+            if 1 <= v <= 7:
+                counts[v] += 1
+            break
+    if not counts:
+        return None
+    top = max(counts.values())
+    win = [c for c, n in counts.items() if n == top]
+    return win[0] if len(win) == 1 else None
+
+
+def load_user_decks(base_dir=None, db=None, active_name=None) -> list:
+    """Step125：資料庫已匯入牌組 data/decks/*.json。
+
+    回 [{name, deck_ids, class_id, is_active}]；使用中以
+    active_name 指定，未指定取最新修改檔（匯入/設為使用中
+    時存檔最新）。損壞檔跳過不捏造；40 張/輪替合法性由
+    ensure_roster 閘門檢查（不合格明示警告跳過）。
+    """
+    directory = os.path.join(base_dir or _CONFIG_BASE_DIR,
+                             "data", "decks")
+    entries = []
+    try:
+        fnames = sorted(os.listdir(directory))
+    except OSError:
+        return []
+    for fn in fnames:
+        if not fn.lower().endswith(".json"):
+            continue
+        path = os.path.join(directory, fn)
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            ids = [str(i) for i in data.get("deck_ids") or []]
+            name = str(data.get("name") or fn[:-5])
+            mtime = os.path.getmtime(path)
+        except (OSError, ValueError, AttributeError):
+            continue
+        entries.append({"name": name, "deck_ids": ids,
+                        "class_id": _infer_class(ids, db),
+                        "mtime": mtime, "is_active": False})
+    if entries:
+        active = next((e for e in entries
+                       if active_name and e["name"] == active_name),
+                      max(entries, key=lambda e: e["mtime"]))
+        active["is_active"] = True
+    entries.sort(key=lambda e: (not e["is_active"], e["name"]))
+    return entries
+
+
+def _candidates_by_class(meta_pool, user_decks=None) -> dict:
+    """主流池+匯入牌組 -> {class_id: [candidate]}。
+
+    優先序：使用中匯入 > 其他匯入 > 主流代表 > 變體，
+    指紋去重（匯入與主流相同只留匯入身分）。
+    """
     by_class = {cid: [] for cid in CLASS_IDS}
     seen = set()
-    reps, variants = [], []
+    users, reps, variants = [], [], []
+    for deck in user_decks or []:
+        ids = [str(i) for i in deck.get("deck_ids") or []]
+        try:
+            cid = int(deck.get("class_id"))
+        except (TypeError, ValueError):
+            continue
+        if cid not in CLASS_IDS or len(ids) != 40:
+            continue
+        users.append({
+            "name": str(deck.get("name") or "匯入牌組"),
+            "archetype": str(deck.get("name") or "匯入牌組"),
+            "slug": None, "class_id": cid, "deck_ids": ids,
+            "baseline_name": str(deck.get("name") or "匯入牌組"),
+            "baseline_deck_ids": list(ids),
+            "origin": "user_imported",
+            "is_active": bool(deck.get("is_active")),
+            "sort_key": 0 if deck.get("is_active") else 1})
     for arch in meta_pool or []:
         reps.append({
             "name": arch["name"], "archetype": arch["name"],
@@ -679,7 +762,8 @@ def _candidates_by_class(meta_pool) -> dict:
                 "baseline_deck_ids": list(arch["deck_ids"]),
                 "origin": origin,
                 "sort_key": -float(var.get("weight") or 0)})
-    for cand in sorted(reps, key=lambda c: c["sort_key"]) + \
+    for cand in sorted(users, key=lambda c: c["sort_key"]) + \
+            sorted(reps, key=lambda c: c["sort_key"]) + \
             sorted(variants, key=lambda c: c["sort_key"]):
         fp = deck_fingerprint(cand["deck_ids"])
         if fp in seen or cand["class_id"] not in by_class:
@@ -774,7 +858,8 @@ def _generate_variant_deck(state, db, class_id, parents, rng,
 
 def ensure_roster(state, db, meta_pool=None,
                   agents_per_class=AGENTS_PER_CLASS, rng=None,
-                  created_round=None) -> dict:
+                  created_round=None, base_dir=None,
+                  user_decks=None) -> dict:
     """補滿每職業 agents_per_class 名（初始建立與淘汰填補共用）。
 
     填補優先序：未上場既有變體/代表表（已淘汰指紋冷卻
@@ -786,7 +871,9 @@ def ensure_roster(state, db, meta_pool=None,
     if created_round is None:
         created_round = int(state.get("round") or 0)
     deduplicate_agents(state)
-    candidates = _candidates_by_class(meta_pool)
+    if user_decks is None:
+        user_decks = load_user_decks(base_dir, db)
+    candidates = _candidates_by_class(meta_pool, user_decks)
     # 名額縮減封存者不算淘汰冷卻，之後調大可重新入選
     eliminated_fps = {e.get("fingerprint")
                       for e in state.get("eliminated") or []
@@ -825,8 +912,10 @@ def ensure_roster(state, db, meta_pool=None,
             for cand in candidates.get(class_id) or []:
                 fp = cand.get("fingerprint") or \
                     deck_fingerprint(cand["deck_ids"])
-                if fp in existing_fps or fp in eliminated_fps:
-                    continue
+                if fp in existing_fps or (
+                        fp in eliminated_fps
+                        and cand["origin"] != "user_imported"):
+                    continue  # 匯入牌組淘汰後仍可回名單
                 _bad = deck_rotation_violations(
                     cand.get("deck_ids"), db)
                 if _bad:
@@ -900,7 +989,7 @@ def roster_counts(state) -> dict:
 
 def resize_roster(state, db, meta_pool=None,
                   agents_per_class=AGENTS_PER_CLASS,
-                  rng=None) -> dict:
+                  rng=None, base_dir=None, user_decks=None) -> dict:
     """調整每職業 AI 數量（Step64）。
 
     調大：沿用 ensure_roster 補新 AI（既有變體優先、其次
@@ -919,7 +1008,8 @@ def resize_roster(state, db, meta_pool=None,
             continue
         ranked = sorted(
             roster,
-            key=lambda a: (float(a.get("cr") or 0),
+            key=lambda a: (a.get("origin") == "user_imported",
+                           float(a.get("cr") or 0),
                            agent_winrate(a) or 0,
                            int(a.get("games") or 0)),
             reverse=True)
@@ -944,7 +1034,8 @@ def resize_roster(state, db, meta_pool=None,
         state["eliminated"] = state["eliminated"][
             -ELIMINATED_ARCHIVE_LIMIT:]
     info = ensure_roster(state, db, meta_pool=meta_pool,
-                         agents_per_class=target, rng=rng)
+                         agents_per_class=target, rng=rng,
+                         base_dir=base_dir, user_decks=user_decks)
     return {"added": info["added"], "retired": retired,
             "warnings": info["warnings"],
             "roster_counts": roster_counts(state),
@@ -953,7 +1044,8 @@ def resize_roster(state, db, meta_pool=None,
 
 def create_sandbox_state(db, meta_pool=None,
                          agents_per_class=AGENTS_PER_CLASS,
-                         rng=None) -> tuple:
+                         rng=None, base_dir=None,
+                         user_decks=None) -> tuple:
     """新建沙盒族群：每職業指定名額（主流+變體+生成補滿）。"""
     agents_per_class = parse_agents_per_class(agents_per_class)
     state = default_state()
@@ -961,7 +1053,8 @@ def create_sandbox_state(db, meta_pool=None,
     state["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     info = ensure_roster(state, db, meta_pool=meta_pool,
                          agents_per_class=agents_per_class, rng=rng,
-                         created_round=0)
+                         created_round=0, base_dir=base_dir,
+                         user_decks=user_decks)
     return state, info
 
 
@@ -1120,7 +1213,7 @@ def eliminate_and_refill(state, db, meta_pool=None,
                          elimination_cr=ELIMINATION_CR,
                          min_games=MIN_GAMES_BEFORE_ELIMINATION,
                          max_per_class=None,
-                         rng=None) -> dict:
+                         rng=None, base_dir=None) -> dict:
     """淘汰 CR<門檻者並自動填補，維持每職業 agents_per_class。
 
     淘汰條件：cr < elimination_cr 且 games >= min_games；
@@ -1161,7 +1254,7 @@ def eliminate_and_refill(state, db, meta_pool=None,
     refill = ensure_roster(
         state, db, meta_pool=meta_pool,
         agents_per_class=agents_per_class, rng=rng,
-        created_round=round_no)
+        created_round=round_no, base_dir=base_dir)
     return {"eliminated": eliminated, "refilled": refill["added"],
             "warnings": refill["warnings"],
             "roster_counts": refill["roster_counts"]}
@@ -1218,7 +1311,8 @@ def run_round(state, db, meta_pool=None,
     pre_refill = ensure_roster(
         state, db, meta_pool=meta_pool,
         agents_per_class=agents_per_class, rng=rng,
-        created_round=int(state.get("round") or 0))
+        created_round=int(state.get("round") or 0),
+        base_dir=base_dir)
     for warning in pre_refill["warnings"]:
         log(f"[天梯沙盒] 警告：{warning}")
     if len(state["agents"]) < 2:
@@ -1631,7 +1725,8 @@ def run_round(state, db, meta_pool=None,
             state, db, meta_pool=meta_pool,
             agents_per_class=agents_per_class,
             elimination_cr=elimination_cr, min_games=min_games,
-            max_per_class=max_eliminations_per_class, rng=rng)
+            max_per_class=max_eliminations_per_class, rng=rng,
+            base_dir=base_dir)
         summary["eliminated"] = outcome["eliminated"]
         summary["refilled"] = outcome["refilled"]
         summary["warnings"] += outcome["warnings"]
@@ -2340,7 +2435,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
     if state is None or not state.get("agents"):
         state, info = create_sandbox_state(
             db, meta_pool=meta_pool,
-            agents_per_class=agents_per_class, rng=rng)
+            agents_per_class=agents_per_class, rng=rng,
+            base_dir=base_dir)
         result["warnings"].extend(info["warnings"])
         result["refilled_total"] += len(info["added"])
         counts = info["roster_counts"]
@@ -2356,7 +2452,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         # Step64：依 UI/CLI 設定調整每職業 AI 數量
         adjustment = resize_roster(
             state, db, meta_pool=meta_pool,
-            agents_per_class=agents_per_class, rng=rng)
+            agents_per_class=agents_per_class, rng=rng,
+            base_dir=base_dir)
         result["roster_adjustment"] = adjustment
         result["warnings"].extend(adjustment["warnings"])
         result["refilled_total"] += len(adjustment["added"])
@@ -2678,7 +2775,8 @@ def reset_all_agent_decks(base_dir=None, now=None) -> dict:
 
 def regenerate_variants_from_meta(state, db, meta_pool=None,
                                   agents_per_class=AGENTS_PER_CLASS,
-                                  rng=None) -> dict:
+                                  rng=None, base_dir=None,
+                                  user_decks=None) -> dict:
     """Step118 重啟時依已有主流重新產生變體。
 
     meta_pool 只取代表構築（忽略任何殘留 variants），
@@ -2693,7 +2791,8 @@ def regenerate_variants_from_meta(state, db, meta_pool=None,
         reps_only.append(arch)
     result = ensure_roster(state, db, meta_pool=reps_only,
                            agents_per_class=agents_per_class,
-                           rng=rng)
+                           rng=rng, base_dir=base_dir,
+                           user_decks=user_decks)
     origins = Counter(a.get("origin") for a in state.get("agents")
                       or [])
     result["origins"] = dict(origins)
