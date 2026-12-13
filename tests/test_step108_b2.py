@@ -180,8 +180,13 @@ class Step108BUiTest(unittest.TestCase):
             self.assertTrue(hasattr(self.panel, attr), attr)
         self.assertEqual(self.panel.bench_btn.text(),
                          "執行效能量測（bench）")
-        self.assertIn("尚無訓練曲線",
-                      self.panel.training_curve_box.toPlainText())
+        # 曲線框初始內容是 refresh_status() 寫入的
+        # format_training_curve 空資料文字（非 _result_box 的
+        # placeholder「尚無訓練曲線」，placeholder 不會出現在
+        # toPlainText()；見 Step 110 B 組報告）。
+        text = self.panel.training_curve_box.toPlainText()
+        self.assertIn("尚無 train_eval 紀錄", text)
+        self.assertIn("尚無已判定對局紀錄", text)
 
     def test_sandbox_tab_has_speed_label_default_idle(self):
         self.assertTrue(hasattr(self.panel, "sandbox_speed_label"))
