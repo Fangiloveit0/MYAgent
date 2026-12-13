@@ -86,3 +86,6 @@ CR分差+沙盒重設+模型選擇（Nai要求，瘦身單人）：CR基礎±15�
 
 ## Step129
 沙盒主流選擇改下拉選單（Nai截圖一排核取方塊太擠）：單一 QToolButton 顯示「已選 X/14 套 ▾」，點開 QMenu 核取清單（QWidgetAction+QCheckBox，勾選不關選單），含全選/全不選，至少1套與 data/sandbox_selected_meta.json 持久化不變，移除一排核取方塊。實跑 test_step129 2項、test_step126 3項 OK。未推送。待實機點開下拉勾選確認。
+
+## Step130
+主流下拉中文名（META_NAME_ZH 14套，slug不變）；沙盒訓練模型列加備份名稱欄+備份模型按鈕自訂命名備份選定模型；匯入牌組獨立區塊+獨立下拉勾選（data/sandbox_selected_user_decks.json，無設定全選、空清單全不選），ensure_roster/regenerate只納入勾選匯入。針對性訓練未動。實跑test_step130 3項+125/126/127/129回歸OK。未推送。

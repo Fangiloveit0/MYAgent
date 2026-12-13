@@ -150,6 +150,63 @@ def origin_color(origin):
     return ORIGIN_COLORS.get(str(origin or ""), ORIGIN_COLOR_DEFAULT)
 
 SELECTED_META_REL = os.path.join("data", "sandbox_selected_meta.json")
+SELECTED_USER_DECKS_REL = os.path.join(
+    "data", "sandbox_selected_user_decks.json")
+
+# Step130：主流牌組中文顯示名（slug 對應不變）
+META_NAME_ZH = {
+    "combo_forestcraft": "組合精靈",
+    "tempo_forestcraft": "節奏精靈",
+    "clue_swordcraft": "線索皇家",
+    "pirate_swordcraft": "海賊皇家",
+    "sephie_runecraft": "賽菲巫師",
+    "earth_rite_runecraft": "土印巫師",
+    "spellboost_runecraft": "咒術巫師",
+    "ramp_dragoncraft": "跳費龍",
+    "face_dragoncraft": "臉龍",
+    "midrange_abysscraft": "中速夜魔",
+    "rabbit_havencraft": "兔子主教",
+    "amulet_havencraft": "護符主教",
+    "fusion_portalcraft": "融合超越者",
+    "artifact_portalcraft": "AF超越者",
+}
+
+def meta_name_zh(slug, name=None):
+    return META_NAME_ZH.get(str(slug or ""), name or str(slug or ""))
+
+def selected_user_decks_path(base_dir=None):
+    return os.path.join(base_dir or _CONFIG_BASE_DIR,
+                        SELECTED_USER_DECKS_REL)
+
+def load_selected_user_decks(base_dir=None):
+    """回勾選匯入牌組名 set；無設定檔回 None（全選）。
+
+    空清單是合法設定（全不選），與無設定檔區分。
+    """
+    try:
+        with open(selected_user_decks_path(base_dir),
+                  encoding="utf-8") as f:
+            data = json.load(f)
+        return {str(x) for x in data.get("selected_names") or []}
+    except Exception:
+        return None
+
+def save_selected_user_decks(base_dir, names):
+    names = sorted({str(x) for x in names or [] if str(x)})
+    path = selected_user_decks_path(base_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"selected_names": names}, f, ensure_ascii=False)
+    os.replace(tmp, path)
+    return names
+
+def filter_user_decks(user_decks, selected):
+    if selected is None:
+        return list(user_decks or [])
+    return [d for d in user_decks or []
+            if str(d.get("name") or "") in selected]
+
 
 def selected_meta_path(base_dir=None):
     return os.path.join(base_dir or _CONFIG_BASE_DIR, SELECTED_META_REL)
@@ -918,6 +975,9 @@ def ensure_roster(state, db, meta_pool=None,
     deduplicate_agents(state)
     if user_decks is None:
         user_decks = load_user_decks(base_dir, db)
+    # Step130：只納入勾選的匯入牌組（無設定=全選）
+    user_decks = filter_user_decks(
+        user_decks, load_selected_user_decks(base_dir))
     meta_pool = filter_meta_pool(meta_pool, load_selected_meta(base_dir))
     candidates = _candidates_by_class(meta_pool, user_decks)
     # 名額縮減封存者不算淘汰冷卻，之後調大可重新入選
@@ -2866,6 +2926,12 @@ def regenerate_variants_from_meta(state, db, meta_pool=None,
     （fail-closed）。回 ensure_roster 結果 + origins 統計。
     """
     selected = load_selected_meta(base_dir)
+    selected_user = load_selected_user_decks(base_dir)
+    if selected_user is not None:
+        state["agents"] = [a for a in state.get("agents") or []
+                           if a.get("origin") != "user_imported"
+                           or str(a.get("name") or "")
+                           in selected_user]
     if selected:
         state["agents"] = [a for a in state.get("agents") or []
                            if a.get("origin") == "user_imported"
