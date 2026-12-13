@@ -61,8 +61,9 @@ from module_1_database import (
     CRAWL_MAX_RETRIES, CRAWL_PAGE_DELAY_SEC,
     DEFAULT_CRAWL_MAX_PAGES, WB_TYPE_MAP, api_page_offsets,
     assess_card_items_language, build_card_detail_url,
-    build_card_list_api_url, build_card_list_url, clean_skill_text,
-    establish_language_context, new_language_context,
+    build_card_list_url, clean_skill_text,
+    establish_language_context, fetch_card_list_page,
+    new_language_context,
     parse_card_detail_html, should_continue_api_pagination)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -722,43 +723,25 @@ def fetch_official(lang: str, max_pages: int = DEFAULT_CRAWL_MAX_PAGES,
                     f"context 未確認（{established['error']}），"
                     "逐頁語言驗證把關直接請求")
             for offset in offsets:
-                url = build_card_list_api_url(offset)
+                # Step85：逐頁開 ?page=N 攔截頁面自身回應
+                # （offset=0 中文正確、offset=30 直接請求
+                # 重建 context 仍回日文，Nai 實機）；頁內
+                # fetch/直接請求僅備援，三路皆驗語言。
                 payload = None
                 last_error = None
+                source = ""
                 for attempt in range(CRAWL_MAX_RETRIES + 1):
-                    try:
-                        resp = page.request.get(
-                            url,
-                            headers={"Referer": list_url,
-                                     "Accept": "application/json",
-                                     "Accept-Language":
-                                         config["accept"]},
-                            timeout=30000)
-                        payload = json.loads(resp.text())
-                        raw = extract_official_raw(payload)
-                        if raw:
-                            assessment = \
-                                assess_card_items_language(
-                                    raw, lang)
-                            if assessment["ok"]:
-                                break
-                            last_error = (
-                                f"語言錯誤：{assessment['reason']}")
-                            payload = None
-                            log(f"[VerifyCards] "
-                                f"{config['label']} offset="
-                                f"{offset} {last_error}，"
-                                "重建語言 context 重試")
-                            if attempt < CRAWL_MAX_RETRIES:
-                                establish_language_context(
-                                    page, list_url, lang, log=log)
-                                continue
-                            break
-                        last_error = "封包無 card_details"
-                        payload = None
-                    except Exception as exc:  # 請求/JSON 解析失敗
-                        last_error = f"{type(exc).__name__}: {exc}"
-                        payload = None
+                    result = fetch_card_list_page(
+                        page, offset, lang, list_url, log=log)
+                    if result["ok"]:
+                        payload = result["payload"]
+                        source = result["source"]
+                        break
+                    last_error = result["error"]
+                    log(f"[VerifyCards] {config['label']} "
+                        f"offset={offset} 抓取失敗：{last_error}"
+                        + ("，重試本頁"
+                           if attempt < CRAWL_MAX_RETRIES else ""))
                     if attempt < CRAWL_MAX_RETRIES:
                         time.sleep(1.0 + attempt)
                 if payload is None:
@@ -769,7 +752,8 @@ def fetch_official(lang: str, max_pages: int = DEFAULT_CRAWL_MAX_PAGES,
                 payloads.append(payload)
                 count = len(extract_official_raw(payload))
                 log(f"[VerifyCards] {config['label']} offset="
-                    f"{offset} 本頁 {count} 張")
+                    f"{offset} 本頁 {count} 張（來源 {source}，"
+                    "語言已驗證）")
                 if not should_continue_api_pagination(
                         count, CARD_LIST_API_PAGE_SIZE):
                     complete = True

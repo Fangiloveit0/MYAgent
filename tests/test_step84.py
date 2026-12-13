@@ -206,9 +206,13 @@ class TestContextEstablishment(unittest.TestCase):
 
 class TestFetchOfficialLanguageGate(unittest.TestCase):
     def test_wrong_language_page_reestablished_and_retried(self):
+        # Step85：offset=30 每 attempt 先開 ?page=2 攔截
+        # 頁面自身回應（fake 回應 URL 無 offset 參數，判
+        # 不符退回直接請求），故 goto 需多備兩頁。
         page = _Page(
             goto_payloads=[_payload(0, 30, "cht"),
-                           _payload(0, 30, "cht")],
+                           _payload(30, 30, "cht"),
+                           _payload(30, 30, "cht")],
             request_payloads=[_payload(30, 30, "ja"),
                               _payload(30, 1, "cht")])
         browser = _Browser(page)
@@ -245,8 +249,10 @@ class TestFetchOfficialLanguageGate(unittest.TestCase):
                       encoding="utf-8") as f:
                 src = f.read()
             self.assertIn("establish_language_context", src, name)
-            self.assertIn("assess_card_items_language", src, name)
             self.assertIn("new_language_context", src, name)
+            # Step85：逐頁抓取統一走 fetch_card_list_page
+            # （內部逐頁驗語言），呼叫端不再各自直接請求。
+            self.assertIn("fetch_card_list_page", src, name)
 
 
 if __name__ == "__main__":

@@ -42,10 +42,10 @@ from module_1_database import (
     CRAWL_MAX_RETRIES, CRAWL_PAGE_DELAY_SEC,
     DEFAULT_CRAWL_MAX_PAGES,
     CardDatabase, _edit_distance, api_page_offsets,
-    assess_card_items_language, build_card_list_api_url,
-    deck_copy_cap, establish_language_context, is_deck_card,
+    deck_copy_cap, establish_language_context,
+    fetch_card_list_page, is_deck_card,
     new_language_context, normalize_card_name,
-    should_continue_api_pagination, try_parse_card_payload,
+    should_continue_api_pagination,
 )
 
 # Step 31：BASE_DIR 來自 config（frozen 時為 exe 目錄，與
@@ -653,8 +653,6 @@ def fetch_api_names(lang="ja", max_pages=DEFAULT_CRAWL_MAX_PAGES,
               "請先 pip install -r requirements.txt 並執行 "
               "python -m playwright install chromium")
         return {}
-    accept = {"ja": "ja-JP,ja;q=0.9",
-              "cht": "zh-TW,zh;q=0.9"}.get(lang, "ja-JP,ja;q=0.9")
     list_url = JA_CARD_LIST_URL if lang == "ja" else \
         "https://shadowverse-wb.com/cht/deck/cardslist/?page=1"
     items_by_id = {}
@@ -705,37 +703,22 @@ def fetch_api_names(lang="ja", max_pages=DEFAULT_CRAWL_MAX_PAGES,
                 if page_delay > 0:
                     time.sleep(page_delay)
         for offset in offsets:
-            url = build_card_list_api_url(offset)
+            # Step85：逐頁頁面自身回應（直接請求 offset>0
+            # 實機回錯語言）；三路備援皆驗語言，見
+            # module_1_database.fetch_card_list_page。
             items, ok = [], False
             for attempt in range(CRAWL_MAX_RETRIES + 1):
-                try:
-                    resp = page.request.get(
-                        url, headers={"Referer": list_url,
-                                      "Accept": "application/json",
-                                      "Accept-Language": accept},
-                        timeout=30000)
-                    items, error = try_parse_card_payload(
-                        resp.text(), url=url, image_lang="cht")
-                    if not error:
-                        assessment = \
-                            assess_card_items_language(items, lang)
-                        if assessment["ok"]:
-                            ok = True
-                            break
-                        print(f"[BuildMeta] API offset={offset} "
-                              f"語言錯誤：{assessment['reason']}，"
-                              "重建語言 context 重試")
-                        language_failed = True
-                        if attempt < CRAWL_MAX_RETRIES:
-                            establish_language_context(
-                                page, list_url, lang, log=print)
-                            continue
-                        break
-                    print(f"[BuildMeta] API offset={offset} 解析失敗"
-                          f"：{error}")
-                except Exception as exc:
-                    print(f"[BuildMeta] API offset={offset} 請求失敗"
-                          f"：{type(exc).__name__}: {exc}")
+                result = fetch_card_list_page(
+                    page, offset, lang, list_url, log=print)
+                if result["ok"]:
+                    items, ok = result["items"], True
+                    break
+                if "語言錯誤" in result["error"]:
+                    language_failed = True
+                print(f"[BuildMeta] API offset={offset} 抓取失敗："
+                      f"{result['error']}"
+                      + ("，重試本頁"
+                         if attempt < CRAWL_MAX_RETRIES else ""))
                 if attempt < CRAWL_MAX_RETRIES:
                     time.sleep(1.0 + attempt)
             if not ok:
