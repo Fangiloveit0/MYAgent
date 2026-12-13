@@ -83,6 +83,10 @@ class _FakeSignal:
     def connect(self, fn):
         self.handlers.append(fn)
 
+    def emit(self, *args, **kwargs):
+        for fn in self.handlers:
+            fn(*args, **kwargs)
+
 
 class _FakeWidget:
     def __init__(self, *args, **kwargs):
@@ -93,6 +97,9 @@ class _FakeWidget:
         self.tabs_added = []
         self.items = {}
         self.enabled = True
+        self.combo_items = []  # [(label, data)]
+        self.combo_index = 0
+        self.currentIndexChanged = _FakeSignal()
 
     def setText(self, text):
         self._text = str(text)
@@ -118,6 +125,48 @@ class _FakeWidget:
 
     def setEnabled(self, enabled):
         self.enabled = bool(enabled)
+
+    # QComboBox 行為（Step117，語義照 test_step1.py 的假 combo；
+    # 讓本檔單獨跑時沙盒 worker／策略選擇器也能真的切換選項。
+    # 全量 discover 下 test_step1 的完整 stub 優先，此處不影響
+    # 其他測試。無選項時 currentText 回 _text，現有行為不變）
+    def addItem(self, label, data=None):
+        was_empty = not self.combo_items
+        self.combo_items.append((str(label), data))
+        if was_empty:
+            self.combo_index = 0
+
+    def addItems(self, labels):
+        for label in labels:
+            self.addItem(label)
+
+    def clear(self):
+        self.combo_items = []
+        self.combo_index = 0
+
+    def setCurrentIndex(self, index):
+        self.combo_index = int(index)
+        self.currentIndexChanged.emit(index)
+
+    def currentIndex(self):
+        return self.combo_index
+
+    def setCurrentText(self, text):
+        for i, (label, _data) in enumerate(self.combo_items):
+            if label == str(text):
+                self.combo_index = i
+                return
+        self._text = str(text)
+
+    def currentText(self):
+        if self.combo_items:
+            return self.combo_items[self.combo_index][0]
+        return self._text
+
+    def currentData(self):
+        if self.combo_items:
+            return self.combo_items[self.combo_index][1]
+        return None
 
     def __getattr__(self, name):
         return lambda *a, **k: None
@@ -369,7 +418,9 @@ class TestNewestPrinting(unittest.TestCase):
         self.assertEqual(len(new_ids), 40)
         self.assertEqual(new_ids.count("10831310"), 3)
         self.assertNotIn("10131320", new_ids)
-        self.assertEqual(new_ids.count("10052110"), 2)
+        # base_deck 前 35 張已含 "10052110" 3 張（pool 排序：
+        # "100"、"10052110"、"101"…，每種 3 張），故總數為 2+3=5
+        self.assertEqual(new_ids.count("10052110"), 5)
         self.assertEqual(len(changes), 1)
         self.assertEqual(changes[0]["old_id"], "10131320")
         self.assertEqual(changes[0]["new_id"], "10831310")
@@ -399,7 +450,8 @@ class TestLoadMetaPoolRotation(unittest.TestCase):
                      "deck_ids": filler[:20] + ["10131320"] * 2
                      + filler[20:38]}]
         path = self._write_pool(tempfile.mkdtemp(), [{
-            "name": "測試巫師", "prior": 0.5, "variant_dir": "test",
+            "name": "測試巫師", "class_id": 4, "prior": 0.5,
+            "variant_dir": "test",
             "deck_ids": deck, "variants": variants}])
         pool, warnings = ev.load_meta_pool(self.db, path)
         self.assertEqual(len(pool), 1)
@@ -418,7 +470,8 @@ class TestLoadMetaPoolRotation(unittest.TestCase):
             "900": _card("900", 1, rotation=False, set_id=10000)})
         deck = ["900"] * 40
         path = self._write_pool(tempfile.mkdtemp(), [{
-            "name": "全舊彈", "prior": 0.5, "variant_dir": "old",
+            "name": "全舊彈", "class_id": 1, "prior": 0.5,
+            "variant_dir": "old",
             "deck_ids": deck, "variants": []}])
         pool, warnings = ev.load_meta_pool(tiny, path)
         self.assertEqual(pool, [])
@@ -581,13 +634,24 @@ class TestResetSandboxParamsButton(unittest.TestCase):
         panel.sandbox_hours_edit.setText("3")
         panel.sandbox_games_edit.setText("2")
         panel.sandbox_agents_edit.setText("5")
-        panel.sandbox_workers_widget.currentText = lambda: "4"
-        panel.sandbox_policy_widget.currentText = lambda: "貪婪"
+        # 先用真的 setCurrentIndex 選好（workers "4" 是 index 3，
+        # policy "貪婪" 是 index 1），再包記錄 wrapper 驗證重設
+        panel.sandbox_workers_widget.setCurrentIndex(3)
+        panel.sandbox_policy_widget.setCurrentIndex(1)
         seen_workers, seen_policy = [], []
-        panel.sandbox_workers_widget.setCurrentIndex = \
-            lambda i: seen_workers.append(i)
-        panel.sandbox_policy_widget.setCurrentIndex = \
-            lambda i: seen_policy.append(i)
+        orig_workers_set = panel.sandbox_workers_widget.setCurrentIndex
+        orig_policy_set = panel.sandbox_policy_widget.setCurrentIndex
+
+        def _record_workers(index, _orig=orig_workers_set):
+            seen_workers.append(index)
+            return _orig(index)
+
+        def _record_policy(index, _orig=orig_policy_set):
+            seen_policy.append(index)
+            return _orig(index)
+
+        panel.sandbox_workers_widget.setCurrentIndex = _record_workers
+        panel.sandbox_policy_widget.setCurrentIndex = _record_policy
         panel._on_reset_sandbox_params()
         files = self._backup_files()
         self.assertEqual(len(files), 1)

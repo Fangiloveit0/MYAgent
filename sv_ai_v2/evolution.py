@@ -205,14 +205,19 @@ def normalize_deck_printings(deck_ids, db):
 
     回傳 (new_ids, changes)，changes 為
     [{old_id, new_id, name}]；無輪替版本者保留原 id、
-    不列入 changes。張數與順序不變。
+    不列入 changes。張數與順序不變。Step117：changes 以
+    old_id 去重（同一張卡多張同換版只記一筆，順序維持
+    首次出現順序），避免 load_meta_pool 對同一張卡發
+    重複警告。
     """
     cards = _cards_of(db)
     new_ids, changes = [], []
+    seen_old = set()
     for cid in deck_ids or []:
         cid = str(cid)
         new_id = newest_rotation_printing(cid, db)
-        if new_id != cid:
+        if new_id != cid and cid not in seen_old:
+            seen_old.add(cid)
             card = cards.get(cid) or {}
             changes.append({
                 "old_id": cid, "new_id": new_id,
