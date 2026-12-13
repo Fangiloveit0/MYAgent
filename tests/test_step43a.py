@@ -230,7 +230,18 @@ class _FakeApplication(_FakeWidget):
 
 
 def _install_qt_stubs():
-    widgets = types.ModuleType("PyQt6.QtWidgets")
+    # 只補缺口、不覆寫：共用 stub（test_step1 完整版）已存在時
+    # setdefault 原樣保留，缺屬性才補；絕不以直接指派
+    # sys.modules[name] = mod 取代模組——舊寫法無條件執行，
+    # 會在全 discover 中段蓋掉完整 stub（QtCore 只剩 QTimer/Qt，
+    # 無 QRect），後面再有人 import module_6_overlay 即失敗。
+    pyqt6 = sys.modules.setdefault("PyQt6", types.ModuleType("PyQt6"))
+    core = sys.modules.setdefault("PyQt6.QtCore",
+                                  types.ModuleType("PyQt6.QtCore"))
+    gui = sys.modules.setdefault("PyQt6.QtGui",
+                                 types.ModuleType("PyQt6.QtGui"))
+    widgets = sys.modules.setdefault("PyQt6.QtWidgets",
+                                     types.ModuleType("PyQt6.QtWidgets"))
     # 進階元件須一次備齊：control_panel 在 import 時以 try/except
     # 探測 QProgressBar/QComboBox/QCheckBox/QScrollArea，缺席即
     # 降級為 None/QLineEdit（winrate_bar=None、workers 選項退回
@@ -239,21 +250,26 @@ def _install_qt_stubs():
                  "QLabel", "QLineEdit", "QTextEdit", "QPushButton",
                  "QTableWidget", "QFrame", "QHeaderView", "QProgressBar",
                  "QComboBox", "QCheckBox", "QScrollArea"):
-        setattr(widgets, name, type(name, (_FakeWidget,), {}))
-    widgets.QTableWidgetItem = _FakeTableItem
-    widgets.QFileDialog = _FakeFileDialog
-    widgets.QApplication = _FakeApplication
-    core = types.ModuleType("PyQt6.QtCore")
-    core.QTimer = type("QTimer", (_FakeWidget,), {})
-    core.Qt = types.SimpleNamespace()
-    gui = types.ModuleType("PyQt6.QtGui")
-    gui.QFont = type("QFont", (_FakeWidget,), {})
-    pyqt6 = types.ModuleType("PyQt6")
-    pyqt6.QtCore, pyqt6.QtGui, pyqt6.QtWidgets = core, gui, widgets
-    for name, mod in (("PyQt6", pyqt6), ("PyQt6.QtCore", core),
-                      ("PyQt6.QtGui", gui),
-                      ("PyQt6.QtWidgets", widgets)):
-        sys.modules[name] = mod
+        if not hasattr(widgets, name):
+            setattr(widgets, name, type(name, (_FakeWidget,), {}))
+    if not hasattr(widgets, "QTableWidgetItem"):
+        widgets.QTableWidgetItem = _FakeTableItem
+    if not hasattr(widgets, "QFileDialog"):
+        widgets.QFileDialog = _FakeFileDialog
+    if not hasattr(widgets, "QApplication"):
+        widgets.QApplication = _FakeApplication
+    if not hasattr(core, "QTimer"):
+        core.QTimer = type("QTimer", (_FakeWidget,), {})
+    if not hasattr(core, "Qt"):
+        core.Qt = types.SimpleNamespace()
+    if not hasattr(gui, "QFont"):
+        gui.QFont = type("QFont", (_FakeWidget,), {})
+    if getattr(pyqt6, "QtCore", None) is None:
+        pyqt6.QtCore = core
+    if getattr(pyqt6, "QtGui", None) is None:
+        pyqt6.QtGui = gui
+    if getattr(pyqt6, "QtWidgets", None) is None:
+        pyqt6.QtWidgets = widgets
 
 
 _install_qt_stubs()
