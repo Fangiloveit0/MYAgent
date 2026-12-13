@@ -304,6 +304,16 @@ def _install_stubs():
             return None
 
         def __getattr__(self, name):
+            # Step 110：底線開頭（含 dunder）不是 Qt 公開方法，必須
+            # raise AttributeError，否則 getattr(obj, "_xxx", 預設值)
+            # 會拿到 lambda 而非預設值——QWidget.update 的
+            # getattr(self, "_updated", 0) + 1 因此 TypeError
+            #（test_step2/test_step21 全 discover 下報錯）；
+            # control_panel 大量 getattr(self, "_...", 預設值)
+            # 同樣會被 lambda 冒充（目前僅因 ControlPanel.__init__
+            # 已設好這些屬性才未報錯）。公開 Qt 方法仍回 no-op。
+            if name.startswith("_"):
+                raise AttributeError(name)
             return lambda *a, **k: None
 
     class _FakeTableItem:
