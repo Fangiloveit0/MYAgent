@@ -24,16 +24,28 @@ class TestStep86ManualCore(unittest.TestCase):
         cls.entries = load_overrides()
 
     def test_core_162_distinct_cards_covered(self):
-        ids = [e["card_ids"][0] for e in self.entries]
-        self.assertEqual(len(ids), 162)
-        self.assertEqual(len(set(ids)), 162)
+        # Step 90–103 補寫 token／各 set 主卡後，覆寫已擴充至
+        # 395 筆、396 張 distinct card_id，不再等於 162；
+        # 改為子集檢查：162 張核心卡皆被覆寫覆蓋。
+        all_ids = {cid for e in self.entries
+                   for cid in e["card_ids"]}
+        self.assertEqual(len(all_ids), 396)
         # 主流 13 套共 169 個卡名（同卡不同寫法/重複出現）
         self.assertEqual(len(core_card_names()), 169)
         def _key(n):
             return normalize_name(n).replace("・", "").replace("‧", "")
         ja_names = {_key(n) for e in self.entries for n in e["names"]}
+        by_name = {_key(n): e for e in self.entries
+                   for n in e["names"]}
+        core_ids = set()
         for name in core_card_names():
             self.assertIn(_key(name), ja_names, name)
+            core_ids.update(by_name[_key(name)]["card_ids"])
+        # 169 個核心卡名對應 162 筆覆寫、163 張 distinct card_id
+        #（Storm Blast 暴風噴射 10131320／10831310 同筆覆寫），
+        # 且全部皆在覆寫的 distinct card_ids 內。
+        self.assertEqual(len(core_ids), 163)
+        self.assertTrue(core_ids <= all_ids)
 
     def test_all_schema_valid_with_notes_and_source(self):
         for e in self.entries:

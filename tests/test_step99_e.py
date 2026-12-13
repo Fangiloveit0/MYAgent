@@ -158,7 +158,10 @@ class TestStep99EValidator(unittest.TestCase):
                             and "filter_class_id=1" in line
                             for line in lines))
         lines = describe_effects(DRAFT_PRISON_FULL)
-        self.assertTrue(any("used_costs_cover_1_to_8" in line
+        # Step106C：describe_effects 的條件一律以 _CONDITION_ZH
+        # 中文呈現（非原始 enum 名；同 test_step81／test_step99_a／
+        # test_step99_c 的既有慣例），故驗中文敘述而非 raw 名稱。
+        self.assertTrue(any("本局已使用卡片原始消費含 1～8 全部" in line
                             for line in lines))
 
 

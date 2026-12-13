@@ -130,12 +130,13 @@ class TestStep102BValidator(unittest.TestCase):
             DRAFT_ALPHA_90073110_STEP102B, "90073110"))
 
     def test_all_overrides_validate(self):
-        # Step98 教訓：全 394 筆以真實 validator 重跑，0 錯誤。
+        # Step98 教訓：全 395 筆以真實 validator 重跑，0 錯誤。
+        #（Step 103 補 10622310 威武行軍後由 394 筆增為 395 筆。）
         path = os.path.join(os.path.dirname(__file__), "..",
                             "sv_ai_v2", "effect_overrides.json")
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual(len(data["overrides"]), 394)
+        self.assertEqual(len(data["overrides"]), 395)
         for entry in data["overrides"]:
             self.assertTrue(validate_override_effects(
                 entry["effects"], str(entry["card_ids"])))

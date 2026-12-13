@@ -284,16 +284,21 @@ class TestStep99D1StrikeVsFollower(unittest.TestCase):
             _card("特別註記目標‧赫萊哈妮", atk=1, hp=4, cost=6,
                   branches=DRAFT_HELHANI["branches"]),
             summon_sick=False)
-        defender = _follower("敵方從者", atk=2, hp=2)
+        # Step106C：防禦者取 0 攻——障壁會吸收首次傷害並消失
+        # （_damage_follower Step70 語意，test_step70 已釘住）；
+        # 若防禦者 2 攻反擊，會在同場戰鬥中耗掉剛授予的障壁
+        # （赫萊哈妮 hp 不變、barrier 變 False），無法驗證授予。
+        defender = _follower("敵方從者", atk=0, hp=2)
         env.boards[0] = [helhani]
         env.boards[1] = [defender]
         env.step(127 + 0 * 6 + 1)  # 攻擊敵方戰場第 1 張從者
         self.assertTrue(helhani.barrier)
         self.assertTrue(defender.cannot_attack)
         self.assertTrue(defender.vanish_at_own_turn_end)
-        # 戰鬥仍結算:赫萊哈妮 1 攻打 2 血防禦者,雙方皆存活
+        # 戰鬥仍結算:赫萊哈妮 1 攻打 2 血防禦者,雙方皆存活;
+        # 防禦者 0 攻無反擊傷害,赫萊哈妮 hp 不變、障壁保留
         self.assertEqual(defender.hp, 1)
-        self.assertEqual(helhani.hp, 2)
+        self.assertEqual(helhani.hp, 4)
 
     def test_attack_leader_no_trigger(self):
         env = _env()

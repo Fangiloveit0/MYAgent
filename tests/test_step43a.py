@@ -36,15 +36,54 @@ class _FakeSignal:
             fn(*args)
 
 
+class _FakeHeader:
+    def __init__(self):
+        self.default_section_size = None
+
+    def setDefaultSectionSize(self, size):
+        self.default_section_size = size
+
+
 class _FakeWidget:
+    """Qt widget 通用替身（全 discover 執行時最先被 control_panel
+    綁定：test_step43a 最先 import control_panel，後面各檔的
+    setdefault/重裝 stub 都改不了已綁定的類別，故此處必須一次
+    備齊下游測試所需的屬性與方法，否則 __getattr__ 回傳的
+    lambda 會冒充屬性值——例如 style_sheet/object_name/
+    combo_items 變成 function、winrate_bar 變成 None）。
+
+    語意對照各檔自帶的豐富版 fake（test_step44/45/49c/57/
+    59/60/62/64）：setCurrentIndex 會 emit currentIndexChanged
+    （test_step57 選取後顯示內容靠它）、addItem 首筆把
+    combo_index 歸 0、clear 重置 combo。
+    """
+
     def __init__(self, *args, **kwargs):
         self._text = args[0] if args and isinstance(args[0], str) else ""
         self._plain = ""
         self.clicked = _FakeSignal()
         self.timeout = _FakeSignal()
+        self.itemSelectionChanged = _FakeSignal()
+        self.cellClicked = _FakeSignal()
+        self.currentIndexChanged = _FakeSignal()
+        self.stateChanged = _FakeSignal()
         self.tabs_added = []
         self.items = {}
         self.enabled = True
+        self.visible = True
+        self.object_name = ""
+        self.style_sheet = ""
+        self.value = None
+        self.sorting = None
+        self.column_widths = {}
+        self.combo_items = []  # [(label, data)]
+        self.combo_index = 0
+        self.row_count = 0
+        self.min_height = None
+        self.min_width = None
+        self.checked = False
+        self._vheader = _FakeHeader()
+        self._hheader = _FakeHeader()
 
     def setText(self, text):
         self._text = str(text)
@@ -68,11 +107,95 @@ class _FakeWidget:
     def setItem(self, row, col, item):
         self.items[(row, col)] = item
 
+    def item(self, row, col):
+        return self.items.get((row, col))
+
+    def setRowCount(self, count):
+        self.row_count = int(count)
+
     def setEnabled(self, enabled):
         self.enabled = bool(enabled)
 
+    def setObjectName(self, name):
+        self.object_name = name
+
+    def setStyleSheet(self, qss):
+        self.style_sheet = qss
+
+    def show(self):
+        self.visible = True
+
+    def hide(self):
+        self.visible = False
+
+    def setValue(self, value):
+        self.value = value
+
+    def setSortingEnabled(self, enabled):
+        self.sorting = bool(enabled)
+
+    def setColumnWidth(self, col, width):
+        self.column_widths[col] = width
+
+    def setMinimumHeight(self, height):
+        self.min_height = int(height)
+
+    def setMinimumWidth(self, width):
+        self.min_width = int(width)
+
+    def verticalHeader(self):
+        return self._vheader
+
+    def horizontalHeader(self):
+        return self._hheader
+
+    def setChecked(self, checked):
+        self.checked = bool(checked)
+
+    def isChecked(self):
+        return self.checked
+
+    # QComboBox 行為
+    def addItem(self, label, data=None):
+        was_empty = not self.combo_items
+        self.combo_items.append((str(label), data))
+        if was_empty:
+            self.combo_index = 0
+
+    def addItems(self, labels):
+        for label in labels:
+            self.addItem(label)
+
+    def clear(self):
+        self.combo_items = []
+        self.combo_index = 0
+
+    def setCurrentIndex(self, index):
+        self.combo_index = int(index)
+        self.currentIndexChanged.emit(index)
+
+    def currentIndex(self):
+        return self.combo_index
+
+    def setCurrentText(self, text):
+        for i, (label, _data) in enumerate(self.combo_items):
+            if label == str(text):
+                self.combo_index = i
+                return
+        self._text = str(text)
+
+    def currentText(self):
+        if self.combo_items:
+            return self.combo_items[self.combo_index][0]
+        return self._text
+
+    def currentData(self):
+        if self.combo_items:
+            return self.combo_items[self.combo_index][1]
+        return None
+
     def __getattr__(self, name):
-        # 其餘 Qt 方法（setLayout/addWidget/resize/show/start...）
+        # 其餘 Qt 方法（setLayout/addWidget/resize/start...）
         # 一律回 no-op callable，建構 UI 不 crash 即可。
         return lambda *a, **k: None
 
@@ -108,16 +231,23 @@ class _FakeApplication(_FakeWidget):
 
 def _install_qt_stubs():
     widgets = types.ModuleType("PyQt6.QtWidgets")
+    # 進階元件須一次備齊：control_panel 在 import 時以 try/except
+    # 探測 QProgressBar/QComboBox/QCheckBox/QScrollArea，缺席即
+    # 降級為 None/QLineEdit（winrate_bar=None、workers 選項退回
+    # 文字輸入），後面各檔重裝 stub 也救不回已綁定的模組。
     for name in ("QWidget", "QTabWidget", "QVBoxLayout", "QHBoxLayout",
                  "QLabel", "QLineEdit", "QTextEdit", "QPushButton",
-                 "QTableWidget"):
+                 "QTableWidget", "QFrame", "QHeaderView", "QProgressBar",
+                 "QComboBox", "QCheckBox", "QScrollArea"):
         setattr(widgets, name, type(name, (_FakeWidget,), {}))
     widgets.QTableWidgetItem = _FakeTableItem
     widgets.QFileDialog = _FakeFileDialog
     widgets.QApplication = _FakeApplication
     core = types.ModuleType("PyQt6.QtCore")
     core.QTimer = type("QTimer", (_FakeWidget,), {})
+    core.Qt = types.SimpleNamespace()
     gui = types.ModuleType("PyQt6.QtGui")
+    gui.QFont = type("QFont", (_FakeWidget,), {})
     pyqt6 = types.ModuleType("PyQt6")
     pyqt6.QtCore, pyqt6.QtGui, pyqt6.QtWidgets = core, gui, widgets
     for name, mod in (("PyQt6", pyqt6), ("PyQt6.QtCore", core),

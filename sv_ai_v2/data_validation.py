@@ -22,6 +22,21 @@ _extract_wb_card_items / parse_raw_card 產出相容）。
 - specific_effect_card_ids 指向本體卡號 +2 的官方特殊效果實體
   （紋章／信仰／結晶形態等，非上場卡）時不計懸空錯誤；非 +2
   或 related_card_ids 的懸空連結仍照常報錯。
+  兩階段豁免（Step105-1）：第一階段先掃全池，收集所有
+  source+2 的 specific_effect 目標建成已知實體集合；第二階段
+  豁免任何指向該集合內 id 的 specific_effect 參照（不論來源
+  卡），以涵蓋衍生物跨卡指向本體卡 +2 實體的情形（如 90034330
+  天晶的深淵 → 10634122，信仰值實體由 10634120 的 source+2
+  參照確立）；目標不在集合內的懸空連結仍報錯。
+- related/specific 自指豁免（Step105-3）：官方 CardList API 的
+  data.cards meta 會把一張卡列為自己的相關卡，當其效果參照
+  自身卡名——獲得自身紋章（如 10412310 綺羅星、10712310 縮小
+  憂慮、10713310 擴大惡意，紋章與卡同名）或變身為自身（如
+  10461210 利利耶的撩動）。建記錄處（module_1_database
+  _extract_wb_card_items / parse_raw_card）只原樣轉存該 meta，
+  不會自行加入自身，故不是 bug；自指僅計數供報告匯總，不警告。
+  original_card_id 指向自己不在此列（官方資料無此情形，自指
+  原卡屬真實資料錯誤，仍警告）。
 - 問題清單有儲存上限（見 MAX_* 常數），但計數永遠是精確總數，
   截斷會在結果與報告中明示。
 """
@@ -623,10 +638,33 @@ def validate_card_pool(cards, expected_ids=None, latest_packs=6):
     dangling = []
     dangling_count = 0
     exempt_specific_count = 0  # specific_effect +2 特殊效果實體豁免數
+    self_reference_exempt_count = 0  # Step105-3：related/specific 自指豁免數
     linked_ids = set()       # 被任一卡 related/specific 指向的 id
     token_ids = {p["id"] for p in valid
                  if p["id"] and p["is_token"]}
     tokens_with_original = set()
+    # Step105-1（兩階段豁免，第一階段）：先掃全池，收集所有
+    # source+2 的 specific_effect 目標，建成「已知 +2 特殊效果
+    # 實體 id 集合」。這些實體是官方與本體卡綁定的紋章／信仰／
+    # 結晶形態等（不在卡池內是正常現象），例如 10634120 古老天晶
+    # → 10634122 信仰值實體；其衍生物 90034330 天晶的深淵的
+    # specific_effect 跨卡指向同一實體（效果讀取信仰值），
+    # Step104 只認 source+2 的判定認不出跨卡參照而誤報。
+    # 安全條件：集合只由 source+2 參照構成——跨卡參照本身不
+    # 加入集合（否則懸空 id 可自我洗白），related_card_ids
+    # 也不加入；型別異常清單在此階段靜默跳過（主迴圈仍會警告）。
+    known_specific_effect_ids = set()
+    for info in valid:
+        card, cid = info["card"], info["id"]
+        if "specific_effect_card_ids" not in card:
+            continue
+        refs, malformed = _normalize_id_list(
+            card.get("specific_effect_card_ids"))
+        if malformed:
+            continue
+        for ref in refs:
+            if _is_specific_effect_entity_id(cid, ref):
+                known_specific_effect_ids.add(ref)
     for info in valid:
         card, cid = info["card"], info["id"]
         for field in ("related_card_ids",
@@ -644,15 +682,31 @@ def validate_card_pool(cards, expected_ids=None, latest_packs=6):
             for ref in refs:
                 linked_ids.add(ref)
                 if cid and ref == cid:
-                    col.add("warning", "self_reference",
-                            f"{field} 指向自己（{ref}）",
-                            card_id=cid, field=field,
-                            index=info["index"])
+                    # Step105-3：related/specific 自指豁免（官方 API
+                    # 原生資料，非建記錄 bug）。官方 CardList API
+                    # 的 data.cards meta 會把一張卡列為自己的相關
+                    # 卡，當其效果參照自身卡名：獲得自身紋章（如
+                    # 10412310 綺羅星、10712310 縮小憂慮、
+                    # 10713310 擴大惡意）或變身為自身（如 10461210
+                    # 利利耶的撩動）。建記錄處只原樣轉存該 meta
+                    # （_extract_wb_card_items 取 meta.get
+                    # ("related_card_ids")、parse_raw_card 原樣保
+                    # 留），不會自行加入自身。剝除自指反而丟失
+                    # 「效果參照自身」的訊號，故僅計數、不警告。
+                    # linked_ids.add 已在上方執行：自指仍計入連結
+                    # （衍生物孤兒判定行為不變）。
+                    self_reference_exempt_count += 1
+                    continue
                 elif ref not in actual_ids:
                     if (field == "specific_effect_card_ids"
-                            and _is_specific_effect_entity_id(cid, ref)):
+                            and (_is_specific_effect_entity_id(cid, ref)
+                                 or ref in known_specific_effect_ids)):
                         # 官方特殊效果實體（紋章／信仰／結晶形態等）：
                         # id 為本體卡號 +2，不在卡池內是正常現象，不計錯誤。
+                        # 第二階段（Step105-1）：跨卡指向已知 +2 實體者
+                        # 亦豁免，如 90034330 天晶的深淵 → 10634122
+                        # （該實體由 10634120 的 source+2 參照確立）；
+                        # 目標不在已知集合內時仍走下方懸空錯誤。
                         exempt_specific_count += 1
                         continue
                     dangling_count += 1
@@ -831,6 +885,7 @@ def validate_card_pool(cards, expected_ids=None, latest_packs=6):
             "dangling": dangling,
             "dangling_count": dangling_count,
             "exempt_specific_effect_count": exempt_specific_count,
+            "self_reference_exempt_count": self_reference_exempt_count,
             "orphan_token_ids": orphan_tokens[:MAX_ID_LIST],
             "orphan_token_count": len(orphan_tokens),
             "linked_token_count": len(token_ids) - len(orphan_tokens),
@@ -946,6 +1001,11 @@ def format_data_validation_report(result):
         lines.append(f"  specific_effect +2 特殊效果實體豁免"
                      f"（紋章／信仰／結晶形態，非上場卡）："
                      f"{refs['exempt_specific_effect_count']} 處")
+    if refs.get("self_reference_exempt_count"):
+        lines.append(f"  related/specific 自指豁免"
+                     f"（官方 API 原生：效果參照自身卡名，"
+                     f"如自身紋章／變身為自身）："
+                     f"{refs['self_reference_exempt_count']} 處")
     lines.append(f"  衍生物連結：已連結 "
                  f"{refs.get('linked_token_count', 0)} 張、"
                  f"未連結 {refs.get('orphan_token_count', 0)} 張")

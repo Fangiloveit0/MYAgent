@@ -157,6 +157,12 @@ def _install_stubs():
     torch.tensor = lambda arr, device=None: np.asarray(arr)
     torch.optim = types.SimpleNamespace(
         AdamW=lambda *a, **k: types.SimpleNamespace(
+            # 真 torch 優化器必有 param_groups；train_offline_v2
+            # 每回合走訪 param_groups 調 lr，缺了即 AttributeError。
+            # 全 discover 執行時此 stub（test_step11 最先安裝）
+            # 決定 module_4_brain 綁定的 torch，後面
+            # test_step49a/54/55 自帶 param_groups 的 stub 裝不上。
+            param_groups=[{"lr": k.get("lr", 1e-3)}],
             zero_grad=lambda: None, step=lambda: None))
     torch.load = lambda *a, **k: {}
     torch.save = lambda *a, **k: None

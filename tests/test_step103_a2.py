@@ -211,6 +211,18 @@ class TestStep103A2BuffHandSingle(unittest.TestCase):
         self.assertEqual(env.hands[0], [])
 
 
+def _hand_card(env, name):
+    """Step106 B：依名稱取手牌最新 dict。sim 的單張增幅
+    （_apply_spellboost_to_hand_card）以複本取代手牌槽位（與全
+    體版同例，避免改到牌堆共用參照），故增幅後須從 env.hands
+    讀取；測試原先持有的舊參照看不到 spellboost_count /
+    cost_reduction。"""
+    for c in env.hands[0]:
+        if c.get("name") == name:
+            return c
+    raise AssertionError("hand card missing: %s" % name)
+
+
 class TestStep103A2SpellboostHandSingle(unittest.TestCase):
     def test_spellboost_single_only_chosen_card(self):
         # 只增幅費用最高的【魔力增幅時】卡 4 次；其餘手牌計數
@@ -222,12 +234,15 @@ class TestStep103A2SpellboostHandSingle(unittest.TestCase):
         env.hands[0] = [plain, cheap_sb, big_sb]
         env.execute_compiled_branches(
             _key_card(), trigger="evolve", owner=0)
-        self.assertEqual(big_sb.get("spellboost_count"), 4)
-        self.assertEqual(big_sb.get("cost_reduction"), 4)
+        big = _hand_card(env, "高費增幅卡")
+        cheap = _hand_card(env, "廉價增幅卡")
+        plain_c = _hand_card(env, "普通從者")
+        self.assertEqual(big.get("spellboost_count"), 4)
+        self.assertEqual(big.get("cost_reduction"), 4)
         self.assertEqual(env.evidence_count[0], 4)
-        self.assertEqual(cheap_sb.get("spellboost_count", 0), 0)
-        self.assertEqual(cheap_sb.get("cost_reduction", 0), 0)
-        self.assertEqual(plain.get("spellboost_count", 0), 0)
+        self.assertEqual(cheap.get("spellboost_count", 0), 0)
+        self.assertEqual(cheap.get("cost_reduction", 0), 0)
+        self.assertEqual(plain_c.get("spellboost_count", 0), 0)
 
     def test_spellboost_single_effect_fires_four_times(self):
         # 【魔力增幅時】效果確實觸發 4 次：cost_reduce_self 累積
@@ -237,6 +252,7 @@ class TestStep103A2SpellboostHandSingle(unittest.TestCase):
         env.hands[0] = [sb]
         env.execute_compiled_branches(
             _key_card(), trigger="evolve", owner=0)
+        sb = _hand_card(env, "增幅卡")
         self.assertEqual(sb.get("spellboost_count"), 4)
         self.assertEqual(sb.get("cost_reduction"), 4)
         self.assertEqual(env.evidence_count[0], 4)
@@ -249,6 +265,7 @@ class TestStep103A2SpellboostHandSingle(unittest.TestCase):
         env.hands[0] = [sb]
         env.execute_compiled_branches(
             _key_card(), trigger="evolve", owner=0)
+        sb = _hand_card(env, "門檻增幅卡")
         self.assertEqual(sb.get("spellboost_count"), 4)
         # 4 次基礎觸發 + 4 次門檻觸發（每次 +10）
         self.assertEqual(env.evidence_count[0], 4 + 40)

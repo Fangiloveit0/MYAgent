@@ -231,11 +231,11 @@ def build_queue(cards, entries=None, meta_dir=None,
         if card.get("is_token"):
             priority, reason = 4, "衍生物"
         elif is_core and needs:
-            priority, reason = 0, "主流核心卡・自動解析未完成"
+            priority, reason = 0, "主流核心卡、自動解析未完成"
         elif is_core:
             priority, reason = 1, "主流核心卡"
         elif needs and in_latest:
-            priority, reason = 2, "最新彈・自動解析未完成"
+            priority, reason = 2, "最新彈、自動解析未完成"
         elif in_latest:
             priority, reason = 3, "最新彈"
         else:
@@ -774,6 +774,15 @@ def run_manual_authoring(cmd: str, card_query: str = "",
                          cards_path=None, overrides_path=None,
                          work_dir=None) -> int:
     """CLI 主邏輯（main.py --mode manual-effects 共用）。"""
+    # Windows 主控台預設 cp950，卡名/卡文含 ・（U+30FB）等字元
+    # 時 print 會 UnicodeEncodeError；改以 replace 輸出（缺字
+    # 顯示 ?），不讓佇列印不出來。StringIO 等無 reconfigure 的
+    # 導向目標直接略過。
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(errors="replace")
+        except Exception:
+            pass
     if cmd == "clear-overrides":
         result = clear_overrides(overrides_path)
         if result["cleared"]:
