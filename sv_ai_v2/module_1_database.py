@@ -6,7 +6,7 @@ import unicodedata
 from html import unescape
 from html.parser import HTMLParser
 from io import BytesIO
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, urljoin, urlparse
 import cv2
 import httpx
 import numpy as np
@@ -597,6 +597,253 @@ def establish_language_context(page, list_url: str, lang: str,
         except Exception:
             pass
     return last
+
+
+# --- Step85：逐頁以頁面自身回應抓取 ---
+# Nai 實機（Step84 後）：offset=0 頁面自身回應中文正確
+# （41 張、語言已驗證），但 offset=30 以 page.request 直接
+# 請求（帶 Referer/Accept-Language、重建 context 重試 3 次）
+# 仍回日文（假名佔比 66.3%）。證據顯示直接請求不帶頁面
+# 自身 XHR 的語言狀態（機制未實機證明，可能是頁面 JS 附加
+# header/cookie 時機），重建 context 再直接請求無效。
+# 對策：每一頁都開啟對應 ?page=N 列表頁、攔截頁面自身
+# CardList 回應（驗證回應 URL 的 offset 與目標相符、語言
+# 正確）才採用；頁面自身回應拿不到/offset 不符時，退回
+# 在該語言頁面內以 fetch() 同源請求（與頁面 XHR 同路徑）；
+# 最後才退回直接請求。三路都逐頁驗證語言，錯語言不採用。
+
+def card_list_page_url(list_url: str, offset: int,
+                       page_size: int = CARD_LIST_API_PAGE_SIZE) -> str:
+    """列表頁 URL 改為 offset 對應的 ?page=N（純函式）。
+
+    offset=0→page=1、30→page=2、60→page=3；既有 query
+    （class/cost 篩選）原樣保留，無 page 參數時補上。
+    """
+    page_no = int(offset) // int(page_size) + 1
+    url = str(list_url or "")
+    if re.search(r"[?&]page=\d+", url):
+        return re.sub(r"([?&]page=)\d+", rf"\g<1>{page_no}", url,
+                      count=1)
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}page={page_no}"
+
+
+def card_list_response_offset(url: str):
+    """CardList 回應 URL 的 offset 參數（純函式，無則 None）。"""
+    try:
+        values = parse_qs(urlparse(str(url or "")).query).get("offset")
+        return int(values[0]) if values else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _assess_payload(payload, lang: str, url: str = "") -> dict:
+    """payload → {items, assessment, error}（語言驗證共用）。"""
+    items, error = try_parse_card_payload(
+        json.dumps(payload, ensure_ascii=False)
+        if not isinstance(payload, str) else payload,
+        url=url, image_lang=lang)
+    if error or not items:
+        # 合法空頁（card_details 空 dict）：分頁已到底，
+        # 不是抓取失敗，呼叫端以 0 張停止翻頁。
+        data = payload.get("data") if isinstance(payload, dict) else None
+        details = data.get("card_details") if isinstance(data, dict) \
+            else None
+        if isinstance(details, dict) and not details:
+            return {"items": [], "error": "",
+                    "assessment": assess_language_texts([], lang)}
+        return {"items": [], "assessment": None,
+                "error": error or "封包無卡片"}
+    return {"items": items, "error": "",
+            "assessment": assess_card_items_language(items, lang)}
+
+
+def _fetch_via_page_own_response(page, offset, lang, list_url,
+                                 log, timeout_ms):
+    """開 ?page=N 列表頁，攔截頁面自身 CardList 回應。
+
+    回傳結果 dict 或 None（拿不到相符 offset 回應，呼叫端
+    退回下一策略）；語言錯誤時重載該頁一次再判。
+    """
+    page_url = card_list_page_url(list_url, offset)
+    last_error = ""
+    for attempt in range(2):
+        candidates = []
+
+        def _handler(response):
+            url = str(getattr(response, "url", "") or "")
+            if CARD_LIST_API_PATH.lower() not in url.lower():
+                return
+            try:
+                candidates.append((url, json.loads(response.text())))
+            except Exception:
+                pass
+
+        on = getattr(page, "on", None)
+        remove = getattr(page, "remove_listener", None)
+        try:
+            if callable(on):
+                on("response", _handler)
+                try:
+                    page.goto(page_url,
+                              wait_until="domcontentloaded",
+                              timeout=timeout_ms)
+                    try:
+                        page.wait_for_load_state(
+                            "networkidle", timeout=10000)
+                    except Exception:
+                        pass
+                    try:
+                        page.wait_for_timeout(500)
+                    except Exception:
+                        pass
+                finally:
+                    if callable(remove):
+                        try:
+                            remove("response", _handler)
+                        except Exception:
+                            pass
+            elif callable(getattr(page, "expect_response", None)):
+                with page.expect_response(
+                        lambda r: CARD_LIST_API_PATH.lower()
+                        in str(getattr(r, "url", "")).lower(),
+                        timeout=timeout_ms) as info:
+                    page.goto(page_url,
+                              wait_until="domcontentloaded",
+                              timeout=timeout_ms)
+                response = info.value
+                candidates.append(
+                    (str(getattr(response, "url", "") or ""),
+                     json.loads(response.text())))
+            else:
+                return None
+        except Exception as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
+            log(f"[Language] offset={offset} 頁面自身回應抓取失敗"
+                f"（{last_error}）")
+            return {"ok": False, "payload": None, "items": [],
+                    "assessment": None, "source": "page_own",
+                    "url": page_url, "error": last_error}
+        matched = [(u, pl) for u, pl in candidates
+                   if card_list_response_offset(u) == int(offset)]
+        if not matched:
+            seen = [card_list_response_offset(u)
+                    for u, _ in candidates]
+            log(f"[Language] offset={offset} 頁面自身回應 offset "
+                f"不符（攔截到 {seen}），退回頁內 fetch")
+            return None
+        url, payload = matched[-1]
+        checked = _assess_payload(payload, lang, url=url)
+        if checked["error"]:
+            return {"ok": False, "payload": None, "items": [],
+                    "assessment": None, "source": "page_own",
+                    "url": url, "error": checked["error"]}
+        assessment = checked["assessment"]
+        if assessment["ok"]:
+            return {"ok": True, "payload": payload,
+                    "items": checked["items"],
+                    "assessment": assessment,
+                    "source": "page_own", "url": url, "error": ""}
+        last_error = f"語言錯誤：{assessment['reason']}"
+        log(f"[Language] offset={offset} 頁面自身回應{last_error}"
+            + ("，重載該頁重試" if attempt == 0
+               else "，退回頁內 fetch"))
+    return {"ok": False, "payload": None, "items": [],
+            "assessment": None, "source": "page_own",
+            "url": page_url, "error": last_error}
+
+
+def _fetch_via_in_page_fetch(page, offset, lang, log):
+    """在目前語言頁面內 fetch() 同源請求 CardList API。"""
+    evaluate = getattr(page, "evaluate", None)
+    if not callable(evaluate):
+        return None
+    url = build_card_list_api_url(offset)
+    script = (
+        "async (url) => {"
+        " const r = await fetch(url, {credentials: 'same-origin',"
+        " headers: {'Accept': 'application/json'}});"
+        " return {status: r.status, url: r.url,"
+        " text: await r.text()}; }")
+    try:
+        result = evaluate(script, url)
+        payload = json.loads(result["text"])
+    except Exception as exc:
+        log(f"[Language] offset={offset} 頁內 fetch 失敗"
+            f"（{type(exc).__name__}: {exc}），退回直接請求")
+        return None
+    checked = _assess_payload(payload, lang, url=url)
+    if checked["error"]:
+        return {"ok": False, "payload": None, "items": [],
+                "assessment": None, "source": "in_page_fetch",
+                "url": url, "error": checked["error"]}
+    assessment = checked["assessment"]
+    if not assessment["ok"]:
+        log(f"[Language] offset={offset} 頁內 fetch 語言錯誤"
+            f"（{assessment['reason']}），退回直接請求")
+        return {"ok": False, "payload": None, "items": [],
+                "assessment": assessment,
+                "source": "in_page_fetch", "url": url,
+                "error": f"語言錯誤：{assessment['reason']}"}
+    return {"ok": True, "payload": payload,
+            "items": checked["items"], "assessment": assessment,
+            "source": "in_page_fetch", "url": url, "error": ""}
+
+
+def fetch_card_list_page(page, offset: int, lang: str,
+                         list_url: str, log=print,
+                         timeout_ms: int = 30000) -> dict:
+    """抓一頁 CardList（Step85 逐頁重建語言）。
+
+    策略序：(1) 開 ?page=N 攔截頁面自身回應；(2) 頁內
+    fetch 同源請求；(3) page.request 直接請求（Step84 前
+    路徑，cht 實機證實會回日文，僅作最後備援且仍驗語言）。
+    回傳 {ok, payload, items, assessment, source, url,
+    error}；ok=False 時 payload/items 為空，呼叫端中止或
+    降級明示，不得採用錯語言資料。
+    """
+    result = _fetch_via_page_own_response(
+        page, offset, lang, list_url, log, timeout_ms)
+    if result is not None and result["ok"]:
+        return result
+    errors = []
+    if result is not None and result["error"]:
+        errors.append(f"頁面自身：{result['error']}")
+    result = _fetch_via_in_page_fetch(page, offset, lang, log)
+    if result is not None and result["ok"]:
+        return result
+    if result is not None and result["error"]:
+        errors.append(f"頁內fetch：{result['error']}")
+    # 最後備援：直接請求（語言仍逐頁驗證）
+    url = build_card_list_api_url(offset)
+    try:
+        resp = page.request.get(
+            url,
+            headers={"Referer": card_list_page_url(list_url, offset),
+                     "Accept": "application/json",
+                     "Accept-Language": accept_language_for(lang)},
+            timeout=timeout_ms)
+        payload = json.loads(resp.text())
+    except Exception as exc:
+        errors.append(f"直接請求：{type(exc).__name__}: {exc}")
+        return {"ok": False, "payload": None, "items": [],
+                "assessment": None, "source": "direct",
+                "url": url, "error": "；".join(errors)}
+    checked = _assess_payload(payload, lang, url=url)
+    if checked["error"]:
+        errors.append(f"直接請求：{checked['error']}")
+        return {"ok": False, "payload": None, "items": [],
+                "assessment": None, "source": "direct",
+                "url": url, "error": "；".join(errors)}
+    assessment = checked["assessment"]
+    if not assessment["ok"]:
+        errors.append(f"直接請求語言錯誤：{assessment['reason']}")
+        return {"ok": False, "payload": None, "items": [],
+                "assessment": assessment, "source": "direct",
+                "url": url, "error": "；".join(errors)}
+    return {"ok": True, "payload": payload,
+            "items": checked["items"], "assessment": assessment,
+            "source": "direct", "url": url, "error": ""}
 
 CHAR_TYPE_MAP = {1: "follower", 2: "amulet", 3: "amulet", 4: "spell"}
 # WB CardList API 的 common.type 編號與舊版 portal char_type 不同
@@ -2111,7 +2358,8 @@ class CardDatabase:
         1. 先開啟 /<lang>/deck/cardslist/ 第一頁建立 cookie/語言
            context（攔截其 CardList API 回應），再以 Playwright
            request context（共享 cookie，帶 Referer/Accept-Language）
-           直接分頁請求 /web/CardList/cardList?offset=0,30,60...，
+           逐頁開啟 ?page=N 攔截頁面自身 CardList 回應
+           （Step85；直接請求 offset>0 實機回日文），
            直到回傳不足 30 張或為空。API 回應含完整數值/技能，
            成功時不需逐張詳情頁，--detail 會提示並略過。
         2. API 失敗或不完整時改用 DOM fallback：逐頁開啟列表頁，
@@ -2199,67 +2447,38 @@ class CardDatabase:
             return False
 
         def fetch_api_page(page, offset, referer):
-            """以頁面 request context 請求一頁 CardList API。
+            """抓一頁 CardList（Step85 逐頁頁面自身回應）。
 
-            共享瀏覽器 cookie 並帶 Referer/Accept-Language，使回應
-            語言與 /<lang>/ 頁面一致（直接請求預設回日文）。
-            回傳 (items, ok)：ok=False 表示請求/解析失敗（已記錄
-            network log 並重試至上限），呼叫端改走 DOM fallback。
+            Step84 實機：offset=0 頁面自身回應中文正確，
+            offset=30 直接請求（重建 context 重試）仍回日文，
+            故每頁改開 ?page=N 攔截頁面自身回應，頁內 fetch
+            與直接請求僅作備援（fetch_card_list_page 三路
+            皆逐頁驗語言）。回傳 (items, ok)。
             """
-            url = build_card_list_api_url(offset)
-            headers = {
-                "Referer": referer,
-                "Accept": "application/json",
-                "Accept-Language": _ACCEPT_LANGUAGE_MAP.get(
-                    str(lang).lower(), "zh-TW,zh;q=0.9"),
-            }
             last_note = ""
             for attempt in range(CRAWL_MAX_RETRIES + 1):
+                result = fetch_card_list_page(
+                    page, offset, lang, referer, log=print)
                 entry = {"status": "", "content_type": "",
-                         "url": url, "note": "-"}
-                try:
-                    response = page.request.get(
-                        url, headers=headers, timeout=30000)
-                    entry["status"] = getattr(response, "status", "")
-                    resp_headers = getattr(response, "headers", {}) or {}
-                    entry["content_type"] = resp_headers.get(
-                        "content-type", "")
-                    body = response.text()
-                except Exception as exc:
-                    entry["note"] = (f"API 請求失敗: "
-                                     f"{type(exc).__name__}: {exc}")
+                         "url": result["url"] or
+                         build_card_list_api_url(offset),
+                         "note": "-"}
+                if result["ok"]:
+                    entry["note"] = (
+                        f"API 解析出 {len(result['items'])} 張卡片"
+                        f"（來源 {result['source']}）")
                     network_entries.append(entry)
-                    last_note = entry["note"]
-                    if attempt < CRAWL_MAX_RETRIES:
-                        time.sleep(1.0 + attempt)
-                    continue
-                items, error = try_parse_card_payload(
-                    body, url=url, image_lang=lang)
-                if error:
-                    entry["note"] = f"API 解析失敗: {error}"
-                    network_entries.append(entry)
-                    last_note = entry["note"]
-                    if attempt < CRAWL_MAX_RETRIES:
-                        time.sleep(1.0 + attempt)
-                    continue
-                # Step84：逐頁語言驗證；錯語言重建 context 後
-                # 重打本頁，仍錯回失敗（不寫入錯語言卡文）
-                assessment = assess_card_items_language(items, lang)
-                if not assessment["ok"]:
-                    entry["note"] = (f"API 語言錯誤："
-                                     f"{assessment['reason']}")
-                    network_entries.append(entry)
-                    last_note = entry["note"]
-                    print(f"[Database] API offset={offset} "
-                          f"{entry['note']}，重建語言 context 重試")
-                    if attempt < CRAWL_MAX_RETRIES:
-                        establish_language_context(
-                            page, referer, lang, log=print)
-                        continue
-                    break
-                entry["note"] = f"API 解析出 {len(items)} 張卡片"
+                    return result["items"], True
+                entry["note"] = f"API 抓取失敗: {result['error']}"
                 network_entries.append(entry)
-                return items, True
+                last_note = entry["note"]
+                print(f"[Database] API offset={offset} "
+                      f"{entry['note']}"
+                      + (f"，重試（第 {attempt + 1}/"
+                         f"{CRAWL_MAX_RETRIES + 1} 次）"
+                         if attempt < CRAWL_MAX_RETRIES else ""))
+                if attempt < CRAWL_MAX_RETRIES:
+                    time.sleep(1.0 + attempt)
             print(f"[Database] API offset={offset} 失敗"
                   f"（已重試 {CRAWL_MAX_RETRIES} 次）: {last_note}")
             return [], False
