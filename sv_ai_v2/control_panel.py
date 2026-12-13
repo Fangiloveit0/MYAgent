@@ -5566,6 +5566,16 @@ class ControlPanel(QWidget):
         self.sandbox_model_delete_btn.setEnabled(False)
         sandbox_model_row.addWidget(
             self.sandbox_model_delete_btn)
+        # Step130：沙盒也能自訂命名備份（助手頁已有，他找不到）
+        sandbox_model_row.addWidget(QLabel("備份名稱"))
+        self.sandbox_model_name_edit = QLineEdit()
+        self.sandbox_model_name_edit.setPlaceholderText(
+            "自訂名稱（空=自動時間命名）")
+        sandbox_model_row.addWidget(self.sandbox_model_name_edit)
+        self.sandbox_model_backup_btn = QPushButton("備份模型")
+        self.sandbox_model_backup_btn.clicked.connect(
+            lambda checked=False: self._on_backup_sandbox_model())
+        sandbox_model_row.addWidget(self.sandbox_model_backup_btn)
         self.sandbox_model_hint = QLabel(
             "選定後推演/回饋訓練用此權重，更新寫回此檔；"
             "選備份檔訓練前自動備份")
@@ -5669,6 +5679,7 @@ class ControlPanel(QWidget):
         legend.setObjectName("hintLabel")
         layout.addWidget(legend)
         self._build_sandbox_meta_selector(layout)
+        self._build_sandbox_import_selector(layout)
         self.sandbox_table = QTableWidget()
         self.sandbox_table.setColumnCount(9)
         self.sandbox_table.setHorizontalHeaderLabels(
@@ -7039,6 +7050,7 @@ class ControlPanel(QWidget):
         """14套主流 (slug,name)：draft json 名稱 slugify。"""
         import json as _json
         from variant_model import slugify_archetype_name
+        from ladder_sandbox import meta_name_zh
         opts = []
         try:
             path = os.path.join(self.base_dir, "meta_decks",
@@ -7049,7 +7061,8 @@ class ControlPanel(QWidget):
                 for arch in lst or []:
                     name = str(arch.get("name") or "")
                     if name:
-                        opts.append((slugify_archetype_name(name), name))
+                        slug = slugify_archetype_name(name)
+                        opts.append((slug, meta_name_zh(slug, name)))
         except Exception:
             pass
         return opts
@@ -7058,7 +7071,7 @@ class ControlPanel(QWidget):
         """Step129：單一下拉按鈕，點開核取清單，不佔版面。"""
         self.sandbox_meta_checks = {}
         row = QHBoxLayout()
-        title = QLabel("選擇主流牌組訓練（匯入牌組不受影響）")
+        title = QLabel("選擇主流牌組訓練")
         title.setObjectName("sectionLabel")
         row.addWidget(title)
         self.sandbox_meta_status = QLabel("")
@@ -7132,6 +7145,89 @@ class ControlPanel(QWidget):
             return False
         if status is not None:
             status.setText(f"已選 {len(slugs)} 套，下次重生生效")
+        return True
+
+    def _build_sandbox_import_selector(self, layout):
+        """Step130：匯入牌組獨立區塊+獨立下拉勾選。"""
+        self.sandbox_import_checks = {}
+        row = QHBoxLayout()
+        title = QLabel("匯入牌組（勾選進沙盒訓練）")
+        title.setObjectName("sectionLabel")
+        row.addWidget(title)
+        self.sandbox_import_status = QLabel("")
+        if QCheckBox is None or QMenu is None or QToolButton is None:
+            row.addWidget(QLabel("（下拉選單不可用）"))
+            layout.addLayout(row)
+            return
+        from ladder_sandbox import (
+            load_selected_user_decks, load_user_decks)
+        selected = load_selected_user_decks(self.base_dir)
+        decks = load_user_decks(self.base_dir)
+        if not decks:
+            row.addWidget(QLabel("尚無匯入牌組"))
+            row.addWidget(self.sandbox_import_status)
+            layout.addLayout(row)
+            return
+        btn = QToolButton()
+        btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(btn)
+        for label, val in (("全選", True), ("全不選", False)):
+            act = menu.addAction(label)
+            act.triggered.connect(
+                lambda _c=False, v=val: self._set_all_import(v))
+        menu.addSeparator()
+        for deck in decks:
+            name = str(deck.get("name") or "")
+            label = name + ("（使用中）" if deck.get("is_active") else "")
+            box = QCheckBox(label)
+            box.setChecked(selected is None or name in selected)
+            box.stateChanged.connect(
+                lambda _s=0: self._on_import_selection_changed())
+            self.sandbox_import_checks[name] = box
+            if QWidgetAction is not None:
+                wa = QWidgetAction(menu)
+                wa.setDefaultWidget(box)
+                menu.addAction(wa)
+            else:
+                act = menu.addAction(label)
+                act.setCheckable(True)
+                act.setChecked(box.isChecked())
+                act.toggled.connect(box.setChecked)
+        btn.setMenu(menu)
+        self.sandbox_import_button = btn
+        self.sandbox_import_menu = menu
+        row.addWidget(btn)
+        row.addWidget(self.sandbox_import_status)
+        layout.addLayout(row)
+        self._refresh_import_button_text()
+
+    def _refresh_import_button_text(self):
+        btn = getattr(self, "sandbox_import_button", None)
+        if btn is None:
+            return
+        checks = getattr(self, "sandbox_import_checks", {}) or {}
+        n = sum(1 for b in checks.values() if b.isChecked())
+        btn.setText(f"已選 {n}/{len(checks)} 套匯入 ▾")
+
+    def _set_all_import(self, val):
+        for box in self.sandbox_import_checks.values():
+            box.setChecked(val)
+        self._on_import_selection_changed()
+
+    def _on_import_selection_changed(self):
+        self._refresh_import_button_text()
+        from ladder_sandbox import save_selected_user_decks
+        names = [n for n, b in self.sandbox_import_checks.items()
+                 if b.isChecked()]
+        status = getattr(self, "sandbox_import_status", None)
+        try:
+            save_selected_user_decks(self.base_dir, names)
+        except Exception as e:
+            if status is not None:
+                status.setText(f"儲存失敗：{e}")
+            return False
+        if status is not None:
+            status.setText(f"已選 {len(names)} 套，下次重生生效")
         return True
 
     def _fill_sandbox_table(self, rows):
@@ -7949,6 +8045,35 @@ class ControlPanel(QWidget):
         self._refresh_live_model_combo()
         self._refresh_sandbox_model_combo()
         self.live_model_hint.setText(
+            f"已備份 {os.path.basename(dst)}")
+        return {"ok": True, "path": dst}
+
+    def _on_backup_sandbox_model(self):
+        """Step130：自訂命名備份沙盒選定模型。"""
+        combo = getattr(self, "sandbox_model_combo", None)
+        src = None
+        if combo is not None:
+            try:
+                src = combo.currentData()
+            except Exception:
+                src = None
+        edit = getattr(self, "sandbox_model_name_edit", None)
+        name = edit.text() if edit is not None else ""
+        try:
+            from model_registry import (
+                backup_model_file, current_weights_path)
+            dst = backup_model_file(
+                src or current_weights_path(self.base_dir),
+                base_dir=self.base_dir, custom_name=name)
+        except Exception as e:
+            self.sandbox_model_hint.setText(f"備份失敗：{e}")
+            return {"ok": False, "error": str(e)}
+        if not dst:
+            self.sandbox_model_hint.setText("尚無模型可備份")
+            return {"ok": False, "error": "尚無模型"}
+        self._refresh_sandbox_model_combo()
+        self._refresh_live_model_combo()
+        self.sandbox_model_hint.setText(
             f"已備份 {os.path.basename(dst)}")
         return {"ok": True, "path": dst}
 
