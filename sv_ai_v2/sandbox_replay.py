@@ -703,3 +703,122 @@ def replay_board_view(replay, index=-1) -> dict:
         "players": players,
         "top": players[1], "bottom": players[0],
     }
+
+
+# ------------------------------------------------------------------
+# Step76：回放簡單動畫（行動高亮/血量變化/進化特效）
+# 純函式產出影格序列，UI 以 QTimer 依序套用高亮樣式；
+# 不依賴 Qt，可單測。影格只描述「亮哪裡/顯示什麼」，
+# 版面仍由 replay_board_view 繪製，不重複存快照。
+# ------------------------------------------------------------------
+
+ANIMATION_FRAME_MS = 450       # 高亮影格停留
+ANIMATION_AUTOPLAY_MS = 1100   # 自動播放每步間隔
+
+
+def _hp_deltas(before, after) -> list:
+    """雙方主戰者血量變化 [{player, delta, text}]（無變化省略）。"""
+    deltas = []
+    for player in (0, 1):
+        try:
+            old = _int(before["players"][player].get("hp"))
+            new = _int(after["players"][player].get("hp"))
+        except (KeyError, IndexError, TypeError, AttributeError):
+            continue
+        if new != old:
+            delta = new - old
+            deltas.append({
+                "player": player, "delta": delta,
+                "kind": "damage" if delta < 0 else "heal",
+                "text": f"{'▼' if delta < 0 else '▲'}{delta:+d}"})
+    return deltas
+
+
+def _action_highlight(step) -> dict:
+    """由動作編碼推導高亮來源/目標（位置以動作前場面為準）。
+
+    回傳 {kind, actor, source, target}；source/target 為
+    {zone: hand|board|leader, player, index} 或 None。
+    """
+    action = _int((step or {}).get("action"), END_TURN_ACTION)
+    actor = _int((step or {}).get("actor"))
+    opp = 1 - actor
+
+    def zone(name, player, index=None):
+        return {"zone": name, "player": player, "index": index}
+
+    if 0 <= action < 117:  # 打出手牌
+        hand_idx, target_idx = action // 13, action % 13
+        target = None
+        if target_idx == 1:
+            target = zone("leader", opp)
+        elif 2 <= target_idx <= 6:
+            target = zone("board", opp, target_idx - 2)
+        elif target_idx == 7:
+            target = zone("leader", actor)
+        elif 8 <= target_idx <= 12:
+            target = zone("board", actor, target_idx - 8)
+        return {"kind": "play", "actor": actor,
+                "source": zone("hand", actor, hand_idx),
+                "target": target}
+    if 117 <= action <= 121:
+        return {"kind": "evolve", "actor": actor,
+                "source": zone("board", actor, action - 117),
+                "target": None}
+    if 122 <= action <= 126:
+        return {"kind": "super_evolve", "actor": actor,
+                "source": zone("board", actor, action - 122),
+                "target": None}
+    if 127 <= action <= 156:
+        rel = action - 127
+        target_idx = rel % 6
+        target = (zone("leader", opp) if target_idx == 0
+                  else zone("board", opp, target_idx - 1))
+        return {"kind": "attack", "actor": actor,
+                "source": zone("board", actor, rel // 6),
+                "target": target}
+    kind = "extra_pp" if action == 157 else "end_turn"
+    return {"kind": kind, "actor": actor,
+            "source": zone("leader", actor), "target": None}
+
+
+def animation_frames(replay, index=-1) -> list:
+    """回放第 index 步的動畫影格（開局/無回放回 []）。
+
+    影格序列：highlight（行動來源+目標金框，進化/超進化
+    紫框+橫幅）→ impact（血量變化紅/綠閃爍+▼/▲ 徽章，
+    無血量變化時省略）→ settle（回復一般版面）。
+    每格含 duration_ms 供 UI QTimer 排程。
+    """
+    replay = replay or {}
+    steps = replay.get("steps") or []
+    index = _int(index, -1)
+    if index < 0 or index >= len(steps):
+        return []
+    step = steps[index]
+    before = (replay.get("initial") if index == 0
+              else steps[index - 1].get("snapshot")) or {}
+    after = step.get("snapshot") or {}
+    highlight = _action_highlight(step)
+    kind = highlight["kind"]
+    banner = {"evolve": "✦ 進化 ✦",
+              "super_evolve": "✦✦ 超進化 ✦✦"}.get(kind, "")
+    frames = [{
+        "phase": "highlight", "kind": kind,
+        "highlight": highlight, "banner": banner,
+        "hp_deltas": [], "duration_ms": ANIMATION_FRAME_MS,
+    }]
+    deltas = _hp_deltas(before, after)
+    if deltas:
+        frames.append({
+            "phase": "impact", "kind": kind,
+            "highlight": highlight, "banner": banner,
+            "hp_deltas": deltas,
+            "duration_ms": ANIMATION_FRAME_MS,
+        })
+    frames.append({
+        "phase": "settle", "kind": kind,
+        "highlight": None, "banner": "", "hp_deltas": [],
+        "duration_ms": 0,
+    })
+    return frames

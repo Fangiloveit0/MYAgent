@@ -39,7 +39,7 @@ from variant_model import (
     slugify_archetype_name,
 )
 from module_1_database import (
-    CARD_LIST_API_PAGE_SIZE, CRAWL_MAX_RETRIES, CRAWL_PAGE_DELAY_SEC,
+    CRAWL_MAX_RETRIES, CRAWL_PAGE_DELAY_SEC,
     DEFAULT_CRAWL_MAX_PAGES,
     CardDatabase, _edit_distance, api_page_offsets,
     build_card_list_api_url, deck_copy_cap, is_deck_card,

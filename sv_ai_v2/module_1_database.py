@@ -1144,18 +1144,6 @@ def _label_occurrences(lines, labels, allow_digit_suffix=False):
     return occurrences
 
 
-def _label_value(lines, labels):
-    """找第一個本體「標籤：值」或標籤下一行即值（純函式）。"""
-    for occ in _label_occurrences(lines, labels):
-        if occ["evo"]:
-            continue
-        if occ["value"]:
-            return occ["value"]
-        nxt = occ["index"] + 1
-        if nxt < len(lines):
-            return lines[nxt].strip()
-    return ""
-
 
 _EVO_HEADING_RE = re.compile(
     r"^(?:進化後(?:卡片|形態|狀態)?|進化形態|進化卡|進化|"
