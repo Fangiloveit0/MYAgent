@@ -510,11 +510,19 @@ class ControlPanelUiTest(unittest.TestCase):
     def test_share_handler_shows_parse_and_failure(self):
         # 無 fetcher 注入點的 UI 路徑會真抓頁；以 monkeypatch
         # 後端函式驗證 handler/queue/格式化接線（不打網路）。
+        # 靜態掃描只給 3 張、不到 40 張時 _attempt_share_scan
+        # 會掉進 Step52 渲染備援（真 Chromium＋真抓頁，
+        # _finish_import 只等 5 秒，來不來得及是競態）；
+        # 注入 renderer 讓後端不碰瀏覽器/網路，渲染本身由
+        # test_step52 覆蓋。
         orig = cp.import_share_link
         cp.import_share_link = lambda link, manager=None, name=None: \
             di.resolve_import_input(
                 link, manager=manager, name=name,
-                fetcher=lambda url: _html(CARD_IDS[:3]))
+                fetcher=lambda url: _html(CARD_IDS[:3]),
+                renderer=lambda url, cards=None, class_id=None: {
+                    "ok": False, "deck_ids": [], "scanned_count": 3,
+                    "error": "渲染抓取未取得 40 張"})
         try:
             self.panel.share_link_edit.setText(SHARE_URL)
             self.panel._on_import_share_link()

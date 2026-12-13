@@ -228,6 +228,13 @@ class TestTripleAttackGrant(unittest.TestCase):
 
     def test_super_evolve_grants_triple_attack_and_attacks_3_times(self):
         env = _env()
+        # Step107 B：3 次打臉共 24 傷（8×3），對手 20 血會被斬殺；
+        # 斬殺當步 step() 末即置 done=True，隨後的 step(158) 會被
+        # validate_action 以「對局已結束」擋下成 no-op，到期邏輯
+        # 根本沒跑（此即本輪 line 254 失敗的根因，sim 到期邏輯
+        # 本身無錯，見同檔 test_gain_keyword_triple_attack_then_expire）。
+        # 設 30 血使對局在回合結束時仍存活，到期才可被驗證。
+        env.hp[1] = 30
         almes = _card("枯渴的神魔‧阿爾梅斯", atk=5, hp=5, cost=7,
                       keywords=["light_rune"],
                       branches=DRAFT_ALMES_EFFECTS["branches"])
@@ -248,9 +255,11 @@ class TestTripleAttackGrant(unittest.TestCase):
             env.step(127)
         self.assertEqual(f.attacks_used, 3)
         self.assertFalse(f.can_attack)
-        self.assertEqual(env.hp[1], 20 - 8 * 3)  # 超進化 +3 攻：8 傷 ×3
+        self.assertEqual(env.hp[1], 30 - 8 * 3)  # 超進化 +3 攻：8 傷 ×3
         # 回合結束到期：下回合還原為 1 次攻擊
-        env.step(158)
+        # （assertTrue 釘住 step(158) 真有執行：對局已結束時
+        # validate_action 會擋下成 no-op，到期斷言將誤判為 sim 錯）
+        self.assertTrue(env.step(158))
         self.assertFalse(f.triple_attack)
         self.assertEqual(f.attack_count, 1)
 
