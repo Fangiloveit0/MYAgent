@@ -213,7 +213,7 @@ class TestSetupAllResetFlow(unittest.TestCase):
     def test_reset_before_train_without_resume(self):
         reset_at = self.lines.index("python reset_model_state.py")
         train_at = self.lines.index(
-            "python main.py --mode train --episodes 1000")
+            "python main.py --mode train --episodes 1000 --workers -1")
         bench_at = self.lines.index("python main.py --mode bench")
         calibrate_at = self.lines.index(
             "python main.py --mode calibrate --games 90")

@@ -89,6 +89,38 @@ def make_greedy_policy(evaluator, db):
     return policy
 
 
+def make_sampled_policy(evaluator, db, temperature: float = 0.7,
+                        rng: random.Random = None):
+    """溫度採樣 policy（Step83 驗證用）。
+
+    裸貪婪 argmax 在從零訓練初期 current/initial 功能
+    等價（都傾向結束回合或只打臉），鏡像驗證飽和成
+    全和局或座位全勝，勝率精確鎖死 50%。依合法動作
+    softmax(logits/temperature) 採樣打破確定性飽和，
+    仍反映 policy 分布品質；rng 逐局播種可重現。
+    temperature<=0 退回貪婪 argmax。
+    """
+    rng = rng or random.Random()
+
+    def policy(env, player):
+        mask = env.get_legal_mask()
+        logits, _ = evaluator([env.encode_structured_state(db)])
+        scores = np.asarray(logits[0], dtype=np.float64).copy()
+        legal = np.flatnonzero(mask > 0)
+        if len(legal) == 0:
+            return 158
+        if temperature is None or float(temperature) <= 0:
+            return int(legal[int(np.argmax(scores[legal]))])
+        scaled = scores[legal] / float(temperature)
+        scaled = scaled - scaled.max()
+        probs = np.exp(scaled)
+        probs /= probs.sum()
+        return int(rng.choices(
+            [int(a) for a in legal], weights=probs.tolist())[0])
+
+    return policy
+
+
 def evaluate_policies(decks: list, policy_a, policy_b,
                       games: int = REGRESSION_STAGE1_GAMES,
                       seed: int = None,

@@ -385,10 +385,10 @@ class TestGradClipAndUpdates(unittest.TestCase):
     def test_gradient_updates_auto_and_explicit(self):
         self.assertEqual(gradient_updates_for_episode(0), 1)
         self.assertEqual(gradient_updates_for_episode(15), 1)
-        self.assertEqual(gradient_updates_for_episode(32), 2)
-        self.assertEqual(gradient_updates_for_episode(80), 5)
-        self.assertEqual(gradient_updates_for_episode(128), 8)
-        self.assertEqual(gradient_updates_for_episode(1000), 8)
+        self.assertEqual(gradient_updates_for_episode(32), 4)  # Step83 每8步1次
+        self.assertEqual(gradient_updates_for_episode(80), 10)
+        self.assertEqual(gradient_updates_for_episode(128), 16)
+        self.assertEqual(gradient_updates_for_episode(1000), 16)
         self.assertEqual(gradient_updates_for_episode(80, 3), 3)
         self.assertEqual(gradient_updates_for_episode(80, 0), 0)
         self.assertEqual(gradient_updates_for_episode(80, -2), 0)

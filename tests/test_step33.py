@@ -26,7 +26,7 @@ COMMANDS = [
     "python main.py --mode build-meta",
     "python main.py --mode bench",
     "python reset_model_state.py",  # Step73 訓練前重設
-    "python main.py --mode train --episodes 1000",
+    "python main.py --mode train --episodes 1000 --workers -1",
     "python main.py --mode calibrate --games 90",  # Step37B
 ]
 # 致命停點指令：失敗必須 goto :fail，不得續行後續步驟
@@ -197,7 +197,7 @@ class TestReadmeSetupAll(unittest.TestCase):
                     "compile_effects_llm.py --provider local --force",
                     "--mode build-meta", "--mode bench",
                     "reset_model_state.py",
-                    "--mode train --episodes 1000",
+                    "--mode train --episodes 1000 --workers -1",
                     "--mode calibrate"):
             self.assertIn(cmd, section)
         self.assertIn("未完全成功", section)

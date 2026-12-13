@@ -402,16 +402,17 @@ if __name__ == "__main__":
                              "compile_effects_llm.py 預設 gemini）")
     parser.add_argument("--model", type=str, default="gemini-2.5-flash",
                         help="compile: LLM 模型名稱（local 時忽略）")
-    # Step49A：--workers 同時供 compile 與 train，預設
+    # Step49A/83：--workers 同時供 compile 與 train，預設
     # 依模式決定（None = 未指定）：compile 維持預設 6
-    # 執行緒；train 維持預設 0 單程序（與舊版等價），
-    # 指定 -1 自動偵測 CPU 核心（保留 1 核、上限 8）、
-    # >1 指定平行蒐集 worker 數、0/1 單程序。
+    # 執行緒；train 預設 -1 平行自動偵測（Step83：單程序
+    # 實測 0.163 eps/s、平行 1.23 eps/s，setup_all 過去
+    # 未傳 workers 等於沒啟用平行），保留 1 核、上限 8；
+    # >1 指定平行蒐集 worker 數、0/1 強制單程序。
     parser.add_argument("--workers", type=int, default=None,
                         help="compile: 平行編譯執行緒數（未指定"
                              "預設 6；<=0 自動調整為 1）；"
                              "train: 平行自我對局蒐集 worker 數"
-                             "（未指定/0/1 單程序；-1 自動偵測"
+                             "（未指定/-1 自動偵測；0/1 單程序"
                              " CPU 核心保留 1 核、上限 8；>1 指定"
                              " worker 數，失敗自動降級單程序並明示）")
     parser.add_argument("--force", action="store_true",
@@ -540,7 +541,7 @@ if __name__ == "__main__":
                 db=db, hours=args.hours,
                 episodes_per_round=args.episodes,
                 workers=(args.workers
-                         if args.workers is not None else 0),
+                         if args.workers is not None else -1),
                 log_callback=print)
             print(format_overnight_summary(result))
             sys.exit(0 if result["ok"] else 1)
@@ -554,7 +555,7 @@ if __name__ == "__main__":
             # 傳入 train_offline_v2（配對/統計在主程序，
             # 平行下保持正確）。未指定/0 時走原路徑不變。
             _train_workers = (args.workers
-                              if args.workers is not None else 0)
+                              if args.workers is not None else -1)
             _targeted_train_fn = None
             if _train_workers != 0:
                 def _targeted_train_fn(main_ids, main_name,
@@ -599,10 +600,12 @@ if __name__ == "__main__":
                          curriculum=args.curriculum,
                          curriculum_split=args.curriculum_split,
                          user_deck_weight=args.user_deck_weight,
-                         # Step49A：未指定維持單程序（0）
+                         # Step83：未指定預設平行自動（-1，
+                         # 單程序 0.163 eps/s vs 平行實測
+                         # 1.23 eps/s）；--workers 0 強制單程序
                          workers=(args.workers
                                   if args.workers is not None
-                                  else 0),
+                                  else -1),
                          early_stopping=not args.no_early_stopping,
                          **{k: v for k, v in (
                              ("weight_decay", args.weight_decay),

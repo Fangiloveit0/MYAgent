@@ -50,7 +50,7 @@ python main.py --mode train --episodes 500
 現役位置清空；沙盒回饋 buffer 同步日期備份封存（舊樣本不混入新訓練）；
 沙盒狀態先備份再保留名單/牌組、只把全體 CR 重置為 1500
 並歸零戰績，模型天梯 CR 同步備份重置）
-→ `python main.py --mode train --episodes 1000`（從零訓練，不加 `--resume`；
+→ `python main.py --mode train --episodes 1000 --workers -1`（Step83 平行訓練加速，從零訓練，不加 `--resume`；
 只拿掉 `--resume` 仍會載入舊權重檔，故必須先重設移走現役權重）
 → `python main.py --mode calibrate`。預估約 15–40 分鐘（依 CPU，
 train 約 10 分鐘起、calibrate 數分鐘至十餘分鐘），期間 CPU 占用高、
