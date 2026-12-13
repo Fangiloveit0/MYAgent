@@ -59,3 +59,6 @@ CR分差+沙盒重設+模型選擇（Nai要求，瘦身單人）：CR基礎±15�
 
 ## Step120
 回放彈窗可調大小（Nai:不用那麼大）：預設960x640、最小640x480、size grip拖拉縮放、QSettings記住上次尺寸、戰場進QScrollArea隨視窗縮放不溢出、按鈕改名彈窗播放。新增test_step120 5項、同步test_step119尺寸斷言。待本機驗證。未推送。
+
+## Step121
+刪除舊模型參數（Nai要求）：打牌助手模型下拉旁「刪除舊模型」按鈕，僅刪data/model_backups/時間命名備份（sv_eval_model_v2_YYYYMMDD_HHMMSS[_n].pt），現役/助手運行中選定/路徑穿越/錯誤檔名一律拒絕，確認對話框顯示檔名大小時間，刪後刷新下拉，失敗明示。model_registry新增is_deletable_backup/describe_model_file/delete_model_backup。新增test_step121 7項待本機驗證，py_compile全過。未推送。

@@ -8,6 +8,7 @@
 """
 import glob
 import os
+import re
 import shutil
 import time
 
@@ -88,3 +89,50 @@ def format_model_options(options):
     if not options:
         return "尚無模型參數（現役與備份皆無）"
     return "\n".join(o["label"] for o in options)
+
+
+_BACKUP_NAME_RE = re.compile(
+    r"^sv_eval_model_v2_\d{8}_\d{6}(?:_\d+)?\.pt$")
+
+
+def is_deletable_backup(path, base_dir=None):
+    """Step121：僅 data/model_backups/ 時間命名備份可刪。"""
+    if not path:
+        return False
+    try:
+        root = os.path.realpath(backup_dir(base_dir))
+        target = os.path.realpath(path)
+    except Exception:
+        return False
+    return (os.path.dirname(target) == root
+            and bool(_BACKUP_NAME_RE.match(os.path.basename(target)))
+            and not os.path.islink(path))
+
+
+def describe_model_file(path):
+    st = os.stat(path)
+    return {"name": os.path.basename(path), "path": path,
+            "size_bytes": st.st_size,
+            "size_mb": round(st.st_size / 1048576, 2),
+            "mtime": time.strftime("%Y-%m-%d %H:%M:%S",
+                                   time.localtime(st.st_mtime))}
+
+
+def delete_model_backup(path, base_dir=None, protected_paths=()):
+    """刪除舊備份；現役/受保護/穿越一律拒絕，回 {ok,...}。"""
+    if not path or not os.path.isfile(path):
+        return {"ok": False, "error": "檔案不存在或未選取"}
+    target = os.path.realpath(path)
+    protected = {os.path.realpath(current_weights_path(base_dir))}
+    protected.update(os.path.realpath(x) for x in protected_paths if x)
+    if target in protected:
+        return {"ok": False, "error": "不可刪除現役或使用中的模型"}
+    if not is_deletable_backup(path, base_dir):
+        return {"ok": False,
+                "error": "只能刪除 data/model_backups/ 的時間命名備份"}
+    info = describe_model_file(path)
+    try:
+        os.remove(target)
+    except OSError as e:
+        return {"ok": False, "error": f"刪除失敗：{e}", **info}
+    return {"ok": True, **info}
