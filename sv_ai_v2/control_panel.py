@@ -5571,6 +5571,18 @@ class ControlPanel(QWidget):
         self.sandbox_reset_params_btn.clicked.connect(
             self._on_reset_sandbox_params)
         button_row.addWidget(self.sandbox_reset_params_btn)
+        # Step122：重設 AI 牌組+清變體移到控制列常駐可見
+        # （原在排行榜下方捲動區，Nai 截圖看不到）
+        self.sandbox_reset_all_btn = QPushButton("重設AI牌組+清變體")
+        self.sandbox_reset_all_btn.clicked.connect(
+            lambda checked=False: self._on_reset_all_agent_decks())
+        try:
+            self.sandbox_reset_all_btn.setToolTip(
+                "刪除所有AI牌組與全部變體；保留模型備份、"
+                "高分主流構築與匯入牌組")
+        except Exception:
+            pass
+        button_row.addWidget(self.sandbox_reset_all_btn)
         header_layout.addLayout(button_row)
         self.sandbox_summary_label = QLabel("尚無天梯沙盒紀錄")
         self.sandbox_summary_label.setObjectName("hintLabel")
@@ -5661,12 +5673,6 @@ class ControlPanel(QWidget):
         self.sandbox_reset_btn = QPushButton("重置沙盒")
         self.sandbox_reset_btn.clicked.connect(self._on_reset_sandbox)
         btn_row.addWidget(self.sandbox_reset_btn)
-        # Step118：重設所有 AI 的牌+清空變體（破壞性，確認對話框）
-        self.sandbox_reset_all_btn = QPushButton(
-            "重設所有AI的牌並清空變體")
-        self.sandbox_reset_all_btn.clicked.connect(
-            lambda checked=False: self._on_reset_all_agent_decks())
-        btn_row.addWidget(self.sandbox_reset_all_btn)
         layout.addLayout(btn_row)
         # Step64 最終 CR>1800 職業圓餅圖 + 文字圖例
         pie_title = QLabel("最終 CR>1800 職業分布（圓餅圖）")
@@ -7289,7 +7295,7 @@ class ControlPanel(QWidget):
             self.sandbox_log_box.append("沙盒進行中，請先停止再重設")
             return None
         confirmed = self._confirm_step(
-            "重設所有AI的牌並清空變體",
+            "重設AI牌組+清變體",
             "將刪除：所有 AI 名單/CR/拿的牌、全部變體牌表與"
             "變體條目、沙盒回放與訓練 buffer。\n"
             "保留：模型參數備份（先以時間命名備份）、檔案庫"
@@ -7298,8 +7304,8 @@ class ControlPanel(QWidget):
             "確定執行？",
             "_sandbox_reset_all_armed",
             self.sandbox_reset_all_btn,
-            "再按一次確認重設所有AI的牌並清空變體",
-            "重設所有AI的牌並清空變體")
+            "再按一次確認重設AI牌組+清變體",
+            "重設AI牌組+清變體")
         if confirmed is not True:
             return None
         from ladder_sandbox import reset_all_agent_decks

@@ -143,7 +143,7 @@ class TestResetAndModels(unittest.TestCase):
         src = open(os.path.join(ROOT, "sv_ai_v2",
                                 "control_panel.py"),
                    encoding="utf-8").read()
-        for needle in ("重設所有AI的牌並清空變體",
+        for needle in ("重設AI牌組+清變體",
                        "_on_reset_all_agent_decks",
                        "live_model_combo",
                        "_selected_live_weights",
