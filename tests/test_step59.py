@@ -414,7 +414,7 @@ class TestSandboxUI(unittest.TestCase):
 
     def test_sandbox_tab_in_same_panel(self):
         labels = [label for _, label in self.panel.tabs.tabs_added]
-        self.assertEqual(labels[-1], "6 天梯沙盒")
+        self.assertEqual(labels[-2], "6 天梯沙盒")  # Step80 後加 7 打牌助手
         self.assertEqual(labels, list(self.cp.TAB_LABELS))
         for attr in ("sandbox_btn", "sandbox_one_round_btn",
                      "sandbox_stop_btn", "sandbox_table",
