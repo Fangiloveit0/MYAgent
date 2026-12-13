@@ -38,6 +38,10 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
       整合在同一 UI 不另開視窗。Step78 沙盒預設以與
       針對性訓練相同模型批次推演（無權重降級貪婪明示），
       對局樣本回饋訓練、高 CR 構築入訓練對手池。
+  7 打牌助手（Step80，最終用途）：一鍵開啟/停止 live
+      overlay（Alt+S 建議/Alt+H 記牌器）+ 就緒檢查
+      （權重/卡池/主流/校準/使用中牌組）+ 運行狀態；
+      頂部另有快捷開啟/停止按鈕，任何分頁都能開。
 
 後端純函式與 UI 分離（list_training_database / training_status /
 add_training_deck / import_active_deck / evaluate_deck_vs_meta /
@@ -62,6 +66,11 @@ try:  # Step50 自動更新後端（缺席時 UI 明示不可用，不影響其�
     import auto_update as _auto_update
 except Exception:
     _auto_update = None
+
+try:  # Step80 live 打牌助手後端（缺席時分頁明示不可用）
+    import live_assistant as _live_assistant
+except Exception:
+    _live_assistant = None
 
 try:
     from config import BASE_DIR as _CONFIG_BASE_DIR
@@ -128,6 +137,7 @@ QWidget { background:#f2f2f7; color:#1c1c1e; font-size:15px;
   font-family:"Microsoft JhengHei UI","Noto Sans TC",sans-serif; }
 QLabel#titleLabel { font-size:24px; font-weight:700; color:#1c1c1e; }
 QLabel#summaryLabel { color:#636366; font-size:14px; }
+QLabel#sectionLabel { font-size:16px; font-weight:700; color:#1c1c1e; }
 QLabel#hintLabel { color:#636366; font-size:14px; }
 QLabel#updateLabel { color:#636366; font-size:14px; }
 QLabel#workflowLabel { color:#007aff; font-size:15px; font-weight:600; }
@@ -254,7 +264,8 @@ SANDBOX_CR_PIE_THRESHOLD = 1800
 # Step49C：分頁順序即 Nai 流程（匯入 → 針對性訓練 → 變體演進），
 # 資料庫/進度為輔助分頁置後。UI 與測試共用此常數，避免字串漂移。
 TAB_LABELS = ("1 匯入牌組", "2 針對性訓練", "3 變體演進",
-              "4 訓練資料庫", "5 訓練進度與準確度", "6 天梯沙盒")
+              "4 訓練資料庫", "5 訓練進度與準確度", "6 天梯沙盒",
+              "7 打牌助手")
 FLOW_STEPS = ((1, "匯入牌組"), (2, "針對性訓練"), (3, "變體演進"))
 # 平行訓練 worker 數選擇（顯示文字, 傳入值）；-1 = 自動偵測
 WORKER_OPTIONS = (("自動", -1), ("1", 1), ("2", 2), ("4", 4), ("8", 8))
@@ -2302,7 +2313,7 @@ class ControlPanel(QWidget):
 
     def __init__(self, base_dir=None, deck_manager=None, parent=None,
                  update_checker=None, update_performer=None,
-                 auto_check_update=True):
+                 auto_check_update=True, live_process=None):
         if not _QT_AVAILABLE:
             raise RuntimeError(f"PyQt6 未安裝，無法開啟操作 UI：{_QT_ERROR}")
         super().__init__(parent)
@@ -2328,6 +2339,11 @@ class ControlPanel(QWidget):
         self._sandbox_replay = None
         self._sandbox_replay_index = -1  # -1=開局
         self._populating_replays = False
+        # Step80 live 打牌助手子程序（可注入測試假程序）
+        self._live_process = live_process or (
+            _live_assistant.LiveAssistantProcess(base_dir=self.base_dir)
+            if _live_assistant else None)
+        self._live_last_state = None
         self._update_thread = None
         self._update_available = False
         self._update_checker = update_checker or (
@@ -2350,7 +2366,8 @@ class ControlPanel(QWidget):
         # Step49C 流程順序：匯入 → 針對性訓練 → 變體演進 → 資料庫 → 進度
         builders = (self._build_import_tab, self._build_training_tab,
                     self._build_evolution_tab, self._build_database_tab,
-                    self._build_status_tab, self._build_sandbox_tab)
+                    self._build_status_tab, self._build_sandbox_tab,
+                    self._build_live_tab)
         for build, label in zip(builders, TAB_LABELS):
             self.tabs.addTab(build(), label)
         layout = QVBoxLayout()
@@ -2378,6 +2395,17 @@ class ControlPanel(QWidget):
         self.update_btn.clicked.connect(self._on_update_clicked)
         update_row.addWidget(self.update_btn)
         header_layout.addLayout(update_row)
+        # Step80 打牌助手快捷列：最終用途入口，任何分頁可見
+        live_row = QHBoxLayout()
+        self.live_status_label = QLabel("打牌助手未開啟")
+        self.live_status_label.setObjectName("updateLabel")
+        live_row.addWidget(self.live_status_label)
+        self.live_toggle_btn = self._primary(
+            QPushButton("開啟打牌助手（Alt+S/Alt+H）"))
+        self.live_toggle_btn.clicked.connect(
+            lambda checked=False: self._on_live_toggle())
+        live_row.addWidget(self.live_toggle_btn)
+        header_layout.addLayout(live_row)
         header.setLayout(header_layout)
         layout.addWidget(header)
         layout.addWidget(self.tabs)
@@ -2389,6 +2417,7 @@ class ControlPanel(QWidget):
         self.refresh_database()
         self.refresh_status()
         self.refresh_sandbox()
+        self.refresh_live()
         self.refresh_summary()
         if auto_check_update:
             self.check_updates_async()
@@ -2417,6 +2446,25 @@ class ControlPanel(QWidget):
     def _primary(button):
         button.setObjectName("primaryButton")
         return button
+
+    @staticmethod
+    def _tab_layout():
+        """Step80 版面整理：各分頁統一邊距 16 與間距 12，
+        區塊不貼邊、不擠在一起（沙盒固定控制列沿用其版面）。"""
+        layout = QVBoxLayout()
+        try:
+            layout.setContentsMargins(16, 16, 16, 16)
+            layout.setSpacing(12)
+        except Exception:
+            pass
+        return layout
+
+    @staticmethod
+    def _section_label(text):
+        """Step80 區塊標題（粗體小標，區分各功能區塊）。"""
+        label = QLabel(text)
+        label.setObjectName("sectionLabel")
+        return label
 
     @staticmethod
     def _progress_bar():
@@ -2638,7 +2686,8 @@ class ControlPanel(QWidget):
     # -- 1 匯入牌組 -----------------------------------------------------
     def _build_import_tab(self):
         tab = QWidget()
-        layout = QVBoxLayout()
+        layout = self._tab_layout()
+        layout.addWidget(self._section_label("匯入使用中牌組"))
         hint = QLabel("步驟 1：以官方牌組介面匯入使用中牌組"
                       "（分享連結 / QR code），"
                       "之後依序做針對性訓練與變體演進。"
@@ -2878,7 +2927,8 @@ class ControlPanel(QWidget):
     # -- 2 針對性訓練 ---------------------------------------------------
     def _build_training_tab(self):
         tab = QWidget()
-        layout = QVBoxLayout()
+        layout = self._tab_layout()
+        layout.addWidget(self._section_label("針對性訓練"))
         self.targeted_active_label = QLabel("")
         self.targeted_active_label.setObjectName("hintLabel")
         layout.addWidget(self.targeted_active_label)
@@ -3146,7 +3196,8 @@ class ControlPanel(QWidget):
     # -- 4 訓練資料庫 -----------------------------------------------
     def _build_database_tab(self):
         tab = QWidget()
-        layout = QVBoxLayout()
+        layout = self._tab_layout()
+        layout.addWidget(self._section_label("訓練資料庫"))
         self.database_summary_label = QLabel("")
         layout.addWidget(self.database_summary_label)
         self.database_table = QTableWidget()
@@ -3316,7 +3367,8 @@ class ControlPanel(QWidget):
     # -- 5 訓練進度與準確度 -----------------------------------------
     def _build_status_tab(self):
         tab = QWidget()
-        layout = QVBoxLayout()
+        layout = self._tab_layout()
+        layout.addWidget(self._section_label("訓練進度與準確度"))
         self.status_box = self._result_box("尚無訓練狀態：請先跑 setup_all 訓練與 calibrate")
         layout.addWidget(self.status_box)
         self.winrate_label = QLabel("對局勝率：尚無紀錄")
@@ -4473,7 +4525,8 @@ class ControlPanel(QWidget):
     # -- 3 變體演進 -----------------------------------------------------
     def _build_evolution_tab(self):
         tab = QWidget()
-        layout = QVBoxLayout()
+        layout = self._tab_layout()
+        layout.addWidget(self._section_label("變體演進"))
         hint = QLabel(
             "步驟 3 變體演進：電腦以你的牌組為母體，自動嘗試"
             "「換掉 1-3 張牌」的組合並與主流模擬對打評分，"
@@ -4590,7 +4643,140 @@ class ControlPanel(QWidget):
         self.evolution_log_box.append(str(message))
 
     # -- 背景訊息輪詢（QTimer，主執行緒更新 UI） ----------------------
+
+    # -- 7 打牌助手（Step80，最終用途 live overlay） --------------
+    def _build_live_tab(self):
+        tab = QWidget()
+        layout = self._tab_layout()
+        layout.addWidget(self._section_label("實戰打牌助手（最終用途）"))
+        hint = QLabel(
+            "模型訓練的最終用途：實戰打牌助手。開啟後切回遊戲"
+            "（1920×1080 無邊框視窗、保持遊戲前景），"
+            "Alt+S 顯示建議步驟與預估勝率，Alt+H 展開/收合"
+            "記牌器（剩餘牌庫/對手推斷/換牌建議）。")
+        hint.setObjectName("hintLabel")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        row = QHBoxLayout()
+        self.live_start_btn = self._primary(
+            QPushButton("開啟打牌助手"))
+        self.live_start_btn.clicked.connect(
+            lambda checked=False: self._on_live_start())
+        row.addWidget(self.live_start_btn)
+        self.live_stop_btn = QPushButton("停止打牌助手")
+        self.live_stop_btn.clicked.connect(
+            lambda checked=False: self._on_live_stop())
+        self.live_stop_btn.setEnabled(False)
+        row.addWidget(self.live_stop_btn)
+        self.live_refresh_btn = QPushButton("重新檢查就緒狀態")
+        self.live_refresh_btn.clicked.connect(
+            lambda checked=False: self.refresh_live())
+        row.addWidget(self.live_refresh_btn)
+        layout.addLayout(row)
+        self.live_tab_status_label = QLabel("打牌助手未開啟")
+        self.live_tab_status_label.setObjectName("hintLabel")
+        layout.addWidget(self.live_tab_status_label)
+        self.live_readiness_box = self._result_box(
+            "就緒檢查將顯示在這裡")
+        layout.addWidget(self.live_readiness_box)
+        if _live_assistant is not None:
+            help_text = "\n".join(_live_assistant.HOTKEY_HELP)
+        else:
+            help_text = "live_assistant 模組不可用"
+        self.live_help_label = QLabel(help_text)
+        self.live_help_label.setObjectName("hintLabel")
+        self.live_help_label.setWordWrap(True)
+        layout.addWidget(self.live_help_label)
+        tab.setLayout(layout)
+        return tab
+
+    def _live_status(self):
+        if self._live_process is None:
+            return {"state": "stopped", "pid": None,
+                    "uptime_sec": None, "exit_code": None,
+                    "stop_requested": False}
+        return self._live_process.status()
+
+    def refresh_live(self):
+        """刷新打牌助手狀態列/按鈕/就緒檢查（頂部與分頁同步）。"""
+        status = self._live_status()
+        running = status.get("state") == "running"
+        if _live_assistant is not None:
+            text = _live_assistant.format_live_status(status)
+        else:
+            text = "打牌助手模組不可用"
+        for attr in ("live_status_label", "live_tab_status_label"):
+            label = getattr(self, attr, None)
+            if label is not None:
+                label.setText(text)
+        toggle = getattr(self, "live_toggle_btn", None)
+        if toggle is not None:
+            toggle.setText("停止打牌助手" if running
+                           else "開啟打牌助手（Alt+S/Alt+H）")
+        start_btn = getattr(self, "live_start_btn", None)
+        if start_btn is not None:
+            start_btn.setEnabled(not running)
+        stop_btn = getattr(self, "live_stop_btn", None)
+        if stop_btn is not None:
+            stop_btn.setEnabled(running)
+        box = getattr(self, "live_readiness_box", None)
+        if box is not None and _live_assistant is not None:
+            name, count = self._active_deck_info()
+            readiness = _live_assistant.live_readiness(
+                self.base_dir, active_deck_name=name,
+                active_deck_count=count)
+            box.setPlainText(
+                _live_assistant.format_live_readiness(readiness))
+        self._live_last_state = status.get("state")
+        return status
+
+    def _on_live_start(self):
+        if self._live_process is None:
+            self.live_status_label.setText("打牌助手模組不可用")
+            return None
+        name, count = self._active_deck_info()
+        readiness = _live_assistant.live_readiness(
+            self.base_dir, active_deck_name=name,
+            active_deck_count=count)
+        if not readiness["ready"]:
+            # 缺必要檔案明示不開啟，不讓子程序起來才崩
+            self.refresh_live()
+            self.live_status_label.setText(
+                "未就緒，缺少：" + "、".join(
+                    readiness["missing_required"])
+                + "（見「7 打牌助手」就緒檢查）")
+            return {"ok": False, "message": "未就緒"}
+        result = self._live_process.start()
+        self.refresh_live()
+        if result.get("message"):
+            self.live_status_label.setText(result["message"])
+        return result
+
+    def _on_live_stop(self):
+        if self._live_process is None:
+            return None
+        result = self._live_process.stop()
+        self.refresh_live()
+        if result.get("message"):
+            self.live_status_label.setText(result["message"])
+        return result
+
+    def _on_live_toggle(self):
+        if self._live_status().get("state") == "running":
+            return self._on_live_stop()
+        return self._on_live_start()
+
+    def _maybe_refresh_live(self):
+        """timer 輪詢：狀態變化（自行結束）或運行中更新運行時間。"""
+        if self._live_process is None:
+            return
+        status = self._live_status()
+        if (status.get("state") != self._live_last_state
+                or status.get("state") == "running"):
+            self.refresh_live()
+
     def _poll_queue(self):
+        self._maybe_refresh_live()
         self._maybe_auto_refresh_sandbox()
         while True:
             try:

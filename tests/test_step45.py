@@ -230,7 +230,7 @@ class UiConstructionTest(unittest.TestCase):
     def test_panel_applies_light_theme(self):
         panel = cp.ControlPanel(base_dir=self.tmp.name)
         self.assertEqual(panel.style_sheet, cp.LIGHT_THEME_QSS)
-        self.assertEqual(len(panel.tabs.tabs_added), 6)  # Step59 新增天梯沙盒分頁
+        self.assertEqual(len(panel.tabs.tabs_added), 7)  # Step80 新增打牌助手分頁
 
     def test_table_row_height_applied(self):
         panel = cp.ControlPanel(base_dir=self.tmp.name)
