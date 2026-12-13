@@ -179,11 +179,11 @@ class TestWbExtract(unittest.TestCase):
     def test_type_mapping(self):
         # WB type 與舊 char_type 不同：1 從者 / 2 法術 / 3 護符
         self.assertEqual(self.by_id["10201110"]["type"], "follower")
-        self.assertEqual(self.by_id["10461210"]["type"], "spell")
+        self.assertEqual(self.by_id["10461210"]["type"], "amulet")  # Step87 type2=護符
         self.assertEqual(self.by_id["10503210"]["type"], "amulet")
         # 原始值與舊 char_type 語意一併保留
         self.assertEqual(self.by_id["10461210"]["raw_type"], 2)
-        self.assertEqual(self.by_id["10461210"]["char_type"], 4)
+        self.assertEqual(self.by_id["10461210"]["char_type"], 2)
         self.assertEqual(self.by_id["10503210"]["char_type"], 2)
 
     def test_class_mapping(self):
@@ -300,7 +300,7 @@ class TestParseRawCardWb(unittest.TestCase):
 
     def test_parse_spell(self):
         card = parse_raw_card(self.by_id["10461210"], "abcd")
-        self.assertEqual(card["type"], "spell")
+        self.assertEqual(card["type"], "amulet")  # Step87 type2=護符
         self.assertEqual(card["class_id"], 6)
         self.assertEqual(card["cost"], 0)
         self.assertEqual(card["effects"]["draw"], 1)
@@ -322,9 +322,11 @@ class TestParseRawCardWb(unittest.TestCase):
 
     def test_parse_numeric_wb_type_directly(self):
         # 未經 extract、type 直接為 WB 數字編號
-        spell = parse_raw_card({"card_id": 1, "type": 2, "class": 3,
+        spell = parse_raw_card({"card_id": 1, "type": 4, "class": 3,
                                 "cost": 1})
-        self.assertEqual(spell["type"], "spell")
+        self.assertEqual(spell["type"], "spell")  # Step87 type4=法術
+        amulet2 = parse_raw_card({"card_id": 5, "type": 2, "cost": 1})
+        self.assertEqual(amulet2["type"], "amulet")
         self.assertEqual(spell["class_id"], 3)
         amulet = parse_raw_card({"card_id": 2, "type": 3, "cost": 1})
         self.assertEqual(amulet["type"], "amulet")

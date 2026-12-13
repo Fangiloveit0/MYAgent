@@ -846,13 +846,12 @@ def fetch_card_list_page(page, offset: int, lang: str,
             "source": "direct", "url": url, "error": ""}
 
 CHAR_TYPE_MAP = {1: "follower", 2: "amulet", 3: "amulet", 4: "spell"}
-# WB CardList API 的 common.type 編號與舊版 portal char_type 不同
-# （Step 5 範例驗證：10201110 type=1 從者、10461210 type=2
-# atk/life=0 法術、10503210 type=3 護符）。未知編號保留 raw_type，
-# type 標 "unknown"，不臆測為從者。
-WB_TYPE_MAP = {1: "follower", 2: "spell", 3: "amulet"}
-# WB type → 舊 char_type 語意（供需要 char_type 的既有邏輯/測試）
-WB_TYPE_TO_CHAR_TYPE = {1: 1, 2: 4, 3: 2}
+# Step87 修正：官網 official_cht 983 張實證 common.type
+# 1=從者、2=護符（如神域的物證/理想鄉）、3=倒數護符
+# （如大遊戲世界）、4=法術（如智慧耀光）。舊映射 2=法術
+# 且缺 4，使全部法術變 unknown、護符誤作法術。
+WB_TYPE_MAP = {1: "follower", 2: "amulet", 3: "amulet", 4: "spell"}
+WB_TYPE_TO_CHAR_TYPE = {1: 1, 2: 2, 3: 2, 4: 4}
 # WB common.class 與現有 class_id/clan 同序：0=中立、1=精靈
 # （瀏覽器查證 class=1 為 Forestcraft）；2-7 依舊版 clan 順序與
 # 種子卡推斷（2 皇家/3 巫師/4 龍族/5 夢魘/6 主教/7 超越者，
