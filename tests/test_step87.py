@@ -48,7 +48,26 @@ def _env():
 class TestOverridesComplete(unittest.TestCase):
     def test_no_partial_unsupported_needs_llm(self):
         entries = load_overrides()
-        self.assertEqual(len(entries), 162)
+        # Step96：162 筆（Step87）+ 11 筆（Step90 衍生物）+ 4 筆（Step92，
+        # 需 Step91 schema 擴充）+ 32 筆（Step93 剩餘衍生物）+ 37 筆
+        # （Step94 卡包 10006 主卡）+ 38 筆（Step95 卡包 10008 主卡）
+        # + 33 筆（Step96 卡包 10007 主卡）= 317 筆。
+        # Step97：+ 29 筆（卡包 10009 主卡；34 張中 5 張未寫：
+        # 10903210、10912120、10932120、10953310、10964120）= 346 筆。
+        # Step98：+ 25 筆（卡包 10010 主卡；27 張中 2 張未寫：
+        # 11014120、11064120）= 371 筆。
+        # Step100：+ 23 筆（需 Step99 schema 擴充：衍生物 6 筆
+        # + 卡包 10006 未寫 5 筆 + 10007 未寫 1 筆 + 10008 未寫 4 筆
+        # + 10009 未寫 5 筆 + 10010 未寫 2 筆）= 394 筆。
+        # Step101：重核修 166 筆，筆數維持 394 筆。
+        # Step102：護符指定、多素材融合、token_stats 修復，筆數維持 394 筆。
+        # Step103：+ 1 筆（10622310 威武行軍，紋章定義見 Game8 紋章一覽，
+        # needs_llm 歸零）= 395 筆；另修 15 筆（A1 2 筆、A2 2 筆、B 2 筆、
+        # D 8 筆）＋ 10911210 筆記更新。
+        # Step 90 單獨合併時此處應為 173；Step90+91+92 合併時為 177；
+        # Step90+91+92+93 合併時為 209；Step90+91+92+93+94 合併時為 246；
+        # Step90+91+92+93+94+95 合併時為 284。
+        self.assertEqual(len(entries), 395)
         for e in entries:
             validate_override_effects(e["effects"], str(e["names"]))
             self.assertFalse(e["effects"].get("needs_llm"), e["names"])
