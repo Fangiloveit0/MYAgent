@@ -50,7 +50,8 @@ class UIBridge(QObject):
     sig_mulligan = pyqtSignal(dict)
 
 
-def run_live_suite(db: CardDatabase, sims: int = None):
+def run_live_suite(db: CardDatabase, sims: int = None,
+                   weights_path=None):
     app = QApplication(sys.argv)
     geo = app.primaryScreen().geometry()
     overlay = TacticalOverlay(geo.width(), geo.height())
@@ -69,7 +70,8 @@ def run_live_suite(db: CardDatabase, sims: int = None):
     belief = OpponentBeliefTracker(db)
     perception = ScreenPerception(db, deck_mgr, belief)
     # Step 18: sims 手動覆寫優先，否則讀 ismcts_config.json
-    brain = TacticalBrainV2(db, sims=sims)
+    brain = TacticalBrainV2(db, sims=sims,
+                            weights_path=weights_path)
     # Step 17: 對局紀錄（data/match_log.jsonl），結束/新局自動寫入
     from match_log import MatchLogRecorder
     match_log = MatchLogRecorder()
@@ -279,6 +281,9 @@ if __name__ == "__main__":
                              "data/ismcts_config.json，bench 推薦"
                              "寫入、live 會依實測微調；train 未指定"
                              "維持預設 32，調低可加速訓練）")
+    parser.add_argument("--weights", type=str, default=None,
+                        help="live: 指定模型參數檔（Step118，"
+                             "預設現役 data/sv_eval_model_v2.pt）")
     parser.add_argument("--no-write-config", action="store_true",
                         help="bench: 不寫入 ismcts_config.json")
     parser.add_argument("--eval-games", type=int, default=30,
@@ -697,4 +702,5 @@ if __name__ == "__main__":
         run_startup_check()
         if not db.cards:
             db.create_starter_seed()
-        run_live_suite(db, sims=args.sims)
+        run_live_suite(db, sims=args.sims,
+                       weights_path=args.weights)

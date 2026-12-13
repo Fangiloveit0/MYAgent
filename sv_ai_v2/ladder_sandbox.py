@@ -101,7 +101,7 @@ CLASS_NAMES_ZH = {1: "精靈", 2: "皇家", 3: "巫師", 4: "龍族",
 INITIAL_CR = 1500.0
 # Step63：起始 CR 1000 -> 1500，淘汰門檻同步上移至起始分
 ELIMINATION_CR = 1500.0
-CR_SCALE_VERSION = 3  # Step70：上限2400+分段壓縮
+CR_SCALE_VERSION = 4  # Step118：基礎±15+分差調整（不遷移分數）
 _LEGACY_CR_OFFSET = 500.0
 MIN_GAMES_BEFORE_ELIMINATION = 30
 MAX_ELIMINATIONS_PER_CLASS_PER_ROUND = 3
@@ -470,7 +470,7 @@ def load_state(base_dir=None):
         record["deck_ids"] = deck
     # Step63 遷移：舊版（起始/淘汰 1000）狀態整體 +500，
     # 避免既有 AI 在新淘汰門檻 1500 下被整批誤刪；只遷移一次。
-    if int(data.get("cr_scale_version") or 1) < CR_SCALE_VERSION:
+    if int(data.get("cr_scale_version") or 1) < 3:  # +500 僅舊版
         for agent in state["agents"]:
             if isinstance(agent, dict):
                 try:
@@ -2533,4 +2533,145 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         f"本段 {result['rounds_run']} 輪/{result['games_run']} 局，"
         f"淘汰 {result['eliminated_total']} 名、"
         f"填補 {result['refilled_total']} 名")
+    return result
+
+
+# ------------------------------------------------------------------
+# Step118：重設所有 AI 的牌 + 清空變體（保留主流/匯入/模型備份）
+# ------------------------------------------------------------------
+
+RESET_KEPT = ("模型參數備份（data/model_backups/ 時間命名）",
+              "檔案庫高分主流構築（meta_decks/*.txt 與 "
+              "data/meta_archetypes.json 代表構築）",
+              "Nai 匯入牌組（data/decks/）與訓練牌組 "
+              "（data/training_decks/）", "現役模型權重")
+RESET_DELETED = ("沙盒狀態（所有 AI 名單/CR/拿的牌）",
+                 "全部變體牌表（meta_decks/variants/**/*.txt）",
+                 "meta_archetypes.json 內的 variants 條目",
+                 "沙盒回放與沙盒訓練 buffer")
+
+
+def _reset_targets(base):
+    """待刪路徑清單（存在才列）。"""
+    targets = []
+    for rel in (STATE_REL, LOG_REL,
+                os.path.join("data", "sandbox_replays.json"),
+                os.path.join("data", "sandbox_training_buffer.npz")):
+        path = os.path.join(base, rel)
+        if os.path.exists(path):
+            targets.append(path)
+    variants_dir = os.path.join(base, "meta_decks", "variants")
+    for root, _dirs, files in os.walk(variants_dir):
+        for name in sorted(files):
+            if name.lower().endswith(".txt"):
+                targets.append(os.path.join(root, name))
+    return targets
+
+
+def reset_all_agent_decks(base_dir=None, now=None) -> dict:
+    """重設所有打牌 AI 的牌並清空變體（Step118，破壞性）。
+
+    先以時間命名備份模型參數，備份失敗即中止、不刪任何
+    東西。刪除採 staging 搬移：全部搬入暫存目錄並成功
+    改寫 meta_archetypes.json（只移除 variants）後才刪
+    暫存；任一步失敗把已搬檔案搬回（不半清）。
+    回 {ok, model_backup, deleted, kept, message}。
+    """
+    import shutil as _shutil
+    base = os.path.abspath(base_dir) if base_dir else _CONFIG_BASE_DIR
+    from model_registry import backup_current_model
+    try:
+        model_backup = backup_current_model(base, now=now)
+    except Exception as exc:
+        return {"ok": False, "model_backup": None, "deleted": [],
+                "kept": list(RESET_KEPT),
+                "message": f"模型備份失敗，已中止未刪除：{exc}"}
+    stamp = time.strftime("%Y%m%d_%H%M%S",
+                          time.localtime(now) if now else None)
+    staging = os.path.join(base, "data",
+                           f".step118_reset_staging_{stamp}")
+    seq = 2
+    while os.path.exists(staging):
+        staging = os.path.join(
+            base, "data", f".step118_reset_staging_{stamp}_{seq}")
+        seq += 1
+    targets = _reset_targets(base)
+    meta_path = os.path.join(base, "data", "meta_archetypes.json")
+    meta_original = None
+    moved = []  # (原路徑, staging 路徑)
+    try:
+        os.makedirs(staging)
+        for path in targets:
+            rel = os.path.relpath(path, base)
+            dst = os.path.join(staging, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.replace(path, dst)
+            moved.append((path, dst))
+        if os.path.isfile(meta_path):
+            with open(meta_path, encoding="utf-8") as f:
+                meta_original = f.read()
+            data = json.loads(meta_original)
+            archs = data if isinstance(data, list) else \
+                data.get("archetypes") or []
+            for arch in archs:
+                if isinstance(arch, dict):
+                    arch.pop("variants", None)
+            tmp = meta_path + ".step118.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, meta_path)
+    except Exception as exc:
+        for path, dst in reversed(moved):
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                os.replace(dst, path)
+            except OSError:
+                pass
+        if meta_original is not None:
+            try:
+                with open(meta_path, "w", encoding="utf-8") as f:
+                    f.write(meta_original)
+            except OSError:
+                pass
+        _shutil.rmtree(staging, ignore_errors=True)
+        return {"ok": False, "model_backup": model_backup,
+                "deleted": [], "kept": list(RESET_KEPT),
+                "message": f"重設失敗已還原、未半清：{exc}"}
+    _shutil.rmtree(staging, ignore_errors=True)
+    deleted = [os.path.relpath(p, base) for p in targets]
+    if meta_original is not None:
+        deleted.append("data/meta_archetypes.json 的 variants 條目")
+    backup_text = model_backup or "尚無現役模型參數，未備份"
+    return {"ok": True, "model_backup": model_backup,
+            "deleted": deleted, "kept": list(RESET_KEPT),
+            "message": ("已重設所有 AI 的牌並清空變體；"
+                        f"模型備份：{backup_text}；"
+                        f"刪除 {len(deleted)} 項；保留："
+                        + "、".join(RESET_KEPT)
+                        + "。重啟沙盒/訓練時依主流重新產生變體"
+                          "（僅輪替合法卡）。")}
+
+
+def regenerate_variants_from_meta(state, db, meta_pool=None,
+                                  agents_per_class=AGENTS_PER_CLASS,
+                                  rng=None) -> dict:
+    """Step118 重啟時依已有主流重新產生變體。
+
+    meta_pool 只取代表構築（忽略任何殘留 variants），
+    ensure_roster 以交叉/突變生成新變體；evolution
+    rotation_only=True 保證僅輪替合法、同名最新版
+    （fail-closed）。回 ensure_roster 結果 + origins 統計。
+    """
+    reps_only = []
+    for arch in meta_pool or []:
+        arch = dict(arch)
+        arch.pop("variants", None)
+        reps_only.append(arch)
+    result = ensure_roster(state, db, meta_pool=reps_only,
+                           agents_per_class=agents_per_class,
+                           rng=rng)
+    origins = Counter(a.get("origin") for a in state.get("agents")
+                      or [])
+    result["origins"] = dict(origins)
+    result["representatives"] = len(reps_only)
     return result

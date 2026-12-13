@@ -5310,6 +5310,12 @@ class ControlPanel(QWidget):
         self.sandbox_reset_btn = QPushButton("重置沙盒")
         self.sandbox_reset_btn.clicked.connect(self._on_reset_sandbox)
         btn_row.addWidget(self.sandbox_reset_btn)
+        # Step118：重設所有 AI 的牌+清空變體（破壞性，確認對話框）
+        self.sandbox_reset_all_btn = QPushButton(
+            "重設所有AI的牌並清空變體")
+        self.sandbox_reset_all_btn.clicked.connect(
+            lambda checked=False: self._on_reset_all_agent_decks())
+        btn_row.addWidget(self.sandbox_reset_all_btn)
         layout.addLayout(btn_row)
         # Step64 最終 CR>1800 職業圓餅圖 + 文字圖例
         pie_title = QLabel("最終 CR>1800 職業分布（圓餅圖）")
@@ -6783,6 +6789,38 @@ class ControlPanel(QWidget):
         self.sandbox_log_box.setPlainText(result["message"])
         self.refresh_sandbox()
 
+    def _on_reset_all_agent_decks(self):
+        """Step118：先備份模型（時間命名）再清 AI 牌與變體。
+
+        保留主流構築、匯入牌組、模型備份；刪除清單見
+        ladder_sandbox.RESET_DELETED。確認對話框（無對話框
+        環境兩段式按鈕）。
+        """
+        if (getattr(self, "_sandbox_thread", None) is not None
+                and self._sandbox_thread.is_alive()):
+            self.sandbox_log_box.append("沙盒進行中，請先停止再重設")
+            return None
+        confirmed = self._confirm_step(
+            "重設所有AI的牌並清空變體",
+            "將刪除：所有 AI 名單/CR/拿的牌、全部變體牌表與"
+            "變體條目、沙盒回放與訓練 buffer。\n"
+            "保留：模型參數備份（先以時間命名備份）、檔案庫"
+            "高分主流構築、你匯入的牌組、現役模型。\n"
+            "重啟訓練時依主流重新產生變體（僅輪替合法卡）。"
+            "確定執行？",
+            "_sandbox_reset_all_armed",
+            self.sandbox_reset_all_btn,
+            "再按一次確認重設所有AI的牌並清空變體",
+            "重設所有AI的牌並清空變體")
+        if confirmed is not True:
+            return None
+        from ladder_sandbox import reset_all_agent_decks
+        result = reset_all_agent_decks(base_dir=self.base_dir)
+        self.sandbox_log_box.setPlainText(result["message"])
+        self.refresh_sandbox()
+        self.refresh_database()
+        return result
+
 
     # -- 3 變體演進 -----------------------------------------------------
     def _build_evolution_tab(self):
@@ -6948,6 +6986,17 @@ class ControlPanel(QWidget):
         hint.setObjectName("hintLabel")
         hint.setWordWrap(True)
         layout.addWidget(hint)
+        model_row = QHBoxLayout()
+        model_label = QLabel("模型參數")
+        model_label.setObjectName("hintLabel")
+        model_row.addWidget(model_label)
+        self.live_model_combo = QComboBox() if QComboBox else None
+        if self.live_model_combo is not None:
+            model_row.addWidget(self.live_model_combo)
+        self.live_model_hint = QLabel("")
+        self.live_model_hint.setObjectName("hintLabel")
+        model_row.addWidget(self.live_model_hint)
+        layout.addLayout(model_row)
         row = QHBoxLayout()
         self.live_start_btn = self._primary(
             QPushButton("開啟打牌助手"))
@@ -7017,10 +7066,43 @@ class ControlPanel(QWidget):
                     "stop_requested": False}
         return self._live_process.status()
 
+    def _refresh_live_model_combo(self):
+        """Step118：列現役+時間備份模型；無備份明示尚無。"""
+        combo = getattr(self, "live_model_combo", None)
+        if combo is None:
+            return []
+        try:
+            from model_registry import list_model_options
+            options = list_model_options(self.base_dir)
+        except Exception:
+            options = []
+        current = combo.currentData() if hasattr(
+            combo, "currentData") else None
+        combo.clear()
+        for opt in options:
+            combo.addItem(opt["label"], opt["path"])
+        if current:
+            for i, opt in enumerate(options):
+                if opt["path"] == current:
+                    combo.setCurrentIndex(i)
+                    break
+        hint = getattr(self, "live_model_hint", None)
+        if hint is not None:
+            hint.setText("" if options else
+                         "尚無模型參數（現役與備份皆無）")
+        return options
+
+    def _selected_live_weights(self):
+        combo = getattr(self, "live_model_combo", None)
+        if combo is None or not hasattr(combo, "currentData"):
+            return None
+        return combo.currentData() or None
+
     def refresh_live(self):
         """刷新打牌助手狀態列/按鈕/就緒檢查（頂部與分頁同步）。"""
         status = self._live_status()
         running = status.get("state") == "running"
+        self._refresh_live_model_combo()
         if _live_assistant is not None:
             text = _live_assistant.format_live_status(status)
         else:
@@ -7044,7 +7126,8 @@ class ControlPanel(QWidget):
             name, count = self._active_deck_info()
             readiness = _live_assistant.live_readiness(
                 self.base_dir, active_deck_name=name,
-                active_deck_count=count)
+                active_deck_count=count,
+                weights_path=self._selected_live_weights())
             box.setPlainText(
                 _live_assistant.format_live_readiness(readiness))
         self._live_last_state = status.get("state")
@@ -7055,9 +7138,10 @@ class ControlPanel(QWidget):
             self.live_status_label.setText("打牌助手模組不可用")
             return None
         name, count = self._active_deck_info()
+        weights_path = self._selected_live_weights()
         readiness = _live_assistant.live_readiness(
             self.base_dir, active_deck_name=name,
-            active_deck_count=count)
+            active_deck_count=count, weights_path=weights_path)
         if not readiness["ready"]:
             # 缺必要檔案明示不開啟，不讓子程序起來才崩
             self.refresh_live()
@@ -7066,7 +7150,8 @@ class ControlPanel(QWidget):
                     readiness["missing_required"])
                 + "（見「7 打牌助手」就緒檢查）")
             return {"ok": False, "message": "未就緒"}
-        result = self._live_process.start()
+        result = self._live_process.start(
+            weights_path=weights_path)
         self.refresh_live()
         if result.get("message"):
             self.live_status_label.setText(result["message"])
