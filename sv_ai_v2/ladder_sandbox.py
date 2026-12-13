@@ -36,9 +36,13 @@ CR 最高。每個職業固定 10 個 AI；CR 跌破 1500 者
   data/ladder_sandbox.json + log，中斷可續跑；停止
   要求在局與局之間生效，半輪不淘汰（避免樣本不足
   誤刪），已打局數與 CR 照常保存。
-- 對局策略：預設一步前瞻貪婪（evolution 內建，雙方
-  同策略，比較的是構築相對強弱）；可注入 policy/
-  evaluator（brain 貪婪）或 play_fn（測試）。
+- 對局策略（Step78 共用同一 AI）：預設載入與針對性
+  訓練相同的模型權重，以 policy logits 批次推論打局
+  （多局 lockstep、CUDA 時整批上 GPU）；模型對局樣本
+  抽樣存入回饋 buffer 供針對性訓練混入更新。無權重/
+  無真實 torch 時明示降級一步前瞻貪婪，不用隨機模型
+  污染 CR；policy_mode="heuristic" 可強制舊貪婪，
+  亦可注入 policy/evaluator/play_fn（測試）。
 - 平行對局（Step66）：workers 選擇同時打幾局
   （-1 自動偵測、1 單程序、2/4/8 指定，上限依 CPU
   保留 1 核夾值）；預設貪婪策略以 multiprocessing
@@ -53,7 +57,7 @@ CR 最高。每個職業固定 10 個 AI；CR 跌破 1500 者
   （save=True 才存）。需要整夜精選錄製者可開
   record_replays=True（每輪前 5 局、上限 30 局）。
 
-誠實標示：CR/勝率為貪婪策略自我對局的相對指標，
+誠實標示：CR/勝率為共用模型（降級時貪婪策略）自我對局的相對指標，
 非實戰勝率、非遊戲內真實天梯分；局數少時噪音大，
 排行榜一律附局數。程式無法阻止 Windows 睡眠，整夜
 運行前請將電源改為「永不睡眠」。
@@ -418,7 +422,9 @@ def default_state() -> dict:
             "round": 0, "total_games": 0,
             "next_agent_seq": 1, "agents": [], "eliminated": [],
             "baselines": {},
-            "history": [], "created_at": None, "updated_at": None}
+            "history": [], "created_at": None, "updated_at": None,
+            # Step78：共用模型指紋/裝置（訓練後 CR 同步比對）
+            "shared_model": None}
 
 
 def load_state(base_dir=None):
@@ -1158,7 +1164,11 @@ def run_round(state, db, meta_pool=None,
               base_dir=None, record_replays=False,
               replay_limit_per_round=5,
               replay_store_limit=30,
-              workers=DEFAULT_SANDBOX_WORKERS) -> dict:
+              workers=DEFAULT_SANDBOX_WORKERS,
+              policy_mode="model", model_batch_size=None,
+              collect_training=True,
+              training_samples_per_round=4096,
+              shared_model_info=None) -> dict:
     """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
 
     play_fn(agent_a, agent_b, a_is_first, seed) -> 1/0/-1
@@ -1176,6 +1186,13 @@ def run_round(state, db, meta_pool=None,
     注入 play_fn/policy/evaluator 或 spawn 失敗明示
     降級單程序，summary 含 workers_requested/effective/
     parallel_mode/parallel_fallback。
+    Step78 policy_mode="model"（預設）：載入與針對性
+    訓練相同權重，多局 lockstep 批次推論（batch 依
+    workers 映射或 model_batch_size 指定，CUDA 整批上
+    GPU）；collect_training 時樣本抽樣存入回饋 buffer。
+    無權重/無真實 torch 明示降級貪婪，summary 含
+    policy_mode_requested/effective、model_device、
+    model_fingerprint、training_samples_*、batch 統計。
     """
     rng = rng or random.Random()
     round_no = int(state.get("round") or 0) + 1
@@ -1196,9 +1213,39 @@ def run_round(state, db, meta_pool=None,
                 "guidance": "請先 crawl + build-meta 填滿主流構築",
                 "warnings": pre_refill["warnings"]}
     using_default_play = play_fn is None
-    if using_default_play:
+    # Step78：共用模型解析。注入 play_fn/policy 視為呼叫端
+    # 明確指定策略（測試/自訂），不載入模型；其餘預設
+    # model 模式載入同一權重，失敗明示降級貪婪。
+    from shared_model import (load_shared_evaluator,
+                              model_batch_size_for_workers,
+                              parse_policy_mode)
+    policy_mode_requested = parse_policy_mode(policy_mode)
+    policy_mode_effective = policy_mode_requested
+    shared_info = shared_model_info
+    model_evaluator = None
+    model_fallback = None
+    if play_fn is not None or policy is not None:
+        policy_mode_effective = "injected"
+    elif policy_mode_requested == "model":
+        if shared_info is None:
+            shared_info = load_shared_evaluator(
+                db, base_dir=base_dir, evaluator=evaluator)
+        if shared_info.get("ok"):
+            model_evaluator = shared_info["evaluator"]
+        else:
+            policy_mode_effective = "heuristic"
+            model_fallback = shared_info.get("fallback_reason")
+            log("[天梯沙盒] 警告：共用模型不可用"
+                f"（{model_fallback}），本輪降級一步前瞻"
+                "貪婪策略；CR 與回饋樣本不以隨機模型污染")
+    pol = None
+    if using_default_play and model_evaluator is None:
         from evolution import _resolve_policy
-        pol = _resolve_policy(db, policy=policy, evaluator=evaluator)
+        pol = _resolve_policy(
+            db, policy=policy,
+            evaluator=(evaluator
+                       if policy_mode_effective == "injected"
+                       else None))
 
         def play_fn(agent_a, agent_b, a_is_first, seed):
             return _default_play(agent_a, agent_b, db, pol, seed,
@@ -1229,10 +1276,28 @@ def run_round(state, db, meta_pool=None,
     workers_effective = int(worker_info["effective"])
     parallel_mode = "sequential"
     parallel_fallback = None
+    # Step78：模型模式以併發局數批次推論（workers 映射
+    # batch 大小），不走 spawn 貪婪 worker。
+    model_batch = None
+    training_samples_all = []
+    training_samples_collected_total = 0
+    batch_stats = {"evaluator_calls": 0, "states_evaluated": 0,
+                   "max_batch_size": 0}
+    if model_evaluator is not None:
+        model_batch = model_batch_size_for_workers(
+            workers_effective, batch_size=model_batch_size)
+        parallel_mode = "model_batch"
+        workers_effective = model_batch
+        log("[天梯沙盒] 共用模型推演："
+            f"裝置 {(shared_info or {}).get('device')}、"
+            f"批次併發 {model_batch} 局、權重指紋 "
+            f"{(shared_info or {}).get('fingerprint')}")
     can_parallel = bool(
-        workers_effective > 1 and using_default_play
+        model_evaluator is None
+        and workers_effective > 1 and using_default_play
         and policy is None and evaluator is None)
-    if workers_effective > 1 and not can_parallel:
+    if model_evaluator is None and workers_effective > 1 \
+            and not can_parallel:
         parallel_fallback = (
             "注入 play_fn/policy/evaluator 時不跨程序平行，"
             "降級單程序")
@@ -1260,9 +1325,56 @@ def run_round(state, db, meta_pool=None,
             if should_stop is not None and should_stop():
                 stopped = True
                 break
-            batch = schedule[index:index + max(1, workers_effective)]
+            block_size = (max(1, model_batch * 2)
+                          if model_evaluator is not None
+                          else max(1, workers_effective))
+            batch = schedule[index:index + block_size]
             results = None
-            if pool is not None:
+            if model_evaluator is not None:
+                from shared_model import play_model_games_batched
+                matches = []
+                record_flags = []
+                for match in batch:
+                    agent_a = by_id[match["a_id"]]
+                    agent_b = by_id[match["b_id"]]
+                    matches.append({
+                        "deck_ids_a": list(agent_a["deck_ids"]),
+                        "deck_ids_b": list(agent_b["deck_ids"]),
+                        "a_is_first": match["a_is_first"],
+                        "seed": match["seed"],
+                        "player_names": (
+                            [agent_a["name"], agent_b["name"]]
+                            if match["a_is_first"]
+                            else [agent_b["name"],
+                                  agent_a["name"]])})
+                    record_flags.append(bool(match["featured"]))
+                played_batch = play_model_games_batched(
+                    matches, getattr(db, "cards", db), db,
+                    model_evaluator, batch_size=model_batch,
+                    collect_training=bool(collect_training),
+                    record_flags=record_flags)
+                results = played_batch["results"]
+                _block_samples = played_batch.get("samples") or []
+                training_samples_collected_total += len(
+                    _block_samples)
+                training_samples_all.extend(_block_samples)
+                # 記憶體封頂：2100 局/輪全樣本可達十餘萬筆，
+                # 超過抽樣上限兩倍即中途抽樣保留上限筆數
+                _sample_cap = max(
+                    0, int(training_samples_per_round or 0))
+                if _sample_cap and len(training_samples_all) \
+                        > _sample_cap * 2:
+                    training_samples_all = rng.sample(
+                        training_samples_all, _sample_cap)
+                for key in batch_stats:
+                    if key == "max_batch_size":
+                        batch_stats[key] = max(
+                            batch_stats[key],
+                            int(played_batch.get(key) or 0))
+                    else:
+                        batch_stats[key] += int(
+                            played_batch.get(key) or 0)
+            elif pool is not None:
                 tasks = []
                 for match in batch:
                     agent_a = by_id[match["a_id"]]
@@ -1413,6 +1525,45 @@ def run_round(state, db, meta_pool=None,
         log(f"[天梯沙盒] 記錄冠軍/精選對局回放 "
             f"{len(kept_replays)} 局（本輪候選 "
             f"{len(replay_candidates)} 局，UI 沙盒分頁可逐步回放）")
+    # Step78：模型對局樣本抽樣存入回饋 buffer（半輪停止
+    # 已打局數照存）；貪婪/注入策略不產生訓練樣本。
+    training_store = {"ok": True, "added": 0, "total": 0,
+                      "path": None, "error": None}
+    if model_evaluator is not None and collect_training \
+            and training_samples_all:
+        cap = max(0, int(training_samples_per_round or 0))
+        sampled = training_samples_all
+        if cap and len(sampled) > cap:
+            sampled = rng.sample(sampled, cap)
+        elif not cap:
+            sampled = []
+        if sampled:
+            from shared_model import append_training_samples
+            training_store = append_training_samples(
+                sampled, base_dir=base_dir,
+                metadata={
+                    "source": "ladder_sandbox",
+                    "round": round_no,
+                    "model_fingerprint": (shared_info or {}).get(
+                        "fingerprint"),
+                    "device": (shared_info or {}).get("device")},
+                rng=rng)
+            if training_store.get("ok"):
+                log("[天梯沙盒] 共用模型回饋樣本：本輪收集 "
+                    f"{training_samples_collected_total} 筆、抽樣存入 "
+                    f"{training_store['added']} 筆"
+                    f"（buffer 共 {training_store['total']} 筆，"
+                    "針對性訓練將混入更新）")
+            else:
+                log("[天梯沙盒] 警告：回饋樣本存檔失敗："
+                    f"{training_store.get('error')}")
+    if model_evaluator is not None:
+        state["shared_model"] = {
+            **dict(state.get("shared_model") or {}),
+            "fingerprint": (shared_info or {}).get("fingerprint"),
+            "device": (shared_info or {}).get("device"),
+            "policy_mode": "model",
+            "last_round": round_no}
     from sandbox_replay import replay_summary
     summary = {"ok": True, "round": round_no,
                "games": games_played,
@@ -1430,6 +1581,28 @@ def run_round(state, db, meta_pool=None,
                "workers_effective": workers_effective,
                "parallel_mode": parallel_mode,
                "parallel_fallback": parallel_fallback,
+               "policy_mode_requested": policy_mode_requested,
+               "policy_mode_effective": policy_mode_effective,
+               "model_device": (shared_info or {}).get("device"),
+               "model_weights_loaded": bool(
+                   (shared_info or {}).get("weights_loaded")),
+               "model_fingerprint": (shared_info or {}).get(
+                   "fingerprint"),
+               "model_fallback": model_fallback,
+               "model_batch_size": model_batch,
+               "evaluator_calls": batch_stats["evaluator_calls"],
+               "states_evaluated": batch_stats["states_evaluated"],
+               "avg_batch_size": (
+                   round(batch_stats["states_evaluated"]
+                         / batch_stats["evaluator_calls"], 2)
+                   if batch_stats["evaluator_calls"] else 0.0),
+               "training_samples_collected":
+                   training_samples_collected_total,
+               "training_samples_stored":
+                   int(training_store.get("added") or 0),
+               "training_buffer_total":
+                   int(training_store.get("total") or 0),
+               "training_buffer_path": training_store.get("path"),
                "roster_counts": roster_counts(state)}
     if stopped:
         log(f"[天梯沙盒] 第 {round_no} 輪中途停止"
@@ -1660,7 +1833,9 @@ def format_leaderboard(state, top_n=20, per_class_top=3) -> str:
                 f"（第 {record.get('eliminated_round')} 輪，"
                 f"CR {float(record.get('cr') or 0):.0f}，"
                 f"{record.get('wins')}勝{record.get('losses')}敗）")
-    lines.append("註：CR/勝率為貪婪策略自我對局相對指標，"
+    strategy = ("共用模型" if (state.get("shared_model") or {})
+                .get("policy_mode") == "model" else "貪婪策略")
+    lines.append(f"註：CR/勝率為{strategy}自我對局相對指標，"
                  "非實戰勝率；局數少時噪音大。")
     return "\n".join(lines)
 
@@ -1745,7 +1920,10 @@ def format_class_champions(state=None, db=None,
                 f"{e['name']}×{e['count']}" for e in by_cost[cost])
             lines.append(f"    {cost} 費：{cards}")
     lines.append("")
-    lines.append("註：冠軍為貪婪策略自我對局相對指標，"
+    strategy = ("共用模型" if ((state or {}).get(
+        "shared_model") or {}).get("policy_mode") == "model"
+        else "貪婪策略")
+    lines.append(f"註：冠軍為{strategy}自我對局相對指標，"
                  "未經實戰驗證。")
     return "\n".join(lines)
 
@@ -1775,6 +1953,22 @@ def format_sandbox_summary(result) -> str:
             f"{result.get('parallel_mode') or 'sequential'}）"
             + (f"；{result['parallel_fallback']}"
                if result.get("parallel_fallback") else ""))
+    if result.get("policy_mode_effective"):
+        effective = result["policy_mode_effective"]
+        if effective == "model":
+            lines.append(
+                "共用模型推演：與針對性訓練相同權重"
+                f"（裝置 {result.get('model_device')}、指紋 "
+                f"{result.get('model_fingerprint')}、平均批次 "
+                f"{result.get('avg_batch_size')} 局）；回饋樣本"
+                f"存入 {result.get('training_samples_stored', 0)} 筆"
+                f"（buffer 共 {result.get('training_buffer_total', 0)}"
+                " 筆，針對性訓練混入更新）")
+        elif effective == "heuristic":
+            lines.append(
+                "推演策略：一步前瞻貪婪"
+                + (f"（共用模型降級：{result['model_fallback']}）"
+                   if result.get("model_fallback") else ""))
     for warning in result.get("warnings") or []:
         lines.append(f"警告：{warning}")
     state = result.get("state") or {}
@@ -1834,8 +2028,13 @@ def format_showcase_summary(result) -> str:
     outcome = int(result.get("outcome") or 0)
     verdict = (f"{a.get('name')} 勝" if outcome > 0 else
                f"{b.get('name')} 勝" if outcome < 0 else "和局")
+    strategy = ("共用模型策略" if result.get(
+        "policy_mode_effective") == "model"
+        else "貪婪策略" + (
+            f"（模型降級：{result['model_fallback']}）"
+            if result.get("model_fallback") else ""))
     lines = [
-        "現場推演一局（展示訓練成果，雙方同策略貪婪對局，"
+        f"現場推演一局（展示訓練成果，雙方同{strategy}對局，"
         "不影響 CR/名單）：",
         f"  {a.get('class_name')} {a.get('name')}"
         f"（CR {float(a.get('cr') or 0):.0f}） vs "
@@ -1856,7 +2055,7 @@ def format_showcase_summary(result) -> str:
 def run_showcase_game(db=None, meta_pool=None, state=None,
                       base_dir=None, seed=None, policy=None,
                       evaluator=None, save=False,
-                      a_is_first=True) -> dict:
+                      a_is_first=True, policy_mode="model") -> dict:
     """現場推演一局展示訓練成果（Step61）。
 
     以目前沙盒排行榜第 1 名對次高名（優先不同職業）
@@ -1869,6 +2068,9 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
     result = {"ok": False, "outcome": 0, "replay": None,
               "agent_a": None, "agent_b": None, "turns": None,
               "steps": 0, "saved_path": None,
+              "policy_mode_effective": None,
+              "model_device": None, "model_fingerprint": None,
+              "model_fallback": None,
               "error": None, "guidance": None, "text": ""}
     if db is None:
         try:
@@ -1900,10 +2102,35 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
         result["text"] = format_showcase_summary(result)
         return result
     agent_a, agent_b = pair
-    from evolution import _resolve_policy
     from sandbox_replay import (append_replays, record_game,
                                 replay_id, replay_path)
-    pol = _resolve_policy(db, policy=policy, evaluator=evaluator)
+    # Step78：展示局預設用共用模型（名實相符展示訓練成果），
+    # 無權重明示降級貪婪；注入 policy 優先。
+    from shared_model import (load_shared_evaluator,
+                              make_model_greedy_policy,
+                              parse_policy_mode)
+    requested = parse_policy_mode(policy_mode)
+    if policy is not None:
+        pol = policy
+        result["policy_mode_effective"] = "injected"
+    elif requested == "model":
+        shared = load_shared_evaluator(
+            db, base_dir=base_dir, evaluator=evaluator)
+        result["model_device"] = shared.get("device")
+        result["model_fingerprint"] = shared.get("fingerprint")
+        if shared.get("ok"):
+            pol = make_model_greedy_policy(db, shared["evaluator"])
+            result["policy_mode_effective"] = "model"
+        else:
+            from evolution import make_heuristic_greedy_policy
+            pol = make_heuristic_greedy_policy()
+            result["policy_mode_effective"] = "heuristic"
+            result["model_fallback"] = shared.get(
+                "fallback_reason")
+    else:
+        from evolution import _resolve_policy
+        pol = _resolve_policy(db, evaluator=None)
+        result["policy_mode_effective"] = "heuristic"
     cards = getattr(db, "cards", db)
     game_seed = (int(seed) if seed is not None
                  else random.randrange(2 ** 31))
@@ -1965,7 +2192,9 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 evaluator=None, clock=None, reset=False,
                 record_replays=False,
                 workers=DEFAULT_SANDBOX_WORKERS,
-                sleeper=None) -> dict:
+                sleeper=None, policy_mode="model",
+                model_batch_size=None, collect_training=True,
+                training_samples_per_round=4096) -> dict:
     """天梯沙盒整夜推演（同步，UI 放背景執行緒）。
 
     hours 為時長上限（預設 8 小時，睡覺運行）；max_rounds
@@ -1984,12 +2213,24 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
               "workers_requested": None, "workers_effective": None,
               "parallel_mode": None, "parallel_fallback": None,
               "roster_adjustment": None,
+              "policy_mode_requested": policy_mode,
+              "policy_mode_effective": None,
+              "model_device": None, "model_fingerprint": None,
+              "model_fallback": None, "model_batch_size": None,
+              "evaluator_calls": 0, "states_evaluated": 0,
+              "avg_batch_size": 0.0,
+              "training_samples_collected": 0,
+              "training_samples_stored": 0,
+              "training_buffer_total": 0,
               "warnings": [], "errors_recovered": 0,
               "error": None, "guidance": None}
     try:
         games_per_agent = max(1, int(games_per_agent))
         agents_per_class = parse_agents_per_class(agents_per_class)
         workers = parse_sandbox_workers(workers)
+        from shared_model import parse_policy_mode
+        policy_mode = parse_policy_mode(policy_mode)
+        result["policy_mode_requested"] = policy_mode
         if isinstance(max_rounds, bool):
             # Step68: Qt clicked(False) 誤傳防護，bool 不是輪數，
             # 視為未指定（依時長無限運行到上限/使用者停止）
@@ -2088,6 +2329,23 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         f"同時打牌 worker {format_sandbox_workers(workers)}，"
         f"CR<{float(elimination_cr):.0f} 且打滿 {min_games} 局淘汰"
         "並自動填補新 AI")
+    # Step78：共用模型整夜只載入一次；每輪比對權重指紋，
+    # 訓練更新權重後自動重載（CR 同步壓縮由訓練端負責）。
+    shared_info = None
+    if play_fn is None and policy is None \
+            and policy_mode == "model":
+        from shared_model import load_shared_evaluator
+        shared_info = load_shared_evaluator(
+            db, base_dir=base_dir, evaluator=evaluator)
+        if shared_info.get("ok"):
+            log("[天梯沙盒] 共用模型已載入：裝置 "
+                f"{shared_info.get('device')}、指紋 "
+                f"{shared_info.get('fingerprint')}，"
+                "與針對性訓練同一 AI 批次推演")
+        else:
+            log("[天梯沙盒] 警告：共用模型不可用"
+                f"（{shared_info.get('fallback_reason')}），"
+                "降級一步前瞻貪婪策略")
     consecutive_errors = 0
     while True:
         if max_rounds is not None \
@@ -2109,6 +2367,15 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             f"{max(0.0, clock() - start) / 3600.0:.2f} 小時"
             + (f"，上限 {hours_value} 小時" if deadline else "")
             + "）…")
+        if shared_info is not None and evaluator is None:
+            from shared_model import (load_shared_evaluator,
+                                      weights_fingerprint)
+            current_fp = weights_fingerprint(base_dir=base_dir)
+            if current_fp != shared_info.get("fingerprint"):
+                shared_info = load_shared_evaluator(
+                    db, base_dir=base_dir)
+                log("[天梯沙盒] 模型權重已更新，重載共用模型"
+                    f"（指紋 {shared_info.get('fingerprint')}）")
         try:
             summary = run_round(
                 state, db, meta_pool=meta_pool,
@@ -2119,7 +2386,13 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 rng=rng, play_fn=play_fn, policy=policy,
                 evaluator=evaluator, log_callback=log,
                 should_stop=should_stop, base_dir=base_dir,
-                record_replays=record_replays, workers=workers)
+                record_replays=record_replays, workers=workers,
+                policy_mode=policy_mode,
+                model_batch_size=model_batch_size,
+                collect_training=collect_training,
+                training_samples_per_round=(
+                    training_samples_per_round),
+                shared_model_info=shared_info)
         except Exception as e:
             summary = {"ok": False,
                        "error": f"{type(e).__name__}: {e}",
@@ -2152,6 +2425,23 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         result["parallel_mode"] = summary.get("parallel_mode")
         if summary.get("parallel_fallback"):
             result["parallel_fallback"] = summary["parallel_fallback"]
+        for key in ("policy_mode_effective", "model_device",
+                    "model_fingerprint", "model_fallback",
+                    "model_batch_size", "training_buffer_total"):
+            if summary.get(key) is not None:
+                result[key] = summary[key]
+        result["evaluator_calls"] += int(
+            summary.get("evaluator_calls") or 0)
+        result["states_evaluated"] += int(
+            summary.get("states_evaluated") or 0)
+        result["training_samples_collected"] += int(
+            summary.get("training_samples_collected") or 0)
+        result["training_samples_stored"] += int(
+            summary.get("training_samples_stored") or 0)
+        if result["evaluator_calls"]:
+            result["avg_batch_size"] = round(
+                result["states_evaluated"]
+                / result["evaluator_calls"], 2)
         result["games_run"] += int(summary.get("games") or 0)
         result["replays_recorded"] += int(
             summary.get("replays_recorded") or 0)

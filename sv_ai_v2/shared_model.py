@@ -1,0 +1,661 @@
+"""Step78：沙盒與針對性訓練共用同一模型。
+
+設計目標（Nai 要求兩者相輔相成、用同一個 AI）：
+- 沙盒預設不再用一步前瞻貪婪策略，改載入與針對性訓練/
+  live 相同的 ``data/sv_eval_model_v2.pt`` 權重，以 policy
+  logits（合法動作遮罩後 argmax）打完整族群對局。
+- 多局 lockstep 批次推論：同時推進多個 env，每一步把所有
+  進行中對局的狀態堆成一個 batch 呼叫 evaluator 一次；
+  有 CUDA 時整批上 GPU，CPU 時也減少逐局/逐步 forward
+  呼叫次數。batch 大小可調，workers 選擇映射為併發局數。
+- 沙盒對局回饋訓練：模型對局的 (state, pi, value target)
+  樣本抽樣存入有上限的 ``data/sandbox_training_buffer.npz``，
+  針對性訓練（train_offline_v2）載入並混入梯度更新 batch；
+  同時沙盒高 CR 構築會加入針對性訓練對手池（見
+  targeted_training），訓練學到的正是沙盒環境的強牌組。
+- 訓練成果反映沙盒 CR：權重指紋改變代表打牌策略已變，
+  舊策略下量到的 CR 不再完全可比；針對性訓練完成後
+  ``sync_sandbox_after_training`` 把現役 CR 向 1500 壓縮
+  （保留一半偏差）並記錄新模型指紋，之後沙盒以新模型
+  繼續推演，CR 重新定位而非沿用舊策略分數假裝精確。
+
+誠實標示：
+- 無權重、無真實 torch 或權重載入失敗時，明示降級回
+  一步前瞻貪婪並在 summary/log 標示原因，不假裝模型
+  在打。隨機初始化模型不拿來打沙盒（比貪婪更差且會
+  污染 CR 與回饋樣本）。
+- pi 目標為模型自身 masked softmax 分布、value target
+  為實際勝負+shaping（與訓練獎勵一致）；回饋樣本主要
+  強化 value 校準與高 CR 對局分布，policy 本身仍靠
+  針對性訓練的 MCTS 自我對局進步，不宣稱沙盒樣本
+  單獨能讓 policy 變強。
+- buffer 有 schema/上限/原子寫入；規則或特徵佈局大改
+  時應 bump BUFFER_SCHEMA 並由 reset 流程封存舊 buffer，
+  避免舊規則樣本污染新訓練。
+
+核心契約不變：ACTION_SIZE=160、GLOBAL_DIM=18、
+hand (9,16)、board (5,16)。
+"""
+import hashlib
+import json
+import os
+import random
+import time
+
+import numpy as np
+
+try:
+    from config import BASE_DIR as _CONFIG_BASE_DIR
+except Exception:
+    _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+POLICY_MODES = ("model", "heuristic")
+DEFAULT_POLICY_MODE = "model"
+BUFFER_REL = os.path.join("data", "sandbox_training_buffer.npz")
+BUFFER_SCHEMA = 1
+# 上限樣本數：float16 存 (18+144+80+80+160) 維約 1KB/樣本，
+# 32768 約 32MB，整夜運行不會無界累積（Step62 原則）。
+BUFFER_MAX_SAMPLES = 32768
+# 每輪最多抽樣存入的樣本數（2100 局/輪全存會瞬間洗掉
+# buffer 且寫檔過大；抽樣保留跨輪多樣性）。
+DEFAULT_SAMPLES_PER_ROUND = 4096
+MAX_MODEL_BATCH_SIZE = 128
+DEFAULT_MODEL_BATCH_SIZE = 64
+END_TURN_ACTION = 158
+MAX_MODEL_GAME_STEPS = 600
+
+_STATE_SHAPES = ((18,), (9, 16), (5, 16), (5, 16))
+
+
+def parse_policy_mode(value, default=DEFAULT_POLICY_MODE) -> str:
+    """解析沙盒策略模式；未知值明示錯誤不默默猜。"""
+    if value is None:
+        return default
+    mode = str(value).strip().lower()
+    if mode in POLICY_MODES:
+        return mode
+    raise ValueError(
+        f"沙盒策略模式須為 {'/'.join(POLICY_MODES)}，收到 {value!r}")
+
+
+def model_batch_size_for_workers(workers_effective,
+                                 batch_size=None) -> int:
+    """workers 選擇 -> 模型批次併發局數。
+
+    明確 batch_size 優先（夾 1..128）；否則依同時打牌
+    worker 映射：1->8、2->16、4->32、8->64、自動(-1
+    解析後通常 8)->64。模型推論成本主要在 batch forward，
+    併發局數放大才吃得到 GPU 批次效益。
+    """
+    if batch_size is not None:
+        return max(1, min(MAX_MODEL_BATCH_SIZE, int(batch_size)))
+    try:
+        workers = int(workers_effective)
+    except (TypeError, ValueError):
+        workers = 8
+    return max(8, min(DEFAULT_MODEL_BATCH_SIZE, workers * 8))
+
+
+def weights_path_for(base_dir=None, weights_path=None) -> str:
+    if weights_path:
+        return str(weights_path)
+    if base_dir:
+        return os.path.join(str(base_dir), "data",
+                            "sv_eval_model_v2.pt")
+    try:
+        from config import MODEL_WEIGHTS_PATH
+        return MODEL_WEIGHTS_PATH
+    except Exception:
+        return os.path.join(_CONFIG_BASE_DIR, "data",
+                            "sv_eval_model_v2.pt")
+
+
+def weights_fingerprint(path=None, base_dir=None):
+    """權重檔指紋（sha256 前 16 碼）；缺檔回 None。"""
+    target = weights_path_for(base_dir=base_dir, weights_path=path)
+    try:
+        digest = hashlib.sha256()
+        with open(target, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()[:16]
+    except OSError:
+        return None
+
+
+def load_shared_evaluator(db, base_dir=None, weights_path=None,
+                          evaluator=None) -> dict:
+    """載入共用模型 evaluator；失敗明示 fallback 原因。
+
+    回傳 dict：{ok, evaluator, device, weights_loaded,
+    weights_path, fingerprint, fallback_reason}。
+    evaluator 注入（測試）視為已載入模型，不查權重檔。
+    無權重/無真實 torch/載入失敗一律 ok=False，由呼叫端
+    降級貪婪策略並 log，不用隨機模型打沙盒。
+    """
+    path = weights_path_for(base_dir=base_dir,
+                            weights_path=weights_path)
+    info = {"ok": False, "evaluator": None, "device": None,
+            "weights_loaded": False, "weights_path": path,
+            "fingerprint": weights_fingerprint(path),
+            "fallback_reason": None}
+    if evaluator is not None:
+        info.update({"ok": True, "evaluator": evaluator,
+                     "device": "injected",
+                     "weights_loaded": True,
+                     "fingerprint": info["fingerprint"]
+                     or "injected"})
+        return info
+    if not os.path.exists(path):
+        info["fallback_reason"] = (
+            "尚無模型權重（data/sv_eval_model_v2.pt），"
+            "請先跑 setup_all/針對性訓練")
+        return info
+    try:
+        from parallel_training import torch_parallel_ready
+        ready, reason = torch_parallel_ready()
+    except Exception as e:
+        ready, reason = False, str(e)
+    if not ready:
+        info["fallback_reason"] = f"無真實 torch（{reason}）"
+        return info
+    try:
+        import torch
+        from module_4_brain import (SVAlphaNetV2, _load_weights,
+                                    _set_model_mode,
+                                    make_torch_evaluator)
+        device = torch.device(
+            "cuda" if torch.cuda.is_available() else "cpu")
+        model = SVAlphaNetV2().to(device)
+        loaded = _load_weights(model, path, device)
+        if not loaded:
+            info["fallback_reason"] = (
+                "模型權重載入失敗（格式/維度不符），"
+                "請重跑 setup_all 從零訓練")
+            return info
+        _set_model_mode(model, False)
+        info.update({"ok": True,
+                     "evaluator": make_torch_evaluator(model, device),
+                     "device": str(device),
+                     "weights_loaded": True,
+                     "model": model})
+        return info
+    except Exception as e:
+        info["fallback_reason"] = f"模型載入失敗（{e}）"
+        return info
+
+
+def masked_policy_distribution(logits, legal_mask,
+                               temperature=1.0) -> np.ndarray:
+    """logits 遮罩合法動作後 softmax（pi 訓練目標分布）。"""
+    scores = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
+    mask = np.asarray(legal_mask).reshape(-1)
+    if scores.shape[0] != mask.shape[0]:
+        raise ValueError("logits 與 legal mask 長度不一致")
+    legal = mask > 0
+    if not legal.any():
+        pi = np.zeros_like(scores)
+        if pi.shape[0] > END_TURN_ACTION:
+            pi[END_TURN_ACTION] = 1.0
+        return pi.astype(np.float32)
+    temp = max(1e-6, float(temperature or 1.0))
+    scores = scores / temp
+    scores[~legal] = -1e18
+    scores -= scores[legal].max()
+    exp = np.exp(scores)
+    exp[~legal] = 0.0
+    total = exp.sum()
+    if total <= 0 or not np.isfinite(total):
+        pi = legal.astype(np.float64)
+        pi /= pi.sum()
+        return pi.astype(np.float32)
+    return (exp / total).astype(np.float32)
+
+
+def _board_value(env, player) -> float:
+    board = (getattr(env, "boards", None) or [[], []])[player]
+    return float(sum(getattr(f, "atk", 0) + getattr(f, "hp", 0)
+                     for f in board))
+
+
+def _state_shaping(env, player) -> float:
+    from reward_system import state_shaping
+    return state_shaping(
+        list(env.hp),
+        [_board_value(env, 0), _board_value(env, 1)], player)
+
+
+def _new_env(deck_ids_a, deck_ids_b, cards, a_is_first, seed):
+    from module_2_simulator import SVHeadlessEnv
+    deck_a = [cards[cid] for cid in deck_ids_a]
+    deck_b = [cards[cid] for cid in deck_ids_b]
+    first, second = (deck_a, deck_b) if a_is_first else (deck_b, deck_a)
+    state = random.getstate()
+    random.seed(seed)
+    try:
+        return SVHeadlessEnv(list(first), list(second), seed=seed)
+    finally:
+        random.setstate(state)
+
+
+def play_model_games_batched(matches, cards, db, evaluator,
+                             batch_size=DEFAULT_MODEL_BATCH_SIZE,
+                             collect_training=False,
+                             record_flags=None,
+                             max_steps=MAX_MODEL_GAME_STEPS,
+                             temperature=1.0) -> dict:
+    """多局 lockstep 批次推論打完 matches（順序對齊回傳）。
+
+    matches: [{deck_ids_a, deck_ids_b, a_is_first, seed,
+               player_names?}]。每一步把所有進行中對局狀態
+    堆成一個 batch 呼叫 evaluator 一次，動作取合法遮罩
+    後 logits argmax（確定性，同種子可重現）。對局結束
+    立即補入下一局維持 batch 飽和（GPU 利用率）。
+    collect_training=True 時逐局收集 (state, pi, player,
+    shaping) 並於終局換算 value target 樣本回傳。
+    record_flags 對齊 matches，True 者同步錄逐步回放
+    （冠軍精選用，格式同 sandbox_replay.record_game）。
+    回傳 {results: [(outcome, replay|None)], samples,
+          evaluator_calls, states_evaluated, avg_batch_size,
+          max_batch_size}。
+    """
+    matches = list(matches or [])
+    batch_size = max(1, min(MAX_MODEL_BATCH_SIZE,
+                            int(batch_size or 1)))
+    flags = list(record_flags or [False] * len(matches))
+    results = [None] * len(matches)
+    samples = []
+    stats = {"evaluator_calls": 0, "states_evaluated": 0,
+             "max_batch_size": 0}
+    if not matches:
+        return {"results": results, "samples": samples,
+                "avg_batch_size": 0.0, **stats}
+
+    from reward_system import value_target
+    active = []  # {index, env, a_player, steps, traj, replay}
+    next_index = 0
+
+    def start_game(index):
+        match = matches[index]
+        env = _new_env(match["deck_ids_a"], match["deck_ids_b"],
+                       cards, bool(match["a_is_first"]),
+                       int(match["seed"]))
+        game = {"index": index, "env": env,
+                "a_player": 0 if match["a_is_first"] else 1,
+                "steps": 0, "traj": [], "replay": None}
+        if index < len(flags) and flags[index]:
+            from sandbox_replay import snapshot_env
+            names = list(match.get("player_names")
+                         or ["玩家1", "玩家2"])
+            game["player_names"] = names
+            game["replay"] = {
+                "version": 1, "seed": int(match["seed"]),
+                "a_is_first": bool(match["a_is_first"]),
+                "player_names": names,
+                "initial": snapshot_env(env), "steps": [],
+                "outcome": 0, "winner_name": None,
+                "turns": int(getattr(env, "turn", 1) or 1),
+                "meta": dict(match.get("replay_meta") or {})}
+        return game
+
+    def finish_game(game):
+        env = game["env"]
+        if not env.done or env.winner not in (0, 1):
+            outcome = 0
+        else:
+            outcome = 1 if env.winner == game["a_player"] else -1
+        replay = game["replay"]
+        if replay is not None:
+            names = game.get("player_names") or ["玩家1", "玩家2"]
+            if env.winner in (0, 1):
+                replay["winner_name"] = names[env.winner]
+            replay["outcome"] = outcome
+            replay["turns"] = int(getattr(env, "turn", 1) or 1)
+            replay["final"] = (replay["steps"][-1]["snapshot"]
+                               if replay["steps"]
+                               else replay["initial"])
+        results[game["index"]] = (outcome, replay)
+        if collect_training:
+            for state_tuple, pi, player, shaping in game["traj"]:
+                samples.append((
+                    state_tuple, pi,
+                    value_target(env.winner, player, shaping,
+                                 env.turn)))
+
+    while next_index < len(matches) or active:
+        while next_index < len(matches) \
+                and len(active) < batch_size:
+            active.append(start_game(next_index))
+            next_index += 1
+        # 已終局（理論上開局不會）或達步數上限者先結算
+        still_active = []
+        for game in active:
+            if game["env"].done or game["steps"] >= int(max_steps):
+                finish_game(game)
+            else:
+                still_active.append(game)
+        active = still_active
+        if not active:
+            continue
+        states = [game["env"].encode_structured_state(db)
+                  for game in active]
+        logits_batch, _values = evaluator(states)
+        logits_batch = np.asarray(logits_batch, dtype=np.float64)
+        stats["evaluator_calls"] += 1
+        stats["states_evaluated"] += len(active)
+        stats["max_batch_size"] = max(stats["max_batch_size"],
+                                      len(active))
+        survivors = []
+        for game, state_tuple, logits in zip(active, states, logits_batch):
+            env = game["env"]
+            actor = int(env.active)
+            mask = np.asarray(env.get_legal_mask())
+            pi = masked_policy_distribution(
+                logits, mask, temperature=temperature)
+            scores = np.asarray(logits, dtype=np.float64).copy()
+            scores[mask <= 0] = -1e18
+            action = int(np.argmax(scores)) \
+                if (mask > 0).any() else END_TURN_ACTION
+            if collect_training:
+                game["traj"].append((
+                    state_tuple, pi, actor,
+                    _state_shaping(env, actor)))
+            replay = game["replay"]
+            label = None
+            if replay is not None:
+                from sandbox_replay import describe_replay_action
+                label = describe_replay_action(env, action)
+
+            def append_step(step_action, step_label, illegal=False):
+                from sandbox_replay import snapshot_env
+                names = game.get("player_names") or ["玩家1", "玩家2"]
+                replay["steps"].append({
+                    "index": len(replay["steps"]),
+                    "turn": int(getattr(env, "turn", 1) or 1),
+                    "actor": actor,
+                    "actor_name": (names[actor]
+                                   if actor < len(names)
+                                   else f"玩家{actor + 1}"),
+                    "action": int(step_action),
+                    "label": step_label,
+                    "illegal": bool(illegal),
+                    "snapshot": snapshot_env(env)})
+
+            if not env.step(action):
+                if replay is not None:
+                    append_step(action, label + "（非法，未執行）",
+                                illegal=True)
+                env.step(END_TURN_ACTION)
+                if replay is not None:
+                    append_step(END_TURN_ACTION,
+                                "強制結束回合（非法動作）")
+            elif replay is not None:
+                append_step(action, label)
+            game["steps"] += 1
+            if env.done or game["steps"] >= int(max_steps):
+                finish_game(game)
+            else:
+                survivors.append(game)
+        active = survivors
+    avg = (stats["states_evaluated"] / stats["evaluator_calls"]
+           if stats["evaluator_calls"] else 0.0)
+    return {"results": results, "samples": samples,
+            "avg_batch_size": round(avg, 2), **stats}
+
+
+def make_model_greedy_policy(db, evaluator):
+    """單局模型貪婪 policy（現場推演展示用，batch=1）。"""
+    def policy(env, player):
+        mask = np.asarray(env.get_legal_mask())
+        logits, _ = evaluator([env.encode_structured_state(db)])
+        scores = np.asarray(logits[0], dtype=np.float64).copy()
+        scores[mask <= 0] = -1e18
+        return int(np.argmax(scores)) if (mask > 0).any() \
+            else END_TURN_ACTION
+    return policy
+
+
+# ------------------------------------------------------------------
+# 沙盒回饋訓練 buffer（有上限、原子寫入）
+# ------------------------------------------------------------------
+
+def buffer_path(base_dir=None) -> str:
+    base = str(base_dir) if base_dir else _CONFIG_BASE_DIR
+    return os.path.join(base, BUFFER_REL)
+
+
+def _samples_to_arrays(samples):
+    g = np.asarray([s[0][0] for s in samples], dtype=np.float16)
+    hand = np.asarray([s[0][1] for s in samples], dtype=np.float16)
+    my_b = np.asarray([s[0][2] for s in samples], dtype=np.float16)
+    opp_b = np.asarray([s[0][3] for s in samples], dtype=np.float16)
+    pi = np.asarray([s[1] for s in samples], dtype=np.float16)
+    target = np.asarray([s[2] for s in samples], dtype=np.float32)
+    return {"g": g, "hand": hand, "my_b": my_b, "opp_b": opp_b,
+            "pi": pi, "target": target}
+
+
+def _validate_arrays(arrays) -> bool:
+    try:
+        n = len(arrays["target"])
+        return (
+            arrays["g"].shape == (n, 18)
+            and arrays["hand"].shape == (n, 9, 16)
+            and arrays["my_b"].shape == (n, 5, 16)
+            and arrays["opp_b"].shape == (n, 5, 16)
+            and arrays["pi"].shape[0] == n
+            and arrays["pi"].shape[1] == 160)
+    except Exception:
+        return False
+
+
+def load_buffer_arrays(base_dir=None, path=None):
+    """讀 buffer 原始陣列+metadata；缺檔/損壞/schema 不符回 None。"""
+    target = str(path) if path else buffer_path(base_dir)
+    if not os.path.exists(target):
+        return None
+    try:
+        with np.load(target, allow_pickle=False) as data:
+            arrays = {key: data[key] for key in
+                      ("g", "hand", "my_b", "opp_b", "pi", "target")}
+            meta = json.loads(str(data["meta"].item()))
+        if int(meta.get("schema") or 0) != BUFFER_SCHEMA:
+            return None
+        if not _validate_arrays(arrays):
+            return None
+        return arrays, meta
+    except Exception:
+        return None
+
+
+def append_training_samples(samples, base_dir=None, path=None,
+                            metadata=None,
+                            max_samples=BUFFER_MAX_SAMPLES,
+                            rng=None) -> dict:
+    """抽樣存入沙盒訓練樣本（保留最新 max_samples 筆）。
+
+    samples 為 [(state_tuple, pi, target)]。呼叫端已抽樣
+    至每輪上限時直接存；本函式再以 max_samples 截斷總量。
+    原子寫入（tmp + os.replace），失敗回 ok=False 明示。
+    """
+    samples = list(samples or [])
+    info = {"ok": True, "path": str(path) if path
+            else buffer_path(base_dir),
+            "added": 0, "total": 0, "error": None}
+    if not samples:
+        existing = load_buffer_arrays(base_dir, path)
+        info["total"] = len(existing[0]["target"]) if existing else 0
+        return info
+    try:
+        new_arrays = _samples_to_arrays(samples)
+        if not _validate_arrays(new_arrays):
+            raise ValueError("訓練樣本形狀不符契約")
+        existing = load_buffer_arrays(base_dir, path)
+        if existing:
+            old_arrays, _old_meta = existing
+            arrays = {key: np.concatenate(
+                [old_arrays[key], new_arrays[key]], axis=0)
+                for key in new_arrays}
+        else:
+            arrays = new_arrays
+        cap = max(1, int(max_samples or BUFFER_MAX_SAMPLES))
+        if len(arrays["target"]) > cap:
+            arrays = {key: value[-cap:]
+                      for key, value in arrays.items()}
+        meta = {"schema": BUFFER_SCHEMA,
+                "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "samples": int(len(arrays["target"])),
+                **dict(metadata or {})}
+        os.makedirs(os.path.dirname(info["path"]), exist_ok=True)
+        tmp_path = info["path"] + ".tmp.npz"
+        np.savez(
+            tmp_path, meta=np.asarray(json.dumps(meta,
+                                                 ensure_ascii=False)),
+            **arrays)
+        os.replace(tmp_path, info["path"])
+        info["added"] = len(samples)
+        info["total"] = int(len(arrays["target"]))
+        return info
+    except Exception as e:
+        info.update({"ok": False, "error": str(e)})
+        return info
+
+
+def load_training_samples(base_dir=None, path=None, limit=None,
+                          rng=None) -> tuple:
+    """載入沙盒樣本為訓練格式 [(state_tuple, pi, target)]。
+
+    limit 指定時隨機抽樣至多 limit 筆（rng 可注入）。
+    回傳 (samples, info)；缺檔/損壞回 ([], info 明示)。
+    """
+    info = {"path": str(path) if path else buffer_path(base_dir),
+            "available": 0, "loaded": 0, "metadata": None,
+            "error": None}
+    loaded = load_buffer_arrays(base_dir, path)
+    if loaded is None:
+        info["error"] = "尚無沙盒回饋樣本（先以模型策略跑沙盒）"
+        return [], info
+    arrays, meta = loaded
+    n = len(arrays["target"])
+    info["available"] = int(n)
+    info["metadata"] = meta
+    indices = list(range(n))
+    if limit is not None and n > int(limit):
+        (rng or random).shuffle(indices)
+        indices = sorted(indices[:max(0, int(limit))])
+    samples = []
+    for i in indices:
+        state = (arrays["g"][i].astype(np.float32),
+                 arrays["hand"][i].astype(np.float32),
+                 arrays["my_b"][i].astype(np.float32),
+                 arrays["opp_b"][i].astype(np.float32))
+        samples.append((state,
+                        arrays["pi"][i].astype(np.float32),
+                        float(arrays["target"][i])))
+    info["loaded"] = len(samples)
+    return samples, info
+
+
+def sandbox_opponent_entries(state, limit=14) -> list:
+    """沙盒高 CR 構築 -> 針對性訓練對手條目（去重由呼叫端）。
+
+    每職業先取第 1 名，再依全體 CR 補滿 limit，確保
+    訓練覆蓋各職業冠軍而非只打單一職業強牌。
+    """
+    agents = [a for a in (state or {}).get("agents") or []
+              if len(a.get("deck_ids") or []) == 40]
+    if not agents or int(limit or 0) <= 0:
+        return []
+    agents.sort(key=lambda a: float(a.get("cr") or 0),
+                reverse=True)
+    picked, picked_ids = [], set()
+    seen_classes = set()
+    for agent in agents:  # 第一輪：每職業冠軍
+        cid = int(agent.get("class_id") or 0)
+        if cid in seen_classes:
+            continue
+        seen_classes.add(cid)
+        picked.append(agent)
+        picked_ids.add(agent.get("id"))
+        if len(picked) >= int(limit):
+            break
+    for agent in agents:  # 第二輪：全體 CR 補滿
+        if len(picked) >= int(limit):
+            break
+        if agent.get("id") in picked_ids:
+            continue
+        picked.append(agent)
+        picked_ids.add(agent.get("id"))
+    return [{
+        "name": f"沙盒/{a.get('name')}",
+        "archetype": a.get("archetype") or a.get("name"),
+        "slug": a.get("slug"),
+        "deck_ids": list(a["deck_ids"]),
+        "weight": 1.0,
+        "source": "sandbox",
+        "sandbox_cr": round(float(a.get("cr") or 0), 1),
+        "class_id": int(a.get("class_id") or 0),
+        "fingerprint": a.get("fingerprint"),
+    } for a in picked]
+
+
+def sync_sandbox_after_training(base_dir=None, main_name=None,
+                                main_deck_ids=None,
+                                cr_retention=0.5,
+                                force=False) -> dict:
+    """針對性訓練完成後同步沙盒 CR（策略已變，重新定位）。
+
+    權重指紋與沙盒記錄相同且未 force 時不動 CR（避免
+    同一模型重複壓縮）；不同時現役 CR 向 1500 壓縮
+    （cr = 1500 + (cr-1500)*retention），記錄新指紋與
+    主方牌組指紋。無沙盒狀態回 ok=False 明示，不捏造。
+    """
+    info = {"ok": False, "synced": False, "reason": None,
+            "fingerprint": weights_fingerprint(base_dir=base_dir),
+            "previous_fingerprint": None, "agents": 0,
+            "cr_retention": float(cr_retention)}
+    try:
+        from ladder_sandbox import (deck_fingerprint, load_state,
+                                    save_state)
+        state = load_state(base_dir)
+        if state is None or not state.get("agents"):
+            info["reason"] = "尚無沙盒狀態，訓練成果待沙盒建立後反映"
+            return info
+        previous = (state.get("shared_model") or {}).get(
+            "fingerprint")
+        info["previous_fingerprint"] = previous
+        info["agents"] = len(state["agents"])
+        if not force and info["fingerprint"] is None:
+            info.update({"ok": True,
+                         "reason": "無模型權重指紋，沙盒 CR 不壓縮"})
+            return info
+        if not force and previous is not None \
+                and previous == info["fingerprint"]:
+            info.update({"ok": True,
+                         "reason": "模型指紋未變，沙盒 CR 不重複壓縮"})
+            return info
+        retention = max(0.0, min(1.0, float(cr_retention)))
+        for agent in state["agents"]:
+            cr = float(agent.get("cr") or 1500.0)
+            agent["cr"] = round(1500.0 + (cr - 1500.0) * retention, 1)
+        state["shared_model"] = {
+            "fingerprint": info["fingerprint"],
+            "previous_fingerprint": previous,
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "source": "targeted_training",
+            "main_name": main_name,
+            "main_deck_fingerprint": (
+                deck_fingerprint(main_deck_ids)
+                if main_deck_ids else None),
+            "cr_retention": retention,
+            "note": "策略已更新，CR 向1500壓縮後以新模型重新定位",
+        }
+        save_state(state, base_dir)
+        info.update({"ok": True, "synced": True,
+                     "reason": (f"沙盒 {info['agents']} 名 CR 向 1500 "
+                                f"壓縮（保留 {retention:.0%} 偏差），"
+                                "以新模型重新定位")})
+        return info
+    except Exception as e:
+        info["reason"] = f"沙盒 CR 同步失敗（不影響訓練）：{e}"
+        return info

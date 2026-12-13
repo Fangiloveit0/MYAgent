@@ -35,7 +35,9 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
       職業圓餅圖 + 啟動/停止（睡眠整夜運行）+ 淘汰填補
       紀錄 + 冠軍/精選對局回放（選對局
       上一步/下一步逐步看手牌/場面/血量/PP 變化），
-      整合在同一 UI 不另開視窗。
+      整合在同一 UI 不另開視窗。Step78 沙盒預設以與
+      針對性訓練相同模型批次推演（無權重降級貪婪明示），
+      對局樣本回饋訓練、高 CR 構築入訓練對手池。
 
 後端純函式與 UI 分離（list_training_database / training_status /
 add_training_deck / import_active_deck / evaluate_deck_vs_meta /
@@ -1848,7 +1850,9 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
                          reset=False, record_replays=False,
                          agents_per_class=(
                              SANDBOX_AGENTS_PER_CLASS_DEFAULT),
-                         workers=DEFAULT_WORKERS) -> dict:
+                         workers=DEFAULT_WORKERS,
+                         policy_mode="model",
+                         model_batch_size=None) -> dict:
     """天梯沙盒（Step59/64/66）：每職業 AI 數量與同時
     打牌 worker 數可調整、CR 配對。
 
@@ -1868,14 +1872,16 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
         agents_per_class=agents_per_class, base_dir=base_dir,
         log_callback=log_callback, should_stop=should_stop,
         reset=reset, record_replays=record_replays,
-        workers=workers)
+        workers=workers, policy_mode=policy_mode,
+        model_batch_size=model_batch_size)
 
 def run_sandbox_showcase(manager=None, base_dir=None,
-                         seed=None) -> dict:
+                         seed=None, policy_mode="model") -> dict:
     """現場推演一局展示訓練成果（Step61，不存檔不改 CR）。"""
     from ladder_sandbox import run_showcase_game
     db = getattr(manager, "db", None) if manager is not None else None
-    return run_showcase_game(db=db, base_dir=base_dir, seed=seed)
+    return run_showcase_game(db=db, base_dir=base_dir, seed=seed,
+                             policy_mode=policy_mode)
 
 
 def load_sandbox_leaderboard(base_dir=None) -> dict:
@@ -1962,7 +1968,10 @@ TARGETED_MECHANISM_HINT = (
     + "天梯 CR：模型與對手構築依 CR 配對、勝負增減分"
       "（Epic 1650/Ultimate 1750/Legend 1850，"
       "CR>=1850 且全體前 5% 為 Beyond），"
-      "結果顯示 CR 變化。")
+      "結果顯示 CR 變化。"
+      "沙盒相輔相成（Step78）：沙盒與訓練共用同一模型，"
+      "沙盒高 CR 構築加入對手池、模型對局樣本混入梯度"
+      "更新，訓練後沙盒 CR 向 1500 壓縮以新模型重新定位。")
 
 
 def start_targeted_training(manager=None, episodes=200,
@@ -2456,6 +2465,38 @@ class ControlPanel(QWidget):
         """沙盒同時打牌 worker 數（Step66，自動 -> -1）。"""
         return self._selected_workers(
             getattr(self, "sandbox_workers_widget", None))
+
+    @staticmethod
+    def _sandbox_policy_selector():
+        """沙盒策略選擇（Step78）：模型（預設）/貪婪。"""
+        if QComboBox is not None:
+            combo = QComboBox()
+            for label, value in (("模型（預設）", "model"),
+                                 ("貪婪", "heuristic")):
+                try:
+                    combo.addItem(label, value)
+                except Exception:
+                    combo.addItem(label)
+            return combo
+        edit = QLineEdit()
+        edit.setText("模型（預設）")
+        edit.setPlaceholderText("策略：模型（預設）/貪婪")
+        return edit
+
+    def _selected_sandbox_policy(self) -> str:
+        widget = getattr(self, "sandbox_policy_widget", None)
+        if widget is None:
+            return "model"
+        current_data = getattr(widget, "currentData", None)
+        if callable(current_data) and current_data():
+            return str(current_data())
+        text = ""
+        current_text = getattr(widget, "currentText", None)
+        if callable(current_text) and current_text():
+            text = str(current_text())
+        elif hasattr(widget, "text"):
+            text = str(widget.text() or "")
+        return "heuristic" if "貪婪" in text else "model"
 
     @staticmethod
     def _set_progress(bar, running):
@@ -3336,8 +3377,11 @@ class ControlPanel(QWidget):
             "破 1500 且打滿 "
             "30 局者自動淘汰，並自動填補新 AI 維持設定名額。"
             "睡覺時整夜運行，醒來看排行榜、冠軍構築與最終 "
-            "CR>1800 職業分布。同時打牌 worker 數可選"
-            "自動/1/2/4/8（平行打局）。啟動前請把 Windows "
+            "CR>1800 職業分布。預設以與針對性訓練相同的"
+            "模型批次推演（同一 AI，無權重時降級貪婪並在 "
+            "log 明示），對局樣本回饋訓練。同時打牌 worker "
+            "數可選自動/1/2/4/8（模型模式映射批次併發局數）。"
+            "啟動前請把 Windows "
             "電源改為「永不睡眠」；與睡眠持續訓練擇一"
             "啟動，避免 CPU 互搶。CR/勝率為自我對局相對"
             "指標，非實戰。")
@@ -3389,6 +3433,13 @@ class ControlPanel(QWidget):
         self.sandbox_workers_widget = self._workers_selector()
         control_row.addWidget(
             _compact(self.sandbox_workers_widget, 120))
+        policy_label = QLabel("推演策略")
+        policy_label.setObjectName("hintLabel")
+        control_row.addWidget(policy_label)
+        self.sandbox_policy_widget = \
+            self._sandbox_policy_selector()
+        control_row.addWidget(
+            _compact(self.sandbox_policy_widget, 140))
         try:
             control_row.addStretch(1)
         except Exception:
@@ -3398,7 +3449,8 @@ class ControlPanel(QWidget):
             "每職業 AI 例如填 20 就是共 140 名、填 100 共 "
             "700 名（7 職業，每輪每名 6 局共 2100 局），"
             "調大補新 AI、調小保留高 CR；同時打牌 worker "
-            "「自動」依 CPU 偵測（保留 1 核），啟動/先跑"
+            "「自動」依 CPU 偵測（保留 1 核），模型模式"
+            "映射批次併發 8-64 局吃 GPU，啟動/先跑"
             "一輪時套用。")
         agents_hint.setObjectName("hintLabel")
         try:
@@ -4333,6 +4385,7 @@ class ControlPanel(QWidget):
                 if getattr(self, "sandbox_agents_edit", None)
                 is not None else None)
             workers = self._selected_sandbox_workers()
+            policy_mode = self._selected_sandbox_policy()
         except ValueError as e:
             self.sandbox_log_box.setPlainText(
                 f"參數錯誤：{e}；時長須為正數（小時），"
@@ -4349,7 +4402,9 @@ class ControlPanel(QWidget):
             f"天梯沙盒啟動（{scope}，每輪每名 {games} 局；"
             f"每職業 {agents_per_class} 名 AI"
             f"（共 {agents_per_class * 7} 名）、同時打牌 "
-            f"worker {format_workers(workers)}、CR 配對、"
+            f"worker {format_workers(workers)}、策略 "
+            f"{'共用模型' if policy_mode == 'model' else '貪婪'}、"
+            "CR 配對、"
             "CR<1500 淘汰填補）。"
             "排行榜推演中每 5 秒自動刷新。""請確認 Windows 電源已設為永不睡眠。")
         self.sandbox_btn.setEnabled(False)
@@ -4368,7 +4423,7 @@ class ControlPanel(QWidget):
                         ("sandbox_log", str(msg))),
                     should_stop=lambda: self._sandbox_stop,
                     agents_per_class=agents_per_class,
-                    workers=workers,
+                    workers=workers, policy_mode=policy_mode,
                     record_replays=bool(getattr(
                         self, "_sandbox_record_replays", False)))
             except Exception as e:

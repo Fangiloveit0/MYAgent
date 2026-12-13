@@ -16,6 +16,9 @@ checkpoint 進度時仍會載入 data/sv_eval_model_v2.pt 現有
   保留現役名單/牌組/基準差異與每職業 AI 數量，只把全體
   CR 重置為起始 1500、戰績/輪數/淘汰/歷史歸零，避免舊
   規則下累積的 CR 繼續污染排名與淘汰判定。
+- Step78 沙盒回饋 buffer data/sandbox_training_buffer.npz
+  同樣日期備份移出現役，舊規則/舊模型樣本不混入新訓練；
+  沙盒 shared_model 指紋清除（權重已移走）。
 - 模型天梯 data/ladder_cr.json 同理備份後重置為初始狀態
   （模型 CR 1500、對手與歷史清空），與新模型重新定位。
 - 沙盒/天梯狀態不存在時不捏造檔案，下次啟動自然以起始
@@ -44,6 +47,11 @@ WEIGHTS_REL = os.path.join("data", "sv_eval_model_v2.pt")
 CALIBRATION_REL = os.path.join("data", "calibration.json")
 SANDBOX_REL = os.path.join("data", "ladder_sandbox.json")
 LADDER_REL = os.path.join("data", "ladder_cr.json")
+try:
+    from shared_model import BUFFER_REL as SANDBOX_BUFFER_REL
+except Exception:
+    SANDBOX_BUFFER_REL = os.path.join(
+        "data", "sandbox_training_buffer.npz")
 
 # 現役參數檔：備份後移出現役位置（train 不得再載入）。
 # checkpoint 含 optimizer/episode，.prev/.candidate 為舊
@@ -54,6 +62,7 @@ ACTIVE_PARAM_RELS = (
     WEIGHTS_REL + ".prev.pt",
     WEIGHTS_REL + ".candidate.pt",
     CALIBRATION_REL,
+    SANDBOX_BUFFER_REL,
 )
 
 _STAMP_RE = re.compile(r"^[0-9]{8}-[0-9]{6}$")
@@ -132,9 +141,10 @@ def reset_sandbox_cr(state: dict, reset_at: str = None) -> dict:
     reset["eliminated"] = []
     reset["history"] = []
     reset["cr_scale_version"] = CR_SCALE_VERSION
+    reset["shared_model"] = None  # Step78：權重已移走，清舊指紋
     reset["last_reset_at"] = reset_at
     reset["last_reset_reason"] = (
-        "Step73 模型參數重設：舊規則/牌效下 CR 污染，"
+        "Step73/78 模型參數重設：舊規則/牌效下 CR 污染，"
         "備份後全體 CR 重置 1500")
     return reset
 
@@ -167,7 +177,8 @@ def _reset_sandbox(base_dir: str, stamp: str,
             reset.get("agents") or []) or any(
             float(a.get("cr", -1)) != INITIAL_CR
             or int(a.get("games") or 0) != 0
-            for a in agents if isinstance(a, dict)):
+            for a in agents if isinstance(a, dict)) or \
+            (reloaded or {}).get("shared_model") is not None:
         raise RuntimeError(
             "沙盒 CR 重置後重讀驗證失敗，舊狀態備份保留於 "
             f"{info['backup']}")

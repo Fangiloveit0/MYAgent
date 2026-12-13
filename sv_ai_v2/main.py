@@ -210,7 +210,9 @@ if __name__ == "__main__":
                              "start_ui.bat）；"
                              "sandbox: 天梯沙盒（每職業AI數量可調、預設10名，拿"
                              "主流/變體構築依CR配對，CR<1500淘汰"
-                             "填補新變體，整夜推演看排行榜）")
+                             "填補新變體，整夜推演看排行榜；預設以"
+                             "與針對性訓練相同模型批次推演，無權重"
+                             "降級貪婪並明示）")
     # Step 35B：check-meta 指定「今天」以便重現檢查結果
     parser.add_argument("--check-date", type=str, default=None,
                         help="check-meta: 指定今天 YYYY-MM-DD"
@@ -264,7 +266,9 @@ if __name__ == "__main__":
                              "對手輪替全部主流+變體，訓練前/後"
                              "評估各對手勝率與整體精準度變化；"
                              "反方 self-play 同步變強 + league "
-                             "歷史快照池，見 --no-opponent-league）")
+                             "歷史快照池，見 --no-opponent-league；"
+                             "沙盒高CR對手與回饋樣本相輔相成，"
+                             "見 --no-sandbox-feedback）")
     parser.add_argument("--no-opponent-league", action="store_true",
                         help="train --targeted: 停用 league 歷史"
                              "快照池（對手全程用最新權重，仍是"
@@ -292,7 +296,25 @@ if __name__ == "__main__":
                              "調小保留高 CR）")
     parser.add_argument("--sandbox-workers", type=int, default=-1,
                         help="sandbox: 同時打牌 worker 數"
-                             "（-1 自動偵測、1 單程序、2/4/8 平行）")
+                             "（-1 自動偵測、1/2/4/8；model 策略"
+                             "映射批次併發 8/16/32/64 局，"
+                             "heuristic 策略為平行程序數）")
+    parser.add_argument("--sandbox-policy",
+                        choices=["model", "heuristic"],
+                        default="model",
+                        help="sandbox: 推演策略（預設 model：與"
+                             "針對性訓練同一權重批次推論、樣本"
+                             "回饋訓練；無權重降級貪婪明示；"
+                             "heuristic 強制一步前瞻貪婪）")
+    parser.add_argument("--sandbox-batch-size", type=int,
+                        default=None,
+                        help="sandbox: 模型批次併發局數覆寫"
+                             "（1-128，未指定依 workers 映射）")
+    parser.add_argument("--no-sandbox-feedback",
+                        action="store_true",
+                        help="train --targeted: 停用沙盒相輔相成"
+                             "（不加沙盒高CR對手、不混入沙盒"
+                             "回饋樣本、訓練後不同步沙盒CR）")
     parser.add_argument("--sandbox-reset", action="store_true",
                         help="sandbox: 封存舊沙盒狀態（不刪除）"
                              "並重新建立族群")
@@ -492,6 +514,7 @@ if __name__ == "__main__":
                 main_name=mgr.active_deck_name or "使用中牌組",
                 db=db, episodes=args.episodes,
                 opponent_league=not args.no_opponent_league,
+                sandbox_feedback=not args.no_sandbox_feedback,
                 weight_decay=args.weight_decay,
                 dropout_rate=args.dropout,
                 early_stopping=not args.no_early_stopping,
@@ -531,7 +554,9 @@ if __name__ == "__main__":
             agents_per_class=args.sandbox_agents,
             workers=args.sandbox_workers,
             reset=args.sandbox_reset, log_callback=print,
-            record_replays=args.sandbox_record_replays)
+            record_replays=args.sandbox_record_replays,
+            policy_mode=args.sandbox_policy,
+            model_batch_size=args.sandbox_batch_size)
         print(format_sandbox_summary(result))
         sys.exit(0 if result["ok"] else 1)
     elif args.mode == "calibrate":
