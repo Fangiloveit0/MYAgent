@@ -1768,7 +1768,6 @@ class ScreenPerception:
         （此時 belief 改依曝光卡職業推斷）。回傳含 roi、
         center_px、crop_path（diag 存檔路徑）供實機校準。
         """
-        from config import DATA_DIR
         box = ROI_MAP.get(roi_key)
         crop_name = f"{roi_key}_crop.png"
         result = {"opp_class_id": "unknown", "icon_shape": None,

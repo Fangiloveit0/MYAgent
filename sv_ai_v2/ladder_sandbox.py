@@ -714,15 +714,6 @@ def _new_agent(state, *, name, class_id, archetype, slug, deck_ids,
     return _attach_baseline(state, agent, baseline_id)
 
 
-def _unique_name(state, base_name) -> str:
-    existing = {a["name"] for a in state.get("agents") or []}
-    if base_name not in existing:
-        return base_name
-    seq = 2
-    while f"{base_name}#{seq}" in existing:
-        seq += 1
-    return f"{base_name}#{seq}"
-
 
 def _generate_variant_deck(state, db, class_id, parents, rng,
                            existing_fps):

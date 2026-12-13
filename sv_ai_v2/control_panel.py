@@ -203,6 +203,25 @@ QLabel#handCard { color:#1c1c1e; font-size:12px;
 QLabel#handCardPlayable { color:#1c1c1e; font-size:12px;
   font-weight:600; background:#ffffff; border:2px solid #007aff;
   border-radius:8px; padding:4px 6px; }
+/* Step76 回放動畫：行動高亮/血量變化/進化特效 */
+QLabel#boardBanner { color:#ffffff; font-size:20px; font-weight:800;
+  background:#7d3ff2; border:2px solid #ffd60a; border-radius:12px;
+  padding:8px 12px; }
+QLabel#followerCardHighlight { color:#1c1c1e; font-size:13px;
+  font-weight:700; background:#ffe58a; border:3px solid #ffd60a;
+  border-radius:10px; padding:6px 8px; }
+QLabel#followerCardEvolve { color:#ffffff; font-size:13px;
+  font-weight:700; background:#7d3ff2; border:3px solid #ffd60a;
+  border-radius:10px; padding:6px 8px; }
+QLabel#handCardHighlight { color:#1c1c1e; font-size:12px;
+  font-weight:700; background:#ffe58a; border:3px solid #ffd60a;
+  border-radius:8px; padding:4px 6px; }
+QLabel#leaderBarHit { color:#ffffff; font-size:15px; font-weight:700;
+  background:#c81e1e; border:2px solid #ffd60a; border-radius:12px;
+  padding:8px 12px; }
+QLabel#leaderBarHeal { color:#ffffff; font-size:15px; font-weight:700;
+  background:#1e7d46; border:2px solid #ffd60a; border-radius:12px;
+  padding:8px 12px; }
 QLabel#boardEmpty { color:#a7c4d8; font-size:14px;
   background:transparent; padding:18px 12px; }
 QLabel#sectionLabel { font-size:17px; font-weight:700; color:#1c1c1e; }
@@ -3582,6 +3601,13 @@ class ControlPanel(QWidget):
         self.sandbox_replay_end_btn.clicked.connect(
             lambda: self._on_sandbox_replay_step(10 ** 9))
         step_row.addWidget(self.sandbox_replay_end_btn)
+        # Step76 自動播放（逐步動畫：高亮→血量變化→定格）
+        self.sandbox_replay_play_btn = QPushButton("▶ 播放")
+        self.sandbox_replay_play_btn.clicked.connect(
+            lambda checked=False: self._toggle_replay_autoplay())
+        step_row.addWidget(self.sandbox_replay_play_btn)
+        self._replay_autoplay = False
+        self._replay_anim_frame = None
         self.sandbox_replay_position_label = QLabel("尚無回放")
         self.sandbox_replay_position_label.setObjectName("hintLabel")
         step_row.addWidget(self.sandbox_replay_position_label)
@@ -3807,6 +3833,7 @@ class ControlPanel(QWidget):
 
     def _on_sandbox_replay_step(self, delta):
         """逐步回放：delta -1/+1 上/下一步，極值跳開局/結局。"""
+        self._stop_replay_autoplay()
         replay = getattr(self, "_sandbox_replay", None)
         if replay is None:
             replay = self._selected_sandbox_replay()
@@ -3899,20 +3926,57 @@ class ControlPanel(QWidget):
         except Exception:
             pass  # stub layout 無 count/takeAt 時略過清除
 
+    def _anim_zone_style(self, zone_name, player_index, index,
+                         default):
+        """Step76 動畫影格：此格是否為高亮來源/目標/血量變化。"""
+        frame = getattr(self, "_replay_anim_frame", None)
+        if not frame:
+            return default
+        for delta in frame.get("hp_deltas") or []:
+            if (zone_name == "leader"
+                    and delta.get("player") == player_index):
+                return ("leaderBarHit" if delta.get("kind") == "damage"
+                        else "leaderBarHeal")
+        highlight = frame.get("highlight") or {}
+        if highlight.get("kind") == "play" and zone_name == "hand":
+            return default  # 打出的牌已離手，只亮目標
+        for role in ("source", "target"):
+            spot = highlight.get(role) or {}
+            if (spot.get("zone") == zone_name
+                    and spot.get("player") == player_index
+                    and spot.get("index") == index):
+                if highlight.get("kind") in ("evolve",
+                                             "super_evolve"):
+                    return "followerCardEvolve"
+                return ("handCardHighlight" if zone_name == "hand"
+                        else "followerCardHighlight"
+                        if zone_name == "board" else "leaderBarHit"
+                        if role == "target" else "leaderBarActive")
+        return default
+
     def _add_player_rows(self, player, hand_first):
         """一方版面列：主戰者列/手牌列/場面列（順序依上下方）。"""
         layout = self._sandbox_board_layout
+        leader_text = self._leader_bar_text(player)
+        frame = getattr(self, "_replay_anim_frame", None)
+        for delta in (frame or {}).get("hp_deltas") or []:
+            if delta.get("player") == player.get("index"):
+                leader_text += f"　{delta.get('text')}"
         leader = self._board_label(
-            self._leader_bar_text(player),
-            "leaderBarActive" if player.get("active")
-            else "leaderBar")
+            leader_text,
+            self._anim_zone_style(
+                "leader", player.get("index"), None,
+                "leaderBarActive" if player.get("active")
+                else "leaderBar"))
         hand_row = QHBoxLayout()
         if player.get("hand"):
-            for card in player["hand"]:
+            for hand_index, card in enumerate(player["hand"]):
                 hand_row.addWidget(self._board_label(
                     self._hand_card_text(card),
-                    "handCardPlayable" if card.get("playable")
-                    else "handCard",
+                    self._anim_zone_style(
+                        "hand", player.get("index"), hand_index,
+                        "handCardPlayable" if card.get("playable")
+                        else "handCard"),
                     tooltip=card.get("name")))
         else:
             hand_row.addWidget(self._board_label(
@@ -3922,12 +3986,16 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         board_row = QHBoxLayout()
-        for follower in player.get("board") or []:
+        for board_index, follower in enumerate(
+                player.get("board") or []):
             ready = (player.get("active")
                      and follower.get("can_attack"))
             board_row.addWidget(self._board_label(
                 self._follower_card_text(follower),
-                "followerCardReady" if ready else "followerCard",
+                self._anim_zone_style(
+                    "board", player.get("index"), board_index,
+                    "followerCardReady" if ready
+                    else "followerCard"),
                 tooltip=follower.get("name")))
         for _ in range(int(player.get("empty_slots") or 0)):
             board_row.addWidget(self._board_label("・", "emptySlot"))
@@ -3963,6 +4031,10 @@ class ControlPanel(QWidget):
         if view.get("finished"):
             action += f"｜對局結束，勝者：{view.get('winner_name')}"
         layout.addWidget(self._board_label(action, "boardAction"))
+        frame = getattr(self, "_replay_anim_frame", None)
+        if frame and frame.get("banner"):
+            layout.addWidget(self._board_label(
+                frame["banner"], "boardBanner"))
         if view.get("delta_text"):
             layout.addWidget(self._board_label(
                 view["delta_text"], "boardDelta"))
@@ -3975,6 +4047,102 @@ class ControlPanel(QWidget):
             "───── 戰場 ───── ▼ 我方行動中", "boardCenter"))
         self._add_player_rows(view["bottom"], hand_first=False)
         return view
+
+    # -- Step76 回放動畫/自動播放 --------------------------------
+    def _stop_replay_autoplay(self):
+        self._replay_autoplay = False
+        timer = self.__dict__.get("_replay_timer")
+        stop = getattr(timer, "stop", None)
+        if callable(stop):
+            try:
+                stop()
+            except Exception:
+                pass
+        btn = getattr(self, "sandbox_replay_play_btn", None)
+        if btn is not None:
+            try:
+                btn.setText("▶ 播放")
+            except Exception:
+                pass
+
+    def _toggle_replay_autoplay(self):
+        """播放/暫停：每步先播高亮影格再定格，結局自動停。"""
+        if getattr(self, "_replay_autoplay", False):
+            self._stop_replay_autoplay()
+            return False
+        replay = getattr(self, "_sandbox_replay", None)
+        if replay is None:
+            replay = self._selected_sandbox_replay()
+            self._sandbox_replay = replay
+        if replay is None:
+            return False
+        steps = replay.get("steps") or []
+        if int(getattr(self, "_sandbox_replay_index", -1)) \
+                >= len(steps) - 1:
+            self._sandbox_replay_index = -1  # 結局重播
+        self._replay_autoplay = True
+        btn = getattr(self, "sandbox_replay_play_btn", None)
+        if btn is not None:
+            try:
+                btn.setText("⏸ 暫停")
+            except Exception:
+                pass
+        self._advance_replay_autoplay()
+        return True
+
+    def _advance_replay_autoplay(self):
+        if not getattr(self, "_replay_autoplay", False):
+            return
+        replay = getattr(self, "_sandbox_replay", None)
+        steps = (replay or {}).get("steps") or []
+        index = int(getattr(self, "_sandbox_replay_index", -1)) + 1
+        if index >= len(steps):
+            self._stop_replay_autoplay()
+            return
+        self._sandbox_replay_index = index
+        self._show_sandbox_replay_step()
+        if index >= len(steps) - 1:
+            self._stop_replay_autoplay()
+            return
+        from sandbox_replay import ANIMATION_AUTOPLAY_MS
+        if QTimer is not None:
+            timer = self.__dict__.get("_replay_timer")
+            if timer is None:
+                timer = QTimer(self)
+                timer.setSingleShot(True)
+                timer.timeout.connect(self._advance_replay_autoplay)
+                self._replay_timer = timer
+            timer.start(ANIMATION_AUTOPLAY_MS)
+
+    def _play_step_animation(self, replay, index):
+        """依序套用影格（highlight→impact→settle）；無 QTimer
+        或 stub 環境直接定格，不阻塞逐步檢視。"""
+        from sandbox_replay import animation_frames, replay_board_view
+        frames = animation_frames(replay, index)
+        self._replay_anim_frame = None
+        if not frames or QTimer is None:
+            return frames
+        view = replay_board_view(replay, index)
+
+        def apply_frame(pos):
+            if pos >= len(frames):
+                self._replay_anim_frame = None
+                return
+            frame = frames[pos]
+            self._replay_anim_frame = (
+                None if frame["phase"] == "settle" else frame)
+            self._render_sandbox_board(view)
+            if frame["duration_ms"] > 0:
+                QTimer.singleShot(
+                    frame["duration_ms"],
+                    lambda: apply_frame(pos + 1))
+
+        try:
+            apply_frame(0)
+        except Exception:
+            self._replay_anim_frame = None
+            self._render_sandbox_board(view)
+        return frames
 
     def _show_sandbox_replay_step(self):
         replay = getattr(self, "_sandbox_replay", None)
@@ -3995,8 +4163,9 @@ class ControlPanel(QWidget):
         text = format_replay_step(replay, index)
         if box is not None:
             box.setPlainText(text)
-        # Step62 主展示：仿遊戲畫面戰場面板
+        # Step62 主展示：仿遊戲畫面戰場面板；Step76 先播動畫影格
         self._render_sandbox_board(replay_board_view(replay, index))
+        self._play_step_animation(replay, index)
         if label is not None:
             total = len(replay.get("steps") or [])
             label.setText("開局" if index < 0

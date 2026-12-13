@@ -43,3 +43,7 @@ STEP*_REPORT.md
 GEMINI_*_REVIEW.md
 ARCHITECTURE_REVIEW.md
 archive/
+
+# effects_inventory 生成物（inventory.py 可重跑產生）
+effects_inventory/results.json
+effects_inventory/REPORT.md
