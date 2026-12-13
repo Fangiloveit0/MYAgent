@@ -88,6 +88,8 @@ calibrate 不必重訓）。結束碼：0 全成功、1 致命停點、2 跑完�
 | `python main.py --mode sandbox [--hours 8] [--sandbox-agents 10] [--sandbox-policy model\|heuristic] [--sandbox-batch-size N]` | 天梯沙盒：預設以與針對性訓練相同模型批次推演（同一 AI，CUDA 整批上 GPU；無權重降級貪婪並明示），對局樣本存入回饋 buffer |
 | `python main.py --mode train --targeted [--no-sandbox-feedback]` | 針對性訓練：沙盒高 CR 構築加入對手池、回饋樣本混入梯度更新，訓練後沙盒 CR 向 1500 壓縮以新模型重新定位（--no-sandbox-feedback 停用閉環） |
 | `python main.py --mode manual-effects --manual-cmd queue\|template\|check\|submit\|progress\|verify-all [--manual-target <卡名/工作表>]` | 牌效逐張人工編寫（Step81）：卡文自然語言理解後人工填寫覆寫，工具只排佇列/給範本/驗證讀回，不自動生成牌效；流程見 `MANUAL_EFFECTS.md` |
+| `python main.py --mode verify-cards [--verify-sample N] [--verify-detail-sample N] [--verify-save-official]` | 卡文比對驗證（Step82）：重抓官網中/日文原文與 `data/cards.json` 逐卡逐欄比對（卡名/身材/skill_text/進化文），驗證標籤清理不丟關鍵字/【】標記/數字，中日交叉核對；報告 `data/card_text_verify_report.txt`，`--verify-save-official` 存原文快照供人工編寫引用 |
+| `python main.py --mode recognition-audit [--audit-manifest <標註JSON>] [--audit-min-accuracy 0.95]` | 實戰辨識準確度評測（Step82）：以標註真實對局截圖走 live 相同辨識路徑，量測手牌/雙方場上逐格準確率、張數判定、未辨識率、混淆對與 Wilson 信賴區間；報告 `data/recognition_audit_report.txt`，樣本不足明示不宣稱已確認 |
 
 ## 快捷鍵（live 模式）
 

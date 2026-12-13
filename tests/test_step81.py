@@ -161,7 +161,7 @@ class TestWorksheet(unittest.TestCase):
 
 
 class TestSubmitAndProgress(unittest.TestCase):
-    def test_submit_writes_and_rejects_duplicate(self):
+    def test_submit_writes_and_overwrites_duplicate(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "effect_overrides.json")
             with open(path, "w", encoding="utf-8") as f:
@@ -174,8 +174,15 @@ class TestSubmitAndProgress(unittest.TestCase):
             self.assertEqual(len(raw["overrides"]), 1)
             self.assertEqual(raw["overrides"][0]["reading_notes"],
                              "入場時抽2張牌，無條件無目標。")
-            with self.assertRaises(ValueError):
-                submit_worksheet(_filled_ws(), path)
+            # Step82：人工編寫結果覆蓋舊覆寫，不再拒絕重複
+            entry2 = submit_worksheet(_filled_ws(), path,
+                                      today="2026-12-14")
+            self.assertTrue(entry2["replaced"])
+            raw = json.load(open(path, encoding="utf-8"))
+            self.assertEqual(len(raw["overrides"]), 1)
+            self.assertEqual(
+                raw["overrides"][0]["authored_date"], "2026-12-14")
+            self.assertNotIn("replaced", raw["overrides"][0])
 
     def test_submit_rejects_unfinished(self):
         with tempfile.TemporaryDirectory() as d:
