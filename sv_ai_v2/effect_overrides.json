@@ -116,5 +116,5 @@
       "source": "Nai 截圖卡面查證（Step71）：2費2/2突進，本場其他同名進場5張以上入場+3/+3"
     }
   ],
-  "說明": "Step79 牌效人工覆寫層：主流核心卡逐張人工編寫，優先於規則式自動解析。每筆須註明 source（卡面/查證來源）。新增覆寫照既有格式加一筆，重跑 compile 即生效。核心卡清單與覆蓋率見 effect_overrides.override_coverage()。"
+  "說明": "Step79 牌效人工覆寫層 + Step81 逐張人工編寫流程：主流核心卡與最新6彈卡文須以自然語言理解逐張人工編寫，禁止腳本自動生成牌效。流程：python manual_authoring.py queue -> template <卡名> -> 填工作表（reading_notes/effects/checklist）-> check 讀回對照 -> submit 寫入本檔 -> 重跑 compile 生效。詳見 MANUAL_EFFECTS.md。每筆須註明 source。"
 }

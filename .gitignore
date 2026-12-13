@@ -9,6 +9,7 @@ sv_ai_v2/data/needs_llm_report.txt
 sv_ai_v2/data/crawl_network_log.txt
 sv_ai_v2/data/decks/
 sv_ai_v2/data/class_icons/
+sv_ai_v2/manual_work/
 
 # Python
 __pycache__/
