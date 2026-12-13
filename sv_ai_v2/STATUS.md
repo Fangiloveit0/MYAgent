@@ -56,3 +56,6 @@ CR分差+沙盒重設+模型選擇（Nai要求，瘦身單人）：CR基礎±15�
 
 ## Step119
 回放自動播放倍速+額外彈窗（Nai要求原版太小，瘦身單人）：倍速0.5/1/1.5/2/4x（sandbox_replay REPLAY_SPEEDS/normalize_replay_speed/autoplay_interval_ms/scaled_animation_ms，1x每步1100ms、動畫影格同步縮放，內嵌與彈窗下拉互相同步，播放中改速下一個間隔生效）。沙盒回放列新增「彈窗大視窗」按鈕，開啟獨立ReplayPlayerDialog（QDialog，1280x860、最小960x640，放大戰場/手牌/訊息字體），含播放/暫停/上一步/下一步/倍速/進度滑桿拖曳跳步（缺席退進度條）/步數標籤/關閉；共用replay_board_view+animation_frames與主面板戰場繪製（layout參數，不複製版面），關閉停timer並同步步數/倍速回主面板。無回放/QDialog缺席明示不假開。新增test_step119 8項（待本機驗證），py_compile全過。核心契約未變。未推送。setup_all重訓仍PAUSED。
+
+## Step120
+回放彈窗可調大小（Nai:不用那麼大）：預設960x640、最小640x480、size grip拖拉縮放、QSettings記住上次尺寸、戰場進QScrollArea隨視窗縮放不溢出、按鈕改名彈窗播放。新增test_step120 5項、同步test_step119尺寸斷言。待本機驗證。未推送。

@@ -134,6 +134,10 @@ try:
         from PyQt6.QtWidgets import QDialog, QSlider
     except Exception:
         QDialog = QSlider = None
+    try:  # Step120 回放彈窗記住上次尺寸；缺席時用預設尺寸
+        from PyQt6.QtCore import QSettings
+    except Exception:
+        QSettings = None
     try:  # Step64 沙盒分頁捲動 + CR 圓餅圖；缺席時文字圖例備援
         from PyQt6.QtWidgets import QScrollArea
         from PyQt6.QtCore import QRectF
@@ -149,6 +153,7 @@ except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     QComboBox = None
     QCheckBox = None
     QDialog = QSlider = None
+    QSettings = None
     QScrollArea = QRectF = QColor = QPainter = QPen = None
 
 
@@ -3488,8 +3493,23 @@ class SandboxPieChart(QWidget):
             legend_y += 30
 
 
+REPLAY_DIALOG_DEFAULT_SIZE = (960, 640)  # Step120 預設較小
+REPLAY_DIALOG_MIN_SIZE = (640, 480)
+REPLAY_DIALOG_SETTINGS_KEY = "replayDialog/size"
+
+
+def clamp_replay_dialog_size(width, height):
+    """彈窗尺寸夾在最小值以上（純函式，可單測）。"""
+    try:
+        w, h = int(width), int(height)
+    except Exception:
+        return REPLAY_DIALOG_DEFAULT_SIZE
+    return (max(REPLAY_DIALOG_MIN_SIZE[0], w),
+            max(REPLAY_DIALOG_MIN_SIZE[1], h))
+
+
 class ReplayPlayerDialog(QDialog if QDialog is not None else object):
-    """Step119 回放額外彈窗：大視窗戰場/手牌/訊息 + 自動播放。
+    """Step119/120 回放額外彈窗：可調大小戰場/手牌/訊息 + 自動播放。
 
     沿用既有回放資料、replay_board_view 與 animation_frames；
     關閉時停 timer 並把步數/倍速同步回主面板。
@@ -3507,9 +3527,10 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
         self._timer = None
         try:
             self.setObjectName("replayDialog")
-            self.setWindowTitle("對局回放（大視窗）")
-            self.resize(1280, 860)
-            self.setMinimumSize(960, 640)
+            self.setWindowTitle("對局回放（彈窗）")
+            self.setMinimumSize(*REPLAY_DIALOG_MIN_SIZE)
+            self.setSizeGripEnabled(True)  # 可拖拉縮放
+            self.resize(*self._restored_size())
         except Exception:
             pass
         layout = QVBoxLayout()
@@ -3517,11 +3538,23 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
         self.board_widget.setObjectName("gameBoard")
         self.board_layout = QVBoxLayout()
         self.board_widget.setLayout(self.board_layout)
-        layout.addWidget(self.board_widget)
+        # Step120 內容隨視窗縮放：戰場進捲動區，小視窗不溢出
+        self.board_scroll = None
+        if QScrollArea is not None:
+            try:
+                scroll = QScrollArea()
+                scroll.setWidgetResizable(True)
+                scroll.setWidget(self.board_widget)
+                self.board_scroll = scroll
+                layout.addWidget(scroll, 1)
+            except Exception:
+                self.board_scroll = None
+        if self.board_scroll is None:
+            layout.addWidget(self.board_widget, 1)
         self.message_box = QTextEdit()
         try:
             self.message_box.setReadOnly(True)
-            self.message_box.setMaximumHeight(140)
+            self.message_box.setMaximumHeight(120)
         except Exception:
             pass
         layout.addWidget(self.message_box)
@@ -3587,6 +3620,46 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
         except Exception:
             pass
         self.show_step()
+
+    # -- Step120 尺寸記憶 ------------------------------------------
+    def _settings(self):
+        if QSettings is None:
+            return None
+        try:
+            return QSettings("sv_ai_v2", "control_panel")
+        except Exception:
+            return None
+
+    def _restored_size(self):
+        st = self._settings()
+        if st is not None:
+            try:
+                v = st.value(REPLAY_DIALOG_SETTINGS_KEY)
+                if v is not None:
+                    w = v.width() if hasattr(v, "width") else v[0]
+                    h = v.height() if hasattr(v, "height") else v[1]
+                    return clamp_replay_dialog_size(w, h)
+            except Exception:
+                pass
+        return REPLAY_DIALOG_DEFAULT_SIZE
+
+    def _save_size(self):
+        st = self._settings()
+        if st is None:
+            return
+        try:
+            size = self.size()
+            st.setValue(REPLAY_DIALOG_SETTINGS_KEY, size)
+            st.sync()
+        except Exception:
+            pass
+
+    def resizeEvent(self, event=None):
+        try:
+            super().resizeEvent(event)
+        except Exception:
+            pass
+        self._save_size()
 
     # -- 播放控制 -------------------------------------------------
     def _total(self):
@@ -3741,6 +3814,7 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
 
     def closeEvent(self, event=None):
         """關閉停 timer，步數/倍速同步回主面板。"""
+        self._save_size()
         self.stop()
         try:
             self.panel._sandbox_replay_index = self.index
@@ -5767,7 +5841,7 @@ class ControlPanel(QWidget):
         self.sandbox_replay_speed_combo = \
             self._replay_speed_combo_widget()
         step_row.addWidget(self.sandbox_replay_speed_combo)
-        self.sandbox_replay_popup_btn = QPushButton("彈窗大視窗")
+        self.sandbox_replay_popup_btn = QPushButton("彈窗播放")
         self.sandbox_replay_popup_btn.clicked.connect(
             lambda checked=False: self._open_replay_popup())
         step_row.addWidget(self.sandbox_replay_popup_btn)
@@ -6645,7 +6719,7 @@ class ControlPanel(QWidget):
             if box is not None:
                 box.setPlainText(
                     "尚無對局展示：先現場推演一局或選取"
-                    "精選對局，再開彈窗大視窗。")
+                    "精選對局，再開彈窗播放。")
             return None
         if QDialog is None:
             box = getattr(self, "sandbox_replay_box", None)
