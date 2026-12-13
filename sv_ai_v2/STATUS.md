@@ -62,3 +62,6 @@ CR分差+沙盒重設+模型選擇（Nai要求，瘦身單人）：CR基礎±15�
 
 ## Step121
 刪除舊模型參數（Nai要求）：打牌助手模型下拉旁「刪除舊模型」按鈕，僅刪data/model_backups/時間命名備份（sv_eval_model_v2_YYYYMMDD_HHMMSS[_n].pt），現役/助手運行中選定/路徑穿越/錯誤檔名一律拒絕，確認對話框顯示檔名大小時間，刪後刷新下拉，失敗明示。model_registry新增is_deletable_backup/describe_model_file/delete_model_backup。新增test_step121 7項待本機驗證，py_compile全過。未推送。
+
+## Step122
+沙盒重設按鈕常駐可見（Nai截圖看不到）：「重設AI牌組+清變體」由排行榜下方捲動區移到沙盒控制列（啟動/先跑一輪/停止/重設參數同排），加tooltip；確認對話框明示保留模型備份/高分主流/匯入牌組、刪除AI牌組與全部變體、重啟依主流重生僅輪替卡；接線仍呼叫ladder_sandbox.reset_all_agent_decks。新增test_step122 3項、同步test_step118按鈕文字，py_compile全過，待本機驗證。未推送。
