@@ -138,6 +138,10 @@ try:
         from PyQt6.QtCore import QSettings
     except Exception:
         QSettings = None
+    try:  # Step129 主流選擇下拉選單；缺席時明示不可用
+        from PyQt6.QtWidgets import QMenu, QToolButton, QWidgetAction
+    except Exception:
+        QMenu = QToolButton = QWidgetAction = None
     try:  # Step64 沙盒分頁捲動 + CR 圓餅圖；缺席時文字圖例備援
         from PyQt6.QtWidgets import QScrollArea
         from PyQt6.QtCore import QRectF
@@ -155,6 +159,7 @@ except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     QDialog = QSlider = None
     QSettings = None
     QScrollArea = QRectF = QColor = QPainter = QPen = None
+    QMenu = QToolButton = QWidgetAction = None
 
 
 
@@ -7050,32 +7055,59 @@ class ControlPanel(QWidget):
         return opts
 
     def _build_sandbox_meta_selector(self, layout):
+        """Step129：單一下拉按鈕，點開核取清單，不佔版面。"""
         self.sandbox_meta_checks = {}
-        if QCheckBox is None:
+        row = QHBoxLayout()
+        title = QLabel("選擇主流牌組訓練（匯入牌組不受影響）")
+        title.setObjectName("sectionLabel")
+        row.addWidget(title)
+        self.sandbox_meta_status = QLabel("")
+        if QCheckBox is None or QMenu is None or QToolButton is None:
+            row.addWidget(QLabel("（下拉選單不可用）"))
+            row.addWidget(self.sandbox_meta_status)
+            layout.addLayout(row)
             return
         from ladder_sandbox import load_selected_meta
         selected = load_selected_meta(self.base_dir)
-        title = QLabel("選擇主流牌組訓練（匯入牌組不受影響）")
-        title.setObjectName("sectionLabel")
-        layout.addWidget(title)
-        row = QHBoxLayout()
-        for slug, name in self._sandbox_meta_options():
+        opts = self._sandbox_meta_options()
+        btn = QToolButton()
+        btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(btn)
+        for label, val in (("全選", True), ("全不選", False)):
+            act = menu.addAction(label)
+            act.triggered.connect(
+                lambda _c=False, v=val: self._set_all_meta(v))
+        menu.addSeparator()
+        for slug, name in opts:
             box = QCheckBox(name)
             box.setChecked(selected is None or slug in selected)
             box.stateChanged.connect(
                 lambda _s=0: self._on_meta_selection_changed())
             self.sandbox_meta_checks[slug] = box
-            row.addWidget(box)
+            if QWidgetAction is not None:
+                wa = QWidgetAction(menu)
+                wa.setDefaultWidget(box)
+                menu.addAction(wa)
+            else:
+                act = menu.addAction(name)
+                act.setCheckable(True)
+                act.setChecked(box.isChecked())
+                act.toggled.connect(box.setChecked)
+        btn.setMenu(menu)
+        self.sandbox_meta_button = btn
+        self.sandbox_meta_menu = menu
+        row.addWidget(btn)
+        row.addWidget(self.sandbox_meta_status)
         layout.addLayout(row)
-        btns = QHBoxLayout()
-        for label, val in (("全選", True), ("全不選", False)):
-            btn = QPushButton(label)
-            btn.clicked.connect(
-                lambda _c=False, v=val: self._set_all_meta(v))
-            btns.addWidget(btn)
-        self.sandbox_meta_status = QLabel("")
-        btns.addWidget(self.sandbox_meta_status)
-        layout.addLayout(btns)
+        self._refresh_meta_button_text()
+
+    def _refresh_meta_button_text(self):
+        btn = getattr(self, "sandbox_meta_button", None)
+        if btn is None:
+            return
+        checks = getattr(self, "sandbox_meta_checks", {}) or {}
+        n = sum(1 for b in checks.values() if b.isChecked())
+        btn.setText(f"已選 {n}/{len(checks)} 套 ▾")
 
     def _set_all_meta(self, val):
         for box in self.sandbox_meta_checks.values():
@@ -7083,6 +7115,7 @@ class ControlPanel(QWidget):
         self._on_meta_selection_changed()
 
     def _on_meta_selection_changed(self):
+        self._refresh_meta_button_text()
         from ladder_sandbox import save_selected_meta
         slugs = [s for s, b in self.sandbox_meta_checks.items()
                  if b.isChecked()]
