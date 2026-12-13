@@ -37,6 +37,20 @@ _LEGACY_TARGET_OPP = frozenset({
 # 誤觸發「有未過濾指定效果」而丟棄同卡的費用約束。
 _LEGACY_TARGET_MY = frozenset({
     "buff_ally", "gain_keyword", "copy_follower"})
+# Step108A：_fanfare_target_filters 每呼叫重建的 target_mode ->
+# 指定目標集合對照表（舊版每次建 5 個 set）；集合只讀作
+# `in` 判定，改為模組常數 frozenset，語意不變。
+_FANFARE_TARGET_WANT = {
+    "opp_follower": frozenset({"chosen_opp_follower"}),
+    "my_follower": frozenset({"chosen_my_follower"}),
+    # Step102A：戰場卡片指定（target_mode 見
+    # compile_effects_llm._target_mode_of；acts 用
+    # chosen_*_card，legacy 沿用同向從者動作集，
+    # any_card 兩向皆可）。
+    "opp_card": frozenset({"chosen_opp_card", "chosen_any_card"}),
+    "my_card": frozenset({"chosen_my_card", "chosen_any_card"}),
+    "any_card": frozenset({"chosen_any_card", "chosen_opp_card",
+                           "chosen_my_card"})}
 
 
 class FastRNG:
@@ -491,8 +505,11 @@ class Follower:
             # Step99E：授予分支深複製跟隨（分支 dict 含 actions
             # 巢狀 list；淺複製會使兩分支共用同一 dict，
             # 一方授予/沉默改寫污染另一方）。
-            f.granted_branches = copy.deepcopy(
-                getattr(self, "granted_branches", []))
+            # Step108A：空清單免 deepcopy（deepcopy([]) 與 []
+            # 皆為全新空清單，語意相同）；絕大多數從者無授予
+            # 分支，逐從者 clone 省一次 deepcopy 分派。
+            _gb = getattr(self, "granted_branches", [])
+            f.granted_branches = copy.deepcopy(_gb) if _gb else []
             f.temp_silence_state = (
                 {**self.temp_silence_state,
                  "temp_keywords": list(
@@ -545,8 +562,9 @@ class Follower:
             f.light_rune = getattr(self, "light_rune", False)
             f.vanish_at_own_turn_end = getattr(
                 self, "vanish_at_own_turn_end", False)
-            f.granted_branches = copy.deepcopy(getattr(
-                self, "granted_branches", []))
+            # Step108A：同 try 分支，空清單免 deepcopy。
+            _gb = getattr(self, "granted_branches", [])
+            f.granted_branches = copy.deepcopy(_gb) if _gb else []
             _tss = getattr(self, "temp_silence_state", None)
             f.temp_silence_state = (
                 {**_tss, "temp_keywords": list(
@@ -998,11 +1016,13 @@ class SVHeadlessEnv:
         env.amulet_entities = [
             [dict(e) for e in side] for side in getattr(
                 self, "amulet_entities", [[], []])]
-        env.emblems = [list(x) for x in getattr(
-            self, "emblems", [[], []])]
         # Step87（emblem dict 複製，倒數不與本體共享）
+        # Step108A：舊版先以 [list(x) ...] 建一份再立即以
+        # dict 複製版覆寫，白做一次淺複製；改為一次到位，
+        # 結果與舊版第二式逐字相同。
         env.emblems = [[dict(e) if isinstance(e, dict) else e
-                        for e in side] for side in env.emblems]
+                        for e in side] for side in getattr(
+                            self, "emblems", [[], []])]
         env.prev_attacked_leader = list(getattr(
             self, "prev_attacked_leader", [False, False]))
         env.attacked_leader_this_turn = list(getattr(
@@ -1776,16 +1796,7 @@ class SVHeadlessEnv:
           目標的選項，mask 另開放無目標打出。
         條件未滿足的 branch 不產生約束（效果不會執行）。
         """
-        want = {"opp_follower": {"chosen_opp_follower"},
-                "my_follower": {"chosen_my_follower"},
-                # Step102A：戰場卡片指定（target_mode 見
-                # compile_effects_llm._target_mode_of；acts 用
-                # chosen_*_card，legacy 沿用同向從者動作集，
-                # any_card 兩向皆可）。
-                "opp_card": {"chosen_opp_card", "chosen_any_card"},
-                "my_card": {"chosen_my_card", "chosen_any_card"},
-                "any_card": {"chosen_any_card", "chosen_opp_card",
-                             "chosen_my_card"}}.get(tgt_mode)
+        want = _FANFARE_TARGET_WANT.get(tgt_mode)
         if want is None:
             return None, False
         # Step28C：靜態結構（fanfare branches + 各 branch 的
@@ -1842,6 +1853,44 @@ class SVHeadlessEnv:
             return None, untargeted_alt
         return constraints, untargeted_alt
 
+    def _follower_target_ok(self, constraints, follower) -> bool:
+        """Step108A：單一從者是否滿足指定目標過濾（legal mask 共用）。
+
+        條件與舊版 get_legal_mask 兩處內聯鏈逐字相同（費用/
+        體質/職業/卡名/特性/進化/關鍵字，任一約束通過即
+        可；constraints=None 不過濾），僅消除重複計算：
+        從者印刷費用每目標只算一次（舊版每約束算一次），
+        filter_evolved 每約束只解析一次（舊版同一表達式
+        內解析兩次）。短路順序與 any() 一致。
+        """
+        if constraints is None:
+            return True
+        cost = self._follower_cost(follower)
+        evolved = bool(getattr(follower, "evolved", False))
+        name = follower.name
+        card_data = follower.card_data
+        ward = getattr(follower, "ward", False)
+        for a in constraints:
+            if not self._cost_filter_ok(a, cost):
+                continue
+            if not self._stat_filter_ok(a, follower):
+                continue
+            if not self._class_filter_ok(a, follower):
+                continue
+            if a.get("filter_name") and a["filter_name"] not in name:
+                continue
+            if a.get("filter_trait") and not self._trait_ok(
+                    card_data, a["filter_trait"]):
+                continue
+            _ev = self._filter_int(a.get("filter_evolved"))
+            if _ev >= 0 and evolved != bool(_ev):
+                continue
+            if a.get("filter_keyword") \
+                    and a["filter_keyword"] == "ward" and not ward:
+                continue
+            return True
+        return False
+
     @staticmethod
     def _is_emblem_card(card: dict) -> bool:
         """Step72B 紋章判定：effects_v2/card 的 is_emblem 旗標。
@@ -1883,6 +1932,10 @@ class SVHeadlessEnv:
             return mask
         p, opp = self.active, 1 - self.active
         hand, board, opp_board = self.hands[p], self.boards[p], self.boards[opp]
+        # Step108A：迴圈不變量提出（mask 計算中不改變）：
+        # 滿場判定與現有 PP 每張手牌各重算一次；語意不變。
+        _board_full = self._board_full(p)
+        _cur_pp = self.cur_pp[p]
 
         for i, card in enumerate(hand[:MAX_HAND]):
             # Step99B：無法使用的卡（90071210/20 未來/過往之核）
@@ -1891,12 +1944,12 @@ class SVHeadlessEnv:
             if card.get("unusable") or \
                     (card.get("effects_v2") or {}).get("unusable"):
                 continue
-            if self._effective_cost(card) > self.cur_pp[p]:
+            if self._effective_cost(card) > _cur_pp:
                 continue
             # Step 24: 護符同樣佔場上格，滿場不可打出（舊版僅
             # 擋從者，護符會被建議打出後 step 失敗）。
             if card.get("type") in ("follower", "amulet") \
-                    and self._board_full(p) \
+                    and _board_full \
                     and not self._is_emblem_card(card):
                 continue
             tgt_mode = card.get("target", "none")
@@ -1920,25 +1973,7 @@ class SVHeadlessEnv:
                     j for j, f in enumerate(tgt_board)
                     if not getattr(f, "untargetable", False)
                     and (not _must or j in _must)
-                    and (constraints is None or any(
-                        self._cost_filter_ok(
-                            a, self._follower_cost(f))
-                        and self._stat_filter_ok(a, f)
-                        and self._class_filter_ok(a, f)
-                        and (not a.get("filter_name")
-                             or a["filter_name"] in f.name)
-                        and (not a.get("filter_trait")
-                             or self._trait_ok(f.card_data,
-                                               a["filter_trait"]))
-                        and (self._filter_int(
-                                a.get("filter_evolved")) < 0
-                             or bool(getattr(f, "evolved", False))
-                             == bool(self._filter_int(
-                                 a.get("filter_evolved"))))
-                        and (not a.get("filter_keyword")
-                             or a["filter_keyword"] != "ward"
-                             or getattr(f, "ward", False))
-                        for a in constraints))]
+                    and self._follower_target_ok(constraints, f)]
                 for j in targetable:
                     mask[i * 13 + (offset + j)] = 1.0
                 if untargeted_alt or (not targetable and card.get(
@@ -1971,26 +2006,8 @@ class SVHeadlessEnv:
                             _ok = (
                                 not getattr(o, "untargetable", False)
                                 and (not _must or j in _must)
-                                and (constraints is None or any(
-                                    self._cost_filter_ok(
-                                        a, self._follower_cost(o))
-                                    and self._stat_filter_ok(a, o)
-                                    and self._class_filter_ok(a, o)
-                                    and (not a.get("filter_name")
-                                         or a["filter_name"] in o.name)
-                                    and (not a.get("filter_trait")
-                                         or self._trait_ok(o.card_data,
-                                                           a["filter_trait"]))
-                                    and (self._filter_int(
-                                            a.get("filter_evolved")) < 0
-                                         or bool(getattr(
-                                             o, "evolved", False))
-                                         == bool(self._filter_int(
-                                             a.get("filter_evolved"))))
-                                    and (not a.get("filter_keyword")
-                                         or a["filter_keyword"] != "ward"
-                                         or getattr(o, "ward", False))
-                                    for a in constraints)))
+                                and self._follower_target_ok(
+                                    constraints, o))
                         else:
                             # 護符：必指從者存在時不可選（既有
                             # must_be_targeted 語意）；其餘過濾
@@ -3641,6 +3658,12 @@ class SVHeadlessEnv:
             default=0)
         _enhance_paid = False  # Step74：爆能差額只扣一次
         _act_paid = False  # Step74：策動費用只扣一次
+        # Step108A：同 trigger 是否有 evolved_only 分支的
+        # 全表掃描，舊版在每個已進化從者的分支都重掃一次
+        # （O(B^2)）；此判定只取決於 (branches, trigger)，
+        # 迴圈內不變，改為首次需要時算一次並快取；未進化
+        # 從者短路在前，永不觸發掃描，行為與舊版逐字相同。
+        _has_evolved_only = None
         executed_count = 0
         # Step99 D1：strike 攻擊目標是否為從者（10704110
         # strike_vs_follower 條件用）。step() 攻擊流程以
@@ -3667,11 +3690,14 @@ class SVHeadlessEnv:
             if br.get("evolved_only") and not _evolved:
                 continue
             if _evolved and not br.get("evolved_only") \
-                    and trigger not in ("evolve", "super_evolve") \
-                    and any(b.get("evolved_only")
-                            and b.get("trigger") == trigger
-                            for b in v2.get("branches", [])):
-                continue
+                    and trigger not in ("evolve", "super_evolve"):
+                if _has_evolved_only is None:
+                    _has_evolved_only = any(
+                        b.get("evolved_only")
+                        and b.get("trigger") == trigger
+                        for b in v2.get("branches", []))
+                if _has_evolved_only:
+                    continue
             # Step87 進化前限定
             if br.get("unevolved_only") and _evolved:
                 continue

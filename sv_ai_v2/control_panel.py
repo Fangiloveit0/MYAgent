@@ -24,7 +24,9 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
   4 訓練資料庫：meta_decks/ 主流 + variants/ 變體 +
       data/decks/ 使用者牌組 + data/training_decks/ 訓練牌組表格。
   5 訓練進度與準確度：權重檔時間/大小、calibration 狀態、
-      match_log 統計、train_eval 最新結果。
+      match_log 統計、train_eval 最新結果。Step108B 新增
+      訓練曲線（評估勝率趨勢 + 最近 20 局對局勝率）與
+      效能量測 bench 入口（結果呈現、不寫入設定）。
   6 天梯沙盒（Step59/60/64/66）：控制列固定可見
       （啟動/先跑一輪/停止不進捲動區，Step66 修正
       按鈕被輸入框擠出畫面），每職業 AI 數量與同時
@@ -35,7 +37,9 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
       職業圓餅圖 + 啟動/停止（睡眠整夜運行）+ 淘汰填補
       紀錄 + 冠軍/精選對局回放（選對局
       上一步/下一步逐步看手牌/場面/血量/PP 變化），
-      整合在同一 UI 不另開視窗。Step78 沙盒預設以與
+      整合在同一 UI 不另開視窗。Step108B 新增即時推演
+      速度（局/秒，排行榜刷新時由 total_games 推算）
+      與結束後本段平均速度顯示。Step78 沙盒預設以與
       針對性訓練相同模型批次推演（無權重降級貪婪明示），
       對局樣本回饋訓練、高 CR 構築入訓練對手池。
   7 打牌助手（Step80，最終用途）：一鍵開啟/停止 live
@@ -2215,6 +2219,242 @@ def format_training_status(status: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Step108 B 線：沙盒即時速度 / bench 呈現 / 訓練曲線（純函式，
+# 只讀檔案系統或純計算，不碰 sim 語義與 live 感知路徑）
+# ---------------------------------------------------------------------------
+
+_SPARKLINE_BLOCKS = "▁▂▃▄▅▆▇█"
+
+
+def _sparkline(values) -> str:
+    """勝率序列轉迷你趨勢字串（純函式）；不足 2 點回空字串。"""
+    vals = [float(v) for v in values if v is not None]
+    if len(vals) < 2:
+        return ""
+    lo, hi = min(vals), max(vals)
+    if hi <= lo:
+        return _SPARKLINE_BLOCKS[3] * len(vals)
+    n = len(_SPARKLINE_BLOCKS) - 1
+    return "".join(
+        _SPARKLINE_BLOCKS[min(n, int((v - lo) / (hi - lo) * n))]
+        for v in vals)
+
+
+def sandbox_speed_text(prev, games, now, running=True):
+    """沙盒即時推演速度文字（純函式）。
+
+    prev：上次 (total_games, timestamp) 或 None；games：本次
+    state total_games（無狀態時 None）；now：本次 timestamp
+    （秒）；running：沙盒執行緒是否執行中。
+    回傳 (顯示文字, 新 prev)：未執行時 prev 歸零，下次啟動
+    重新累積；首筆樣本只顯示「計算中」，不捏造速率。
+    """
+    if not running:
+        return "推演速度：—（沙盒未執行）", None
+    if games is None:
+        return "推演速度：—（尚無對局數據）", prev
+    try:
+        games = int(games)
+    except (TypeError, ValueError):
+        return "推演速度：—（對局數據異常）", prev
+    if prev is None:
+        return "推演速度：計算中…（等下一輪刷新）", (games, float(now))
+    prev_games, prev_time = prev
+    dt = float(now) - float(prev_time)
+    dg = games - int(prev_games)
+    if dt <= 0 or dg < 0:
+        return "推演速度：計算中…", (games, float(now))
+    rate = dg / dt
+    return (f"推演速度：{rate:.2f} 局/秒"
+            f"（最近 {dt:.0f} 秒新增 {dg} 局，累計 {games} 局）",
+            (games, float(now)))
+
+
+def format_sandbox_final_speed(result) -> str | None:
+    """沙盒結束後本段平均速度（純函式）；數據不足回 None。"""
+    result = result or {}
+    if result.get("error"):
+        return None
+    games = result.get("games_run")
+    hours = result.get("elapsed_hours")
+    if games is None or hours is None:
+        return None
+    try:
+        seconds = float(hours) * 3600.0
+        games = int(games)
+    except (TypeError, ValueError):
+        return None
+    if seconds <= 0 or games < 0:
+        return None
+    return (f"本段平均速度：{games / seconds:.2f} 局/秒"
+            f"（共 {games} 局，耗時 {float(hours):.2f} 小時）")
+
+
+def run_bench_for_ui(iters=10, sims=None, runner=None) -> dict:
+    """UI 用 bench 執行（背景執行緒呼叫；lazy import bench）。
+
+    runner 可注入（測試用）；預設跑 bench.run_bench。為避免
+    UI 量測改寫 live 設定，一律 write_config=False（CLI
+    --mode bench 才寫入 ismcts_config.json）。任何失敗回
+    {ok: False, error}，不拋例外。
+    """
+    try:
+        run_bench = runner
+        if run_bench is None:
+            from bench import run_bench as _run_bench
+            run_bench = _run_bench
+        result = run_bench(iters=iters, sims=sims,
+                           write_config=False)
+        if not isinstance(result, dict):
+            return {"ok": False,
+                    "error": f"bench 回傳格式異常：{result!r}"}
+        return {"ok": True, **result}
+    except Exception as e:
+        return {"ok": False, "error": f"效能量測失敗：{e}"}
+
+
+def format_bench_result(result: dict) -> str:
+    """bench 結果顯示文字（純函式）；缺項明示，不捏造數字。"""
+    result = result or {}
+    if not result.get("ok", True):
+        return f"效能量測未完成：{result.get('error') or '原因未明'}"
+    lines = ["效能量測結果（合成狀態，UI 執行不寫入設定）："]
+    micro = result.get("micro") or {}
+    if micro:
+        lines.append(
+            "微量測（每次平均）："
+            f"clone {micro.get('clone_us', '—')}us、"
+            f"legal_mask {micro.get('legal_mask_us', '—')}us、"
+            f"encode {micro.get('encode_us', '—')}us、"
+            f"clone+step {micro.get('clone_step_us', '—')}us")
+    train_stub = result.get("train_stub") or {}
+    if train_stub:
+        lines.append(
+            "stub 訓練速度（不含 NN forward/backward，"
+            "為完整訓練速度上限參考）："
+            f"{train_stub.get('episodes_per_sec', '—')} episodes/sec"
+            f"（{train_stub.get('episodes', '—')} episodes、"
+            f"平均 {train_stub.get('avg_steps', '—')} 步/episode、"
+            f"sims={train_stub.get('sims', '—')}）")
+    stub = result.get("stub") or {}
+    if stub:
+        lines.append(
+            "Alt+S 分析（stub evaluator，不含 NN forward）："
+            f"中位數 {stub.get('median_ms', '—')}ms、"
+            f"p95 {stub.get('p95_ms', '—')}ms"
+            f"（{stub.get('n', '—')} 次，sims={stub.get('sims', '—')}）")
+    real = result.get("real")
+    if real:
+        lines.append(
+            "Alt+S 分析（真實模型 "
+            f"{real.get('device', '—')}，權重"
+            f"{'已載入' if real.get('weights_loaded') else '隨機初始化'}）："
+            f"中位數 {real.get('median_ms', '—')}ms、"
+            f"p95 {real.get('p95_ms', '—')}ms"
+            f"（{real.get('n', '—')} 次）")
+    else:
+        lines.append("Alt+S 分析（真實模型）：略過"
+                     "（此環境無 torch 或建模失敗，"
+                     "請在 Windows 實機跑 --mode bench 取得含 "
+                     "forward 數字）")
+    lines.append(
+        f"sims 推薦：目前 {result.get('bench_sims', '—')}（p95 "
+        f"{result.get('measured_ms', '—')}ms，"
+        f"{result.get('source', '—')}）→ 建議 "
+        f"{result.get('recommended_sims', '—')}；"
+        "未寫入 ismcts_config.json（UI 量測僅供參考，"
+        "要套用請跑 python main.py --mode bench）")
+    return "\n".join(lines)
+
+
+def load_training_curve(base_dir=None, recent=12) -> dict:
+    """訓練曲線資料（純函式，只讀 data/train_eval.jsonl 與
+    data/match_log.jsonl；缺檔回空序列，不捏造數值）。
+
+    回傳 {eval_points, eval_total, eval_bad, match_recent,
+    match_total, match_bad}；eval_points 每筆 {time,
+    episodes, vs_old, vs_random, games}，vs_old/vs_random
+    為勝率（0-1）或 None；match_recent 為最近 20 筆已判定
+    對局 {games, wins, losses, winrate}。
+    """
+    base = _base(base_dir)
+    eval_records, eval_bad = _read_jsonl(
+        os.path.join(base, TRAIN_EVAL_REL))
+    points = []
+    for rec in eval_records[-max(1, int(recent)):]:
+        vs_old = rec.get("vs_old") or {}
+        vs_random = rec.get("vs_random") or {}
+        points.append({
+            "time": rec.get("time"),
+            "episodes": rec.get("episodes"),
+            "vs_old": vs_old.get("winrate"),
+            "vs_random": vs_random.get("winrate"),
+            "games": vs_old.get("games"),
+        })
+    match_records, match_bad = _read_jsonl(
+        os.path.join(base, MATCH_LOG_REL))
+    decided = [r for r in match_records
+               if r.get("result") in ("win", "lose")]
+    recent_decided = decided[-20:]
+    wins = sum(1 for r in recent_decided if r.get("result") == "win")
+    losses = len(recent_decided) - wins
+    return {
+        "eval_points": points,
+        "eval_total": len(eval_records),
+        "eval_bad": eval_bad,
+        "match_recent": {
+            "games": len(recent_decided), "wins": wins,
+            "losses": losses,
+            "winrate": (round(wins / len(recent_decided), 4)
+                        if recent_decided else None),
+        },
+        "match_total": len(match_records),
+        "match_bad": match_bad,
+    }
+
+
+def format_training_curve(curve: dict) -> str:
+    """訓練曲線顯示文字（純函式）：評估勝率趨勢 + 迷你趨勢
+    字串 + 最近 20 局對局勝率；無資料時明示。"""
+    curve = curve or {}
+    points = curve.get("eval_points") or []
+    match_recent = curve.get("match_recent") or {}
+    lines = []
+    if not points:
+        lines.append("訓練評估勝率趨勢：尚無 train_eval 紀錄"
+                     "（跑訓練後會出現在這裡）")
+    else:
+        old_rates = [p.get("vs_old") for p in points]
+        shown = " → ".join(
+            "—" if v is None else f"{v * 100:.1f}%"
+            for v in old_rates)
+        lines.append(
+            f"訓練評估勝率趨勢（新 vs 舊，最近 {len(points)} 筆，"
+            f"共 {curve.get('eval_total', len(points))} 筆）：")
+        lines.append(f"  {shown}")
+        spark = _sparkline(old_rates)
+        if spark:
+            lines.append(f"  趨勢：{spark}")
+        random_rates = [p.get("vs_random") for p in points]
+        if any(v is not None for v in random_rates):
+            shown_random = " → ".join(
+                "—" if v is None else f"{v * 100:.1f}%"
+                for v in random_rates)
+            lines.append(f"  新 vs 隨機：{shown_random}")
+    games = match_recent.get("games") or 0
+    if not games:
+        lines.append("最近 20 局對局勝率：尚無已判定對局紀錄")
+    else:
+        wr = match_recent.get("winrate")
+        wr_text = ("—" if wr is None else f"{wr * 100:.1f}%")
+        lines.append(
+            f"最近 {games} 局對局勝率：{wr_text}"
+            f"（{match_recent.get('wins', 0)} 勝 / "
+            f"{match_recent.get('losses', 0)} 敗）")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # PyQt6 UI
 # ---------------------------------------------------------------------------
 
@@ -2333,8 +2573,10 @@ class ControlPanel(QWidget):
         self._sandbox_showcase_thread = None
         self._sandbox_record_replays = False
         self._sandbox_stop = False
+        self._sandbox_speed_prev = None  # Step108B 即時速度上筆樣本
         self._sandbox_last_auto_refresh = 0.0
         self._sandbox_reset_armed = False
+        self._bench_thread = None  # Step108B bench 背景執行緒
         self._sandbox_replays = []  # Step60 冠軍/精選對局回放
         self._sandbox_replay = None
         self._sandbox_replay_index = -1  # -1=開局
@@ -3383,6 +3625,27 @@ class ControlPanel(QWidget):
         self.status_refresh_btn = QPushButton("重新整理")
         self.status_refresh_btn.clicked.connect(self.refresh_status)
         layout.addWidget(self.status_refresh_btn)
+        # Step108B：訓練曲線（評估勝率趨勢 + 最近對局勝率）
+        layout.addWidget(self._section_label("訓練曲線（勝率趨勢）"))
+        self.training_curve_box = self._result_box(
+            "尚無訓練曲線：跑訓練/評估後，勝率趨勢將顯示在這裡")
+        layout.addWidget(self.training_curve_box)
+        # Step108B：效能量測 bench 入口（合成狀態量測，
+        # UI 執行不寫入 ismcts_config.json）
+        layout.addWidget(self._section_label("效能量測（bench）"))
+        bench_hint = QLabel(
+            "量測 Alt+S 分析延遲（中位數/p95）與 stub 訓練速度"
+            "（episodes/sec，不含 NN）：合成中盤狀態，背景執行"
+            "約數十秒；結果僅供參考、不寫入設定，要套用 sims"
+            "建議請跑 python main.py --mode bench。")
+        bench_hint.setObjectName("hintLabel")
+        layout.addWidget(bench_hint)
+        self.bench_btn = QPushButton("執行效能量測（bench）")
+        self.bench_btn.clicked.connect(self._on_run_bench)
+        layout.addWidget(self._primary(self.bench_btn))
+        self.bench_result_box = self._result_box(
+            "尚未量測：按「執行效能量測」後，結果將顯示在這裡")
+        layout.addWidget(self.bench_result_box)
         tab.setLayout(layout)
         return tab
 
@@ -3399,7 +3662,32 @@ class ControlPanel(QWidget):
                 f"對局勝率：{winrate * 100:.1f}%")
             if self.winrate_bar is not None:
                 self.winrate_bar.setValue(round(winrate * 100))
+        # Step108B：訓練曲線與狀態同步刷新
+        curve_box = getattr(self, "training_curve_box", None)
+        if curve_box is not None:
+            curve_box.setPlainText(format_training_curve(
+                load_training_curve(self.base_dir)))
         return status
+
+    def _on_run_bench(self):
+        """Step108B：背景執行 bench，結果經 _poll_queue 顯示。"""
+        if (getattr(self, "_bench_thread", None) is not None
+                and self._bench_thread.is_alive()):
+            self.bench_result_box.setPlainText(
+                "效能量測進行中，請等目前這次完成")
+            return
+        self.bench_result_box.setPlainText(
+            "效能量測進行中（背景執行，合成狀態量測，"
+            "約需數十秒；不寫入設定）…")
+        self.bench_btn.setEnabled(False)
+
+        def work():
+            result = run_bench_for_ui()
+            self._msg_queue.put(("bench_done", result))
+
+        self._bench_thread = threading.Thread(
+            target=work, daemon=True, name="bench")
+        self._bench_thread.start()
 
     # -- 6 天梯沙盒（Step59，同一 UI 分頁不另開視窗） -------------
     def _build_sandbox_tab(self):
@@ -3535,6 +3823,14 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         header_layout.addWidget(self.sandbox_summary_label)
+        # Step108B：沙盒即時推演速度（局/秒，排行榜刷新時更新）
+        self.sandbox_speed_label = QLabel("推演速度：—（沙盒未執行）")
+        self.sandbox_speed_label.setObjectName("hintLabel")
+        try:
+            self.sandbox_speed_label.setWordWrap(True)
+        except Exception:
+            pass
+        header_layout.addWidget(self.sandbox_speed_label)
         self.sandbox_stop_label = QLabel("")
         self.sandbox_stop_label.setObjectName("hintLabel")
         try:
@@ -4355,6 +4651,9 @@ class ControlPanel(QWidget):
         if signature is not None:
             self._sandbox_state_signature = signature
         self._sandbox_last_info = info
+        # Step108B：即時推演速度（只在真的讀到新狀態時更新；
+        # skip_if_unchanged 提前返回時不更新、不捏造速率）
+        self._update_sandbox_speed(state)
         # Step60：排行榜刷新時同步刷新精選對局回放清單
         if include_replays:
             try:
@@ -4362,6 +4661,23 @@ class ControlPanel(QWidget):
             except Exception:
                 pass
         return info
+
+    def _update_sandbox_speed(self, state):
+        """Step108B：依排行榜刷新時的 total_games 推算即時
+        推演速度（局/秒），顯示於 sandbox_speed_label；純
+        UI 呈現層，不動沙盒後端與 sim。"""
+        label = getattr(self, "sandbox_speed_label", None)
+        if label is None:
+            return
+        thread = getattr(self, "_sandbox_thread", None)
+        running = thread is not None and thread.is_alive()
+        games = (state or {}).get("total_games") \
+            if isinstance(state, dict) else None
+        text, prev = sandbox_speed_text(
+            getattr(self, "_sandbox_speed_prev", None),
+            games, time.time(), running)
+        self._sandbox_speed_prev = prev
+        label.setText(text)
 
     def _fill_sandbox_table(self, rows):
         self.sandbox_table.setRowCount(len(rows))
@@ -4918,6 +5234,18 @@ class ControlPanel(QWidget):
                 if stop_label is not None:
                     stop_label.setText(
                         getattr(self, "_sandbox_stop_reason_text", ""))
+                # Step108B：結束後顯示本段平均速度（覆寫
+                # refresh_sandbox 寫的「沙盒未執行」）
+                speed_label = getattr(
+                    self, "sandbox_speed_label", None)
+                final_speed = format_sandbox_final_speed(payload)
+                if speed_label is not None and final_speed is not None:
+                    speed_label.setText(final_speed)
+            elif kind == "bench_done":
+                # Step108B：bench 結果呈現，恢復按鈕
+                self.bench_result_box.setPlainText(
+                    format_bench_result(payload))
+                self.bench_btn.setEnabled(True)
             elif kind == "eval_log":
                 self.training_result_box.append(payload)
             elif kind == "eval_done":
