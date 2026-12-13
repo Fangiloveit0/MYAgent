@@ -18,12 +18,59 @@ import re
 
 # name -> {"atk", "hp", "cost"(None=未知), "keywords", "source"}
 TOKEN_STAT_MAP = {
-    "妖精": {"atk": 1, "hp": 1, "cost": None, "keywords": [],
-             "source": "corpus: summon 2x 1/1 fairy"},
+    # Step102C：官方 90011110，1費1/1【突進】（official_cht/ja
+    # 一致）。此前 keywords []，召喚體缺突進。
+    "妖精": {"atk": 1, "hp": 1, "cost": 1, "keywords": ["rush"],
+             "source": "official_cht/ja 90011110"},
     "骷髏": {"atk": 1, "hp": 1, "cost": None, "keywords": [],
              "source": "corpus: summon 1x 1/1 skeleton"},
     "殭屍": {"atk": 2, "hp": 2, "cost": None, "keywords": [],
              "source": "corpus: summon 1x 2/2 zombie (consistent)"},
+    # Step99 D1：1費1/1蝙蝠（夜魔衍生物）。Step102C 修正註記：
+    # official_cht/ja 實有獨立條目 90051120（1費1/1【吸血】），
+    # Step99 註記「無獨立卡條目」有誤；身材 1/1、費用 1 與原
+    # 條目一致，僅補 keywords ["drain"]。
+    "蝙蝠": {"atk": 1, "hp": 1, "cost": 1, "keywords": ["drain"],
+             "source": "official_cht/ja 90051120"},
+    # Step99 D2：神聖獵鷹（10964120 能力(3)召喚；90061110，
+    # 3費2/2疾馳，official_cht/ja）。Step102C 修正：此前
+    # keywords 誤為 ["rush"]，官方為【疾馳】，改為 ["storm"]。
+    "神聖獵鷹": {"atk": 2, "hp": 2, "cost": 3, "keywords": ["storm"],
+             "source": "official_cht/ja 90061110"},
+    # Step102C：補 7 筆 token 靜態表（Step101 §1 缺條目）。
+    # 全部身材／費用／關鍵字皆以 official_cht/ja 核對一致；
+    # 條目只補身材與關鍵字，不寫效果（effects_v2 闕如者見註記）。
+    # 伊萬里的小鬼（90074140，2費3/3突進）。
+    "伊萬里的小鬼": {"atk": 3, "hp": 3, "cost": 2,
+                    "keywords": ["rush"],
+                    "source": "official_cht/ja 90074140"},
+    # 古老的創造物（90071140，1費3/1突進）。
+    "古老的創造物": {"atk": 3, "hp": 1, "cost": 1,
+                    "keywords": ["rush"],
+                    "source": "official_cht/ja 90071140"},
+    # 絢爛的創造物（90071160，3費2/2疾馳）。
+    "絢爛的創造物": {"atk": 2, "hp": 2, "cost": 3,
+                    "keywords": ["storm"],
+                    "source": "official_cht/ja 90071160"},
+    # 懸絲人偶（90071110，0費1/1突進）。官方全檔僅此一筆同名
+    # 條目，無同名衝突。官方另有「敵方回合結束時破壞」效果，
+    # 本次範圍只補身材與關鍵字，不寫 effects_v2。
+    "懸絲人偶": {"atk": 1, "hp": 1, "cost": 0, "keywords": ["rush"],
+                "source": "official_cht/ja 90071110"},
+    # 守護者巨像（90031120，3費3/3守護）。
+    "守護者巨像": {"atk": 3, "hp": 3, "cost": 3,
+                  "keywords": ["ward"],
+                  "source": "official_cht/ja 90031120"},
+    # 怨靈（90051130，1費1/1疾馳）。官方另有離場／己方回合結束
+    # 消失效果，本次範圍只補身材與關鍵字，不寫 effects_v2。
+    "怨靈": {"atk": 1, "hp": 1, "cost": 1, "keywords": ["storm"],
+            "source": "official_cht/ja 90051130"},
+    # 費心的雜役（11031110，3費3/3守護）。非 is_token 真卡，
+    # 為 11033110 召喚對象；入場曲（召喚神域的物證）與護符
+    # 策動 +1/+1 效果本次不寫，條目只供召喚查表。
+    "費心的雜役": {"atk": 3, "hp": 3, "cost": 3,
+                  "keywords": ["ward"],
+                  "source": "official_cht/ja 11031110"},
     # Step71：Nai 截圖卡面（2費2/2突進；本場其他同名進場
     # 5張以上時進場+3/+3）。被召喚亦觸發 self_entered。
     "入神的實驗體": {
@@ -46,6 +93,172 @@ TOKEN_STAT_MAP = {
                     "secondary_value": 3, "keyword": "",
                     "target": "self"}]}],
             "needs_llm": False, "unparsed_segments": []}},
+    # Step91：融合變身目標（90072110 進攻的創造物 / 90072120 堡壘的
+    # 創造物以 transform_follower 變身至此；身材與回合結束效果皆
+    # 為官網原文。α 自身的融合變身至卓絕的創造物Ω另需融合種類
+    # metric，不在本步範圍，見 STEP91_REPORT.md）。
+    # Step99B：α 自身融合變身已建模——effects_v2 補 fusion_target
+    # （「破滅的創造物」子字串匹配 β/γ）與 hand_fusion 分支：
+    # 融合種類數==2 時以 transform_self_in_hand 變身為卓絕的
+    # 創造物Ω（出牌前變身，Ω 入場曲照常發動）。
+    # Step102B：fusion_target_names 精確列出可融合素材
+    # （β/γ）；sim 具名清單優先精確卡名比對，α 自身不再被
+    # 誤當成素材，且單次出牌可融 β+γ 兩種（種類數==2 可達）。
+    "破滅的創造物α": {
+        "atk": 3, "hp": 5, "cost": 5, "keywords": [],
+        "source": "official_cht/ja 90073110",
+        "effects_v2": {
+            "target_mode": "none", "keywords": [],
+            "is_earth_sigil": False,
+            "fusion_target": "破滅的創造物",
+            "fusion_target_names": ["破滅的創造物β",
+                                    "破滅的創造物γ"],
+            "branches": [
+                {"trigger": "hand_fusion",
+                 "condition_type": "threshold",
+                 "condition_metric": "self_fusion_kind_count",
+                 "condition_op": "==", "condition_threshold": 2,
+                 "actions": [{
+                     "action_type": "transform_self_in_hand",
+                     "token_name": "卓絕的創造物Ω", "value": 10,
+                     "hp_value": 10, "target": "self"}]},
+                {"trigger": "end_of_turn",
+                 "condition_type": "none",
+                 "actions": [{
+                     "action_type": "heal", "value": 3,
+                     "target": "my_leader"}]}],
+            "needs_llm": False, "unparsed_segments": []}},
+    # Step99B：卓絕的創造物Ω（90074110，10費10/10疾馳/守護/光紋；
+    # 光紋依編譯慣例為 untargetable=true + light_rune 標記）。
+    # 入場曲：敵全體從者5傷＋回復主戰者5。
+    "卓絕的創造物Ω": {
+        "atk": 10, "hp": 10, "cost": 10,
+        "keywords": ["rush", "ward", "light_rune"],
+        "source": "official_cht/ja 90074110",
+        "effects_v2": {
+            "target_mode": "none",
+            "keywords": ["rush", "ward", "light_rune"],
+            "is_earth_sigil": False,
+            "untargetable": True, "light_rune": True,
+            "branches": [{
+                "trigger": "fanfare",
+                "condition_type": "none",
+                "actions": [
+                    {"action_type": "dmg_all_opp", "value": 5,
+                     "target": "all_opp_followers"},
+                    {"action_type": "heal", "value": 5,
+                     "target": "my_leader"}]}],
+            "needs_llm": False, "unparsed_segments": []}},
+    # Step99B：進攻的創造物（90072110，3費5/1突進）與堡壘的
+    # 創造物（90072120，3費1/5守護）。effects_v2 同其
+    # effect_overrides 覆寫（融合創造物卡，依融合消費合計變身
+    # α/β/γ），供未來/過往之核變身（transform_self_in_hand）
+    # 與召喚/生成路徑取用。
+    "進攻的創造物": {
+        "atk": 5, "hp": 1, "cost": 3, "keywords": ["rush"],
+        "source": "official_cht/ja 90072110",
+        "effects_v2": {
+            "target_mode": "none", "keywords": ["rush"],
+            "is_earth_sigil": False,
+            "fusion_target": "創造物",
+            "branches": [
+                {"trigger": "fanfare",
+                 "condition_type": "threshold",
+                 "condition_metric": "self_fusion_cost_sum",
+                 "condition_op": "==", "condition_threshold": 1,
+                 "actions": [{"action_type": "transform_follower",
+                              "token_name": "破滅的創造物α",
+                              "value": 3, "hp_value": 5,
+                              "target": "self"}]},
+                {"trigger": "fanfare",
+                 "condition_type": "threshold",
+                 "condition_metric": "self_fusion_cost_sum",
+                 "condition_op": "==", "condition_threshold": 2,
+                 "actions": [{"action_type": "transform_follower",
+                              "token_name": "破滅的創造物β",
+                              "value": 4, "hp_value": 4,
+                              "target": "self"}]},
+                {"trigger": "fanfare",
+                 "condition_type": "threshold",
+                 "condition_metric": "self_fusion_cost_sum",
+                 "condition_op": ">=", "condition_threshold": 3,
+                 "actions": [{"action_type": "transform_follower",
+                              "token_name": "破滅的創造物γ",
+                              "value": 5, "hp_value": 3,
+                              "target": "self"}]}],
+            "needs_llm": False, "unparsed_segments": []}},
+    "堡壘的創造物": {
+        "atk": 1, "hp": 5, "cost": 3, "keywords": ["ward"],
+        "source": "official_cht/ja 90072120",
+        "effects_v2": {
+            "target_mode": "none", "keywords": ["ward"],
+            "is_earth_sigil": False,
+            "fusion_target": "創造物",
+            "branches": [
+                {"trigger": "fanfare",
+                 "condition_type": "threshold",
+                 "condition_metric": "self_fusion_cost_sum",
+                 "condition_op": "==", "condition_threshold": 1,
+                 "actions": [{"action_type": "transform_follower",
+                              "token_name": "破滅的創造物α",
+                              "value": 3, "hp_value": 5,
+                              "target": "self"}]},
+                {"trigger": "fanfare",
+                 "condition_type": "threshold",
+                 "condition_metric": "self_fusion_cost_sum",
+                 "condition_op": "==", "condition_threshold": 2,
+                 "actions": [{"action_type": "transform_follower",
+                              "token_name": "破滅的創造物β",
+                              "value": 4, "hp_value": 4,
+                              "target": "self"}]},
+                {"trigger": "fanfare",
+                 "condition_type": "threshold",
+                 "condition_metric": "self_fusion_cost_sum",
+                 "condition_op": ">=", "condition_threshold": 3,
+                 "actions": [{"action_type": "transform_follower",
+                              "token_name": "破滅的創造物γ",
+                              "value": 5, "hp_value": 3,
+                              "target": "self"}]}],
+            "needs_llm": False, "unparsed_segments": []}},
+    # Step99B：天晶的魔手（10631110，1費1/1突進；90034330
+    # 天晶的深淵召喚對象）。此前無靜態表，召喚以 1/1 佔位且
+    # 無費用/關鍵字；現補官網身材（既有覆寫召喚亦同步受益）。
+    "天晶的魔手": {
+        "atk": 1, "hp": 1, "cost": 1, "keywords": ["rush"],
+        "source": "official_cht/ja 10631110"},
+    "破滅的創造物β": {
+        "atk": 4, "hp": 4, "cost": 5, "keywords": [],
+        "source": "official_cht/ja 90073120",
+        "effects_v2": {
+            "target_mode": "none", "keywords": [],
+            "is_earth_sigil": False,
+            "branches": [{
+                "trigger": "end_of_turn",
+                "condition_type": "none",
+                "actions": [{
+                    "action_type": "dmg_face", "value": 3,
+                    "target": "opp_leader"}]}],
+            "needs_llm": False, "unparsed_segments": []}},
+    "破滅的創造物γ": {
+        "atk": 5, "hp": 3, "cost": 5, "keywords": [],
+        "source": "official_cht/ja 90073130",
+        "effects_v2": {
+            "target_mode": "none", "keywords": [],
+            "is_earth_sigil": False,
+            "branches": [{
+                "trigger": "end_of_turn",
+                "condition_type": "none",
+                "actions": [{
+                    "action_type": "dmg_all_opp", "value": 3,
+                    "target": "all_opp_followers"}]}],
+            "needs_llm": False, "unparsed_segments": []}},
+    # Step103B：勇烈的士兵（10621110，2費2/2【突進】，
+    # official_cht/ja；10622310 威武行軍紋章召喚體，召喚身材
+    # 亦以 10624110 前例明文寫入覆寫，token_stats 供
+    # fill_token_stats／sim token 查表補齊費用與關鍵字）。
+    "勇烈的士兵": {"atk": 2, "hp": 2, "cost": 2,
+                "keywords": ["rush"],
+                "source": "official_cht/ja 10621110"},
 }
 
 # 語料出現但身材衝突/未知，不收表（動態卡池若唯一可覆蓋）。

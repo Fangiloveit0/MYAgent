@@ -1,0 +1,271 @@
+# -*- coding: utf-8 -*-
+"""Step103 A1：triple_attack / cannot_attack 可授予關鍵字。
+
+10654110 枯渴的神魔‧阿爾梅斯：超進化時獲得「1回合中可進行3次攻擊」
+（gain_keyword triple_attack + until_end_of_turn 授予自身）。
+10821120 寡言的暗殺者‧夏莉：進化時指定1張敵方從者，到敵方回合
+結束為止使其獲得「無法攻擊從者或主戰者」（gain_keyword
+cannot_attack + until_end_of_opponent_turn；sim 以
+temp_keywords_opp_end 記錄，只在目標持有者回合結束時到期）。
+測試在本環境不執行，留待本機驗證。"""
+import json
+import os
+import sys
+import types
+import unittest
+
+for _name in ("cv2", "httpx", "imagehash", "pyautogui", "mss",
+              "pytesseract", "keyboard", "win32gui", "win32ui",
+              "win32con"):
+    sys.modules.setdefault(_name, types.ModuleType(_name))
+_pydantic = types.ModuleType("pydantic")
+_pydantic.BaseModel = object
+_pydantic.Field = lambda *args, **kwargs: None
+sys.modules.setdefault("pydantic", _pydantic)
+sys.path.insert(
+    0, os.path.join(os.path.dirname(__file__), "..", "sv_ai_v2"))
+
+from compile_effects_llm import validate_override_effects  # noqa: E402
+from module_2_simulator import Follower, SVHeadlessEnv  # noqa: E402
+
+
+# --- patch_a1.json 的 2 筆新版 effects（與 patch 檔同文，同步驗證） ---
+DRAFT_ALMES_EFFECTS = {
+    "branches": [
+        {"actions": [{"action_type": "destroy_follower",
+                      "target": "entered_follower"}],
+         "condition_type": "none", "trigger": "clash"},
+        {"actions": [{"action_type": "gain_keyword",
+                      "duration": "until_end_of_turn",
+                      "keyword": "triple_attack", "target": "self"}],
+         "condition_type": "none", "trigger": "super_evolve"}],
+    "cannot_be_destroyed_by_effects": True,
+    "evo_keywords": [],
+    "keywords": ["light_rune"],
+    "light_rune": True,
+    "target_mode": "none"}
+DRAFT_SHAYLIE_EFFECTS = {
+    "branches": [
+        {"actions": [{"action_type": "gain_keyword",
+                      "duration": "until_end_of_opponent_turn",
+                      "keyword": "cannot_attack",
+                      "target": "chosen_opp_follower"}],
+         "condition_type": "none", "trigger": "evolve"}],
+    "evo_keywords": [],
+    "keywords": ["ambush"],
+    "target_mode": "none"}
+
+
+def _card(name="卡", atk=2, hp=2, branches=None, **extra):
+    card = {"id": name, "name": name, "type": "follower", "cost": 1,
+            "atk": atk, "hp": hp, "keywords": [],
+            "effects_v2": {"target_mode": "none", "keywords": [],
+                           "branches": branches or []}}
+    card.update(extra)
+    return card
+
+
+def _env():
+    env = SVHeadlessEnv([], [], seed=103)
+    env.hands = [[], []]
+    env.decks = [[_card(f"牌庫{i}") for i in range(20)],
+                 [_card(f"敵牌庫{i}") for i in range(20)]]
+    env.boards = [[], []]
+    env.active = 0
+    env.turn = 7
+    env.max_pp = [10, 10]
+    env.cur_pp = [10, 10]
+    return env
+
+
+def _patch_entries():
+    path = os.path.join(os.path.dirname(__file__), "..", "patch_a1.json")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+class TestValidatorAcceptsStep103A1(unittest.TestCase):
+    def test_patch_entries_validate(self):
+        entries = _patch_entries()
+        self.assertEqual([e["card_ids"] for e in entries],
+                         [[10654110], [10821120]])
+        for e in entries:
+            self.assertTrue(validate_override_effects(
+                e["effects"], str(e["card_ids"])))
+            self.assertEqual(e["mode"], "replace")
+            self.assertNotIn("[近似]", e["reading_notes"])
+
+    def test_patch_effects_match_drafts(self):
+        entries = {e["card_ids"][0]: e for e in _patch_entries()}
+        self.assertEqual(entries[10654110]["effects"],
+                         DRAFT_ALMES_EFFECTS)
+        self.assertEqual(entries[10821120]["effects"],
+                         DRAFT_SHAYLIE_EFFECTS)
+
+    def test_unknown_keyword_still_rejected(self):
+        bad = {"branches": [{"trigger": "fanfare", "actions": [
+            {"action_type": "gain_keyword", "keyword": "quad_attack",
+             "target": "self"}]}]}
+        with self.assertRaises(ValueError):
+            validate_override_effects(bad, "bad keyword")
+
+    def test_all_overrides_validate(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "sv_ai_v2",
+                            "effect_overrides.json")
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        overrides = data["overrides"]
+        self.assertEqual(len(overrides), 394)
+        for e in overrides:
+            self.assertTrue(validate_override_effects(
+                e["effects"], str(e.get("card_ids"))))
+        by_id = {tuple(e["card_ids"]): e for e in overrides}
+        self.assertEqual(by_id[(10654110,)]["effects"],
+                         DRAFT_ALMES_EFFECTS)
+        self.assertEqual(by_id[(10821120,)]["effects"],
+                         DRAFT_SHAYLIE_EFFECTS)
+
+
+class TestTripleAttackGrant(unittest.TestCase):
+    def test_gain_keyword_triple_attack_then_expire(self):
+        f = Follower(_card("測試從者", atk=3, hp=3), summon_sick=False)
+        self.assertEqual(f.attack_count, 1)
+        f.apply_keyword("triple_attack", "until_end_of_turn")
+        self.assertTrue(f.triple_attack)
+        self.assertEqual(f.attack_count, 3)
+        self.assertIn("triple_attack", f.temp_keywords)
+        # 本回合結束到期：還原為 1 次攻擊（Step91 double_attack 同類 bug）
+        f.remove_temp_effects()
+        self.assertFalse(f.triple_attack)
+        self.assertEqual(f.attack_count, 1)
+
+    def test_innate_keywords_triple_attack(self):
+        f = Follower(_card("三擊從者", atk=2, hp=2,
+                           keywords=["triple_attack"]),
+                     summon_sick=False)
+        self.assertTrue(f.triple_attack)
+        self.assertEqual(f.attack_count, 3)
+
+    def test_temp_triple_attack_keeps_innate_attack_count_3(self):
+        f = Follower(_card("武皇從者", atk=2, hp=2), summon_sick=False)
+        f.attack_count = 3
+        f.apply_keyword("triple_attack", "until_end_of_turn")
+        self.assertEqual(f.attack_count, 3)
+        f.remove_temp_effects()
+        self.assertEqual(f.attack_count, 3)
+
+    def test_remove_keyword_triple_with_double_left(self):
+        f = Follower(_card("雙擊從者", atk=2, hp=2), summon_sick=False)
+        f.apply_keyword("double_attack")  # 永久授予
+        f.apply_keyword("triple_attack", "until_end_of_turn")
+        self.assertEqual(f.attack_count, 3)
+        f.remove_temp_effects()
+        self.assertFalse(f.triple_attack)
+        self.assertTrue(f.double_attack)
+        self.assertEqual(f.attack_count, 2)
+
+    def test_both_temp_expire_same_turn_order_free(self):
+        f = Follower(_card("測試從者", atk=2, hp=2), summon_sick=False)
+        f.apply_keyword("double_attack", "until_end_of_turn")
+        f.apply_keyword("triple_attack", "until_end_of_turn")
+        self.assertEqual(f.attack_count, 3)
+        f.remove_temp_effects()
+        self.assertFalse(f.double_attack)
+        self.assertFalse(f.triple_attack)
+        self.assertEqual(f.attack_count, 1)
+
+    def test_super_evolve_grants_triple_attack_and_attacks_3_times(self):
+        env = _env()
+        almes = _card("枯渴的神魔‧阿爾梅斯", atk=5, hp=5, cost=7,
+                      keywords=["light_rune"],
+                      branches=DRAFT_ALMES_EFFECTS["branches"])
+        almes["effects_v2"]["keywords"] = ["light_rune"]
+        f = Follower(almes, summon_sick=False)
+        env.boards[0] = [f]
+        self.assertEqual(env.get_legal_mask()[122], 1.0)  # 超進化合法
+        env.step(122)  # 超進化第 1 張從者
+        self.assertTrue(f.super_evolved)
+        self.assertTrue(f.triple_attack)
+        self.assertEqual(f.attack_count, 3)
+        self.assertTrue(f.can_attack)
+        # 同回合打臉 3 次（127 = 第 1 張從者打臉）
+        for _ in range(3):
+            self.assertEqual(env.get_legal_mask()[127], 1.0)
+            env.step(127)
+        self.assertEqual(f.attacks_used, 3)
+        self.assertFalse(f.can_attack)
+        self.assertEqual(env.hp[1], 20 - 5 * 3)
+        # 回合結束到期：下回合還原為 1 次攻擊
+        env.step(158)
+        self.assertFalse(f.triple_attack)
+        self.assertEqual(f.attack_count, 1)
+
+
+class TestCannotAttackUntilOppTurnEnd(unittest.TestCase):
+    def test_apply_keyword_opp_duration_expiry(self):
+        f = Follower(_card("敵從者", atk=4, hp=4), summon_sick=False)
+        f.apply_keyword("cannot_attack", "until_end_of_opponent_turn")
+        self.assertTrue(f.cannot_attack)
+        self.assertIn("cannot_attack", f.temp_keywords_opp_end)
+        # 非持有者回合結束不清（until_end_of_turn 會誤清，此為關鍵差異）
+        f.remove_temp_effects()
+        self.assertTrue(f.cannot_attack)
+        # 持有者回合結束才到期
+        f.remove_temp_effects(own_turn_end=True)
+        self.assertFalse(f.cannot_attack)
+        self.assertEqual(f.temp_keywords_opp_end, [])
+
+    def test_until_end_of_turn_still_expires_any_turn_end(self):
+        f = Follower(_card("敵從者", atk=4, hp=4), summon_sick=False)
+        f.apply_keyword("cannot_attack", "until_end_of_turn")
+        f.remove_temp_effects()
+        self.assertFalse(f.cannot_attack)
+
+    def test_silence_clears_opp_grant(self):
+        f = Follower(_card("敵從者", atk=4, hp=4), summon_sick=False)
+        f.apply_keyword("cannot_attack", "until_end_of_opponent_turn")
+        f.silence()
+        self.assertFalse(f.cannot_attack)
+        self.assertEqual(f.temp_keywords_opp_end, [])
+
+    def test_clone_keeps_opp_grant_and_triple(self):
+        f = Follower(_card("測試從者", atk=2, hp=2), summon_sick=False)
+        f.apply_keyword("cannot_attack", "until_end_of_opponent_turn")
+        f.apply_keyword("triple_attack", "until_end_of_turn")
+        g = f.clone()
+        self.assertTrue(g.cannot_attack)
+        self.assertTrue(g.triple_attack)
+        self.assertEqual(g.attack_count, 3)
+        self.assertEqual(g.temp_keywords_opp_end, ["cannot_attack"])
+        self.assertEqual(g.temp_keywords, ["triple_attack"])
+
+    def test_evolve_grants_cannot_attack_until_opp_turn_end(self):
+        env = _env()
+        shaylie = _card("寡言的暗殺者‧夏莉", atk=3, hp=3, cost=3,
+                        keywords=["ambush"],
+                        branches=DRAFT_SHAYLIE_EFFECTS["branches"])
+        shaylie["effects_v2"]["keywords"] = ["ambush"]
+        foe = Follower(_card("敵方大從者", atk=6, hp=6),
+                       summon_sick=False)
+        env.boards[0] = [Follower(shaylie, summon_sick=False)]
+        env.boards[1] = [foe]
+        self.assertEqual(env.get_legal_mask()[117], 1.0)  # 進化合法
+        env.step(117)  # 進化第 1 張從者
+        self.assertTrue(foe.cannot_attack)
+        self.assertIn("cannot_attack", foe.temp_keywords_opp_end)
+        # 我方回合結束：授予不清，敵方回合仍無法攻擊
+        env.step(158)
+        self.assertTrue(foe.cannot_attack)
+        self.assertEqual(env.active, 1)
+        # 敵方回合的攻擊動作不在 legal mask 內（127 = 第 1 張從者打臉、
+        # 128 = 打我方第 1 張從者）
+        self.assertEqual(env.get_legal_mask()[127], 0.0)
+        self.assertEqual(env.get_legal_mask()[128], 0.0)
+        # 敵方回合結束：到期恢復
+        env.step(158)
+        self.assertFalse(foe.cannot_attack)
+        self.assertEqual(foe.temp_keywords_opp_end, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

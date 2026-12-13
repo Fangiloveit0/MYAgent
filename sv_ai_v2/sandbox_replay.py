@@ -66,6 +66,8 @@ _KEYWORD_LABELS = (
     ("ambush", "潛行"), ("intimidate", "威壓"),
     ("untargetable", "不可指定"), ("immune_damage", "免傷"),
     ("cannot_attack", "不能攻擊"), ("double_attack", "二回攻擊"),
+    # Step103 A1：triple_attack 顯示用三回攻擊（與 manual_authoring 譯名一致）
+    ("triple_attack", "三回攻擊"),
 )
 
 
