@@ -240,12 +240,25 @@ VALUE_LOSS_WEIGHT = 1.0
 
 def sanitize_lr(lr, default=DEFAULT_LR) -> float:
     """lr 防呆：非有限/<=0/非數值回預設，過大夾 MAX_LR。"""
+    # 線F26：比照 shared_model（線B25）驗證 default 本身；
+    # 原 default=NaN/-1/5/True 原樣進 optimizer、字串崩潰，
+    # lr=True 原變 MAX_LR。
+    try:
+        _d = DEFAULT_LR if isinstance(default, bool) \
+            else float(default)
+    except (TypeError, ValueError):
+        _d = DEFAULT_LR
+    if not math.isfinite(_d) or _d <= 0:
+        _d = DEFAULT_LR
+    _d = min(_d, MAX_LR)
+    if isinstance(lr, bool):
+        return _d
     try:
         value = float(lr)
     except (TypeError, ValueError):
-        return float(default)
+        return _d
     if not math.isfinite(value) or value <= 0:
-        return float(default)
+        return _d
     return min(value, MAX_LR)
 # 溫度退火（僅訓練動作採樣，pi 訓練目標不變）：episode 前
 # TEMP_MOVES 步 tau=1.0（依 pi 採樣，開局多樣性），其後
@@ -276,6 +289,14 @@ MAX_UPDATES_PER_EPISODE = 16
 # 線B27：explicit updates 上限（同沙盒 planned steps 夾 64）；
 # 原 explicit=1e9 每 episode 無界梯度更新整輪訓練卡死。
 MAX_EXPLICIT_UPDATES_PER_EPISODE = 64
+# 線B29：單樹 sims 上限。live clamp 64、訓練預設 32，
+# 明確 --sims 可高於 live 上限做強搜尋，但 1e9/1e18
+# 原使單步搜尋永不結束（整輪訓練/live 卡死）；4096
+# 遠高於任何合理設定，僅防呆不改正常語意。
+MAX_TREE_SIMS = 4096
+# 線B29：平行樹數上限（plan_turn_safe num_trees 上限 32；
+# 直接呼叫 run_parallel 原可傳入上萬 pools 無界建樹）。
+MAX_PARALLEL_TREES = 64
 
 
 def apply_dirichlet_noise(priors, alpha: float = DIRICHLET_ALPHA,
@@ -317,8 +338,14 @@ def apply_dirichlet_noise(priors, alpha: float = DIRICHLET_ALPHA,
                            dtype=np.float64).reshape(-1)
     except Exception:
         return p
-    if noise.size != p.size or not np.isfinite(noise).all():
+    # 線B29：alpha 極大（1e308）dirichlet 回全零噪聲，
+    # 混後先驗總和變 1-epsilon 破壞總和=1 契約（apply_leaf
+    # 會重正規化，但純函式呼叫端不一定）；噪聲總和異常
+    # 回原先驗，正常噪聲先重正規化再混。
+    if noise.size != p.size or not np.isfinite(noise).all() \
+            or noise.sum() <= 0 or (noise < 0).any():
         return p
+    noise = noise / noise.sum()
     return (1.0 - epsilon) * p + epsilon * noise
 
 
@@ -470,7 +497,10 @@ def clip_gradients(model, max_norm: float = GRAD_CLIP_NORM,
     if max_norm is None:
         return None
     try:
-        max_norm = float(max_norm)
+        # 線F26：False 原當 0 停用裁剪、True 當 1.0；bool
+        # 回預設上限（顯式 0 停用語意不變）。
+        max_norm = GRAD_CLIP_NORM if isinstance(max_norm, bool) \
+            else float(max_norm)
     except (TypeError, ValueError):
         max_norm = GRAD_CLIP_NORM
     if not math.isfinite(max_norm):
@@ -553,9 +583,16 @@ def evaluate_states_batch(forward, states: list, buffers: list = None) -> tuple:
         if not np.isfinite(arr).all():
             np.nan_to_num(arr, copy=False, nan=0.0,
                           posinf=0.0, neginf=0.0)
-    logits, values = forward(stacked)
-    logits = _to_numpy(logits)
-    values = _to_numpy(values).reshape(-1)
+    # 線B29：forward 回傳損壞（None/非二元組/字串 logits）
+    # 原 TypeError/晦澀 ValueError 崩潰；明示 ValueError。
+    try:
+        logits, values = forward(stacked)
+        logits = np.asarray(_to_numpy(logits), dtype=np.float64)
+        values = np.asarray(
+            _to_numpy(values), dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"批次推論回傳格式錯誤：{exc}") from exc
     # 模型線E2：回傳列數不符時呼叫端 zip/index 會靜默
     # 丟葉或錯位，明示報錯不假裝批次成功。
     if logits.shape != (batch, ACTION_SIZE) \
@@ -623,7 +660,7 @@ class _DeterminizedTree:
         # （sims=1 展開根節點，pi 回退先驗見 result）。
         try:
             self.sims = 30 if isinstance(sims, bool) \
-                else max(1, int(sims))
+                else max(1, min(MAX_TREE_SIMS, int(sims)))
         except (TypeError, ValueError, OverflowError):
             self.sims = 30
         def _finite_or(value, default):
@@ -746,7 +783,12 @@ class _DeterminizedTree:
             value = 0.0
         value = max(-1.0, min(1.0, value))
         if len(legal):
-            logits_arr = np.asarray(logits, dtype=np.float64)
+            try:
+                logits_arr = np.asarray(logits, dtype=np.float64)
+            except (TypeError, ValueError) as exc:
+                # 線B29：dict/ragged logits 原 TypeError 崩潰
+                raise ValueError(
+                    f"MCTS 擴展 logits 格式錯誤：{exc}") from exc
             if logits_arr.ndim != 1 or len(logits_arr) <= int(
                     legal.max()):
                 raise ValueError(
@@ -848,9 +890,16 @@ def _evaluator_rows(evaluator, states):
     自訂 evaluator 列數短原 IndexError 崩潰、多列靜默
     錯位（線F20 僅批次推論路徑有驗）；明示 ValueError。
     """
-    logits, values = evaluator(states)
-    logits = np.asarray(logits, dtype=np.float64)
-    values = np.asarray(values, dtype=np.float64).reshape(-1)
+    # 線B29：evaluator 回傳 None/純量/三元組/字串 logits
+    # 原 unpack TypeError 崩潰（plan_turn_safe 還會誤認
+    # 簽名不符重跑一次）；統一明示 ValueError。
+    try:
+        logits, values = evaluator(states)
+        logits = np.asarray(logits, dtype=np.float64)
+        values = np.asarray(values, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"MCTS evaluator 回傳格式錯誤：{exc}") from exc
     if logits.ndim != 2 or logits.shape[0] != len(states) \
             or values.shape[0] != len(states):
         raise ValueError(
@@ -908,6 +957,17 @@ def run_parallel_determinized_trees(
     """
     if evaluator is None:
         evaluator = make_torch_evaluator(model, device)
+    # 線B29：hidden_pools=None/純量原 TypeError 崩潰、
+    # 字串原逐字元建樹靜默搜尋假池、上萬 pools 無界
+    # 建樹卡死；型別/數量明示 ValueError。
+    if not isinstance(hidden_pools, (list, tuple)):
+        raise ValueError(
+            "hidden_pools 須為 list/tuple，收到 "
+            f"{type(hidden_pools).__name__}")
+    if len(hidden_pools) > MAX_PARALLEL_TREES:
+        raise ValueError(
+            f"hidden_pools 數量 {len(hidden_pools)} 超過上限 "
+            f"{MAX_PARALLEL_TREES}")
     trees = [_DeterminizedTree(
         root_env, db, pool, sims, fpu_reduction=fpu_reduction,
         dirichlet_alpha=dirichlet_alpha,
@@ -1013,7 +1073,14 @@ def choose_planned_action(votes, legal_mask, action_q=None,
                      "meaningful_actions": [],
                      "playable_actions": [],
                      "reason": "無合法動作，結束回合"}
-    untrusted = set(untrusted_actions or [])
+    # 線B29：untrusted 字串原逐字元成集合（"0" 不排除
+    # 動作 0，未辨識假卡仍可被建議）；僅接受整數動作
+    # 集合，bool/字串/浮點一律忽略不誤排除。
+    untrusted = set()
+    if isinstance(untrusted_actions, (list, tuple, set, frozenset)):
+        untrusted = {a for a in untrusted_actions
+                     if isinstance(a, int)
+                     and not isinstance(a, bool)}
     meaningful = [a for a in legal
                   if a != 158 and a not in untrusted]
     playable = [a for a in legal
@@ -1497,7 +1564,9 @@ def lr_for_episode(base_lr: float, ep: int, episodes: int,
     """Step 14 學習率排程（純函式）：cosine decay 至 base*min_ratio。"""
     base_lr = sanitize_lr(base_lr)
     try:
-        min_ratio = float(min_ratio)
+        # 線F26：min_ratio=True 原變 1.0，cosine 衰減全失效
+        min_ratio = 0.1 if isinstance(min_ratio, bool) \
+            else float(min_ratio)
     except (TypeError, ValueError):
         min_ratio = 0.1
     if not math.isfinite(min_ratio):
@@ -1541,18 +1610,41 @@ def checkpoint_path(weights_path: str = None) -> str:
 def save_checkpoint(model, optimizer, episode: int,
                     weights_path: str = None):
     """存 live 權重（state_dict）+ 續訓 checkpoint（Step 14）。"""
+    # 線F26：episode 先驗證（bool/負/壞值原 int() 截斷或
+    # 崩潰，續訓計數倒退）；兩檔先寫 tmp 再依序 replace，
+    # checkpoint 序列化失敗（磁碟滿）不再留下新權重+
+    # 舊 checkpoint 不一致配對；tmp 唯一名防併發互踩。
+    if isinstance(episode, bool):
+        raise ValueError("episode 須為非負整數")
+    try:
+        _ep_f = float(episode)
+    except (TypeError, ValueError):
+        raise ValueError("episode 須為非負整數")
+    if _ep_f != _ep_f or _ep_f in (float("inf"), float("-inf")) \
+            or _ep_f < 0 or _ep_f != int(_ep_f):
+        raise ValueError("episode 須為非負整數")
     path = weights_path or MODEL_WEIGHTS_PATH
-    # 模型線D：原子寫入，存檔中斷不損壞現役權重/指紋
-    for target, payload in (
-            (path, model.state_dict()),
-            (checkpoint_path(path),
-             {"model": model.state_dict(),
-              "optimizer": optimizer.state_dict()
-              if optimizer else None,
-              "episode": int(episode)})):
-        tmp = target + ".tmp"
-        torch.save(payload, tmp)
-        os.replace(tmp, target)
+    _state = model.state_dict()
+    payloads = (
+        (path, _state),
+        (checkpoint_path(path),
+         {"model": _state,
+          "optimizer": optimizer.state_dict()
+          if optimizer else None,
+          "episode": int(_ep_f)}))
+    tmps = []
+    try:
+        for target, payload in payloads:
+            tmp = (target + f".tmp{os.getpid()}"
+                   f".{id(payloads):x}")
+            tmps.append((tmp, target))
+            torch.save(payload, tmp)
+        for tmp, target in tmps:
+            os.replace(tmp, target)
+    finally:
+        for tmp, _target in tmps:
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
 
 def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
@@ -1572,15 +1664,41 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
             print(f"[Brain V2] 拒載舊 checkpoint：{mismatch}，"
                   "不續訓舊權重。", flush=True)
             return 0
+        # 線F26：episode 先驗證再載入；原 episode="x" 在
+        # model/optimizer 已載入後 int() 崩潰回 0，呼叫端
+        # 改載權重檔卻留 checkpoint 的 optimizer 動量配
+        # 另一組權重；負 episode 原回負值使續訓計數倒退。
+        _ep = ckpt.get("episode") if isinstance(ckpt, dict) \
+            else None
+        if isinstance(_ep, bool) or not isinstance(
+                _ep, (int, float)) or float(_ep) != float(_ep) \
+                or float(_ep) in (float("inf"), float("-inf")) \
+                or float(_ep) < 0 \
+                or float(_ep) != int(float(_ep)):
+            print("[Brain V2] 拒載 checkpoint：episode "
+                  f"欄位損壞（{_ep!r}），不續訓。", flush=True)
+            return 0
         _backup = copy.deepcopy(model.state_dict())
+        _opt_backup = None
+        if optimizer is not None:
+            try:
+                _opt_backup = copy.deepcopy(
+                    optimizer.state_dict())
+            except Exception:
+                _opt_backup = None
         try:
             model.load_state_dict(ckpt["model"])
             if optimizer is not None and ckpt.get("optimizer"):
                 optimizer.load_state_dict(ckpt["optimizer"])
         except Exception:
             model.load_state_dict(_backup)
+            if optimizer is not None and _opt_backup is not None:
+                try:
+                    optimizer.load_state_dict(_opt_backup)
+                except Exception:
+                    pass
             raise
-        return int(ckpt.get("episode", 0))
+        return int(_ep)
     except Exception as e:
         print(f"[Brain V2] 警告：checkpoint 載入失敗（{e}），改用權重檔。")
         return 0

@@ -153,6 +153,10 @@ except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     _QT_ERROR = _e
     QWidget = object  # type: ignore
     QTimer = QApplication = QFileDialog = None  # type: ignore
+    # 線H26：原漏列以下名稱，無 Qt 時 handler 觸發 NameError
+    QHBoxLayout = QLabel = QLineEdit = QPushButton = None  # type: ignore
+    QTabWidget = QTableWidget = QTableWidgetItem = None  # type: ignore
+    QTextEdit = QVBoxLayout = None  # type: ignore
     QFrame = QHeaderView = QProgressBar = Qt = QFont = None
     QComboBox = None
     QCheckBox = None
@@ -2000,9 +2004,10 @@ def load_sandbox_leaderboard(base_dir=None) -> dict:
     distribution = cr_class_distribution(state)
     return {"exists": True, "state": state,
             "rows": leaderboard(state),
-            "agents_per_class": int(
-                state.get("agents_per_class")
-                or SANDBOX_AGENTS_PER_CLASS_DEFAULT),
+            "agents_per_class": _sandbox_ui_int(
+                state.get("agents_per_class"),
+                SANDBOX_AGENTS_PER_CLASS_DEFAULT)
+            or SANDBOX_AGENTS_PER_CLASS_DEFAULT,
             "cr_distribution": distribution,
             "cr_distribution_text":
                 format_cr_class_distribution(
@@ -2329,6 +2334,23 @@ def _sparkline(values) -> str:
         for v in vals)
 
 
+def _sandbox_ui_float(value, default=None):
+    """線H26：沙盒頁顯示用有限 float（bool/NaN/Inf/壞值回 default）。"""
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _sandbox_ui_int(value, default=0):
+    """線H26：沙盒頁顯示用 int（bool/NaN/Inf/壞值回 default）。"""
+    number = _sandbox_ui_float(value)
+    return default if number is None else int(number)
+
+
 def sandbox_speed_text(prev, games, now, running=True):
     """沙盒即時推演速度文字（純函式）。
 
@@ -2342,41 +2364,46 @@ def sandbox_speed_text(prev, games, now, running=True):
         return "推演速度：—（沙盒未執行）", None
     if games is None:
         return "推演速度：—（尚無對局數據）", prev
-    try:
-        games = int(games)
-    except (TypeError, ValueError):
+    # 線H26：NaN/Inf/bool/負局數與損壞 prev 原顯示 nan 速率或崩潰
+    games_value = _sandbox_ui_float(games)
+    now_value = _sandbox_ui_float(now)
+    if games_value is None or games_value < 0 or now_value is None:
         return "推演速度：—（對局數據異常）", prev
-    if prev is None:
-        return "推演速度：計算中…（等下一輪刷新）", (games, float(now))
-    prev_games, prev_time = prev
-    dt = float(now) - float(prev_time)
-    dg = games - int(prev_games)
+    games = int(games_value)
+    prev_games = prev_time = None
+    if isinstance(prev, (tuple, list)) and len(prev) == 2:
+        prev_games_value = _sandbox_ui_float(prev[0])
+        prev_time = _sandbox_ui_float(prev[1])
+        if prev_games_value is not None and prev_games_value >= 0 \
+                and prev_time is not None:
+            prev_games = int(prev_games_value)
+    if prev_games is None:
+        return ("推演速度：計算中…（等下一輪刷新）",
+                (games, now_value))
+    dt = now_value - prev_time
+    dg = games - prev_games
     if dt <= 0 or dg < 0:
-        return "推演速度：計算中…", (games, float(now))
+        return "推演速度：計算中…", (games, now_value)
     rate = dg / dt
     return (f"推演速度：{rate:.2f} 局/秒"
             f"（最近 {dt:.0f} 秒新增 {dg} 局，累計 {games} 局）",
-            (games, float(now)))
+            (games, now_value))
 
 
 def format_sandbox_final_speed(result) -> str | None:
     """沙盒結束後本段平均速度（純函式）；數據不足回 None。"""
-    result = result or {}
-    if result.get("error"):
+    if not isinstance(result, dict) or result.get("error"):
         return None
-    games = result.get("games_run")
-    hours = result.get("elapsed_hours")
-    if games is None or hours is None:
+    games_value = _sandbox_ui_float(result.get("games_run"))
+    hours = _sandbox_ui_float(result.get("elapsed_hours"))
+    if games_value is None or hours is None:
         return None
-    try:
-        seconds = float(hours) * 3600.0
-        games = int(games)
-    except (TypeError, ValueError):
-        return None
+    games = int(games_value)
+    seconds = hours * 3600.0
     if seconds <= 0 or games < 0:
         return None
     return (f"本段平均速度：{games / seconds:.2f} 局/秒"
-            f"（共 {games} 局，耗時 {float(hours):.2f} 小時）")
+            f"（共 {games} 局，耗時 {hours:.2f} 小時）")
 
 
 # Step116：沙盒參數預設值與重設備份（純函式）。
@@ -4122,15 +4149,19 @@ class ControlPanel(QWidget):
         if widget is None:
             return "model"
         current_data = getattr(widget, "currentData", None)
-        if callable(current_data) and current_data():
-            return str(current_data())
+        if callable(current_data):
+            data = current_data()
+            # 線H26：損壞/未知 data 原原樣傳後端，改白名單
+            if data in ("model", "heuristic"):
+                return data
         text = ""
         current_text = getattr(widget, "currentText", None)
         if callable(current_text) and current_text():
             text = str(current_text())
         elif hasattr(widget, "text"):
             text = str(widget.text() or "")
-        return "heuristic" if "貪婪" in text else "model"
+        return ("heuristic" if "貪婪" in text
+                or text.strip().lower() == "heuristic" else "model")
 
     @staticmethod
     def _set_progress(bar, running):
@@ -7174,11 +7205,20 @@ class ControlPanel(QWidget):
         except Exception as e:
             info = {"exists": False, "rows": [],
                     "text": f"沙盒狀態讀取失敗：{e}"}
-        rows = info.get("rows") or []
-        state = info.get("state") or {}
-        agents_per_class = int(
-            info.get("agents_per_class")
-            or SANDBOX_AGENTS_PER_CLASS_DEFAULT)
+        # 線H26：狀態檔損壞欄位原 int()/len() 崩潰整頁刷新
+        if not isinstance(info, dict):
+            info = {"exists": False, "rows": [],
+                    "text": "沙盒狀態讀取失敗：格式異常"}
+        rows = [r for r in (info.get("rows") or [])
+                if isinstance(r, dict)] \
+            if isinstance(info.get("rows"), (list, tuple)) else []
+        state = info.get("state") \
+            if isinstance(info.get("state"), dict) else {}
+        agents_per_class = _sandbox_ui_int(
+            info.get("agents_per_class"),
+            SANDBOX_AGENTS_PER_CLASS_DEFAULT)
+        if agents_per_class <= 0:
+            agents_per_class = SANDBOX_AGENTS_PER_CLASS_DEFAULT
         agents_edit = getattr(self, "sandbox_agents_edit", None)
         if sync_agents_input and agents_edit is not None:
             try:
@@ -7186,12 +7226,13 @@ class ControlPanel(QWidget):
             except Exception:
                 pass
         if info.get("exists"):
+            eliminated = state.get("eliminated")
             self.sandbox_summary_label.setText(
-                f"第 {int(state.get('round') or 0)} 輪，"
-                f"累計 {int(state.get('total_games') or 0)} 局，"
+                f"第 {max(0, _sandbox_ui_int(state.get('round')))} 輪，"
+                f"累計 {max(0, _sandbox_ui_int(state.get('total_games')))} 局，"
                 f"現役 {len(rows)} 名 AI"
                 f"（每職業設定 {agents_per_class} 名），"
-                f"累計淘汰 {len(state.get('eliminated') or [])} 名")
+                f"累計淘汰 {len(eliminated) if isinstance(eliminated, (list, tuple)) else 0} 名")
         else:
             self.sandbox_summary_label.setText(
                 "尚無天梯沙盒紀錄（啟動後依每職業 AI 數量"
@@ -7223,18 +7264,26 @@ class ControlPanel(QWidget):
         # Step131 匯入排名區塊
         utable = getattr(self, "sandbox_user_table", None)
         if utable is not None:
-            urows = info.get("user_rows") or []
+            urows = [r for r in (info.get("user_rows") or [])
+                     if isinstance(r, dict)] \
+                if isinstance(info.get("user_rows"),
+                              (list, tuple)) else []
             try:
                 utable.setRowCount(len(urows))
                 for i, r in enumerate(urows):
-                    vals = [r.get("rank") or "-", "★" + str(r["name"]),
-                            r.get("cr") if r.get("cr") is not None else "-",
+                    winrate = _sandbox_ui_float(r.get("winrate"))
+                    cr = _sandbox_ui_float(r.get("cr"))
+                    vals = [r.get("rank") if r.get("rank") is not None
+                            else "-",
+                            "★" + str(r.get("name") or "-"),
+                            f"{cr:.0f}" if cr is not None else "-",
                             r.get("tier") or "-",
-                            (f"{r['winrate']:.1%}" if r.get("winrate")
-                             is not None else "-"),
-                            f"{r.get('wins',0)}-{r.get('losses',0)}"
-                            f"-{r.get('draws',0)}",
-                            r.get("games", 0),
+                            (f"{winrate:.1%}" if winrate is not None
+                             else "-"),
+                            f"{_sandbox_ui_int(r.get('wins'))}"
+                            f"-{_sandbox_ui_int(r.get('losses'))}"
+                            f"-{_sandbox_ui_int(r.get('draws'))}",
+                            _sandbox_ui_int(r.get("games")),
                             "現役" if r.get("in_roster") else "未進名單"]
                     for j, v in enumerate(vals):
                         item = QTableWidgetItem(str(v))
@@ -7465,16 +7514,25 @@ class ControlPanel(QWidget):
         return True
 
     def _fill_sandbox_table(self, rows):
+        # 線H26：損壞列原 float()/格式崩潰、NaN 顯示 nan%
+        rows = [r for r in rows if isinstance(r, dict)] \
+            if isinstance(rows, (list, tuple)) else []
         self.sandbox_table.setRowCount(len(rows))
         for i, row in enumerate(rows):
-            winrate = ("n/a" if row.get("winrate") is None
-                       else f"{row['winrate'] * 100:.1f}%")
-            values = (row.get("rank"), row.get("class_name"),
-                      row.get("name"), row.get("origin_label"),
-                      f"{float(row.get('cr') or 0):.0f}",
-                      row.get("tier"), winrate,
-                      f"{row.get('wins')}-{row.get('losses')}"
-                      f"-{row.get('draws')}", row.get("games"))
+            winrate_value = _sandbox_ui_float(row.get("winrate"))
+            cr_value = _sandbox_ui_float(row.get("cr"))
+            winrate = ("n/a" if winrate_value is None
+                       else f"{winrate_value * 100:.1f}%")
+            values = tuple(
+                "-" if v is None else v for v in (
+                    row.get("rank"), row.get("class_name"),
+                    row.get("name"), row.get("origin_label"),
+                    f"{cr_value:.0f}" if cr_value is not None else "-",
+                    row.get("tier"), winrate,
+                    f"{_sandbox_ui_int(row.get('wins'))}"
+                    f"-{_sandbox_ui_int(row.get('losses'))}"
+                    f"-{_sandbox_ui_int(row.get('draws'))}",
+                    _sandbox_ui_int(row.get("games"))))
             for j, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 try:
@@ -7496,9 +7554,12 @@ class ControlPanel(QWidget):
         thread = getattr(self, "_sandbox_thread", None)
         if thread is None or not thread.is_alive():
             return False
-        now = time.time() if now is None else float(now)
-        last = float(getattr(
-            self, "_sandbox_last_auto_refresh", 0.0) or 0.0)
+        # 線H26：NaN now 原每呼叫都刷新且污染 last
+        now = time.time() if now is None else _sandbox_ui_float(now)
+        if now is None:
+            return False
+        last = _sandbox_ui_float(getattr(
+            self, "_sandbox_last_auto_refresh", 0.0), 0.0)
         interval = 1.0 if force else SANDBOX_AUTO_REFRESH_SEC
         if now - last < interval:
             return False
@@ -7561,10 +7622,14 @@ class ControlPanel(QWidget):
         try:
             hours = float(
                 self.sandbox_hours_edit.text().strip() or "8")
-            games = max(1, int(
-                self.sandbox_games_edit.text().strip() or "6"))
-            if hours <= 0:
+            games = int(
+                self.sandbox_games_edit.text().strip() or "6")
+            # 線H26：nan/inf 時長原顯示啟動後才後端錯誤；
+            # 負/零局數原靜默改 1 局，與錯誤訊息矛盾
+            if not math.isfinite(hours) or hours <= 0:
                 raise ValueError("時長須為正數（小時）")
+            if games < 1:
+                raise ValueError("每輪局數須為正整數")
             from ladder_sandbox import parse_agents_per_class
             agents_per_class = parse_agents_per_class(
                 self.sandbox_agents_edit.text().strip()
@@ -7642,6 +7707,10 @@ class ControlPanel(QWidget):
         self._sandbox_thread.start()
 
     def _on_stop_sandbox(self):
+        if not self._sandbox_running():
+            # 線H26：未執行原誤報「已要求停止」並設停止旗標
+            self.sandbox_log_box.append("沙盒未執行，無需停止")
+            return
         self._sandbox_stop = True
         self.sandbox_log_box.append(
             "已要求停止：將在本局結束後停止"
@@ -8323,18 +8392,25 @@ class ControlPanel(QWidget):
             selected = load_sandbox_selected_model(self.base_dir)
         except Exception:
             options, selected = [], None
-        combo.blockSignals(True) if hasattr(
-            combo, "blockSignals") else None
-        combo.clear()
-        for opt in options:
-            combo.addItem(opt["label"], opt["path"])
-        for i, opt in enumerate(options):
-            if selected and os.path.realpath(
-                    opt["path"]) == os.path.realpath(selected):
-                combo.setCurrentIndex(i)
-                break
-        combo.blockSignals(False) if hasattr(
-            combo, "blockSignals") else None
+        # 線H26：clear/addItem 拋錯原 signals 永久封鎖
+        if hasattr(combo, "blockSignals"):
+            combo.blockSignals(True)
+        try:
+            combo.clear()
+            valid = [o for o in options if isinstance(o, dict)
+                     and o.get("label") and o.get("path")] \
+                if isinstance(options, (list, tuple)) else []
+            for opt in valid:
+                combo.addItem(opt["label"], opt["path"])
+            for i, opt in enumerate(valid):
+                if selected and os.path.realpath(
+                        opt["path"]) == os.path.realpath(selected):
+                    combo.setCurrentIndex(i)
+                    break
+            options = valid
+        finally:
+            if hasattr(combo, "blockSignals"):
+                combo.blockSignals(False)
         running = bool(
             getattr(self, "_sandbox_thread", None) is not None
             and self._sandbox_thread.is_alive())

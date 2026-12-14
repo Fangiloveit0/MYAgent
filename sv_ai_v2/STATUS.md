@@ -407,3 +407,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step245
 流水線彙整：AWR動作歸因、獎勵、條件compile、必殺吸血、增益compile、setup_all守衛。32項 OK。Nai 已開 setup_all 從零訓練。
+
+## Step246
+實機 setup_all 修復：validator 補 counts_as_draw 欄位（覆寫已用漏列擋 compile）。流水線彙整 UI/MCTS/破壞/觸發/訓練更新/召喚/抽牌/傷害/進化。54項 OK。

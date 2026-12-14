@@ -46,6 +46,10 @@ ANTI_OVERFIT_HINT = (
 
 
 def clamp_dropout(rate) -> float:
+    # 線F26：bool 原變上限（dropout=True=0.5、wd=True=0.1
+    # 為預設 1000 倍），壞值回預設不捏造超參數。
+    if isinstance(rate, bool):
+        return DEFAULT_DROPOUT_RATE
     try:
         value = float(rate)
     except (TypeError, ValueError):
@@ -56,6 +60,8 @@ def clamp_dropout(rate) -> float:
 
 
 def clamp_weight_decay(value) -> float:
+    if isinstance(value, bool):
+        return DEFAULT_WEIGHT_DECAY
     try:
         wd = float(value)
     except (TypeError, ValueError):
@@ -67,13 +73,23 @@ def clamp_weight_decay(value) -> float:
 
 def validation_interval(episodes, val_every=None) -> int:
     """驗證間隔 episodes（純函式）：預設約驗證 8 次。"""
+    # 線F26：val_every=True 原每集驗證、Inf 原 OverflowError
+    # 崩潰；episodes 壞值/NaN 同樣崩潰整輪訓練。
     try:
-        every = int(val_every) if val_every else 0
-    except (TypeError, ValueError):
+        every = 0 if isinstance(val_every, bool) or not val_every \
+            else int(float(val_every))
+    except (TypeError, ValueError, OverflowError):
         every = 0
     if every > 0:
         return every
-    total = max(1, int(episodes or 1))
+    try:
+        _ep = 1.0 if isinstance(episodes, bool) \
+            else float(episodes or 1)
+    except (TypeError, ValueError):
+        _ep = 1.0
+    if not math.isfinite(_ep):
+        _ep = 1.0
+    total = max(1, int(_ep))
     return max(5, math.ceil(total / 8))
 
 
@@ -88,11 +104,17 @@ def holdout_opponent_indices(opponent_count, fraction=(
     episodes）平移起點，連續訓練輪次保留集輪替，
     不會永遠漏練同一批對手。
     """
-    count = int(opponent_count or 0)
+    # 線F26：壞 count 原崩潰、bool fraction 原當 1 夾 0.5
+    try:
+        count = 0 if isinstance(opponent_count, bool) \
+            else int(float(opponent_count or 0))
+    except (TypeError, ValueError, OverflowError):
+        return []
     if count < 5:
         return []
     try:
-        frac = float(fraction)
+        frac = DEFAULT_VALIDATION_FRACTION \
+            if isinstance(fraction, bool) else float(fraction)
     except (TypeError, ValueError):
         frac = DEFAULT_VALIDATION_FRACTION
     if not math.isfinite(frac):
@@ -104,7 +126,12 @@ def holdout_opponent_indices(opponent_count, fraction=(
     frac = min(frac, 0.5)
     holdout_n = max(1, min(count - 1, round(count * frac)))
     stride = count / holdout_n
-    start = int(offset or 0) % count
+    try:
+        _off = 0 if isinstance(offset, bool) \
+            else int(float(offset or 0))
+    except (TypeError, ValueError, OverflowError):
+        _off = 0
+    start = _off % count
     indices = []
     for i in range(holdout_n):
         idx = (start + int(i * stride)) % count
