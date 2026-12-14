@@ -6026,12 +6026,28 @@ class SVHeadlessEnv:
                         self.decks[p].append(gen)
                     self.rng.shuffle(self.decks[p])
                 elif atype == "buff_hand_follower":
-                    for c in self.hands[p]:
-                        if c.get("type") == "follower" and \
-                                self._card_filter_ok(act, c):
-                            c["atk"] = max(0, int(
-                                c.get("atk", 0) or 0) + val)
-                            c["hp"] = int(c.get("hp", 0) or 0) + sec
+                    # Step150：target_count>0 為指定 N 張（運載翼龍
+                    # 進化時指定手牌 1 張 +2/+2），此前忽略上限
+                    # 全手牌從者一併增益。手牌指定無動作槽位，
+                    # 以攻血合計最高、次高印刷費用近似玩家選擇
+                    # （同 buff_hand_follower_single）；無
+                    # target_count 維持全體增益。
+                    _pool = [c for c in self.hands[p]
+                             if c.get("type") == "follower"
+                             and self._card_filter_ok(act, c)]
+                    _tc = int(act.get("target_count", 0) or 0)
+                    if 0 < _tc < len(_pool):
+                        _pool = sorted(
+                            _pool,
+                            key=lambda c: (
+                                int(c.get("atk", 0) or 0)
+                                + int(c.get("hp", 0) or 0),
+                                int(c.get("cost", 0) or 0)),
+                            reverse=True)[:_tc]
+                    for c in _pool:
+                        c["atk"] = max(0, int(
+                            c.get("atk", 0) or 0) + val)
+                        c["hp"] = int(c.get("hp", 0) or 0) + sec
                 elif atype == "buff_hand_follower_single":
                     # Step103A2（10853110 誠實的詛咒師‧絲姞進化時）：
                     # 指定 1 張自己手牌中的從者卡 +value/+sec。

@@ -5498,7 +5498,7 @@
     "運載翼龍",
     "キャリーワイバーン"
    ],
-   "reading_notes": "逐段理解:入場曲指定自己場上其他1張從者+2/+2;進化時指定手牌1張從者+2/+2。Step87補完:chosen_other_my_follower排除自身,手牌增益用buff_hand_follower(target_count1;sim目前對符合手牌從者一併增益,為已知近似)。 [近似]進化時指定手牌1張從者+2/+2，buff_hand_follower在sim對符合手牌從者一併增益，無法表達指定單張（原筆記已註明，Step101補[近似]標記）。",
+   "reading_notes": "逐段理解:入場曲指定自己場上其他1張從者+2/+2;進化時指定手牌1張從者+2/+2。Step87補完:chosen_other_my_follower排除自身,手牌增益用buff_hand_follower(target_count=1)。Step150：sim 改尊重 target_count 上限（指定 1 張，啟發式選攻血合計最高者，同 buff_hand_follower_single），不再全手牌一併增益。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -18066,7 +18066,7 @@
     "腐臭的殭屍",
     "腐臭のゾンビ"
    ],
-   "reading_notes": "逐段理解:謝幕曲召喚1張腐臭的殭屍(本體身材2/2)到自己的戰場上，使其失去謝幕曲(remove_last_words=true防遞迴；召喚複本經 _token_template 查表失敗故本就無謝幕曲，與官方一致)。[近似] 召喚複本費用仍缺:腐臭的殭屍官方費用為3費，token_stats.py 靜態表僅有「殭屍」2/2 且 cost=None，「腐臭的殭屍」全名查表失敗，summon 動作無費用欄位，sim 以無費用佔位；待 token_stats 補表時修正。官方原文：official_cht/ja 90051140，技能『【謝幕曲】召喚1張『腐臭的殭屍』到自己的戰場上。使其失去【謝幕曲】。』",
+   "reading_notes": "逐段理解:謝幕曲召喚1張腐臭的殭屍(本體身材2/2)到自己的戰場上，使其失去謝幕曲(remove_last_words=true防遞迴；召喚複本經 _token_template 查表失敗故本就無謝幕曲，與官方一致)。Step150 實跑確認：token_stats 已補「腐臭的殭屍」3費2/2，召喚複本費用正確（Step111E 補表後筆記未同步）。官方原文：official_cht/ja 90051140，技能『【謝幕曲】召喚1張『腐臭的殭屍』到自己的戰場上。使其失去【謝幕曲】。』",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -18251,7 +18251,7 @@
     "月影指環",
     "月影の指輪"
    ],
-   "reading_notes": "逐段理解:倒數護符，頂層countdown=1；常駐光紋(keywords 與頂層 light_rune 皆填，沿用 10734110 前例)；自己的回合結束時，如果自己戰場上的護符卡張數為3以上，則會給予敵方戰場上全部的從者卡與敵方的主戰者3點傷害。[近似] my_amulet_count 指標含土之印計數:module_2_simulator.py _metric 中 my_amulet_count = amulet_count + earth_sigils，官網原文僅計護符卡，巫師土之印在場時條件會提早成立；無排除土之印的 metric，待 metric 區分時修正。官方原文：official_cht/ja 90064210，技能『//自己的回合結束時，如果自己戰場上的護符卡張數為3以上，則會給予敵方戰場上全部的從者卡與敵方的主戰者3點傷害。』",
+   "reading_notes": "逐段理解:倒數護符，頂層countdown=1；常駐光紋(keywords 與頂層 light_rune 皆填，沿用 10734110 前例)；自己的回合結束時，如果自己戰場上的護符卡張數為3以上，則會給予敵方戰場上全部的從者卡與敵方的主戰者3點傷害。Step150 實跑確認：Step137 後 my_amulet_count 計護符實體張數（土之印/證據各為一張護符卡、攜帶數量不重複計），與官方「護符卡張數」一致。官方原文：official_cht/ja 90064210，技能『//自己的回合結束時，如果自己戰場上的護符卡張數為3以上，則會給予敵方戰場上全部的從者卡與敵方的主戰者3點傷害。』",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -18641,7 +18641,7 @@
     "虐殺人偶",
     "ドールスローター"
    ],
-   "reading_notes": "逐段理解:常駐潛行，進化文亦同；謝幕曲召喚1張『無心虐殺者‧菲亞』(官方 10272110，2費1/1)到自己的戰場上。Step101重核修正:召喚動作補 keyword=bane——菲亞官方具【必殺】，但 token_stats.py 無「無心虐殺者‧菲亞」條目，_token_template 查表失敗時關鍵字為空，召喚複本會遺失必殺；以 summon 動作 keyword 欄位補(前例 11012310 召喚好奇的探鼠 keyword=rush)。召喚不觸發入場曲，故菲亞的入場曲(手牌人偶變身為虐殺人偶)於召喚路徑無損失。[近似] 召喚複本費用仍缺:菲亞官方費用為2，token_stats 查表失敗且 summon 動作無費用欄位，sim 以無費用佔位，待 token_stats 補表時修正。官方原文：official_cht/ja 90072130，技能『/召喚1張『無心虐殺者‧菲亞』到自己的戰場上。』 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "逐段理解:常駐潛行，進化文亦同；謝幕曲召喚1張『無心虐殺者‧菲亞』(官方 10272110，2費1/1)到自己的戰場上。Step101重核修正:召喚動作補 keyword=bane——菲亞官方具【必殺】，但 token_stats.py 無「無心虐殺者‧菲亞」條目，_token_template 查表失敗時關鍵字為空，召喚複本會遺失必殺；以 summon 動作 keyword 欄位補(前例 11012310 召喚好奇的探鼠 keyword=rush)。召喚不觸發入場曲，故菲亞的入場曲(手牌人偶變身為虐殺人偶)於召喚路徑無損失。Step150 實跑確認：token_stats 已補「無心虐殺者‧菲亞」2費1/1【必殺】，召喚複本費用/必殺正確（Step111E 補表後筆記未同步）。官方原文：official_cht/ja 90072130，技能『/召喚1張『無心虐殺者‧菲亞』到自己的戰場上。』 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
   {
