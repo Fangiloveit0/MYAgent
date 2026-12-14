@@ -260,3 +260,6 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step188
 變身身分確認（Nai：變身就是變成指定同名卡，效果照同名卡觸發）：怨靈（離場消失）被變身後舊消失特性不保留，變身本身不算消失/破壞（不進墓地），之後破壞照新卡結算進墓地。現行 transform_follower 整體換新實例本就如此，補 test_step188 鎖住，含 step156 回歸共 8項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step189
+數字類型正規化覆蓋稽核：官方類型數字 1從者/2護符/3倒數護符/4法術，Step174/177 修滿場守衛與拉怪池後，仍多處只認字串類型——手牌計數 metric（my_hand_spell/follower/amulet_count 恆0）、葬送條件與素材、融合素材計數、buff_hand_follower(_single)、buff_deck_followers、已破壞護符複本召喚（被當從者）、墓地回收 filter_type、融合護符素材判定、護符卡素材判定、選牌評分從者判定，及 module_1 場上候選排除法術、module_5 證據護符推估、compile 土之印判定。全部改走 _normalized_card_type（或數字集合）。test_step189 6項 OK（修正前5項失敗）；回歸 step25b/144/167/174/177 共38項 OK；全量 discover 2799項失敗18（12 FAIL+6 ERROR）與基準相同。核心契約未變，setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。
