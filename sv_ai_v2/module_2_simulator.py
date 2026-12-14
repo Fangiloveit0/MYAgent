@@ -1133,6 +1133,10 @@ class SVHeadlessEnv:
         ]
         if self.decks[0] and len(self.hands[0]) < MAX_HAND:
             self.hands[0].append(self.decks[0].pop())
+            # Step183：先攻第 5 張為回合抽牌，計入本回合抽牌
+            # （貪婪判定；後攻回合抽牌走 _draw_cards 同樣計入，
+            # 開局留換的替代牌不計）。
+            self.drawn_this_turn[0] = 1
         # Step74：起手牌奧義計數自開局起算
         self.hands = [[self._stamp_skybound(c, side)
                        for c in self.hands[side]]
@@ -7374,16 +7378,22 @@ class SVHeadlessEnv:
             # opp_temp 保留至敵方回合結束。
             self._expire_cost_opp_temp(p)
 
-            self.combo_count[p] = 0
+            # Step183：「本回合」計數器於回合切換時雙方一併
+            # 歸零（原只清結束回合者 p，敵方回合中發生的抽牌/
+            # 連携/連擊/策動會外洩到自己下一回合，貪婪等條件
+            # 誤判成立）。此處在回合結束觸發之後、下一回合
+            # 抽牌之前，結束觸發仍讀到本回合數值，回合抽牌
+            # 計入新回合。
+            self.combo_count = [0, 0]
             self._ensure_state()
-            self.rally_this_turn[p] = 0
-            self.drawn_this_turn[p] = 0
+            self.rally_this_turn = [0, 0]
+            self.drawn_this_turn = [0, 0]
             # Step87 上回合攻擊主戰者歷史 + 本回合事件重置
             self.prev_attacked_leader[p] = bool(
                 self.attacked_leader_this_turn[p])
             self.attacked_leader_this_turn[p] = False
-            self.amulet_acted_this_turn[p] = 0
-            self.evidence_acted_this_turn[p] = 0
+            self.amulet_acted_this_turn = [0, 0]
+            self.evidence_acted_this_turn = [0, 0]
             self.active = opp
             if self.active == 0:
                 self.turn += 1
