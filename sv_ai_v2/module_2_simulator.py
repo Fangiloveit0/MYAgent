@@ -231,6 +231,10 @@ class Follower:
         # Step154：傷害上限 (門檻, 轉變值) 或 None（巨化熊
         # 受到4點以上傷害轉變為3點）；沉默清除、clone 跟隨。
         "damage_cap",
+        # Step156：離開戰場時消失（90051130 怨靈）——破壞/
+        # 返回手牌時改為消失：不進墓地、不觸發謝幕曲、
+        # 不入亡者召還池，改發消失觸發。沉默清除。
+        "vanish_on_leave",
     )
 
     def __init__(self, card: dict, summon_sick: bool = True):
@@ -294,6 +298,9 @@ class Follower:
         _dc_v = int(v2.get("damage_cap_value",
                            card.get("damage_cap_value", 0)) or 0)
         self.damage_cap = (_dc_t, _dc_v) if _dc_t > 0 else None
+        # Step156：離場消失常駐（effects_v2.vanish_on_leave）
+        self.vanish_on_leave = bool(v2.get(
+            "vanish_on_leave", card.get("vanish_on_leave", False)))
         self.extra_attack_used = False
         self.silenced = bool(card.get("silenced", False))
         self.temp_silence_state = None
@@ -512,6 +519,7 @@ class Follower:
                     "cannot_be_attacked",
                     "cannot_be_destroyed_by_effects",
                     "must_be_targeted", "damage_cap", "sevo_face",
+                    "vanish_on_leave",
                     "can_attack", "can_face")}
             self.temp_silence_state["temp_keywords"] = list(
                 self.temp_keywords)
@@ -534,6 +542,7 @@ class Follower:
         self.cannot_be_destroyed_by_effects = False
         self.must_be_targeted = False
         self.damage_cap = None
+        self.vanish_on_leave = False
         self.sevo_face = 0
         self.ignore_ward = False
         self.light_rune = False
@@ -585,6 +594,7 @@ class Follower:
                 self.cannot_be_destroyed_by_effects
             f.must_be_targeted = self.must_be_targeted
             f.damage_cap = self.damage_cap
+            f.vanish_on_leave = self.vanish_on_leave
             f.entered_recorded = self.entered_recorded
             f.silenced = self.silenced
             f.entered_this_turn = self.entered_this_turn
@@ -641,6 +651,8 @@ class Follower:
                 self, "cannot_be_destroyed_by_effects", False)
             f.must_be_targeted = getattr(self, "must_be_targeted", False)
             f.damage_cap = getattr(self, "damage_cap", None)
+            f.vanish_on_leave = getattr(
+                self, "vanish_on_leave", False)
             f.entered_recorded = getattr(
                 self, "entered_recorded", False)
             f.silenced = getattr(self, "silenced", False)
@@ -2688,6 +2700,23 @@ class SVHeadlessEnv:
             else:
                 dead.append(f)
         self.boards[side] = alive
+        # Step156：離場消失者（怨靈）被破壞時改為消失——
+        # 不進墓地/亡者召還池、不觸發謝幕曲與
+        # ally_follower_destroyed，改發雙方消失觸發。
+        _vanished = [f for f in dead
+                     if getattr(f, "vanish_on_leave", False)
+                     and not getattr(f, "silenced", False)]
+        if _vanished:
+            dead = [f for f in dead if f not in _vanished]
+            for f in _vanished:
+                self._ensure_state()
+                self._last_vanished_opp_follower = \
+                    self._snapshot_vanished(f)
+                self._fire_board_triggers(
+                    side, "ally_card_vanished", context_follower=f)
+                self._fire_board_triggers(
+                    1 - side, "opp_card_vanished",
+                    context_follower=f)
         for f in dead:
             self.graveyard[side] += 1
             self._ensure_state()
@@ -4694,6 +4723,11 @@ class SVHeadlessEnv:
             if _seq_key is not None:
                 self._seq_state[_seq_key] = _seq + 1
 
+            # Step156：同一隨機目標快取（11052110 長居守墓人
+            # 「使1張隨機死者從者獲得+2/+2與突進」同一張；
+            # 後續 action 標 same_target_as_previous 時沿用
+            # 本分支前一隨機選取，不再獨立抽選）。
+            _prev_random_targets = []
             for act in br.get("actions", []):
                 atype = act.get("action_type", "")
                 val = int(act.get("value", 0))
@@ -4715,13 +4749,24 @@ class SVHeadlessEnv:
                         self_follower=self_follower))}
 
                 def targets(default):
-                    return self._resolve_targets(
+                    # Step156：沿用同分支前一隨機目標（仍在場
+                    # 者）；無快取時退回正常解析。
+                    if act.get("same_target_as_previous") and \
+                            _prev_random_targets:
+                        return [(s_, f_) for s_, f_ in
+                                _prev_random_targets
+                                if f_ in self.boards[s_]]
+                    got = self._resolve_targets(
                         act, p, t_idx, chosen_opp, chosen_my,
                         self_follower, context_follower, default,
                         # Step102A：chosen_*_card 需執行中卡片身分
                         # （排除自身「其他卡片」）與 trigger（同
                         # trigger 獎勵分支啟發式用）。
                         executing_card=card, trigger=trigger)
+                    if str(act.get("target", "")).startswith(
+                            "random_") and got:
+                        _prev_random_targets[:] = list(got)
+                    return got
 
                 if atype == "draw":
                     if target == "both_players":
@@ -5012,7 +5057,19 @@ class SVHeadlessEnv:
                         if f not in self.boards[side]:
                             continue
                         self.boards[side].remove(f)
-                        if len(self.hands[side]) < MAX_HAND:
+                        # Step156：離場消失者返回手牌時改消失
+                        if getattr(f, "vanish_on_leave", False) \
+                                and not getattr(
+                                    f, "silenced", False):
+                            self._last_vanished_opp_follower = \
+                                self._snapshot_vanished(f)
+                            self._fire_board_triggers(
+                                side, "ally_card_vanished",
+                                context_follower=f)
+                            self._fire_board_triggers(
+                                1 - side, "opp_card_vanished",
+                                context_follower=f)
+                        elif len(self.hands[side]) < MAX_HAND:
                             self.hands[side].append(
                                 self._stamp_skybound(
                                     self._reset_cost_mods(
