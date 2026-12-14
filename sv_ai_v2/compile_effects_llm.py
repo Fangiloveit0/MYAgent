@@ -758,6 +758,14 @@ _TRIGGER_MARKERS = [
     ("遊戲開始時", "unsupported"),
     ("敵方抽取卡片時", "unsupported"),
     ("敵方抽牌時", "unsupported"),
+    # 線D23：自己抽取卡片時原被主語殘渣守衛誤判 unsupported；
+    # 雙方抽牌監視未建模，原誤歸自己 card_drawn
+    ("每當自己抽取卡片時", "card_drawn"),
+    ("當自己抽取卡片時", "card_drawn"),
+    ("自己抽取卡片時", "card_drawn"),
+    ("每當自己抽牌時", "card_drawn"),
+    ("雙方抽取卡片時", "unsupported"),
+    ("雙方抽牌時", "unsupported"),
     # Step74：進化後=進化觸發賦予（非主動進化自身）
     ("此從者超進化後", "super_evolve"),
     ("這張卡片超進化後", "super_evolve"),
@@ -1143,8 +1151,16 @@ def _extract_actions(segment: str, token_stat_map=None):
             acts.append(_act("dmg_follower", var_mult,
                              target="chosen_opp_follower",
                              value_source=var_src))
-        if re.search(r"(?:抽取|抽)X\s*張", seg):
-            acts.append(_act("draw", var_mult, value_source=var_src))
+        if m := re.search(
+                r"(雙方(?:玩家)?各|自己(?:和|與|及)敵方各"
+                r"|敵方(?:和|與|及)自己各|(?:使|讓)?敵方|自己)?"
+                r"(?:抽取|抽)X\s*張", seg):
+            # 線D23：變量抽牌原丟目標（敵方/雙方各抽X 誤歸自己）
+            _who = m.group(1) or ""
+            _tgt = ("both_players" if "各" in _who else
+                    "opp_leader" if "敵方" in _who else "")
+            acts.append(_act("draw", var_mult, value_source=var_src,
+                             **({"target": _tgt} if _tgt else {})))
     if m := re.search(r"(?:1個敵方從者|敵方從者)[^。；;]*?等同於([^。；;，,]+?)的傷害", seg):
         src = _value_source_of(m.group(1))
         if src:
@@ -1167,10 +1183,17 @@ def _extract_actions(segment: str, token_stat_map=None):
                              value_source=src))
         else:
             needs_llm = True
-    if m := re.search(r"(?:抽取|抽)等同於([^。；;，,]+?)的(?:牌|卡片)", seg):
-        src = _value_source_of(m.group(1))
+    if m := re.search(
+            r"(雙方(?:玩家)?各|自己(?:和|與|及)敵方各"
+            r"|敵方(?:和|與|及)自己各|(?:使|讓)?敵方|自己)?"
+            r"(?:抽取|抽)等同於([^。；;，,]+?)的(?:牌|卡片)", seg):
+        src = _value_source_of(m.group(2))
         if src:
-            acts.append(_act("draw", 1, value_source=src))
+            _who = m.group(1) or ""
+            _tgt = ("both_players" if "各" in _who else
+                    "opp_leader" if "敵方" in _who else "")
+            acts.append(_act("draw", 1, value_source=src,
+                             **({"target": _tgt} if _tgt else {})))
         else:
             needs_llm = True
     if m := re.search(r"回復(?:自己的|我方)?主戰者等同於([^。；;，,]+?)的生命", seg):
@@ -1197,36 +1220,66 @@ def _extract_actions(segment: str, token_stat_map=None):
     # 線B15：自己+敵方分別抽原 elif 只剩敵方；「自己和敵方
     # 各抽」原只剩自己；「抽取N張從者卡」原被一般抽牌重複
     # 命中（draw+tutor 雙計）。改逐一掃描分類，檢索形交 tutor。
-    _both_m = re.search(
-        r"(?:雙方(?:玩家)?|自己(?:和|與|及)敵方|敵方(?:和|與|及)自己)"
-        r"各抽" + _NUM + r"張", seg)
-    if _both_m:
-        acts.append(_act("draw", _n(_both_m.group(1)),
-                         target="both_players"))
-    elif m := re.search(r"抽牌直到手牌有" + _NUM + r"張", seg):
-        acts.append(_act("draw_until", _n(m.group(1))))
-    elif re.search(r"抽牌直到手牌上限", seg):
-        acts.append(_act("draw_until", 9))  # MAX_HAND=9
-    else:
-        for m in re.finditer(
-                r"(敵方|自己)?(?:使敵方)?(抽出|抽取|抽)"
-                + _NUM + r"張([^。；;，,]{0,24})", seg):
-            _who, _verb, _num, _tail = m.groups()
-            _qual = re.match(
-                r"(?:不同名稱的|費用(?:為)?\d+|具有|擁有"
-                r"|攻擊力|生命值|" + _CLASS_PAT
-                + r"|從者|法術|護符)", _tail or "")
-            if _verb in ("抽出", "抽取") and _qual:
-                continue  # 檢索形，tutor 段處理（counts_as_draw）
-            if _verb == "抽" and _qual and not (_tail or "").startswith(
-                    ("從者", "法術", "護符")):
-                continue  # 抽N張費用X以下的卡=tutor 形
-            if _verb == "抽出":
-                continue  # 抽出=tutor counts_as_draw（下方）
-            _tgt = "opp_leader" if (
-                _who == "敵方" or "使敵方" in m.group(0)) else ""
-            acts.append(_act("draw", _n(_num),
-                             **({"target": _tgt} if _tgt else {})))
+    # 線D23：雙方/抽到N張與其他抽牌原 elif 互斥漏抽（抽1，
+    # 雙方各抽1 只剩雙方）；「雙方抽/每位玩家抽/雙方各抽取」
+    # 原只抽自己；draw_until 變為/達到/為 與敵方/雙方目標
+    # 遺失。改三類全掃描、跳過已佔 span、依原文順序輸出。
+    _draw_found = []  # (pos, act)
+    _draw_spans = []
+    for m in re.finditer(
+            r"(?:雙方(?:玩家)?|每位玩家|所有玩家"
+            r"|自己(?:和|與|及)敵方|敵方(?:和|與|及)自己)"
+            r"各?(?:抽取|抽)" + _NUM + r"張", seg):
+        _draw_found.append((m.start(), _act(
+            "draw", _n(m.group(1)), target="both_players")))
+        _draw_spans.append(m.span())
+    for m in re.finditer(
+            r"(雙方(?:玩家)?|自己(?:和|與|及)敵方"
+            r"|敵方(?:和|與|及)自己|(?:使|讓)?敵方|自己)?"
+            r"各?抽(?:牌|取卡片)?直到手牌"
+            r"(?:有|變為|達到|達|為)" + _NUM + r"張", seg):
+        _who = m.group(1) or ""
+        _tgt = ("both_players" if re.search(
+                    r"雙方|和敵方|與敵方|及敵方|敵方(?:和|與|及)自己",
+                    _who)
+                else "opp_leader" if "敵方" in _who else "")
+        _draw_found.append((m.start(), _act(
+            "draw_until", _n(m.group(2)),
+            **({"target": _tgt} if _tgt else {}))))
+        _draw_spans.append(m.span())
+    for m in re.finditer(
+            r"(雙方(?:玩家)?|自己(?:和|與|及)敵方"
+            r"|敵方(?:和|與|及)自己|(?:使|讓)?敵方|自己)?"
+            r"各?抽(?:牌|取卡片)?直到手牌上限", seg):
+        _who = m.group(1) or ""
+        _tgt = ("both_players" if re.search(
+                    r"雙方|和敵方|與敵方|及敵方|敵方(?:和|與|及)自己",
+                    _who)
+                else "opp_leader" if "敵方" in _who else "")
+        _draw_found.append((m.start(), _act(
+            "draw_until", 9,  # MAX_HAND=9
+            **({"target": _tgt} if _tgt else {}))))
+        _draw_spans.append(m.span())
+    for m in re.finditer(
+            r"(敵方|自己)?(?:使敵方)?(抽出|抽取|抽)"
+            + _NUM + r"張([^。；;，,]{0,24})", seg):
+        if any(a <= m.start() < b for a, b in _draw_spans):
+            continue  # 已由雙方/draw_until 句式承載
+        _who, _verb, _num, _tail = m.groups()
+        _qual = re.match(
+            r"(?:不同名稱的|費用(?:為)?\d+|費用(?:最高|最低)"
+            r"|具有|擁有|攻擊力|生命值|" + _CLASS_PAT
+            + r"|從者|法術|護符)", _tail or "")
+        if _qual:
+            continue  # 檢索形，tutor 段處理（counts_as_draw）
+        if _verb == "抽出":
+            continue  # 抽出=tutor counts_as_draw（下方）
+        _tgt = "opp_leader" if (
+            _who == "敵方" or "使敵方" in m.group(0)) else ""
+        _draw_found.append((m.start(), _act(
+            "draw", _n(_num),
+            **({"target": _tgt} if _tgt else {}))))
+    acts.extend(a for _, a in sorted(_draw_found))
 
     # --- 分配傷害（線C13：原無句式，「對敵方全體從者分配
     # 5點」誤解析為全體各5點 dmg_all_opp；總量分配須用
@@ -1420,6 +1473,35 @@ def _extract_actions(segment: str, token_stat_map=None):
         acts.append(_act("destroy_follower", target=tgt,
                          target_count=_n(m.group(1)),
                          **_filter_cost_kwargs(m.group(0))))
+    # 線E22：指定破壞關鍵字過濾（具有【守護】的敵方從者/
+    # 敵方守護從者）原無解析整段丟失；sim eligible 與
+    # legal mask 皆支援 filter_keyword（mask 本線泛化）。
+    _kw_alt = "(?:" + "|".join(_KEYWORD_ZH) + ")"
+    for m in re.finditer(
+            r"(?:破壞|消滅)(?:1個|指定1個)(?:具有|擁有)?【?("
+            + _kw_alt + r")】?的?(敵方|自己的)?從者", seg):
+        if "隨機" in seg[max(0, m.start() - 2):m.start()]:
+            continue
+        _side = m.group(2)
+        acts.append(_act(
+            "destroy_opp_follower" if _side == "敵方"
+            else "destroy_follower",
+            target=("chosen_opp_follower" if _side == "敵方"
+                    else "chosen_my_follower" if _side == "自己的"
+                    else "chosen_any_follower"),
+            filter_keyword=_KEYWORD_ZH[m.group(1)]))
+    for m in re.finditer(
+            r"(?:破壞|消滅)(?:1個|指定1個)(敵方|自己的)【?("
+            + _kw_alt + r")】?從者", seg):
+        if "隨機" in seg[max(0, m.start() - 2):m.start()]:
+            continue
+        _side = m.group(1)
+        acts.append(_act(
+            "destroy_opp_follower" if _side == "敵方"
+            else "destroy_follower",
+            target=("chosen_opp_follower" if _side == "敵方"
+                    else "chosen_my_follower"),
+            filter_keyword=_KEYWORD_ZH[m.group(2)]))
     # Step26B：指定破壞費用過濾（以下/以上/範圍/等於，敵我皆可；
     # sim mask 與 _resolve_targets 同步過濾，超費不可選）
     if not re.search(r"(?:破壞|消滅)隨機", seg):
@@ -2044,38 +2126,87 @@ def _extract_actions(segment: str, token_stat_map=None):
 
     # --- 複製（先於召喚，避免「召喚複製」被當一般召喚）---
     copied = False
-    if re.search(r"召喚" + _NUM + r"個與自己的從者相同能力的複製", seg):
-        # 未指定複製對象：隨機我方從者近似（determinized rng）
-        acts.append(_act("copy_follower", 1, target="random_my_follower"))
+    # 線C21：複製落場陣營（原「在敵方戰場上召喚複製」落自己場）
+    _copy_side = "opp" if re.search(
+        r"(?:在|到)敵方(?:戰場|場)上[^。；;]*複製"
+        r"|複製[^。；;]*(?:到|至)敵方(?:戰場|場)上", seg) else ""
+    if m := re.search(r"召喚" + _NUM + r"個與(自己的|敵方)從者相同能力的複製",
+                      seg):
+        # 未指定複製對象：隨機近似（determinized rng）；張數原忽略
+        acts.append(_act(
+            "copy_follower", _n(m.group(1)),
+            target="random_my_follower" if m.group(2) == "自己的"
+            else "random_opp_follower", side=_copy_side))
         copied = True
-    elif m := re.search(r"複製" + _NUM + r"個" + _CF + r"自己的" + _CF
-                        + r"從者", seg):
-        acts.append(_act("copy_follower", _n(m.group(1)),
-                         target="chosen_my_follower",
+    elif m := re.search(r"(隨機)?複製(?:指定)?" + _NUM + r"個" + _CF
+                        + r"自己的" + _CF + r"從者", seg) or re.search(
+            r"(隨機)?複製自己的" + _NUM + r"個" + _CF + r"從者", seg):
+        # 線C21：隨機複製原誤作指定
+        acts.append(_act("copy_follower", _n(m.group(2)),
+                         target="random_my_follower" if m.group(1)
+                         else "chosen_my_follower", side=_copy_side,
                          **_filter_cost_kwargs(m.group(0))))
         copied = True
     if re.search(r"將其加入(?:自己的)?手牌", seg):
         # Step34A：破壞並將其加入手牌近似複製指定敵方原卡
         acts.append(_act("copy_to_hand", 1, target="chosen_opp_follower"))
         copied = True
-    if m := re.search(r"將(?:此卡|這張卡)的複製" + _NUM + r"張加入手牌", seg):
+    if m := re.search(r"將(?:此卡|這張卡)的複製" + _NUM
+                      + r"張加入(?:自己的)?手牌", seg) or re.search(
+            r"複製" + _NUM + r"張(?:此卡|這張卡)加入(?:自己的)?手牌", seg):
         acts.append(_act("copy_to_hand", _n(m.group(1)), source="copy_self"))
         copied = True
-    elif re.search(r"將(?:此卡|這張卡)的複製加入手牌|將(?:此卡|這張卡)複製到手牌"
-                 r"|複製此卡加入手牌", seg):
+    elif re.search(r"將(?:此卡|這張卡)的複製加入(?:自己的)?手牌"
+                   r"|將(?:此卡|這張卡)複製到手牌"
+                   r"|複製(?:此卡|這張卡)[，,]?加入(?:自己的)?手牌", seg):
         acts.append(_act("copy_to_hand", 1, source="copy_self"))
         copied = True
+    # 線C21：隨機複製敵方手牌/牌組入手（sim 動作既有，compile
+    # 原無句式）；無「隨機」指定語意不明，維持 needs_llm 不猜
+    if m := re.search(r"隨機複製敵方(手牌|牌組|牌堆)(?:中)?(?:的)?"
+                      + _NUM + r"張", seg) or re.search(
+            r"隨機複製" + _NUM + r"張敵方(手牌|牌組|牌堆)", seg):
+        _src, _cnt = ((m.group(1), m.group(2)) if m.group(1) in
+                      ("手牌", "牌組", "牌堆")
+                      else (m.group(2), m.group(1)))
+        acts.append(_act("copy_opp_hand_to_hand" if _src == "手牌"
+                         else "copy_opp_deck_to_hand", _n(_cnt)))
+        copied = True
     # Step72：複製敵方/自身/複製加入手牌
-    if m := re.search(r"複製" + _NUM + r"個" + _CF + r"敵方" + _CF
-                      + r"從者", seg):
-        acts.append(_act("copy_follower", _n(m.group(1)),
-                         target="chosen_opp_follower",
+    if m := re.search(r"(隨機)?複製(?:指定)?" + _NUM + r"個" + _CF
+                      + r"敵方" + _CF + r"從者", seg) or re.search(
+            r"(隨機)?複製敵方的" + _NUM + r"個" + _CF + r"從者", seg):
+        acts.append(_act("copy_follower", _n(m.group(2)),
+                         target="random_opp_follower" if m.group(1)
+                         else "chosen_opp_follower", side=_copy_side,
                          **_filter_cost_kwargs(m.group(0))))
         copied = True
-    if re.search(r"召喚" + _NUM + r"個與(?:此從者|自身|這張卡片)相同能力的複製", seg):
-        acts.append(_act("copy_follower", 1, target="self"))
+    if m := re.search(r"召喚" + _NUM
+                      + r"個與(?:此從者|自身|這張卡片)相同能力的複製", seg):
+        # 線C21：張數原忽略（召喚2個只複製1）
+        acts.append(_act("copy_follower", _n(m.group(1)), target="self",
+                         side=_copy_side))
         copied = True
-    if m := re.search(r"將1個(敵方|自己的)" + _CF + r"從者的複製加入(?:自己的)?手牌", seg):
+    elif m := re.search(
+            r"(?:將(?:此從者|此卡|這張卡)(?:的)?複製" + _NUM
+            + r"[張個]召喚|召喚" + _NUM + r"[張個](?:此從者|此卡|這張卡)的複製"
+            r"|將(?:此從者|此卡|這張卡)的複製召喚"
+            r"|召喚(?:此從者|此卡|這張卡)的複製"
+            r"|複製(?:此從者|自身)(?![^。；;]*加入手牌))", seg):
+        acts.append(_act("copy_follower",
+                         _n(m.group(1) or m.group(2) or 1),
+                         target="self", side=_copy_side))
+        copied = True
+    if m := re.search(r"將" + _NUM + r"[個張](敵方|自己的)" + _CF
+                      + r"從者的複製召喚", seg):
+        acts.append(_act("copy_follower", _n(m.group(1)),
+                         target="chosen_opp_follower"
+                         if m.group(2) == "敵方" else "chosen_my_follower",
+                         side=_copy_side,
+                         **_filter_cost_kwargs(m.group(0))))
+        copied = True
+    if m := re.search(r"將(?:1[個張])?(敵方|自己的)" + _CF
+                      + r"從者的複製加入(?:自己的)?手牌", seg):
         acts.append(_act("copy_to_hand", 1,
                          target="chosen_opp_follower"
                          if m.group(1) == "敵方" else "chosen_my_follower",
@@ -2235,19 +2366,31 @@ def _extract_actions(segment: str, token_stat_map=None):
              r"|(?:具有|擁有)【?[^】的]+】?的"
              r"|(?:攻擊力|生命值)(?:為)?\d+(?:以下|以上)的?"
              + r"|" + _CLASS_PAT + r")*)")
+    # 線D23：裸「抽取N張卡片」是一般抽牌，原 tutor 無條件
+    # 命中與 draw 雙計（敵方抽取的 tutor 還歸自己）；僅
+    # 抽出、或有限定詞/類型/費用最高最低時才是檢索形。
+    # 「抽N張從者卡」原丟類型只剩一般抽，改檢索形承載。
     if m := re.search(r"(?:從(?:自己的)?牌組中?|由牌庫|從牌庫中?)?"
-                      r"(?:抽出|抽取|抽(?=\d+張(?:費用|不同名稱|具有|擁有|攻擊力|生命值)))"
+                      r"(?P<verb>抽出|抽取|抽(?=\d+張(?:費用|不同名稱|具有|擁有|攻擊力|生命值|從者|法術|護符)))"
                       + _NUM + r"張" + _QUAL
                       + r"(從者|法術|護符)?(?:卡片|卡)?", seg):
-        ftype = {"從者": "follower", "法術": "spell",
-                 "護符": "amulet"}.get(m.group(3) or "", "")
-        acts.append(_act(
-            "tutor", _n(m.group(1)), source="deck",
-            filter_type=ftype, counts_as_draw=True,
-            **_filter_cost_kwargs(m.group(0)),
-            **_class_filter_kwargs(m.group(2) or ""),
-            **_tutor_qualifier_kwargs(m.group(0))))
-        tutored = True
+        _extreme = bool(re.search(
+            r"張費用(?:最高|最低)", seg[m.start():m.start() + 24]))
+        # group: verb / 張數(_NUM) / 限定詞(_QUAL) / 類型
+        if m.group("verb") == "抽出" or m.group(3) or m.group(4) \
+                or _extreme:
+            ftype = {"從者": "follower", "法術": "spell",
+                     "護符": "amulet"}.get(m.group(4) or "", "")
+            acts.append(_act(
+                "tutor", _n(m.group(2)), source="deck",
+                filter_type=ftype, counts_as_draw=True,
+                **_filter_cost_kwargs(m.group(0)),
+                **_class_filter_kwargs(m.group(3) or ""),
+                **_tutor_qualifier_kwargs(m.group(0))))
+            tutored = True
+            if _extreme:
+                # 費用最高/最低無 filter 欄位承載，不靜默近似
+                needs_llm = True
     if m := re.search(r"檢索" + _NUM + r"張" + _QUAL
                       + r"(從者|法術|護符)?(?:卡片|卡)?", seg):
         # Step25B/26B 費用過濾；Step72 職業過濾。
@@ -2329,8 +2472,11 @@ def _extract_actions(segment: str, token_stat_map=None):
             acts.append(_act("add_to_hand", _n(m.group(1)), source="generated",
                              filter_type=ftype,
                              **_filter_cost_kwargs(m.group(0))))
-        elif m := re.search(r"將" + _NUM + r"張([^。；;，,]{1,12}?)加入(?:自己的)?手牌", seg):
+        elif (m := re.search(r"將" + _NUM + r"張([^。；;，,]{1,12}?)加入(?:自己的)?手牌", seg)) \
+                and not (copied and "複製" in m.group(2)):
             # Step34A：無引號具名生成卡先查 token 表，查到不標記
+            # 線C21：「將1張自己的從者的複製加入手牌」已由
+            # copy_to_hand 承載，原另生成佔位卡多入手1張
             hit = lookup_token(m.group(2), token_stat_map)
             if hit:
                 kws = hit.get("keywords") or []
@@ -2483,51 +2629,112 @@ def _extract_actions(segment: str, token_stat_map=None):
         _sd = ("opp" if m.group(1) == "敵方"
                else "my" if m.group(1) == "自己的" else "")
         acts.append(_act("banish_amulet", side=_sd))
-    if m := re.search(r"使1個" + _CF + r"(敵方|自己的)" + _CF
-                      + r"從者變身為(\d+)/(\d+)的?([^。；;，,]+)?", seg):
-        tgt = ("chosen_my_follower" if m.group(1) == "自己的"
-               else "chosen_opp_follower")
-        acts.append(_act("transform_follower", int(m.group(2)), target=tgt,
-                         hp_value=int(m.group(3)),
-                         token_name=(m.group(4) or "").strip(" 。"),
-                         **_filter_cost_kwargs(m.group(0))))
-    elif m := re.search(r"使1個" + _CF + r"(敵方|自己的)" + _CF
-                        + r"從者變身為「([^」]+)」", seg):
-        # Step26A 具名變身查表；查不到 needs_llm（sim 1/1 佔位）
-        tgt = ("chosen_my_follower" if m.group(1) == "自己的"
-               else "chosen_opp_follower")
-        hit = lookup_token(m.group(2), token_stat_map)
-        if hit:
-            kws = hit.get("keywords") or []
-            acts.append(_act(
-                "transform_follower", hit["atk"], target=tgt,
-                keyword=kws[0] if kws else "", hp_value=hit["hp"],
-                token_name=m.group(2),
-                **_filter_cost_kwargs(m.group(0))))
+    # 線A24：變身二輪。原只認「使1個敵方/自己的從者變身為
+    # X/Y」等四式：隨機/多指定/其他/將/我方/陣營前置
+    # （自己的1個）/全體語序（全體自己的、無使）/具名全體與
+    # 自身具名皆漏解析，同段有其他動作時靜默遺失且不標
+    # needs_llm；同段第二筆變身亦被 search 吃掉。改逐筆
+    # finditer 統一解析（sim _resolve_targets 已支援
+    # random_*/all_*/chosen_other_*）。手牌變身語意不明
+    # （transform_hand_card/transform_self_in_hand 各有專屬
+    # 路徑）不猜、維持 needs_llm。
+    _TR_SUBJ = (
+        r"(?:(?P<self>自身|此從者)"
+        r"|(?:使|將)?隨機(?P<rcnt>" + _NUM + r")個" + _CF
+        + r"(?P<rside>敵方|自己的|我方)?" + _CF + r"從者"
+        r"|(?:使|將)(?P<side1>敵方|自己|我方)的(?P<cnt1>" + _NUM
+        + r")個" + _CF + r"從者"
+        r"|(?:使|將)(?P<ocnt>" + _NUM + r")個" + _CF
+        + r"(?P<oside>敵方|自己的|我方|其他)?" + _CF
+        + r"(?P<oother>其他)?從者"
+        r"|(?:使|將)其他(?P<ocnt2>" + _NUM + r")個" + _CF
+        + r"(?P<oside2>敵方|自己的|我方)?" + _CF + r"從者"
+        r"|(?:使|將)?(?P<all>敵方全體|全體敵方|自己的全體|"
+        r"全體自己的|我方全體|全體我方|自己的其他全體|"
+        r"其他全體自己的|所有其他|其他全體|所有|全體)"
+        + _CF + r"從者)")
+    for m in re.finditer(
+            _TR_SUBJ + r"變身為(?:(?P<atk>\d+)/(?P<hp>\d+)的?"
+            r"(?P<name>[^。；;，,]+)?|「(?P<qname>[^」]+)」)", seg):
+        if m.group("self"):
+            tgt, cnt = "self", 1
+        elif m.group("rcnt"):
+            cnt = _n(m.group("rcnt"))
+            tgt = ("random_my_follower"
+                   if m.group("rside") in ("自己的", "我方")
+                   else "random_opp_follower"
+                   if m.group("rside") == "敵方"
+                   else "random_follower")
+        elif m.group("all"):
+            cnt = 1
+            _a = m.group("all")
+            tgt = ("all_other_my_followers"
+                   if _a in ("自己的其他全體", "其他全體自己的")
+                   else "all_my_followers"
+                   if _a in ("自己的全體", "全體自己的",
+                             "我方全體", "全體我方")
+                   else "all_opp_followers"
+                   if _a in ("敵方全體", "全體敵方")
+                   else "all_other_followers"
+                   if _a in ("所有其他", "其他全體")
+                   else "all_followers")
         else:
-            acts.append(_act("transform_follower", 0, target=tgt,
-                             token_name=m.group(2),
-                             **_filter_cost_kwargs(m.group(0))))
-            needs_llm = True
-    if m := re.search(r"使1個" + _CF + r"從者變身為(\d+)/(\d+)的?([^。；;，,]+)?", seg):
-        acts.append(_act("transform_follower", int(m.group(1)),
-                         target="chosen_any_follower",
-                         hp_value=int(m.group(2)),
-                         token_name=(m.group(3) or "").strip(" 。"),
-                         **_filter_cost_kwargs(m.group(0))))
-    if m := re.search(r"(?:自身|此從者)變身為(\d+)/(\d+)的?([^。；;，,]+)?", seg):
-        acts.append(_act("transform_follower", int(m.group(1)),
-                         target="self", hp_value=int(m.group(2)),
-                         token_name=(m.group(3) or "").strip(" 。")))
-    elif m := re.search(r"使(?:自己的全體|敵方全體|所有)" + _CF
-                        + r"從者變身為(\d+)/(\d+)的?([^。；;，,]+)?", seg):
-        tgt = ("all_my_followers" if "自己的全體" in m.group(0)
-               else "all_opp_followers" if "敵方全體" in m.group(0)
-               else "all_followers")
-        acts.append(_act("transform_follower", int(m.group(1)),
-                         target=tgt, hp_value=int(m.group(2)),
-                         token_name=(m.group(3) or "").strip(" 。"),
-                         **_filter_cost_kwargs(m.group(0))))
+            _side = (m.group("side1") or m.group("oside")
+                     or m.group("oside2"))
+            cnt = _n(m.group("cnt1") or m.group("ocnt")
+                     or m.group("ocnt2"))
+            _other = bool(m.group("ocnt2")) or _side == "其他" \
+                or bool(m.group("oother"))
+            if _other and _side not in ("敵方", "自己的", "我方",
+                                        "自己"):
+                tgt = "chosen_other_any_follower"
+            elif _side == "敵方":
+                tgt = "chosen_opp_follower"
+            elif _side in ("自己的", "我方", "自己"):
+                tgt = "chosen_my_follower"
+            else:
+                tgt = "chosen_any_follower"
+        _kw = ""
+        if m.group("qname"):
+            _nm = m.group("qname")
+            hit = lookup_token(_nm, token_stat_map)
+            if hit:
+                _kws = hit.get("keywords") or []
+                _kw = _kws[0] if _kws else ""
+                if len(_kws) > 1:
+                    needs_llm = True  # keyword 欄只承載一個
+                acts.append(_act(
+                    "transform_follower", hit["atk"], target=tgt,
+                    keyword=_kw, hp_value=hit["hp"],
+                    token_name=_nm, target_count=cnt,
+                    **_filter_cost_kwargs(m.group(0))))
+            else:
+                # Step26A：具名查不到 needs_llm（sim 佔位）
+                acts.append(_act(
+                    "transform_follower", 0, target=tgt,
+                    token_name=_nm, target_count=cnt,
+                    **_filter_cost_kwargs(m.group(0))))
+                needs_llm = True
+        else:
+            _nm = (m.group("name") or "").strip(" 。")
+            # 「1/1且擁有【守護】的青蛙」：關鍵字原污染
+            # token_name 且遺失，剝出承載（多個只承載一）
+            _km = re.findall(r"(?:擁有|與|和)([疾馳突進守護必殺吸血潛伏潛行威壓威懾障壁雙重攻擊三重攻擊]+)", _nm)
+            if _km:
+                _found = [_KEYWORD_ZH[k] for k in _km
+                          if k in _KEYWORD_ZH]
+                if _found:
+                    _kw = _found[0]
+                if len(_km) > 1 or len(_found) != len(_km):
+                    needs_llm = True
+                _nm = re.sub(r"且?擁有[^的]*的", "", _nm)
+                _nm = _nm.strip(" 。與和")
+            acts.append(_act(
+                "transform_follower", int(m.group("atk")),
+                target=tgt, keyword=_kw,
+                hp_value=int(m.group("hp")), token_name=_nm,
+                target_count=cnt,
+                **_filter_cost_kwargs(m.group(0))))
     # 線D16：暫時奪取（直到回合結束）sim 無歸還機制，
     # 標 needs_llm 不靜默編永久奪取。
     if re.search(r"直到[^。；;]*回合結束[^。；;]*"
@@ -2795,12 +3002,26 @@ def _extract_actions(segment: str, token_stat_map=None):
                 re.search(rf"(?:敵方全體從者|所有敵方從者)[^。；;]{{0,8}}?(?:獲得|給予|賦予)[^。；;]{{0,6}}【?{zh}】?", seg):
             acts.append(_act("gain_keyword", keyword=en,
                              target="all_opp_followers", duration=duration))
-        elif re.search(rf"(?:給予|賦予)1個敵方從者[^。；;]{{0,6}}【?{zh}】?", seg):
+        elif re.search(rf"(?:給予|賦予)(?:敵方從者全體|敵方全部從者)[^。；;]{{0,6}}【?{zh}】?", seg) or \
+                re.search(rf"(?:敵方從者全體|敵方全部從者)[^。；;]{{0,8}}?(?:獲得|給予|賦予)[^。；;]{{0,6}}【?{zh}】?", seg):
+            # 線E22：從者全體語序（原誤歸 self，敵方全體授予
+            # 變成給自己；自己的從者全體同例見下）
             acts.append(_act("gain_keyword", keyword=en,
-                             target="chosen_opp_follower", duration=duration))
-        elif re.search(rf"(?:自己的全體從者|自己全體從者|我方全體從者)"
+                             target="all_opp_followers", duration=duration))
+        elif m := re.search(rf"(?:給予|賦予)" + _NUM + rf"個(敵方|自己的|我方)?從者[^。；;]{{0,6}}【?{zh}】?", seg):
+            # 線E22：多指定授予（原 N>=2 誤歸 self 且無計數）
+            tgt = ("chosen_my_follower" if m.group(2) in ("自己的", "我方")
+                   else "chosen_opp_follower" if m.group(2) == "敵方"
+                   else "chosen_any_follower")
+            acts.append(_act("gain_keyword", keyword=en, target=tgt,
+                             target_count=_n(m.group(1)),
+                             duration=duration))
+        elif re.search(rf"(?:自己的全體從者|自己全體從者|我方全體從者"
+                     rf"|自己的從者全體|自己從者全體|我方從者全體"
+                     rf"|自己的全部從者|我方全部從者)"
                      rf"[^。；;]{{0,8}}?(?:獲得|給予|賦予)[^。；;]{{0,6}}【?{zh}】?", seg) or \
-                re.search(rf"(?:給予|賦予)(?:自己的全體從者)[^。；;]{{0,6}}【?{zh}】?", seg):
+                re.search(rf"(?:給予|賦予)(?:自己的全體從者|自己的從者全體"
+                          rf"|我方從者全體|我方全體從者)[^。；;]{{0,6}}【?{zh}】?", seg):
             acts.append(_act("gain_keyword", keyword=en,
                              target="all_my_followers", duration=duration))
         elif re.search(rf"(?:其他全體從者|所有其他從者|其他所有從者)"
@@ -3065,8 +3286,11 @@ def _extract_actions(segment: str, token_stat_map=None):
             target_count=_n(m.group(1))))
     # 移除/失去關鍵字
     for zh, en in _KEYWORD_ZH.items():
-        if re.search(rf"(?:敵方全體從者|所有敵方從者)[^。；;]{{0,10}}"
-                     rf"(?:失去|移除)[^。；;]{{0,6}}【?{zh}】?", seg):
+        if re.search(rf"(?:敵方全體從者|所有敵方從者|敵方從者全體"
+                     rf"|敵方全部從者)[^。；;]{{0,10}}"
+                     rf"(?:失去|移除)[^。；;]{{0,6}}【?{zh}】?", seg) or \
+                re.search(rf"(?:使|移除)(?:敵方從者全體|敵方全體從者)"
+                          rf"[^。；;]{{0,8}}【?{zh}】?", seg):
             acts.append(_act("remove_keyword", keyword=en,
                              target="all_opp_followers"))
         elif re.search(rf"(?:1個敵方從者|指定1個敵方從者)[^。；;]{{0,10}}"
@@ -3083,9 +3307,11 @@ def _extract_actions(segment: str, token_stat_map=None):
         elif re.search(rf"(?:自身|此從者|這張卡)[^。；;]{{0,8}}"
                        rf"(?:失去|移除)[^。；;]{{0,6}}【?{zh}】?", seg):
             acts.append(_act("remove_keyword", keyword=en, target="self"))
-        elif re.search(rf"(?:移除|失去)(?:自己的全體從者|自己全體從者)"
+        elif re.search(rf"(?:移除|失去|使)(?:自己的全體從者|自己全體從者"
+                       rf"|自己的從者全體|我方從者全體)"
                        rf"[^。；;]{{0,8}}【?{zh}】?", seg) or \
-                re.search(rf"(?:自己的全體從者|自己全體從者)[^。；;]{{0,10}}"
+                re.search(rf"(?:自己的全體從者|自己全體從者|自己的從者全體"
+                          rf"|我方從者全體)[^。；;]{{0,10}}"
                           rf"(?:失去|移除)[^。；;]{{0,6}}【?{zh}】?", seg):
             acts.append(_act("remove_keyword", keyword=en,
                              target="all_my_followers"))
@@ -3339,7 +3565,12 @@ def _extract_actions(segment: str, token_stat_map=None):
                 "add_to_hand", _n(m.group(1)), source="graveyard",
                 filter_type="spell" if m.group(2) == "法術" else "follower"))
             needs_llm = False
-        elif re.search(r"將(?:這張卡片|此卡|這張卡)(?:的複製)?加入(?:自己的)?手牌", seg):
+        elif re.search(r"將(?:這張卡片|此卡|這張卡)(?:的複製)?加入(?:自己的)?手牌", seg) \
+                and not any(a["action_type"] == "copy_to_hand"
+                            and a.get("source") == "copy_self"
+                            for a in acts):
+            # 線C21：「將此卡的複製加入手牌」原與複製段重複
+            # 生成兩筆，入手2張
             acts.append(_act("copy_to_hand", 1, source="copy_self"))
     # 破壞這個從者（自身）
     if re.search(r"(?:破壞|消滅)這個從者", seg) and not any(
@@ -3377,6 +3608,14 @@ def _extract_actions(segment: str, token_stat_map=None):
         _draw_m = re.search(r"抽", seg)
         if _draw_m and _dpos < _draw_m.start():
             acts = _disc + [a for a in acts if a not in _disc]
+    # 線C21：「複製…並使其獲得【X】」的「其」指複製體，原
+    # gain_keyword target=self 誤給本體
+    if "使其獲得" in seg and any(
+            a["action_type"] == "copy_follower" for a in acts):
+        for a in acts:
+            if a["action_type"] == "gain_keyword" \
+                    and a.get("target") == "self":
+                a["target"] = "just_summoned"
     return acts, needs_llm
 
 def _condition_card_name(segment: str) -> str:
@@ -3418,7 +3657,7 @@ _THRESHOLD_CLAUSE_PATTERNS = [
     r"(?:自己的場上|自己場上|(?<!敵方)場上)沒有(?:自己的)?從者",
     r"敵方手牌(?:為)?0張|敵方沒有手牌",
     r"(?<!敵方)手牌(?:為)?0張|沒有手牌",
-    r"(?:敵方|自己的|自己)?(?:場上|戰場上)?有土之印|場上有護符|敵方場上有守護從者|敵方場上有護符",
+    r"(?:敵方|自己的|自己)?(?:場上|戰場上)?有土之印|場上有護符|(?:敵方|自己的|自己|我方)(?:場上|戰場上)?(?:有|沒有)【?守護】?從者|敵方場上有護符",
     r"手牌中有(?:法術|從者)",
     r"(?:自己的)?墓地有從者|敵方墓地有從者",
     r"原始(?:消費|費用)(?:為)?\d+的(?:卡片|從者)(?:張數|數量)?(?:為|有)?\d+(?:張|個)?以上",
@@ -3665,8 +3904,21 @@ def _segment_condition(segment: str):
         return "threshold", int(m.group(1) or m.group(2)), "my_board", ">="
     if m := re.search(r"敵方場上有(\d+)個以上的從者|敵方從者(\d+)個以上", segment):
         return "threshold", int(m.group(1) or m.group(2)), "opp_board", ">="
-    if re.search(r"敵方場上有守護從者", segment):
+    # 線E22：守護條件補齊——己方守護（my_ward metric 既有
+    # 卻無 compile 句式，原 unsupported）、【守護】括號、
+    # 計數門檻（metric 已改計數）；原僅敵方無括號有無判定。
+    if m := re.search(r"敵方(?:的)?(?:場上|戰場上)?(?:有)?(\d+)個以上的?【?守護】?從者"
+                      r"|敵方【?守護】?從者(?:為|有)?(\d+)個以上", segment):
+        return "threshold", int(m.group(1) or m.group(2)), "opp_ward", ">="
+    if m := re.search(r"(?:自己的|自己|我方)(?:的)?(?:場上|戰場上)?(?:有)?(\d+)個以上的?【?守護】?從者"
+                      r"|(?:自己的|自己|我方)【?守護】?從者(?:為|有)?(\d+)個以上", segment):
+        return "threshold", int(m.group(1) or m.group(2)), "my_ward", ">="
+    if re.search(r"敵方(?:場上|戰場上)?有【?守護】?從者", segment):
         return "threshold", 1, "opp_ward", ">="
+    if re.search(r"(?:自己的|自己|我方)(?:場上|戰場上)?有【?守護】?從者", segment):
+        return "threshold", 1, "my_ward", ">="
+    if re.search(r"(?:自己的|自己|我方)(?:場上|戰場上)?沒有【?守護】?從者", segment):
+        return "threshold", 0, "my_ward", "=="
     if m := re.search(r"敵方手牌(?:為|有)?(\d+)張以上", segment):
         return "threshold", int(m.group(1)), "opp_hand", ">="
     if m := re.search(r"(?<!敵方)手牌(?:為|有)?(\d+)張以上", segment):
@@ -3774,7 +4026,7 @@ def _segment_condition(segment: str):
     if re.search(r"(?:此從者|這張卡片?|自身)(?:未|尚未|沒有)超進化",
                  segment):
         return "threshold", 0, "self_super_evolved", "=="
-    if re.search(r"敵方(?:場上|戰場上)?沒有守護從者", segment):
+    if re.search(r"敵方(?:場上|戰場上)?沒有【?守護】?從者", segment):
         return "threshold", 0, "opp_ward", "=="
     if re.search(r"敵方(?:場上|戰場上)沒有護符", segment):
         return "threshold", 0, "opp_amulet_count", "=="
@@ -3966,7 +4218,8 @@ def _target_mode_of(raw_text: str) -> str:
     opp_pats = [
         r"(?:給予|破壞|消滅|指定)(?:1個|指定1個)" + cf + r"敵方" + cf + r"從者",
         r"將1個" + cf + r"敵方" + cf + r"從者(?:返回手牌|放逐)",
-        r"使1個" + cf + r"敵方" + cf + r"從者變身",
+        r"(?:使|將)1個" + cf + r"敵方" + cf + r"從者變身",
+        r"(?:使|將)敵方的1個" + cf + r"從者變身",
         r"(?:奪取|獲得)1個" + cf + r"敵方" + cf + r"從者",
         r"回復1個" + cf + r"敵方" + cf + r"從者",
         r"1個" + cf + r"敵方" + cf + r"從者獲得[+-]",
@@ -3986,7 +4239,8 @@ def _target_mode_of(raw_text: str) -> str:
         r"(?:給予|指定|破壞|消滅|複製|回復|選擇)(?:1個|指定1個)" + cf
         + r"自己的" + cf + r"從者",
         r"將1個" + cf + r"自己的" + cf + r"從者(?:返回手牌|放逐)",
-        r"使1個" + cf + r"自己的" + cf + r"從者變身",
+        r"(?:使|將)1個" + cf + r"(?:自己的|我方)" + cf + r"從者變身",
+        r"(?:使|將)(?:自己|我方)的1個" + cf + r"從者變身",
         r"放逐1個" + cf + r"自己的" + cf + r"從者",
         r"1個" + cf + r"自己的" + cf + r"從者獲得[+-]",
         r"使1個" + cf + r"自己的" + cf + r"從者返回",
@@ -4123,6 +4377,11 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                          "", static_text)
     static_text = re.sub(r"(?:場上有|若|如果)[^。；;]{0,16}?(?:"
                          + "|".join(_KEYWORD_ZH) + r")從者", "", static_text)
+    # 線E22：【守護】從者/kw從者 是引用他者（條件/破壞指定/
+    # 檢索/召喚 token），原括號 】 隔斷上方剝除、裸寫法亦
+    # 洩漏為自身常駐（破壞1個敵方守護從者→自身 ward）。
+    static_text = re.sub(r"【?(?:" + "|".join(_KEYWORD_ZH)
+                         + r")】?的?從者", "從者", static_text)
     # Step22: 全體/指定賦予關鍵字不是常駐
     static_text = re.sub(r"(?:全體從者|1個自己的從者)[^。；;]{0,8}?(?:獲得|給予|賦予)【?(?:"
                          + "|".join(_KEYWORD_ZH) + r")】?", "", static_text)

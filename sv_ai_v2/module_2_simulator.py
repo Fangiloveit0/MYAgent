@@ -1934,9 +1934,13 @@ class SVHeadlessEnv:
         if name == "turn":
             return int(self.turn)
         if name == "opp_ward":
-            return int(any(f.ward and f.hp > 0 for f in self.boards[opp]))
+            # 線E22：改計數（原 any 0/1，「守護從者為2個以上」
+            # 門檻永不成立）；>=1/==0 既有語意不變。
+            return sum(1 for f in self.boards[opp]
+                       if f.ward and f.hp > 0)
         if name == "my_ward":
-            return int(any(f.ward and f.hp > 0 for f in self.boards[p]))
+            return sum(1 for f in self.boards[p]
+                       if f.ward and f.hp > 0)
         if name == "my_other_same_name_entered_count":
             # Step71：本場自己已進場的其他同名卡累計。進場時
             # 先記錄自身再判定，故已記錄且同名者扣回 1；
@@ -2954,9 +2958,30 @@ class SVHeadlessEnv:
             _ev = self._filter_int(a.get("filter_evolved"))
             if _ev >= 0 and evolved != bool(_ev):
                 continue
-            if a.get("filter_keyword") \
-                    and a["filter_keyword"] == "ward" and not ward:
-                continue
+            _fk = a.get("filter_keyword")
+            if _fk:
+                # 線E22：原只認 ward，其他關鍵字過濾（必殺/疾馳
+                # 等）mask 放行非合格目標、執行才擋，指定槽位
+                # 與執行不一致。判定與 _resolve_targets eligible
+                # 同步（屬性優先、印刷 keywords 後備）。
+                _have = {
+                    "ward": ward,
+                    "bane": getattr(follower, "bane", False),
+                    "drain": getattr(follower, "drain", False),
+                    "ambush": getattr(follower, "ambush", False),
+                    "intimidate": getattr(
+                        follower, "intimidate", False),
+                    "barrier": getattr(follower, "barrier", False),
+                    "light_rune": getattr(
+                        follower, "light_rune", False),
+                    "last_words": self._card_has_last_words(
+                        card_data),
+                }.get(_fk)
+                if _have is None:
+                    _have = _fk in ((card_data or {}).get(
+                        "keywords") or [])
+                if not _have:
+                    continue
             return True
         return False
 
@@ -6664,15 +6689,23 @@ class SVHeadlessEnv:
                     # Step225：逐張判定手牌張數——card_drawn
                     # 觸發生成/捨棄會改變手牌，預算張數一次
                     # 算死會超抽或少抽。
+                    # 線D23：target 敵方/雙方原遺失只抽自己；
+                    # 比照 draw 依 target 選邊，雙方先自己
+                    # 後敵方，just_added 只登記自己抽到的。
                     _du = []
-                    while len(self.hands[p]) < min(
-                            val, MAX_HAND) and \
-                            getattr(self, "_deck_out",
-                                    None) is None:
-                        _one = self._draw_cards(p, 1)
-                        if not _one:
-                            break
-                        _du.extend(_one)
+                    _sides = ([p, opp] if target == "both_players"
+                              else [opp] if target == "opp_leader"
+                              else [p])
+                    for _side in _sides:
+                        while len(self.hands[_side]) < min(
+                                val, MAX_HAND) and \
+                                getattr(self, "_deck_out",
+                                        None) is None:
+                            _one = self._draw_cards(_side, 1)
+                            if not _one:
+                                break
+                            if _side == p:
+                                _du.extend(_one)
                     self._last_added_hand = _du
                 elif atype == "draw_then_summon_drawn":
                     # Step99E（11014120 播撒生命的異種）：抽 1 張；
@@ -7398,11 +7431,14 @@ class SVHeadlessEnv:
                         else 0 if ("value" in act
                                    or "secondary_value" in act)
                         else 1)
+                    # 線C21：side=opp 複製落敵方場（原一律自己場，
+                    # 進場登記/連携亦歸錯邊）
+                    _dest = opp if act.get("side") == "opp" else p
                     for _side, f in targets("chosen_my_follower"):
                         for _ in range(_copy_n):
-                            if self._board_full(p):
+                            if self._board_full(_dest):
                                 self._note_overflow_vanish(
-                                    p, f.name, "複製召喚")
+                                    _dest, f.name, "複製召喚")
                                 continue
                             clone = f.clone()
                             _v2 = (clone.card_data.get(
@@ -7459,10 +7495,10 @@ class SVHeadlessEnv:
                             clone.once_used_branches = set()
                             clone.acted_this_turn = False
                             clone.entered_this_turn = True
-                            self.boards[p].append(clone)
+                            self.boards[_dest].append(clone)
                             self._last_summoned.append(clone)
                             self._record_follower_entered(
-                                p, clone, via="複製召喚")
+                                _dest, clone, via="複製召喚")
                 elif atype == "summon_last_vanished":
                     # Step99 D2（11064120 亞教的偶像）：召喚最後
                     # 消失的敵方從者複製體到我方場上。快照現時攻血
