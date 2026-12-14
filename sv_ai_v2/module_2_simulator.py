@@ -1682,6 +1682,9 @@ class SVHeadlessEnv:
             # 自己從者進化次數。戳記只記進手時進化次數，
             # 回合數用當下值（神抽進手即有回合數計數，
             # 非自進手起算回合）。無戳記退回全域近似。
+            frozen = (card or {}).get("_skybound_frozen")
+            if frozen is not None:
+                return int(frozen)
             evo = int(getattr(self, "evolve_count", [0, 0])[p])
             base = (card or {}).get("_skybound_base")
             if base is not None:
@@ -4116,6 +4119,7 @@ class SVHeadlessEnv:
             stamped["fused_kinds"] = list(stamped["fused_kinds"])
         stamped["_skybound_base"] = int(
             getattr(self, "evolve_count", [0, 0])[side])
+        stamped.pop("_skybound_frozen", None)
         return stamped
 
     def _draw_cards(self, player: int, n: int):
@@ -5134,13 +5138,31 @@ class SVHeadlessEnv:
         return card
 
     def _expire_emblem(self, side, emblem):
-        if emblem in self.emblems[side]:
-            self.emblems[side].remove(emblem)
-            # Step209：紋章非卡片，到期不進墓地身分池
-            # （原 append 使墓地回收可把紋章回收入手）
-            # Step194：紋章到期不計墓地
-            self.execute_compiled_branches(
-                emblem, trigger="last_words", owner=side)
+        # 線G8：identity 移除，同內容紋章不誤移他張
+        for _i, _e in enumerate(self.emblems[side]):
+            if _e is emblem:
+                del self.emblems[side][_i]
+                break
+        else:
+            return
+        # Step209：紋章非卡片，到期不進墓地身分池
+        # （原 append 使墓地回收可把紋章回收入手）
+        # Step194：紋章到期不計墓地
+        self.execute_compiled_branches(
+            emblem, trigger="last_words", owner=side)
+
+    def _add_emblem(self, side, emblem) -> bool:
+        """線F8：紋章上限5/同名去重共用守衛（gain_emblem
+        原有、打出紋章型法術/護符原直接 append 繞過）。"""
+        self._ensure_state()
+        key = str(emblem.get("name") or "").removeprefix("紋章：")
+        if len(self.emblems[side]) >= 5:
+            return False
+        if key and any(str(e.get("name") or "").removeprefix(
+                "紋章：") == key for e in self.emblems[side]):
+            return False
+        self.emblems[side].append(emblem)
+        return True
 
     def _note_fused_kind(self, card: dict, mat: dict) -> None:
         """Step99B：融合素材種類登記（90073110 破滅的創造物α）。
@@ -5550,7 +5572,8 @@ class SVHeadlessEnv:
                     self._adjust_earth_sigils(p, -thresh)
                     self._fire_hand_triggers(p, "hand_earth_rite")
                 elif ctype == "necromancy":
-                    self.graveyard[p] -= thresh
+                    self.graveyard[p] = max(
+                        0, self.graveyard[p] - max(0, thresh))
                     # Step144：死靈術消耗的是墓地「影子」計數，
                     # 墓地中的卡片身分不消失（亡者召還/複製
                     # 類效果仍可參照）；舊版刪除最舊身分錯誤。
@@ -5576,8 +5599,12 @@ class SVHeadlessEnv:
                 _enhance_paid = True
                 self._fire_board_triggers(
                     p, "enhance_played", context_card=card)
-            elif ctype == "faith":
+            _faith_credit = 0
+            if ctype == "faith":
                 self.faith_count[p] -= thresh  # 原子消耗
+                # 線B8：條件已消耗者抵扣同分支 gain_faith
+                # 負值段，避免雙重消耗（條件+動作同寫 -N）。
+                _faith_credit = thresh
             if act_cost:
                 self.cur_pp[p] -= act_cost  # 策動扣費（條件通過後）
                 _act_paid = True
@@ -5605,20 +5632,9 @@ class SVHeadlessEnv:
                 # Step209（Nai）：信仰付費段不足時不給
                 # 任務獎勵（後續 action 跳過），其餘分支
                 # 照常發動。
-                if act.get("action_type") == "gain_faith" \
-                        and int(act.get("value", 0) or 0) < 0 \
-                        and getattr(self, "faith_count",
-                                    [0, 0])[p] < -int(
-                            act.get("value", 0) or 0):
-                    break
-                if act.get("action_type") == "restore_pp" \
-                        and int(act.get("value", 0) or 0) < 0 \
-                        and self.cur_pp[p] < -int(
-                            act.get("value", 0) or 0):
-                    break
                 atype = act.get("action_type", "")
-                val = int(act.get("value", 0))
-                sec = int(act.get("secondary_value", 0))
+                val = int(act.get("value", 0) or 0)
+                sec = int(act.get("secondary_value", 0) or 0)
                 kw = act.get("keyword", "")
                 target = act.get("target", "")
                 if act.get("value_source"):
@@ -5634,6 +5650,22 @@ class SVHeadlessEnv:
                     act = {**act, "target_count": max(0, self._metric(
                         act["target_count_source"], p, card,
                         self_follower=self_follower))}
+                # 線B8：付費檢查以解析後 val 為準（value_source
+                # 負值原以原始 value 檢查，不足仍給獎勵）；
+                # 信仰條件已消耗額抵扣同分支負值段。
+                if atype == "gain_faith" and val < 0 \
+                        and _faith_credit > 0:
+                    _use = min(_faith_credit, -val)
+                    val += _use
+                    _faith_credit -= _use
+                _faith_side = opp if act.get("side") == "opp" else p
+                if atype == "gain_faith" and val < 0 \
+                        and getattr(self, "faith_count",
+                                    [0, 0])[_faith_side] < -val:
+                    break
+                if atype == "restore_pp" and val < 0 \
+                        and self.cur_pp[p] < -val:
+                    break
 
                 def targets(default):
                     # Step156：沿用同分支前一隨機目標（仍在場
@@ -6023,6 +6055,12 @@ class SVHeadlessEnv:
                     _bounced_own = []
                     for side, f in targets("chosen_opp_follower"):
                         if self._is_amulet_target(f):
+                            # 線A8：土之印不能被對手能力指定
+                            # （回手同放逐；線C5 護符回手漏擋）
+                            if side != p and \
+                                    self._is_earth_sigil_card(
+                                        f.get("card")):
+                                continue
                             # 線C5：護符回持有者手牌
                             _card = f.get("card") or {}
                             if self._remove_amulet_entity(side, f):
@@ -6170,9 +6208,13 @@ class SVHeadlessEnv:
                             # Step209（Nai）：奪取進自己場上
                             # 計連携/協作（同物異名，雙方
                             # 各自計數），進場監視觸發。
-                            self.rally_count[p] += 1
-                            self.rally_this_turn[p] += 1
-                            self._fire_entered_triggers(p, f)
+                            # 線C8：走統一進場登記——自身
+                            # self_entered/同名歷史/創造物
+                            # 種類一併登記（原僅手動計連携
+                            # +監視，自身進場效果漏發）。
+                            f.entered_recorded = False
+                            self._record_follower_entered(
+                                p, f, via="奪取")
                 elif atype == "summon_follower" and (
                         act.get("filter_type") == "amulet"
                         or act.get("token_name") == "神域的物證"):
@@ -7211,15 +7253,20 @@ class SVHeadlessEnv:
                     self.hands[opp] = [self._stamp_skybound(c, opp)
                                        for c in self.hands[opp]]
                 elif atype == "gain_rally":
-                    # Step72B 連携數+N（編譯器約定）
-                    self.rally_count[p] += val
-                    self.rally_this_turn[p] += val
+                    # Step72B 連携數+N（編譯器約定）；線C8
+                    # 負值不扣成負數（計數下限 0，同連擊）
+                    self.rally_count[p] = max(
+                        0, self.rally_count[p] + val)
+                    self.rally_this_turn[p] = max(
+                        0, self.rally_this_turn[p] + val)
                 elif atype == "gain_faith":
                     # 信仰值範圍 0..10（覆寫 notes：信仰上限
                     # 為10）；負值段（信仰值-10/-5）不足時
-                    # 夾在 0，不可為負。
-                    self.faith_count[p] = max(
-                        0, min(10, self.faith_count[p] + val))
+                    # 夾在 0，不可為負。線B8：side=opp 作用
+                    # 於敵方信仰（原誤加自己）。
+                    _fs = opp if act.get("side") == "opp" else p
+                    self.faith_count[_fs] = max(
+                        0, min(10, self.faith_count[_fs] + val))
                 elif atype == "faith_random_split":
                     # Step99B：天晶的深淵（90034330）：將當前
                     # faith_count 隨機拆為 X+Y+Z。均勻隨機組合
@@ -7232,8 +7279,8 @@ class SVHeadlessEnv:
                     # 受 Z 傷。信仰值不消耗（原文未寫消耗）。
                     # rng 用 env.rng（determinized：clone 複製
                     # rng 狀態，同分支同拆分）。
-                    _faith = max(0, int(getattr(
-                        self, "faith_count", [0, 0])[p]))
+                    _faith = max(0, min(10, int(getattr(
+                        self, "faith_count", [0, 0])[p])))
                     # Step146：官方 Q&A 每點信仰獨立均勻分配
                     # 至三項（非 stars-and-bars 組合均勻）
                     _x = _y = _z = 0
@@ -7337,12 +7384,17 @@ class SVHeadlessEnv:
                     sides = [opp] if act.get("side") == "opp" else [p]
                     for side in sides:
                         _ents = list(self.amulet_entities[side])
+                        _embs = list(self.emblems[side])
                         # Step154：明文 target_count＝隨機指定 N 張
                         # （羅德歐進化隨機1張月影指環倒數+1，此前
                         # 全部同名一併+1）；無 target_count 維持
                         # 全部符合者（既有覆寫皆未填，行為不變）。
                         if "target_count" in act:
-                            _pool = [e for e in _ents
+                            # 線G8：隨機池含紋章（無
+                            # target_count 時紋章本就一併
+                            # 調整，原 target_count 路徑
+                            # 誤排除紋章）。
+                            _pool = [("amulet", e) for e in _ents
                                      if e.get("countdown")
                                      is not None
                                      and (target != "self"
@@ -7350,11 +7402,23 @@ class SVHeadlessEnv:
                                      and (not act.get("filter_name")
                                           or act["filter_name"] in
                                           e["card"].get("name", ""))]
+                            _pool += [("emblem", e) for e in _embs
+                                      if e.get("countdown")
+                                      is not None
+                                      and (target != "self"
+                                           or e is card)
+                                      and (not act.get("filter_name")
+                                           or act["filter_name"] in
+                                           e.get("name", ""))]
                             _n = max(0, int(act.get(
                                 "target_count") or 0))
-                            _ents = self.rng.sample(
+                            _picked = self.rng.sample(
                                 _pool, min(_n, len(_pool))) \
                                 if _pool and _n else []
+                            _ents = [e for k, e in _picked
+                                     if k == "amulet"]
+                            _embs = [e for k, e in _picked
+                                     if k == "emblem"]
                         for entity in _ents:
                             # 線C：前一張歸零謝幕曲可能已破壞
                             # 本張，已離場者不重複調整/移除
@@ -7398,9 +7462,7 @@ class SVHeadlessEnv:
                                     self._fire_board_triggers(
                                         side, "ally_amulet_destroyed",
                                         context_card=entity["card"])
-                        for emblem in (list(self.emblems[side])
-                                       if "target_count" not in act
-                                       else []):
+                        for emblem in _embs:
                             if not any(e is emblem for e in
                                        self.emblems[side]):
                                 continue
@@ -7639,7 +7701,10 @@ class SVHeadlessEnv:
                         new_deck.append(c)
                     self.decks[p] = new_deck
                 elif atype == "gain_graveyard":
-                    self.graveyard[p] += val
+                    # 線E8：影子計數不為負（負值扣除夾 0，
+                    # 同信仰夾限；原可扣成負數污染死靈術判定）
+                    self.graveyard[p] = max(
+                        0, self.graveyard[p] + val)
                 elif atype == "fuse":
 
                     # 線C7：融合素材不得為執行中卡片自身
@@ -7793,6 +7858,11 @@ class SVHeadlessEnv:
                     self, "illegal_count", 0) + 1
                 return False
             card = self.hands[p].pop(c_idx)
+            # 線D8：奧義計數前提為手牌（Nai確認），打出
+            # 離手即凍結，之後回合/進化不再累加（場上
+            # 後續分支不續漲至解放）。
+            card["_skybound_frozen"] = self._metric(
+                "skybound_count", p, card)
             # Step115C：出牌觸發快照——card_played／spell_played
             # 只分派給出牌時已在場者；出牌結算（融合／入場曲）中
             # 新進場者不接收本次出牌的觸發（事件發生時其尚未在
@@ -7827,6 +7897,10 @@ class SVHeadlessEnv:
             # 合併消失/法術增幅等觸發之前，否則該些觸發讀到
             # 的連擊少算本卡（從者 self_entered 原已含本卡，
             # 護符/法術路徑不一致）。
+            # 線G8：倒數實體化至 card["countdown"]
+            _cd = self._card_countdown(card)
+            if _cd is not None and card.get("countdown") is None:
+                card["countdown"] = _cd
             self.combo_count[p] += 1
             # 融合為手牌自選動作（165-245），打出時不再
             # 自動融合；未融合直接打出即不融合（玩家選擇）。
@@ -7835,8 +7909,12 @@ class SVHeadlessEnv:
                 self._apply_spellboost_to_hand(p, 1)
                 if self._is_emblem_card(card):
                     # Step74：紋章型法術登記常駐，不進墓地
-                    self.emblems[p].append(card)
+                    self._add_emblem(p, card)
                 else:
+                    _cd = self._card_countdown(card)
+                    if _cd is not None and \
+                            card.get("countdown") is None:
+                        card["countdown"] = _cd
                     self.graveyard_cards[p].append(card)
             if c_type == "amulet":
                 # Step72B：紋章不佔格/不計護符；土之印只計
@@ -7845,7 +7923,7 @@ class SVHeadlessEnv:
                 # 一般/倒數護符登記實體供倒數/謝幕曲/回合觸發。
                 _v2 = card.get("effects_v2") or {}
                 if self._is_emblem_card(card):
-                    self.emblems[p].append(card)
+                    self._add_emblem(p, card)
                 else:
                     # Step136：證據護符打出進場合併消失舊
                     # 證據護符並合計證據數（_enter_amulet_
