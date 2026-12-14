@@ -1432,6 +1432,7 @@ _KNOWN_METRICS = frozenset({
     "my_ward", "my_light_rune", "opp_light_rune",
     "my_intimidate", "opp_intimidate",
     "my_ambush", "opp_ambush",
+    "my_bane", "opp_bane", "my_drain", "opp_drain",
     "my_other_same_name_entered_count", "my_other_board", "my_amulet_count",
     "amulet_count", "opp_amulet_count", "faith_count", "skybound_count",
     "my_hand_spell", "my_hand_follower", "my_hand_amulet_count", "my_deck",
@@ -1448,7 +1449,7 @@ _KNOWN_METRICS = frozenset({
     "opp_super_evolved_state", "my_super_evolved_state",
     "opp_super_evolved_on_board", "hand_lead", "board_lead",
     "opp_hand_spell", "opp_hand_follower", "opp_hand_amulet_count",
-    "my_other_amulet_count", "cur_pp",
+    "my_other_amulet_count", "cur_pp", "opp_cur_pp",
     # 線C25：敵方PP最大值/進化・中立在場/滿場格數（compile 條件四輪）
     "opp_max_pp", "opp_evolved_board_count",
     "my_neutral_board_count", "opp_neutral_board_count",
@@ -2056,6 +2057,12 @@ class SVHeadlessEnv:
             return sum(1 for f in self.boards[p]
                        if getattr(f, "ambush", False)
                        and f.hp > 0)
+        if name in ("my_bane", "opp_bane", "my_drain", "opp_drain"):
+            # 線E28：必殺/吸血條件計數（比照 my/opp_ambush）
+            _side = p if name.startswith("my_") else opp
+            _attr = name.split("_", 1)[1]
+            return sum(1 for f in self.boards[_side]
+                       if getattr(f, _attr, False) and f.hp > 0)
         if name == "my_other_same_name_entered_count":
             # Step71：本場自己已進場的其他同名卡累計。進場時
             # 先記錄自身再判定，故已記錄且同名者扣回 1；
@@ -2249,6 +2256,9 @@ class SVHeadlessEnv:
                        if e.get("card") is not card)
         if name == "cur_pp":
             return int(self.cur_pp[p])
+        if name == "opp_cur_pp":
+            # 線C27：敵方目前PP（原 compile 誤讀自己 cur_pp）
+            return int(self.cur_pp[opp])
         if name == "opp_max_pp":
             return int(self.max_pp[opp])
         if name in ("my_ep", "my_sep", "opp_ep", "opp_sep"):

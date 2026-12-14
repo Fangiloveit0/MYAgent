@@ -50,23 +50,28 @@ REWARD_MECHANISM_HINT = (
     "獎勵機制（正反方零和對稱）：勝+1／敗-1／和-0.3（雙方各扣防拖），"
     "加血量差 shaping（±0.15）、場面 shaping（±0.10）"
     "與回合效率獎勵（越早分勝負幅度越大，上限±0.10）；"
-    "正方獎勵恰為反方相反數，雙方用同一套公式學習。")
+    "勝負分量雙方互為相反數（和局雙方各扣），同一套公式學習。")
+
+
+def _strict_float(value):
+    # 線F25：字串/bool 原被 float() 解析捏造 shaping/target
+    # （hp=["20",0] 滿額、shaping=True 滿額、pass="0.02" 扣分）。
+    # 只認 Real（涵蓋 numpy 數值、排除 np.bool_）。
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return None
+    return float(value)
 
 
 def _clamp(value, lo=-1.0, hi=1.0) -> float:
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    if math.isnan(v):
+    v = _strict_float(value)
+    if v is None or math.isnan(v):
         return 0.0
     return max(lo, min(hi, v))
 
 
 def _finite(value, default=0.0) -> float:
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
+    v = _strict_float(value)
+    if v is None:
         return default
     return v if math.isfinite(v) else default
 
@@ -95,8 +100,9 @@ def outcome_reward(winner, player) -> float:
 def shaping_scale(total_steps=0) -> float:
     """Step134/135 shaping衰減：熱身期全額，5萬步降至10%低值
     （hydrogen：後期純勝負為主才學得會賣血斬殺）。"""
-    try: t=max(0.0,float(total_steps or 0))
-    except (TypeError,ValueError): t=0.0
+    # 線F25：字串步數原解析、inf 原直接全衰減至 0.1，
+    # 損壞步數不假設已訓練，視為 0 步全額 shaping。
+    t = max(0.0, _finite(total_steps, 0.0))
     return max(0.1, 1.0-0.9*min(1.0,t/50000.0))
 
 def _side_diff(values, player):
@@ -106,9 +112,13 @@ def _side_diff(values, player):
             or isinstance(values, (str, bytes)):
         return None
     try:
-        diff = float(values[player]) - float(values[1 - player])
-    except (TypeError, ValueError, IndexError, KeyError):
+        mine = _strict_float(values[player])
+        theirs = _strict_float(values[1 - player])
+    except (TypeError, IndexError, KeyError):
         return None
+    if mine is None or theirs is None:
+        return None
+    diff = mine - theirs
     return diff if math.isfinite(diff) else None
 
 
@@ -152,25 +162,28 @@ def board_value_of(boards, amulet_entities, side) -> float:
             return 0.0
         return _finite(value, 0.0)
 
+    def _entries(container):
+        # 線F25：board/護符為 int 原迭代崩潰整輪；dict/str
+        # 原迭代鍵/字元捏造護符佔格。只認 list/tuple。
+        try:
+            entries = container[side]
+        except (TypeError, IndexError, KeyError):
+            return []
+        return entries if isinstance(entries, (list, tuple)) else []
+
+    # 線F25：天文數字攻防（1e308）原加總 inf，場面差 inf
+    # 使 shaping 歸 0 反轉語意；單實體貢獻夾 1000 保有限。
     total = 0.0
-    try:
-        board = boards[side]
-    except (TypeError, IndexError, KeyError):
-        board = []
-    for f in board or []:
-        hp = _num(getattr(f, "hp", 0))
+    for f in _entries(boards):
+        hp = min(_num(getattr(f, "hp", 0)), 1000.0)
         if hp > 0:
-            total += max(0.0, _num(
-                getattr(f, "atk", 0))) + hp
-    try:
-        amulets = amulet_entities[side]
-    except (TypeError, IndexError, KeyError):
-        amulets = []
-    for e in amulets or []:
+            total += min(max(0.0, _num(
+                getattr(f, "atk", 0))), 1000.0) + hp
+    for e in _entries(amulet_entities):
         card = e.get("card") if isinstance(e, dict) else None
         hp = _num(card.get("hp")) \
             if isinstance(card, dict) else 0.0
-        total += hp if hp > 0 else 1.0
+        total += min(hp, 1000.0) if hp > 0 else 1.0
     return float(total)
 
 
@@ -201,10 +214,9 @@ def turn_efficiency(winner, player, turn,
     if not _valid_side(player):
         return 0.0
     outcome = outcome_reward(winner, player)
-    try:
-        t = float(turn)
-        cap = float(EFFICIENCY_HORIZON)
-    except (TypeError, ValueError):
+    t = _strict_float(turn)
+    cap = float(EFFICIENCY_HORIZON)
+    if t is None:
         return 0.0
     if cap <= 0 or not math.isfinite(t):
         return 0.0
@@ -286,11 +298,11 @@ def empty_reward_stats() -> dict:
 
 
 def _safe_count(value) -> int:
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
+    # 線F25：字串/bool 計數原解析捏造局數，1e30 原印天文數字。
+    v = _strict_float(value)
+    if v is None or not math.isfinite(v):
         return 0
-    return max(0, int(v)) if math.isfinite(v) else 0
+    return max(0, min(int(v), 1_000_000_000))
 
 
 def _update_side(stats_side, breakdown):
@@ -326,7 +338,12 @@ def update_reward_stats(stats, result) -> dict:
     reward = result.get("reward")
     if not isinstance(reward, dict):
         return stats
-    main_player = 0 if result.get("main_is_first", True) else 1
+    # 線F25：main_is_first=None/"false" 原以 falsy 翻轉主方
+    # 視角，勝負統計對調；非 bool 視為損壞結果跳過。
+    _mif = result.get("main_is_first", True)
+    if not isinstance(_mif, bool):
+        return stats
+    main_player = 0 if _mif else 1
     main = reward.get(str(main_player)) or reward.get(main_player)
     opp = reward.get(str(1 - main_player)) or reward.get(
         1 - main_player)
@@ -366,10 +383,11 @@ def _side_averages(side) -> dict:
     games = _safe_count(side.get("games"))
     if not games:
         return {"games": 0}
+    # 線F25：勝/敗/和原可大於局數（wins=2/games=1）矛盾顯示。
     avg = {"games": games,
-           "wins": _safe_count(side.get("wins")),
-           "losses": _safe_count(side.get("losses")),
-           "draws": _safe_count(side.get("draws"))}
+           "wins": min(_safe_count(side.get("wins")), games),
+           "losses": min(_safe_count(side.get("losses")), games),
+           "draws": min(_safe_count(side.get("draws")), games)}
     for field in ("outcome", "hp_shaping", "board_shaping",
                   "efficiency", "raw", "target"):
         avg[f"avg_{field}"] = round(
@@ -388,9 +406,13 @@ def reward_stats_summary(stats) -> dict:
     if main.get("avg_raw") is not None \
             and opponent.get("avg_raw") is not None:
         zero_sum = round(main["avg_raw"] + opponent["avg_raw"], 4)
+    # 線F25：avg_turn 原原樣透傳 NaN/字串，摘要寫入 JSON
+    # 成非法字面；損壞/負值回 None 不捏造。
+    _avg_turn = _finite(stats.get("avg_turn"), -1.0)
     return {"games": _safe_count(stats.get("games")),
             "main": main,
-            "opponent": opponent, "avg_turn": stats.get("avg_turn"),
+            "opponent": opponent,
+            "avg_turn": _avg_turn if _avg_turn >= 0 else None,
             "zero_sum_check": zero_sum}
 
 
@@ -414,36 +436,36 @@ def format_reward_summary(stats) -> str:
                    "avg_board_shaping", "avg_efficiency")
     if not isinstance(main, dict) \
             or not isinstance(opponent, dict) or any(
-                not isinstance(side.get(f), (int, float))
+                not isinstance(side.get(f), Real)
                 or isinstance(side.get(f), bool)
                 or not math.isfinite(side.get(f))
                 for side in (main, opponent)
                 for f in _avg_fields):
         return ""
     text = (
-        f"獎勵統計（零和對稱，{summary['games']} 局）："
+        f"獎勵統計（零和對稱，{_safe_count(summary.get('games'))} 局）："
         f"正方平均總獎勵 {main['avg_raw']:+.3f}"
         f"（勝負 {main['avg_outcome']:+.3f}、"
         f"血量 {main['avg_hp_shaping']:+.3f}、"
         f"場面 {main['avg_board_shaping']:+.3f}、"
         f"回合效率 {main['avg_efficiency']:+.3f}；"
-        f"{main.get('wins', 0)}勝{main.get('losses', 0)}敗"
-        f"{main.get('draws', 0)}和），"
+        f"{_safe_count(main.get('wins'))}勝{_safe_count(main.get('losses'))}敗"
+        f"{_safe_count(main.get('draws'))}和），"
         f"反方平均總獎勵 {opponent['avg_raw']:+.3f}"
         f"（勝負 {opponent['avg_outcome']:+.3f}、"
         f"血量 {opponent['avg_hp_shaping']:+.3f}、"
         f"場面 {opponent['avg_board_shaping']:+.3f}、"
         f"回合效率 {opponent['avg_efficiency']:+.3f}；"
-        f"{opponent.get('wins', 0)}勝"
-        f"{opponent.get('losses', 0)}敗"
-        f"{opponent.get('draws', 0)}和）")
+        f"{_safe_count(opponent.get('wins'))}勝"
+        f"{_safe_count(opponent.get('losses'))}敗"
+        f"{_safe_count(opponent.get('draws'))}和）")
     _avg_turn = summary.get("avg_turn")
-    if isinstance(_avg_turn, (int, float)) \
+    if isinstance(_avg_turn, Real) \
             and not isinstance(_avg_turn, bool) \
             and math.isfinite(_avg_turn):
         text += f"；平均終局回合 {_avg_turn:.1f}"
     _zero = summary.get("zero_sum_check")
-    if isinstance(_zero, (int, float)) \
+    if isinstance(_zero, Real) \
             and not isinstance(_zero, bool) \
             and math.isfinite(_zero):
         text += (f"；零和檢查（雙方平均總和）"

@@ -404,3 +404,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step244
 實機 log 修復：main.py 強制 stdout/stderr UTF-8，cp950 主控台印沙盒摘要不再 UnicodeEncodeError 崩潰。2項 OK。實機確認：舊權重拒載、沙盒一輪 210 局跑完、降級貪婪（無可用權重，待 setup_all 從零訓練）。
+
+## Step245
+流水線彙整：AWR動作歸因、獎勵、條件compile、必殺吸血、增益compile、setup_all守衛。32項 OK。Nai 已開 setup_all 從零訓練。

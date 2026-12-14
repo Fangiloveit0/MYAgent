@@ -1952,7 +1952,18 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     model._user_stopped 為 True；進度回報 payload 含
     episodes_per_sec（自訓練開始的平均速率，供 UI
     即時速度顯示）。
+    線A32：episodes/checkpoint_every 非正整數在任何副作用
+    （封存拒載權重、備份 .prev）前明示 ValueError；原
+    episodes<=0 會空跑印「完成」且不存權重，setup_all
+    誤判成功續跑 calibrate。model._train_ok/_train_error
+    標示實際完成與否（空牌組/缺牌組早退為 False），
+    CLI/UI 呼叫端據此回非零/失敗，不假成功。
     """
+    for _name, _val in (("episodes", episodes),
+                        ("checkpoint_every", checkpoint_every)):
+        if isinstance(_val, bool) or not isinstance(_val, int) \
+                or _val < 1:
+            raise ValueError(f"{_name} 須為正整數：{_val!r}")
     if seed is not None:
         random.seed(seed)
         np.random.seed(seed % (2 ** 32))
@@ -2070,6 +2081,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 "ok": False, "main_name": main_name,
                 "error": "缺少使用中牌組或主流對手池",
                 "per_opponent": {}, "episodes": 0}
+            model._train_ok = False
+            model._train_error = "缺少使用中牌組或主流對手池"
             return model
         decks = [main_deck] + decks
         source = (f"針對性訓練：{main_name} vs "
@@ -2106,6 +2119,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 source += f" + {USER_DECK_NAME}"
     if not decks:
         print("[Brain V2] 卡池為空，無法訓練。")
+        model._train_ok = False
+        model._train_error = "卡池為空，無可用訓練牌組"
         return model
 
     # Step54：league 快照池（僅 targeted）。初始權重為錨點
@@ -3023,6 +3038,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         except Exception as e:
             print(f"[Brain V2] 警告：訓練評估失敗（{e}），"
                   "權重與備份不受影響。")
+    model._train_ok = bool(_done_episodes > 0
+                           and not _user_stop_flag[0])
+    model._train_error = (None if model._train_ok else
+                          "使用者停止，未完成指定 episodes"
+                          if _user_stop_flag[0] else
+                          "未完成任何 episode")
     return model
 
 
