@@ -664,10 +664,17 @@ def play_model_games_batched(matches, cards, db, evaluator,
             for _t in game["traj"]:
                 state_tuple, pi, player, shaping = _t[:4]
                 _pen = _t[4] if len(_t) > 4 else 0.0
+                # 線B28：樣本帶實際執行動作（探索採樣/guard
+                # 遮罩後動作常 != argmax(pi)，AWR 原以
+                # argmax(pi) 歸因：pi 結束回合封頂 0.05 仍
+                # 可為 argmax，勝局反而強化未執行的空過）。
+                _act = _t[5] if len(_t) > 5 else int(
+                    np.argmax(pi))
                 samples.append((
                     state_tuple, pi,
                     value_target(env.winner, player, shaping,
-                                 env.turn, pass_penalty=_pen)))
+                                 env.turn, pass_penalty=_pen),
+                    int(_act)))
                 sample_weights.append(game.get("sample_weight", 1.0))
 
     while next_index < len(matches) or active:
@@ -734,7 +741,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     and _mx > 0 and _cur >= _mx) else 0.0
                 game["traj"].append((
                     state_tuple, pi, actor,
-                    _state_shaping(env, actor, total_steps), _pen))
+                    _state_shaping(env, actor, total_steps), _pen,
+                    int(action)))
             replay = game["replay"]
             label = None
             if replay is not None:
@@ -757,6 +765,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     "snapshot": snapshot_env(env)})
 
             if not env.step(action):
+                # 線B28：非法動作未執行、實際強制結束回合，
+                # 樣本動作須改記 158，否則 AWR 強化非法招。
+                if collect_training and game["traj"]:
+                    _last = game["traj"][-1]
+                    game["traj"][-1] = _last[:5] + (END_TURN_ACTION,)
                 if replay is not None:
                     append_step(action, label + "（非法，未執行）",
                                 illegal=True)
@@ -810,8 +823,13 @@ def _samples_to_arrays(samples):
     opp_b = np.asarray([s[0][3] for s in samples], dtype=np.float16)
     pi = np.asarray([s[1] for s in samples], dtype=np.float16)
     target = np.asarray([s[2] for s in samples], dtype=np.float32)
+    # 線B28：act=實際執行動作；舊三元組樣本以 argmax(pi)
+    # 合成（相容既有呼叫端/舊 buffer）。
+    act = np.asarray([
+        int(s[3]) if len(s) > 3 else int(np.argmax(s[1]))
+        for s in samples], dtype=np.int16)
     return {"g": g, "hand": hand, "my_b": my_b, "opp_b": opp_b,
-            "pi": pi, "target": target}
+            "pi": pi, "target": target, "act": act}
 
 
 def _validate_arrays(arrays) -> bool:
@@ -836,9 +854,21 @@ def _validate_arrays(arrays) -> bool:
             return False
         f = {k: arrays[k].astype(np.float32) for k in
              ("g", "hand", "my_b", "opp_b", "pi", "target")}
+        # 線B28：act（若有）須為合法動作索引且非保留槽
+        # 159；pi 保留槽質量須為 0（原 pi[159]=1 可入
+        # buffer，AWR 強化永遠非法的保留動作）。
+        if "act" in arrays:
+            _act = np.asarray(arrays["act"], dtype=np.float64)
+            if _act.shape != (n,) or not np.isfinite(_act).all() \
+                    or (_act != np.floor(_act)).any() \
+                    or (_act < 0).any() \
+                    or (_act >= _ACTION_SIZE).any() \
+                    or (_act == 159).any():
+                return False
         return bool(
             all(np.isfinite(v).all() for v in f.values())
             and (np.abs(f["target"]) <= 1.0001).all()
+            and (f["pi"][:, 159] == 0).all()
             and (f["pi"] >= 0).all() and (f["pi"] <= 1.0001).all()
             and (np.abs(f["pi"].sum(axis=1) - 1.0) <= 0.02).all()
             and all((np.abs(f[k]) <= 100.0).all()
@@ -869,6 +899,8 @@ def load_buffer_arrays(base_dir=None, path=None):
         with np.load(target, allow_pickle=False) as data:
             arrays = {key: data[key] for key in
                       ("g", "hand", "my_b", "opp_b", "pi", "target")}
+            if "act" in data.files:
+                arrays["act"] = data["act"]
             meta = json.loads(str(data["meta"].item()))
         # 線B26：schema 原 int() 截斷，2.9/"2" 亦被當 schema2
         # 讀入（未來格式誤讀）；只接受整數值 BUFFER_SCHEMA。
@@ -883,8 +915,14 @@ def load_buffer_arrays(base_dir=None, path=None):
         # append concat 後整檔永久膨脹約 4 倍）；值域已驗證，
         # 轉 float16 不溢位。
         arrays = {k: arrays[k].astype(
+            np.int16 if k == "act" else
             np.float32 if k == "target" else np.float16)
             for k in arrays}
+        # 線B28：舊 buffer 無 act，以 argmax(pi) 合成，
+        # append 後新舊樣本皆有實際/推定動作欄位。
+        if "act" not in arrays:
+            arrays["act"] = np.argmax(
+                arrays["pi"], axis=1).astype(np.int16)
         # 線C17：meta 計數欄位正規化（損壞值不傳給
         # append/train 的 int() 轉換卡死整條管線）
         meta = dict(meta)
@@ -1281,7 +1319,7 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             logits, v = model(t("g"), t("hand"), t("my_b"), t("opp_b"))
             pi = t("pi"); z = t("target").reshape(-1)
             v = v.reshape(-1)
-            # Step135 AWR 階段一：action=argmax(pi_old)，
+            # Step135 AWR 階段一：action=實際執行動作，
             # advantage=target-V.detach() 標準化加權，取代
             # pi 自我蒸餾；+entropy bonus+Huber value
             adv = (z - v.detach()).cpu().numpy()
@@ -1290,7 +1328,10 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             _ev_z.append(z.detach().cpu().numpy())
             _ev_v.append(v.detach().cpu().numpy())
             w = torch.tensor(w_np.astype(np.float32), device=device)
-            act = pi.argmax(dim=-1)
+            # 線B28：AWR 強化實際執行動作，非 argmax(pi)
+            # （探索/guard 下兩者常不同，見 finish_game）。
+            act = torch.tensor(
+                arrays["act"][idx].astype(np.int64), device=device)
             logp = F.log_softmax(logits, dim=-1)
             policy_loss = -(w * logp.gather(
                 1, act.unsqueeze(1)).squeeze(1)).mean()
@@ -1334,7 +1375,15 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         _state.update({"total_steps": int(_state.get("total_steps") or 0)+len(losses),
                        "last_cumulative_added": int(_cum),
                        "last_lr": lr, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S")})
-        save_train_state(_state, base_dir)
+        # 線B28：權重已寫入後 state 存檔失敗，原整體回
+        # ok=False「未更新」，與實際指紋已變矛盾且下輪
+        # 重訓同批不自知；改警示欄位，ok 維持 True。
+        _state_warn = None
+        try:
+            save_train_state(_state, base_dir)
+        except Exception as _se:
+            _state_warn = (f"權重已更新但 train state 存檔失敗"
+                           f"（{_se}），下輪可能重訓同批樣本")
         _z_all = np.concatenate(_ev_z) if _ev_z else np.array([])
         _v_all = np.concatenate(_ev_v) if _ev_v else np.array([])
         _var = float(np.var(_z_all)) if _z_all.size else 0.0
@@ -1350,6 +1399,7 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                      "awr_ess": round(sum(ess_list) / len(ess_list), 4) if ess_list else None,
                      "entropy_coef": ent_c, "value_ev": value_ev,
                      "param_delta": round(delta, 6),
+                     "warning": _state_warn,
                      "fingerprint_after": weights_fingerprint(path)})
     except Exception as e:
         info["error"] = str(e)

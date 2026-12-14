@@ -2918,9 +2918,14 @@ def start_general_training(
     if "progress_callback" in params or has_var_kw:
         kwargs["progress_callback"] = progress_callback
     try:
-        train_offline_v2(getattr(mgr, "db", None), **kwargs)
+        _model = train_offline_v2(getattr(mgr, "db", None), **kwargs)
     except Exception as e:
         return {"ok": False, "error": f"一般訓練失敗：{e}"}
+    # 線A32：空牌組等早退原假成功顯示「權重已更新」
+    if getattr(_model, "_train_ok", None) is False:
+        return {"ok": False,
+                "error": (getattr(_model, "_train_error", None)
+                          or "訓練未完成，權重未更新")}
     result = {"ok": True, "episodes": episodes_value,
               "workers_requested": workers_value,
               "workers_applied": workers_applied}

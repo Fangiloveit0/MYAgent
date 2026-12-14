@@ -282,14 +282,14 @@ def format_reset_summary(result: dict) -> str:
     if sandbox.get("status") == "reset":
         lines.append(
             f"[Reset] 沙盒狀態已備份 "
-            f"{os.path.basename(sandbox['backup'])}；"
-            f"保留 {sandbox['agents_reset']} 名 AI 名單/牌組，"
-            f"全體 CR 重置為 {sandbox['initial_cr']:.0f}、"
+            f"{os.path.basename(sandbox.get('backup') or '')}；"
+            f"保留 {sandbox.get('agents_reset', 0)} 名 AI 名單/牌組，"
+            f"全體 CR 重置為 {float(sandbox.get('initial_cr') or 1500):.0f}、"
             "戰績與輪數歸零。")
     elif sandbox.get("status") == "corrupt_archived":
         lines.append(
             "[Reset] 沙盒狀態損壞無法解析，已封存備份 "
-            f"{os.path.basename(sandbox['backup'])} 並移出"
+            f"{os.path.basename(sandbox.get('backup') or '')} 並移出"
             "現役位置，下次啟動沙盒將重新建立族群。")
     else:
         lines.append("[Reset] 無既有沙盒狀態，下次啟動沙盒"
@@ -298,8 +298,8 @@ def format_reset_summary(result: dict) -> str:
     if ladder.get("status") == "reset":
         lines.append(
             f"[Reset] 模型天梯 CR 已備份 "
-            f"{os.path.basename(ladder['backup'])} 並重置為 "
-            f"{ladder['initial_cr']:.0f}。")
+            f"{os.path.basename(ladder.get('backup') or '')} 並重置為 "
+            f"{float(ladder.get('initial_cr') or 1500):.0f}。")
     return "\n".join(lines)
 
 
@@ -317,6 +317,12 @@ def main(argv=None) -> int:
         print("[Reset] 已產生的日期備份保留不刪除；"
               "請截圖此輸出回報，不要跳過重設直接訓練，"
               "否則會載入受污染的舊參數。")
+        return 1
+    # 線A32：現役權重未移出（競態被重建等）不得回成功，
+    # 否則 setup_all 續訓會載入舊污染權重。
+    if not result.get("active_weights_removed"):
+        print("[Reset] 模型參數重設未完成：現役權重仍存在，"
+              "請確認無其他程式（UI/live）正在寫入後重跑。")
         return 1
     print(format_reset_summary(result))
     return 0

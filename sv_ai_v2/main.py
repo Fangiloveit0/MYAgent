@@ -487,13 +487,20 @@ if __name__ == "__main__":
         # 寫入 ismcts_config.json（--no-write-config 略過）
         from bench import run_bench
         try:
-            run_bench(iters=args.bench_iters, sims=args.sims,
-                      write_config=not args.no_write_config)
+            _bench = run_bench(iters=args.bench_iters, sims=args.sims,
+                               write_config=not args.no_write_config)
         except Exception as e:
             print(f"[Bench] 量測失敗：{e}")
             print("[Bench] 若缺模型權重，請先訓練："
                   "python main.py --mode train --episodes 500；"
                   "stub 量測結果仍可參考。")
+            sys.exit(1)
+        # 線A32：真實模型量測失敗（real=None）原回 0，
+        # setup_all 第 5 步不警告、摘要假裝全過；回 1 讓
+        # setup_all 走既有 warn-and-continue 路徑。
+        if not isinstance(_bench, dict) or _bench.get("real") is None:
+            print("[Bench] 真實模型量測未完成（見上），"
+                  "stub 數字僅供參考。")
             sys.exit(1)
         sys.exit(0)
     if args.mode == "ui":
@@ -609,7 +616,8 @@ if __name__ == "__main__":
                     f"{info.get('episodes')} episodes", flush=True))
             print(format_targeted_result(result))
             sys.exit(0 if result["ok"] else 1)
-        train_offline_v2(db, episodes=args.episodes, resume=args.resume,
+        _model = train_offline_v2(
+                         db, episodes=args.episodes, resume=args.resume,
                          sims=(max(1, args.sims)
                                if args.sims is not None else 32),
                          checkpoint_every=args.checkpoint_every,
@@ -628,6 +636,14 @@ if __name__ == "__main__":
                              ("weight_decay", args.weight_decay),
                              ("dropout_rate", args.dropout))
                             if v is not None})
+        # 線A32：空牌組等早退原回 0，setup_all 第 6 步
+        # 誤判訓練成功續跑 calibrate；依 _train_ok 回碼。
+        if getattr(_model, "_train_ok", None) is False:
+            print("[Train] 訓練未完成："
+                  f"{getattr(_model, '_train_error', None) or '原因未明'}"
+                  "，權重未更新。")
+            sys.exit(1)
+        sys.exit(0)
     elif args.mode == "sandbox":
         # Step59：天梯沙盒整夜推演（不需使用中牌組）
         if not db.cards:
