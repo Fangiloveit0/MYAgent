@@ -112,9 +112,11 @@ class TestLineB14(unittest.TestCase):
         env.hands[0] = [_card("增幅抽牌", 4,
                                [_draw_branch("hand_spellboost")])]
         env._apply_spellboost_to_hand(0, 2)
-        self.assertEqual(
-            self._hand(env, "抽到的增幅").get("cost_reduction"),
-            None)
+        # Step237：增幅2次為逐次結算，第一次抽入者吃第二次
+        # 計數與【魔力增幅時】觸發（原快照使計數/觸發不一致）
+        drawn = self._hand(env, "抽到的增幅")
+        self.assertEqual(drawn.get("spellboost_count"), 1)
+        self.assertEqual(drawn.get("cost_reduction"), 1)
 
     def test_nested_hand_triggers_dispatch(self):
         # 手牌分支內增幅：計數與【魔力增幅時】分支皆發
