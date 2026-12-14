@@ -12,6 +12,7 @@
   （與 UI 分離，overlay 自有 Qt 主迴圈；停止時 terminate，
   逾時 kill）。popen 可注入供單測，不需真開遊戲。
 """
+import math
 import os
 import subprocess
 import sys
@@ -64,20 +65,33 @@ def live_readiness(base_dir=None, active_deck_name=None,
         path = weights_path if (key == "weights"
                                 and weights_path) \
             else os.path.join(base, rel)
-        exists = os.path.isfile(path) and os.path.getsize(path) > 0
+        try:
+            exists = os.path.isfile(path) and os.path.getsize(path) > 0
+        except OSError:
+            exists = False
         items.append({"key": key, "label": label, "exists": exists,
                       "required": required, "path": path,
                       "hint": None if exists else hint})
         if required and not exists:
             missing.append(label)
-    deck_ok = bool(active_deck_name) and (
-        active_deck_count is None or active_deck_count == 40)
+    # 線F21：空白牌組名原視為已匯入；count 須為整數 40
+    # （bool/非有限/非整數不算，40.0 正規化為 40）。
+    _name = active_deck_name.strip() \
+        if isinstance(active_deck_name, str) else active_deck_name
+    _count = active_deck_count
+    if isinstance(_count, float) and math.isfinite(_count) \
+            and _count == int(_count):
+        _count = int(_count)
+    deck_ok = bool(_name) and (
+        _count is None or (isinstance(_count, int)
+                           and not isinstance(_count, bool)
+                           and _count == 40))
     return {
         "ready": not missing,
         "items": items,
         "missing_required": missing,
-        "active_deck": {"name": active_deck_name,
-                        "count": active_deck_count, "ok": deck_ok},
+        "active_deck": {"name": _name,
+                        "count": _count, "ok": deck_ok},
     }
 
 
@@ -124,8 +138,15 @@ def live_command(base_dir=None, python_executable=None, sims=None,
         cmd = [exe, "--mode", "live"]
     else:
         cmd = [exe, os.path.join(base, "main.py"), "--mode", "live"]
-    if sims:
-        cmd += ["--sims", str(int(sims))]
+    # 線F21：sims NaN/Inf 原崩潰、負值/超大值原樣傳入；
+    # 比照 ismcts_config clamp 4..64，非有限/bool 省略。
+    if sims is not None and not isinstance(sims, bool):
+        try:
+            _sf = float(sims)
+        except (TypeError, ValueError, OverflowError):
+            _sf = None
+        if _sf is not None and math.isfinite(_sf):
+            cmd += ["--sims", str(max(4, min(64, int(_sf))))]
     if weights_path:
         cmd += ["--weights", str(weights_path)]
     return cmd
@@ -182,6 +203,16 @@ class LiveAssistantProcess:
             return {"ok": True, "message": "打牌助手未在運行",
                     **self.status()}
         self._stop_requested = True
+        # 線F21：timeout NaN/負值/非數值原使 wait 拋錯、
+        # 程序停不掉；非有限退回 5 秒，負值夾 0。
+        if isinstance(timeout, bool):
+            timeout = 5.0
+        else:
+            try:
+                _tf = float(timeout)
+                timeout = max(0.0, _tf) if math.isfinite(_tf) else 5.0
+            except (TypeError, ValueError, OverflowError):
+                timeout = 5.0
         try:
             self._proc.terminate()
             try:
@@ -204,7 +235,7 @@ class LiveAssistantProcess:
                     "stop_requested": self._stop_requested}
         code = self._proc.poll()
         if code is None:
-            uptime = (self._clock() - self._started_at
+            uptime = (max(0.0, self._clock() - self._started_at)
                       if self._started_at is not None else None)
             return {"state": "running",
                     "pid": getattr(self._proc, "pid", None),
@@ -222,8 +253,15 @@ def format_live_status(status) -> str:
     state = (status or {}).get("state")
     if state == "running":
         uptime = status.get("uptime_sec")
-        mins = f"，已運行 {int(uptime // 60)} 分 {int(uptime % 60)} 秒" \
-            if uptime is not None else ""
+        # 線F21：uptime NaN/Inf 原 int() 崩潰、負值顯示負分鐘。
+        try:
+            _uf = float(uptime)
+        except (TypeError, ValueError, OverflowError):
+            _uf = None
+        if _uf is not None and (not math.isfinite(_uf) or _uf < 0):
+            _uf = None
+        mins = f"，已運行 {int(_uf // 60)} 分 {int(_uf % 60)} 秒" \
+            if _uf is not None else ""
         return (f"打牌助手運行中{mins}｜Alt+S 分析建議｜"
                 "Alt+H 記牌器")
     if state == "exited":

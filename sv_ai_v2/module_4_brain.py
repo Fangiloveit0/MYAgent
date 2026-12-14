@@ -919,8 +919,17 @@ def choose_planned_action(votes, legal_mask, action_q=None,
       （或僅剩結束回合且 meaningful 全為 untrusted）時才
       回 158，reason 標明手牌辨識不足。
     """
-    votes = np.asarray(votes, dtype=np.float64).reshape(-1)
-    mask = np.asarray(legal_mask).reshape(-1)
+    # 線F21：票數 NaN/Inf/負值原使佔比 nan%、最佳選擇任意；
+    # 非有限/負票視為 0 票，轉換失敗視為全零（不崩潰）。
+    try:
+        votes = np.asarray(votes, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        votes = np.zeros(0, dtype=np.float64)
+    votes = np.where(np.isfinite(votes) & (votes > 0), votes, 0.0)
+    try:
+        mask = np.asarray(legal_mask).reshape(-1)
+    except (TypeError, ValueError):
+        mask = np.zeros(0, dtype=bool)
     # Step26D：159 為保留動作，mask 誤設時亦不可選/不可
     # 計入 meaningful（防呆改選時曾可能建議 159）。
     # 模型線B：策動160-164/融合165-245亦為合法規劃動作，
@@ -962,8 +971,13 @@ def choose_planned_action(votes, legal_mask, action_q=None,
     q = action_q or {}
 
     def _q(a):
-        v = q.get(a)
-        return float(v) if v is not None else None
+        # 線F21：Q NaN/Inf 原可「證明」結束回合最佳或印 nan。
+        try:
+            v = q.get(a)
+            f = float(v) if v is not None else None
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return None
+        return f if f is not None and math.isfinite(f) else None
 
     # 改選建議：票數最佳，票數同分以 Q 高者優先
     best_play = max(
@@ -988,9 +1002,10 @@ def choose_planned_action(votes, legal_mask, action_q=None,
         if visits is None or a is None:
             return None
         try:
-            return float(visits.get(a, 0) or 0)
-        except (AttributeError, TypeError, ValueError):
+            f = float(visits.get(a, 0) or 0)
+        except (AttributeError, TypeError, ValueError, OverflowError):
             return 0.0
+        return f if math.isfinite(f) and f > 0 else 0.0
 
     end_visits = _visits(158)
     proof_visits = _visits(proof_action)
@@ -3046,6 +3061,19 @@ class TacticalBrainV2:
         並標示校準樣本數（僅顯示層，決策不變）。
         """
         from ismcts_config import DEFAULT_SIMS, adapt_sims, clamp_sims
+        # 線F21：num_trees<=0 原無樹搜尋卻照樣建議 7 步
+        # （票數全零取第一合法）；壞值退回預設 8，上限 32。
+        if isinstance(num_trees, bool):
+            num_trees = 8
+        else:
+            try:
+                _ntf = float(num_trees)
+                num_trees = int(_ntf) if math.isfinite(_ntf) else 8
+            except (TypeError, ValueError, OverflowError):
+                num_trees = 8
+            if num_trees < 1:
+                num_trees = 8
+            num_trees = min(num_trees, 32)
         plan_start = time.perf_counter()
         use_sims = clamp_sims(sims) if sims is not None else clamp_sims(
             getattr(self, "sims", DEFAULT_SIMS))
@@ -3068,9 +3096,16 @@ class TacticalBrainV2:
             # 建議時停止後續步搜尋，先回傳部分規劃，
             # 不等 7 步全搜完才顯示（adapt 只救下一次）。
             # 手動 sims（bench）不截斷，量測完整耗時。
+            _target_ms = getattr(self, "target_ms", 500.0)
+            try:
+                _target_ms = float(_target_ms)
+            except (TypeError, ValueError, OverflowError):
+                _target_ms = 500.0
+            if not math.isfinite(_target_ms) or _target_ms <= 0:
+                _target_ms = 500.0
             if sims is None and actions_ui and \
                     (time.perf_counter() - plan_start) * 1000.0 > \
-                    float(getattr(self, "target_ms", 500.0) or 500.0):
+                    _target_ms:
                 self.last_plan_truncated = True
                 break
 
@@ -3096,12 +3131,35 @@ class TacticalBrainV2:
             vals = []
             q_sum: dict = {}
             visit_sum: dict = {}
-            for result in results:
-                pi_t, v_t = result[0], result[1]
-                votes += pi_t
-                vals.append(v_t)
+            for result in results or []:
+                # 線F21：單樹 pi/value/Q 非有限原污染票數與
+                # 勝率（NaN 勝率曾顯示 >99%）；逐樹清理。
+                try:
+                    pi_t = np.asarray(result[0], dtype=np.float64) \
+                        .reshape(-1)
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if pi_t.size != ACTION_SIZE:
+                    continue
+                votes += np.where(np.isfinite(pi_t) & (pi_t > 0),
+                                  pi_t, 0.0).astype(np.float32)
+                try:
+                    _v = float(result[1])
+                except (TypeError, ValueError, IndexError,
+                        OverflowError):
+                    _v = None
+                if _v is not None and math.isfinite(_v):
+                    vals.append(max(-1.0, min(1.0, _v)))
                 stats = result[2] if len(result) > 2 else None
-                for act_id, (visits, q) in (stats or {}).items():
+                for act_id, pair in (stats or {}).items():
+                    try:
+                        visits, q = float(pair[0]), float(pair[1])
+                    except (TypeError, ValueError, IndexError,
+                            OverflowError):
+                        continue
+                    if not (math.isfinite(visits)
+                            and math.isfinite(q)) or visits <= 0:
+                        continue
                     q_sum[act_id] = q_sum.get(act_id, 0.0) + q * visits
                     visit_sum[act_id] = (visit_sum.get(act_id, 0)
                                          + visits)

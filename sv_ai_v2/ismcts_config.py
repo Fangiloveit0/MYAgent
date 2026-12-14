@@ -9,6 +9,7 @@
 設定檔損壞/缺失一律回預設值，不崩潰、不臆測。
 """
 import json
+import math
 import os
 
 from config import DATA_DIR
@@ -23,11 +24,16 @@ DEFAULT_TARGET_MS = 500.0
 
 
 def clamp_sims(sims) -> int:
-    try:
-        value = int(sims)
-    except (TypeError, ValueError):
+    # 線F21：inf 原 OverflowError 崩潰、bool 原變 MIN_SIMS。
+    if isinstance(sims, bool):
         return DEFAULT_SIMS
-    return max(MIN_SIMS, min(MAX_SIMS, value))
+    try:
+        f = float(sims)
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_SIMS
+    if not math.isfinite(f):
+        return DEFAULT_SIMS
+    return max(MIN_SIMS, min(MAX_SIMS, int(f)))
 
 
 def default_config() -> dict:
@@ -56,21 +62,32 @@ def load_ismcts_config(path: str = None) -> dict:
         pass
     if isinstance(raw.get("source"), str):
         cfg["source"] = raw["source"]
-    if isinstance(raw.get("measured_ms"), (int, float)):
-        cfg["measured_ms"] = float(raw["measured_ms"])
+    _mm = raw.get("measured_ms")
+    if isinstance(_mm, (int, float)) and not isinstance(_mm, bool) \
+            and math.isfinite(float(_mm)) and float(_mm) >= 0:
+        cfg["measured_ms"] = float(_mm)
     return cfg
 
 
 def save_ismcts_config(cfg: dict, path: str = None) -> str:
     """寫入設定（sims 先 clamp）；回傳實際路徑。"""
     path = path or ISMCTS_CONFIG_PATH
+    # 線F21：NaN target/Inf measured 原寫入非法 JSON 值。
+    try:
+        _target = float(cfg.get("target_ms", DEFAULT_TARGET_MS))
+    except (TypeError, ValueError, OverflowError):
+        _target = DEFAULT_TARGET_MS
+    if not math.isfinite(_target) or not 100.0 <= _target <= 10000.0:
+        _target = DEFAULT_TARGET_MS
     out = {
         "sims": clamp_sims(cfg.get("sims", DEFAULT_SIMS)),
-        "target_ms": float(cfg.get("target_ms", DEFAULT_TARGET_MS)),
+        "target_ms": _target,
         "source": str(cfg.get("source", "manual")),
     }
-    if isinstance(cfg.get("measured_ms"), (int, float)):
-        out["measured_ms"] = float(cfg["measured_ms"])
+    _mm = cfg.get("measured_ms")
+    if isinstance(_mm, (int, float)) and not isinstance(_mm, bool) \
+            and math.isfinite(float(_mm)) and float(_mm) >= 0:
+        out["measured_ms"] = float(_mm)
     return atomic_write_json(path, out)  # Step36 原子寫入
 
 
@@ -87,9 +104,10 @@ def recommend_sims(measured_ms: float, current_sims: int = DEFAULT_SIMS,
     try:
         measured = float(measured_ms)
         target = float(target_ms)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return current
-    if measured <= 0 or target <= 0:
+    if not (math.isfinite(measured) and math.isfinite(target)) \
+            or measured <= 0 or target <= 0:
         return current
     scaled = current * (target * 0.9) / measured
     if scaled > current:
@@ -116,17 +134,20 @@ def adapt_sims(current_sims: int, measured_ms: float,
     try:
         measured = float(measured_ms)
         target = float(target_ms)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return current
-    if measured <= 0 or target <= 0:
+    if not (math.isfinite(measured) and math.isfinite(target)) \
+            or measured <= 0 or target <= 0:
         return current
     if measured > target:
         scaled = int(current * (target * 0.9) / measured)
         return clamp_sims(min(current - 1, scaled))
     if measured < target * 0.55:
         try:
-            steps = int(planned_steps)
-        except (TypeError, ValueError):
+            _sf = float(planned_steps)
+            steps = int(_sf) if math.isfinite(_sf) \
+                and not isinstance(planned_steps, bool) else 0
+        except (TypeError, ValueError, OverflowError):
             steps = 0
         if steps < 4:
             return current

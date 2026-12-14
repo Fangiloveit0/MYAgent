@@ -786,6 +786,14 @@ _TRIGGER_MARKERS = [
     ("自己的從者進化時", "ally_evolved"),
     ("敵方從者超進化時", "opp_super_evolved"),
     ("敵方從者進化時", "opp_evolved"),
+    # 線H22：「敵方的從者進化時」原缺標記誤歸 unsupported
+    # （sim 已有 opp_evolved 分派）；我方/敵方其他同補
+    ("敵方的從者超進化時", "opp_super_evolved"),
+    ("敵方的從者進化時", "opp_evolved"),
+    ("敵方其他從者超進化時", "opp_super_evolved"),
+    ("敵方其他從者進化時", "opp_evolved"),
+    ("我方從者超進化時", "ally_super_evolved"),
+    ("我方從者進化時", "ally_evolved"),
     ("其他從者超進化時", "ally_super_evolved"),
     ("其他從者進化時", "ally_evolved"),
     ("敵方主戰者受到傷害時", "unsupported"),
@@ -3603,22 +3611,64 @@ def _extract_actions(segment: str, token_stat_map=None):
     # 進化時/超進化時關鍵字分支，見報告）
     for verb, atype in (("超進化", "super_evolve_follower"),
                         ("進化", "evolve_follower")):
-        if re.search(rf"使(?:自己的全體從者|自己全體從者){verb}", seg):
+        # 線H22：全體語序變體（自己的從者全體/全部自己的/
+        # 自己的從者全部）原未解析，同段有其他動作時靜默
+        # 遺失且不標 needs_llm
+        if re.search(rf"使(?:自己的全體從者|自己全體從者|自己的從者全體"
+                     rf"|全部自己的從者|自己的從者全部|我方從者全體"
+                     rf"|我方全體從者){verb}", seg):
             acts.append(_act(atype, target="all_my_followers"))
-        elif re.search(rf"使(?:敵方全體從者|敵方全體從者){verb}", seg):
+        elif re.search(rf"使(?:敵方全體從者|敵方的從者全體|全部敵方從者"
+                       rf"|敵方從者全部){verb}", seg):
             # 線A19：敵方全體進化（原未解析 needs_llm）
             acts.append(_act(atype, target="all_opp_followers"))
-        elif re.search(rf"使(?:全體從者|所有從者){verb}", seg):
+        elif re.search(rf"使(?:全體從者|所有從者|全部從者|從者全體){verb}",
+                       seg):
             acts.append(_act(atype, target="all_followers"))
-        elif re.search(rf"使隨機1個自己的從者{verb}", seg):
-            acts.append(_act(atype, target="random_my_follower"))
-        elif re.search(rf"使隨機1個敵方從者{verb}", seg):
-            acts.append(_act(atype, target="random_opp_follower"))
-        elif re.search(rf"使隨機1個從者{verb}", seg):
-            acts.append(_act(atype, target="random_follower"))
+        elif m := re.search(r"使隨機" + _NUM
+                            + rf"個(自己的|敵方)?從者{verb}", seg):
+            # 線H22：隨機N個（原只認1個，N>=2 靜默遺失）
+            acts.append(_act(
+                atype, target_count=_n(m.group(1)),
+                target={"自己的": "random_my_follower",
+                        "敵方": "random_opp_follower"}.get(
+                            m.group(2), "random_follower")))
         elif re.search(rf"使(?:自己的其他從者|其他自己的從者)全體{verb}"
-                       rf"|使自己的其他從者{verb}", seg):
+                       rf"|使自己的其他從者{verb}"
+                       rf"|使自己的其他全體從者{verb}", seg):
             acts.append(_act(atype, target="all_other_my_followers"))
+        elif m := re.search(
+                r"(?:使|將)" + _NUM + r"個(其他)?(自己的|敵方|我方)從者"
+                + verb, seg):
+            # 線H22：多指定N個/1個其他/將N個（原未解析，
+            # 同段有抽牌時進化靜默遺失不標 needs_llm）
+            acts.append(_act(
+                atype, target_count=_n(m.group(1)),
+                filter_other=bool(m.group(2)),
+                target="chosen_opp_follower"
+                if m.group(3) == "敵方" else "chosen_my_follower"))
+        elif m := re.search(
+                r"使(自己的|敵方)" + _NUM + r"個從者" + verb, seg):
+            # 線H22：陣營前置「使敵方1個從者進化」
+            acts.append(_act(
+                atype, target_count=_n(m.group(2)),
+                target="chosen_opp_follower"
+                if m.group(1) == "敵方" else "chosen_my_follower"))
+        elif m := re.search(
+                r"使1個費用" + _NUM + r"(以下|以上)的?(自己的|敵方)從者"
+                + verb, seg):
+            # 線H22：費用過濾指定進化
+            _fk = ("filter_cost_max" if m.group(2) == "以下"
+                   else "filter_cost_min")
+            acts.append(_act(
+                atype, target="chosen_opp_follower"
+                if m.group(3) == "敵方" else "chosen_my_follower",
+                **{_fk: _n(m.group(1))}))
+        elif re.search(rf"使1個未進化的(?:自己的|我方)從者{verb}", seg):
+            # 線H22：未進化限定（sim eligible 本就排除已進化）
+            acts.append(_act(atype, target="chosen_my_follower"))
+        elif re.search(rf"使1個未進化的敵方從者{verb}", seg):
+            acts.append(_act(atype, target="chosen_opp_follower"))
         elif m := re.search(
                 r"(?:選擇|指定)?(?:自己戰場上|自己場上)?1個(?:未進化的)?(?:其他)?(?:自己的)?從者"
                 r"[^。；;]*?使(?:其|之)" + verb, seg):
@@ -4996,20 +5046,39 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         # Step22 choose-one：拆選項為同 choose_group 的多個 branch，
         # sim 依局面價值選最佳選項（Step25B）；選項解析不全仍標記。
         option_texts = None
+        _pre_choose = ""
         if (m := re.search(r"選擇1個(敵方|自己的)從者[，,](.+)", segment)) \
-                and "，或" in segment:
+                and "或" in m.group(2) and "使其獲得" not in segment:
             # Step72：選目標後二選一，其=所選從者，逐選項還原
+            # 線D26：「給予其N點傷害或將其破壞」無逗號或原兩邊全執行
             _side = m.group(1)
             option_texts = [
-                opt.replace("其", f"1個{_side}從者", 1)
-                for opt in re.split(r"[，,]或", m.group(2))]
+                re.sub(r"將其(破壞|消滅|返回手牌)",
+                       r"\1其", opt).replace(
+                           "其", f"1個{_side}從者", 1)
+                for opt in re.split(r"[，,]?或", m.group(2))]
+        if not option_texts and (m := re.search(
+                r"(?:選擇|破壞)1個(敵方|自己的)(從者|護符)或"
+                r"1個(敵方|自己的)(從者|護符)(?:[，,]?(?:將其)?破壞)?",
+                segment)):
+            # 線D26：選目標類型二選一原只破壞從者、護符選項遺失
+            option_texts = [f"破壞1個{m.group(1)}{m.group(2)}",
+                            f"破壞1個{m.group(3)}{m.group(4)}"]
+        if not option_texts and (m := re.search(
+                r"(給予1個(?:自己的|敵方)從者)"
+                r"([+\-]\d+/[+\-]\d+|【?(?:" + "|".join(_KEYWORD_ZH)
+                + r")】?)或([+\-]\d+/[+\-]\d+|【?(?:"
+                + "|".join(_KEYWORD_ZH) + r")】?)", segment)):
+            # 線D26：增益/關鍵字二選一原全給或遺失第二選項
+            option_texts = [m.group(1) + m.group(2),
+                            m.group(1) + m.group(3)]
         choose_two = bool(re.search(
             r"(?:選擇|任選)(?:以下)?[2兩](?:項|個模式|個效果|個)",
             segment))
         # Step74：選擇模式標頭（選擇1項：/任選2項：/從以下
         # 效果中選擇1個發動：等，原 choose_group=0 全執行）
         choose_header = bool(re.search(
-            r"(?:選擇|任選)[^。；;：:]{0,16}?(?:項|模式|效果|發動)",
+            r"(?:選擇|任選)[^。；;：:]{0,16}?(?:項|模式|效果|發動|個)",
             segment))
         if not option_texts and (m := re.search(
                 r"選擇1個(自己的|敵方)從者[，,]使其獲得"
@@ -5020,8 +5089,20 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                             f"給予1個{m.group(1)}從者{m.group(3)}"]
         if ("選擇" in segment or "任選" in segment) \
                 and not option_texts:
+            # 線D26：選擇標頭前效果（抽1。選擇1項：…）原被
+            # 標頭剝除吞掉；先記下，選項 branch 前另行發出
+            _hm = re.search(r"(?:從(?:以下|下列)[^。；;：:]{0,12}?)?"
+                            r"(?:選擇|任選)[^。；;：:]{0,16}?"
+                            r"(?:項|模式|效果|發動|個)[^。；;：:]{0,6}?"
+                            r"[：:。]", segment)
+            if _hm and segment[:_hm.start()].strip(" 。；;，,"):
+                _pre_choose = segment[:_hm.start()]
             body = re.sub(r"^[^：:]*?(?:選擇|任選)[^：:]*[：:]",
                           "", segment.strip())
+            if body == segment.strip() and _hm:
+                # 線D26：句號/逗號標頭（選擇1項。A。B／
+                # 選擇1項，A或B）原兩選項全執行
+                body = segment[_hm.end():]
             body = re.sub(r"^選擇1個(?:自己的|敵方)?從者[，,]", "選擇目標，", body) \
                 if "；或" in body or ";或" in body else body
             # Step72：條列選項（•…。•…）與「從以下效果中選擇1個
@@ -5043,11 +5124,40 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                          for p in re.split(r"、", body)]
             elif _header_colon and "。" in body.strip(" 。"):
                 parts = re.split(r"。", body)
+            elif _header_colon and re.search(r"[／/]", body):
+                # 線D26：斜線分隔選項原全執行（僅標 partial）
+                parts = re.split(r"[／/]", body)
+            elif "。" in body.strip(" 。") and "或" not in body:
+                parts = re.split(r"。", body)
             else:
-                parts = re.split(r"[；;]或|[，,]或", body)
+                parts = re.split(r"[；;]或|[，,]?或", body)
             parts = [p for p in parts if p.strip(" 。；;，,")]
             if len(parts) >= 2:
                 option_texts = parts
+        if not option_texts and "或" in segment \
+                and "選擇" not in segment and "任選" not in segment:
+            # 線D26：隱含二選一（A，或B／A或者B）原兩邊全執行
+            # 且不標 needs_llm；兩邊皆可解析為動作才拆，
+            # 避免融合素材名/條件中的「或」誤拆
+            _parts = re.split(r"[，,]?或者|[，,]或", segment)
+            if len(_parts) == 2 and all(
+                    _extract_actions(_pp.strip(" 。；;，,"),
+                                     token_stat_map)[0]
+                    for _pp in _parts):
+                option_texts = _parts
+        if option_texts and _pre_choose:
+            _pacts, _pllm = _extract_actions(
+                _pre_choose.strip(" 。；;，,"), token_stat_map)
+            if _pacts:
+                branches.append({
+                    "trigger": trigger, "condition_type": cond_type,
+                    "condition_threshold": cond_val,
+                    "condition_metric": cond_metric,
+                    "condition_op": cond_op, "choose_group": 0,
+                    "actions": _pacts, **cond_fields, **act_fields})
+                if _pllm:
+                    needs_llm = True
+                    unparsed.append(_pre_choose.strip())
         if option_texts:
             choose_counter += 1
             seg_llm = bool(choose_two or multi_cond
@@ -5114,7 +5224,10 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         for pat, _name in _STATIC_FLAGS:
             residue = re.sub(pat, "", residue)
         # 線A19：不能進化為 static flag 段，非未解析
-        residue = re.sub(r"(?:此從者|這張卡片?|自身)?不能(?:超)?進化",
+        # 線H22：「不能超進化」原誤作不能進化，普通進化
+        # 一併被擋；只剝「不能進化」，不能超進化留 residue
+        # 標 needs_llm（sim 無此旗標，不臆測）
+        residue = re.sub(r"(?:此從者|這張卡片?|自身)?不能進化",
                          "", residue)
         residue = residue.strip(" 。；;，,、")
         if acts:
@@ -5158,7 +5271,7 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
             **static_flags,
             # Step75：不能進化旗標（原只標 needs_llm，sim 無從擋）
             "cannot_evolve": bool(re.search(
-                r"(?:此從者|這張卡片?|自身)?不能(?:超)?進化", raw_text)),
+                r"(?:此從者|這張卡片?|自身)?不能進化", raw_text)),
             "needs_llm": needs_llm, "unparsed_segments": unparsed}
 
 
