@@ -3081,6 +3081,26 @@ class SVHeadlessEnv:
                     if foll else min(ents, key=lambda x: _value(*x))
                 return (side, pick[1])
 
+            def _fill_count(got):
+                # Step155：多指定（target_count>1）補足名額。
+                # chosen_any_card 可跨雙方戰場（古老天書消滅3張
+                # 其他卡片）；啟發式敵方依價值遞減、我方依價值
+                # 遞增（犧牲最弱者），不重複、不含已選者。
+                if count <= 1 or not got:
+                    return got
+                sides = (opp, p) if target == "chosen_any_card" \
+                    else (got[0][0],)
+                pool = []
+                for side in sides:
+                    ents = [(k, o) for k, o in
+                            self._board_entities(side)
+                            if all(o is not g[1] for g in got)
+                            and _ent_eligible(k, o)]
+                    ents.sort(key=lambda x: _value(*x),
+                              reverse=(side == opp))
+                    pool += [(side, o) for _, o in ents]
+                return got + pool[:count - len(got)]
+
             # 明確索引：出牌時 step() 已由 t_idx 轉出
             # chosen_opp/chosen_my；其餘觸發（超進化等）皆為 -1。
             _side, _idx = None, -1
@@ -3119,16 +3139,9 @@ class SVHeadlessEnv:
                                          and _obj in _must)):
                         got = [(_side, _obj)]
             if got:
-                # Step70 多指定：其餘名額取同方其餘實體依價值
-                # 遞減補足，不重複。
-                if count > 1:
-                    pool = [(k, o) for k, o in
-                            self._board_entities(_side)
-                            if o is not got[0][1]
-                            and _ent_eligible(k, o)]
-                    pool.sort(key=lambda x: _value(*x), reverse=True)
-                    got += [(_side, o) for _, o in pool[:count - 1]]
-                return got
+                # Step70/155 多指定：其餘名額補足不重複
+                # （chosen_any_card 跨雙方，見 _fill_count）。
+                return _fill_count(got)
             if _in_range:
                 # 明確索引指向不合過濾的實體：回空，不改選他人
                 # （Step26B 語意，與 chosen_*_follower 同例）。
@@ -3153,20 +3166,20 @@ class SVHeadlessEnv:
                                 if k == "amulet"
                                 and _ent_eligible(k, o)]
                             if _own_amus:
-                                return [(p, min(
+                                return _fill_count([(p, min(
                                     _own_amus,
-                                    key=lambda o: _value("amulet", o)))]
+                                    key=lambda o: _value("amulet", o)))])
                 if target in ("chosen_opp_card", "chosen_any_card"):
                     _must = _must_followers(opp)
                     if _must:
-                        return [(opp, _must[0])]
+                        return _fill_count([(opp, _must[0])])
                     _best = _best_entity(opp)
                     if _best is not None:
-                        return [_best]
+                        return _fill_count([_best])
                 if target in ("chosen_my_card", "chosen_any_card"):
                     _weak = _weakest_entity(p)
                     if _weak is not None:
-                        return [_weak]
+                        return _fill_count([_weak])
             return []
         # --- Step87 新目標 ---
         if target == "entered_follower":

@@ -94,7 +94,7 @@ class StaleApproxClearedTest(unittest.TestCase):
             ov = json.load(fh)["overrides"]
         n = sum(1 for e in ov
                 if "[近似]" in (e.get("reading_notes") or ""))
-        self.assertEqual(n, 31)  # Step154 再清2筆
+        self.assertEqual(n, 28)  # Step155 再清3筆；原 Step154 再清2筆
 
 
 if __name__ == "__main__":
