@@ -122,3 +122,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step141
 手牌觸發擴充：新增 hand_ally_evolved / hand_ally_super_evolved / hand_card_played（進化/超進化動作、效果自動進化、自己使用卡片後分派；剛使用的卡已離手不自我觸發），compile schema 同步。覆寫補寫奔躍工兵（超進化時消費變1）、深淵研究家‧薇茜（超進化時消費-3）、香風的轉變‧希硯（使用卡片時消費-1）。[近似] 63→60。實跑 test_step141 2項 OK。
+
+## Step142
+魔力增幅稽核（Nai 追問）：覆寫層增幅相關17張、hand_spellboost/門檻分支6筆逐項核對；機制實跑（打出法術→門檻卡計數+減費、觸發卡 cost_reduce、抽到的卡不吃增幅）正確。修2 bug：(1) 全手牌無差別累積 spellboost_count，改只作用擁有增幅機制/觸發的手牌；(2) _reset_cost_mods 未清 spellboost_count，回手/洗回重抽誤帶門檻與減費，補清除。界線：完整卡池 cards.json 不在 repo，編譯路徑的增幅卡無法在此逐張實跑，未宣稱全卡確認。實跑 test_step142+103_a2+87+28c 共44項 OK。

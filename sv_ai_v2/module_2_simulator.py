@@ -2697,6 +2697,13 @@ class SVHeadlessEnv:
             return
         new_hand = []
         for c in self.hands[player]:
+            # Step142：魔力增幅只作用於擁有增幅機制/觸發的
+            # 手牌（官方【魔力增幅】卡），普通卡不累積計數，
+            # 避免回手/複製後誤帶門檻與減費。
+            if not (self._has_spellboost_mechanic(c)
+                    or self._has_spellboost_trigger(c)):
+                new_hand.append(c)
+                continue
             updated = dict(c)
             updated["spellboost_count"] = int(updated.get("spellboost_count", 0)) + amount
             new_hand.append(updated)
@@ -3186,7 +3193,9 @@ class SVHeadlessEnv:
         不污染 clone/牌庫共用的 dict。"""
         keys = ("cost_reduction", "cost_reduction_temp",
                 "cost_reduction_next_pending",
-                "cost_reduction_opp_temp")
+                "cost_reduction_opp_temp",
+                # Step142：增幅計數綁手牌實例，區域變更清除
+                "spellboost_count")
         if not any(k in card for k in keys):
             return card
         card = dict(card)
