@@ -86,3 +86,14 @@ class TestPullFromDeckEffects(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPullReducesDeck(unittest.TestCase):
+    def test_deck_count_decreases_per_pull(self):
+        env, _wf = _env({**PULLED, "type": "follower"})
+        # 牌堆：被拉者＋牌庫卡＝2 張
+        self.assertEqual(len(env.decks[0]), 2)
+        _pull(env)
+        self.assertEqual(len(env.decks[0]), 0)  # 拉1＋進場抽1
+        self.assertNotIn("被拉者",
+                         [c["name"] for c in env.decks[0]])
