@@ -376,7 +376,7 @@
        }
       ],
       "choose_group": 0,
-      "condition_metric": "my_other_board_original_cost_1_count",
+      "condition_metric": "all_other_board_original_cost_1_count",
       "condition_op": ">=",
       "condition_threshold": 1,
       "condition_type": "threshold",
@@ -391,7 +391,7 @@
     "妙筆精怪",
     "達筆の怪異"
    ],
-   "reading_notes": "入場曲若戰場有其他原始消費1卡，自身+1/+1。metric僅計自己其他1費卡（原文戰場可能含敵方，會低估觸發，非無條件誤觸）。 [近似]條件metric僅計自己戰場原始消費1卡（my_other_board_original_cost_1_count），官方「戰場上」含敵方，敵方1費卡在場時會低估觸發；無全場計數metric，無法修。（Step101重核標記）",
+   "reading_notes": "入場曲若戰場有其他原始消費1卡，自身+1/+1。metric僅計自己其他1費卡（原文戰場可能含敵方，會低估觸發，非無條件誤觸）。 [近似解除 Step140]條件metric僅計自己戰場原始消費1卡（my_other_board_original_cost_1_count），官方「戰場上」含敵方，敵方1費卡在場時會低估觸發；無全場計數metric，無法修。（Step101重核標記） Step140 全場計數 metric 落地。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -10385,7 +10385,7 @@
         "target": "random_opp_follower",
         "target_count": 2,
         "value": 1,
-        "value_source": "my_hand_count"
+        "value_source": "my_hand_neutral_count"
        }
       ]
      },
@@ -10409,7 +10409,7 @@
     "無我的看守",
     "無我の看守"
    ],
-   "reading_notes": "[近似] 逐段理解：入場曲：將1張邃古的獄卒（6費6/6從者，官方10901110）加入手牌；X=自己手牌中的中立卡張數，隨機給予2張敵方從者X點傷害：sim 無中立手牌計數，以 my_hand_count 近似（無我看守為中立卡，主牌組多為中立卡時接近；混職業手牌會高估），終驗須覆核。進化時：回復自己的PP 1點。Step101 重核修正：(1)邃古的獄卒加入手牌補 filter_cost=6、filter_type=follower、generated_cost=6（原筆無 generated_cost，sim _generated_card 遇 hp_value 內嵌身材時跳過費用查表，生成卡費用會落為 1 費；官方費用 6 費）；hp_value=6、secondary_value=6 保留，內嵌 6/6 身材。(2)進化時原文為「回復自己的PP 1點」，原 notes 誤寫「回復PP上限1點」已更正；動作 restore_pp 原已正確。官方原文：official_cht/ja 10903110。",
+   "reading_notes": "[近似解除 Step140] 逐段理解：入場曲：將1張邃古的獄卒（6費6/6從者，官方10901110）加入手牌；X=自己手牌中的中立卡張數，隨機給予2張敵方從者X點傷害：sim 無中立手牌計數，以 my_hand_count 近似（無我看守為中立卡，主牌組多為中立卡時接近；混職業手牌會高估），終驗須覆核。進化時：回復自己的PP 1點。Step101 重核修正：(1)邃古的獄卒加入手牌補 filter_cost=6、filter_type=follower、generated_cost=6（原筆無 generated_cost，sim _generated_card 遇 hp_value 內嵌身材時跳過費用查表，生成卡費用會落為 1 費；官方費用 6 費）；hp_value=6、secondary_value=6 保留，內嵌 6/6 身材。(2)進化時原文為「回復自己的PP 1點」，原 notes 誤寫「回復PP上限1點」已更正；動作 restore_pp 原已正確。官方原文：official_cht/ja 10903110。 Step140 中立手牌計數落地。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -13148,19 +13148,39 @@
     10972110
    ],
    "effects": {
-    "branches": [],
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "threshold",
+      "condition_metric": "deck_no_duplicates",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 4
+       },
+       {
+        "action_type": "heal",
+        "target": "my_leader",
+        "value": 4
+       }
+      ]
+     }
+    ],
     "evo_keywords": [],
     "keywords": [
      "ward"
     ],
-    "target_mode": "none"
+    "target_mode": "opp_follower"
    },
    "mode": "replace",
    "names": [
     "淬鍊保鑣",
     "錬磨の用心棒"
    ],
-   "reading_notes": "[近似] 逐段理解：常駐守護。【入場曲】如果自己的牌堆中沒有重複的卡片，則會指定1張敵方戰場上的從者卡，給予其4點傷害，並回復自己的主戰者4點生命值。條件「牌堆中沒有重複的卡片」無對應 condition/metric（ConditionType 20 種、ValueSource 42 種經 AST 核對皆無牌堆重複計數），分支無法寫入（無條件寫入會每次皆發動，嚴重高估），本筆只寫常駐守護，終驗須覆核。Step101 重核修正：(1)原 notes 誤述條件為『自己戰場上有2張以上的創造物‧從者卡』且觸發時機未明，已按官方原文更正：入場曲、牌堆無重複條件。(2)evo_keywords 由 [ward] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例）。官方原文：official_cht/ja 10972110。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "[近似解除 Step140] 逐段理解：常駐守護。【入場曲】如果自己的牌堆中沒有重複的卡片，則會指定1張敵方戰場上的從者卡，給予其4點傷害，並回復自己的主戰者4點生命值。條件「牌堆中沒有重複的卡片」無對應 condition/metric（ConditionType 20 種、ValueSource 42 種經 AST 核對皆無牌堆重複計數），分支無法寫入（無條件寫入會每次皆發動，嚴重高估），本筆只寫常駐守護，終驗須覆核。Step101 重核修正：(1)原 notes 誤述條件為『自己戰場上有2張以上的創造物‧從者卡』且觸發時機未明，已按官方原文更正：入場曲、牌堆無重複條件。(2)evo_keywords 由 [ward] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例）。官方原文：official_cht/ja 10972110。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。 Step140 deck_no_duplicates 分支補寫。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -13236,6 +13256,19 @@
         "value": 1
        }
       ]
+     },
+     {
+      "trigger": "fanfare",
+      "condition_type": "threshold",
+      "condition_metric": "deck_no_duplicates",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 2
+       }
+      ]
      }
     ],
     "evo_keywords": [],
@@ -13247,7 +13280,7 @@
     "屈辱的流放",
     "屈辱なる放逐"
    ],
-   "reading_notes": "[近似] 逐段理解：入場曲：捨棄1張手牌（sim 為隨機捨棄，原文為指定捨棄，近似）；從牌組中將1張擁有【必殺】的復仇者‧從者卡加入手牌（原文限定必殺從者，但 sim 的 tutor 過濾不檢查 filter_keyword，必殺條件未強制，終驗須覆核）。隨後『如果自己的牌堆中沒有重複的卡片，則會由自己的牌堆中抽取2張卡片』：條件「牌堆中沒有重複的卡片」無對應 condition/metric，無法寫入，終驗須覆核。Step101 重核修正：原 notes 誤述第二段條件為『如果自己戰場上有3張以上的復仇者‧從者卡，則抽取2張卡片』，已按官方原文更正為牌堆無重複。官方原文：official_cht/ja 10972310。",
+   "reading_notes": "[近似] 逐段理解：入場曲：捨棄1張手牌（sim 為隨機捨棄，原文為指定捨棄，近似）；從牌組中將1張擁有【必殺】的復仇者‧從者卡加入手牌（原文限定必殺從者，但 sim 的 tutor 過濾不檢查 filter_keyword，必殺條件未強制，終驗須覆核）。隨後『如果自己的牌堆中沒有重複的卡片，則會由自己的牌堆中抽取2張卡片』：條件「牌堆中沒有重複的卡片」無對應 condition/metric，無法寫入，終驗須覆核。Step101 重核修正：原 notes 誤述第二段條件為『如果自己戰場上有3張以上的復仇者‧從者卡，則抽取2張卡片』，已按官方原文更正為牌堆無重複。官方原文：official_cht/ja 10972310。 Step140 無重複抽2分支補寫；指定捨棄仍近似。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -13265,6 +13298,21 @@
         "target": "chosen_opp_follower"
        }
       ]
+     },
+     {
+      "trigger": "fanfare",
+      "condition_type": "threshold",
+      "condition_metric": "deck_no_duplicates",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "actions": [
+       {
+        "action_type": "gain_keyword",
+        "target": "self",
+        "keyword": "storm",
+        "value": 0
+       }
+      ]
      }
     ],
     "evo_keywords": [],
@@ -13276,7 +13324,7 @@
     "鑄鐵親信",
     "鋳鉄の腹心"
    ],
-   "reading_notes": "[近似] 逐段理解：入場曲：破壞1張敵方從者卡。如果自己的牌堆中沒有重複的卡片，則會使這張卡片獲得【疾馳】：條件「牌堆中沒有重複的卡片」無對應 condition/metric，分支無法寫入（無條件寫入會每次皆獲得疾馳，嚴重高估），本筆只寫入場曲破壞，終驗須覆核。Step101 重核修正：原 notes 誤述條件為『如果自己戰場上有3張以上的創造物‧從者卡，則獲得疾馳』，已按官方原文更正為牌堆無重複。官方原文：official_cht/ja 10973110。",
+   "reading_notes": "[近似解除 Step140] 逐段理解：入場曲：破壞1張敵方從者卡。如果自己的牌堆中沒有重複的卡片，則會使這張卡片獲得【疾馳】：條件「牌堆中沒有重複的卡片」無對應 condition/metric，分支無法寫入（無條件寫入會每次皆獲得疾馳，嚴重高估），本筆只寫入場曲破壞，終驗須覆核。Step101 重核修正：原 notes 誤述條件為『如果自己戰場上有3張以上的創造物‧從者卡，則獲得疾馳』，已按官方原文更正為牌堆無重複。官方原文：official_cht/ja 10973110。 Step140 無重複疾馳分支補寫。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -13287,11 +13335,27 @@
     "branches": [
      {
       "trigger": "fanfare",
-      "condition_type": "none",
+      "condition_type": "threshold",
+      "condition_metric": "deck_no_duplicates",
+      "condition_op": "<=",
+      "condition_threshold": 0,
       "actions": [
        {
         "action_type": "destroy_follower",
         "target": "chosen_opp_follower"
+       }
+      ]
+     },
+     {
+      "trigger": "fanfare",
+      "condition_type": "threshold",
+      "condition_metric": "deck_no_duplicates",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "actions": [
+       {
+        "action_type": "destroy_follower",
+        "target": "all_opp_followers"
        }
       ]
      }
@@ -13305,7 +13369,7 @@
     "白燐斂",
     "ハクガ燐斂"
    ],
-   "reading_notes": "[近似] 逐段理解：入場曲：破壞1張敵方從者卡。如果自己的牌堆中沒有重複的卡片，則會由原本的指定1張轉變為全部：條件「牌堆中沒有重複的卡片」無對應 condition/metric，分支無法寫入（無條件寫入會每次皆破壞全部，嚴重高估），本筆只寫入場曲單體破壞，終驗須覆核。Step101 重核修正：原 notes 誤述條件為『如果自己戰場上有3張以上的創造物‧從者卡，則破壞所有敵方從者卡』，已按官方原文更正為牌堆無重複。官方原文：official_cht/ja 10973310。",
+   "reading_notes": "[近似解除 Step140] 逐段理解：入場曲：破壞1張敵方從者卡。如果自己的牌堆中沒有重複的卡片，則會由原本的指定1張轉變為全部：條件「牌堆中沒有重複的卡片」無對應 condition/metric，分支無法寫入（無條件寫入會每次皆破壞全部，嚴重高估），本筆只寫入場曲單體破壞，終驗須覆核。Step101 重核修正：原 notes 誤述條件為『如果自己戰場上有3張以上的創造物‧從者卡，則破壞所有敵方從者卡』，已按官方原文更正為牌堆無重複。官方原文：official_cht/ja 10973310。 Step140 無重複改全體破壞（互斥分支）。",
    "source": "Step101 重核（官方原文）"
   },
   {
