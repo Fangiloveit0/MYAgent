@@ -137,3 +137,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step147
 融合機制稽核：融合素材不成為影子（官方影子規則：放逐/變身/融合不計墓地），兩條融合路徑（fuse action、出牌自動融合）移除 graveyard+1，身分保留供參照。
+
+## Step148
+檢索關鍵字過濾修正：_card_filter_ok 此前忽略 filter_keyword，tutor 檢索「擁有【必殺】的復仇者從者」會抓到無必殺卡（屈辱的流放/束刃的罪人‧卡托司瑞德 2 筆覆寫註記已同步）。修：手牌/牌堆卡 filter 檢查本體常駐關鍵字（card.keywords+effects_v2.keywords，與 Follower 初始化一致），進化專屬 evo_keywords 不計（牌堆中未進化），last_words 沿用謝幕曲分支判定。實跑 test_step148 3項 OK。核心契約未變，setup_all 仍 PAUSED。
