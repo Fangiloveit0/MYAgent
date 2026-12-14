@@ -504,7 +504,11 @@ class Follower:
         elif kw == "ignore_ward":
             self.ignore_ward = False
         elif kw == "storm":
-            self.can_face = False
+            # Step193：非本回合進場者失去疾馳仍可正常攻擊
+            # 主戰者（與 silence() 同例）；僅本回合進場者
+            # 失去疾馳後不可打臉。
+            if getattr(self, "entered_this_turn", False):
+                self.can_face = False
             # Step72B：本回合進場且無突進時，失去疾馳即
             # 不能攻擊（原版仍可攻擊從者）。
             card = getattr(self, "card_data", None) or {}
@@ -3221,10 +3225,18 @@ class SVHeadlessEnv:
             got = best(self.boards[opp], opp)
             if got:
                 if count > 1:
+                    # Step193：多指定後續名額與首名額同封鎖
+                    # （潛行/光紋/無法指定、必指優先），原只
+                    # 擋 untargetable，潛行者可被指定。
+                    _must = [f for f in self.boards[opp]
+                             if getattr(
+                                 f, "must_be_targeted", False)
+                             and not self._enemy_target_blocked(f)
+                             and eligible(f)]
                     pool = [f for f in self.boards[opp]
                             if f is not got[0][1] and eligible(f)
-                            and not getattr(
-                                f, "untargetable", False)]
+                            and not self._enemy_target_blocked(f)
+                            and (not _must or f in _must)]
                     pool.sort(key=lambda f: f.atk + f.hp,
                               reverse=True)
                     got += [(opp, f) for f in pool[:count - 1]]
@@ -3717,13 +3729,19 @@ class SVHeadlessEnv:
                     self._first_lethal = player
                 return drawn
             if len(self.hands[player]) >= MAX_HAND:
-                # Step111E/192：手牌已滿燒牌＝被破壞進墓地
-                # （Nai 確認：破壞就是進墓地）；牌庫消耗、
-                # 計墓地與墓地身分、不觸發 card_drawn。
-                # 亡者召還規則不變：未入過場，不入已破壞池。
-                _burned = self.decks[player].pop()
-                self.graveyard[player] += 1
-                self.graveyard_cards[player].append(_burned)
+                # Step193 Nai 更正：燒牌不是進墓地，是進
+                # 「已被破壞區」（destroyed_cards/
+                # destroyed_followers）；不計墓地/影子、
+                # 不觸發 card_drawn。亡者召還從已破壞區拉，
+                # 但只拉入場過的從者——燒牌未入場、不標
+                # _entered_field，召還/複製皆不具資格。
+                _burned = self._reset_cost_mods(
+                    dict(self.decks[player].pop()))
+                self.destroyed_cards[player].append(_burned)
+                if self._normalized_card_type(_burned) == \
+                        "follower":
+                    self.destroyed_followers[player].append(
+                        dict(_burned))
                 continue
             if self.decks[player] and len(self.hands[player]) < MAX_HAND:
                 _nc = self._stamp_skybound(
@@ -4299,8 +4317,9 @@ class SVHeadlessEnv:
         if amount <= 0:
             return 0
         before = self.hp[side]
-        self.hp[side] = min(self.max_hp_leader[side],
-                            before + amount)
+        # Step193：回復不得反扣——現值已超上限時維持不變
+        self.hp[side] = max(before, min(
+            self.max_hp_leader[side], before + amount))
         healed = self.hp[side] - before
         if healed > 0:
             self._fire_board_triggers(side, "leader_healed")
@@ -5255,11 +5274,26 @@ class SVHeadlessEnv:
                         self._heal_leader(opp, val)
                     else:
                         for _side, f in targets("chosen_my_follower"):
-                            f.hp = min(f.max_hp, f.hp + val)
+                            # Step193：回復不得反扣（hp>max_hp
+                            # 時維持）；負值維持原扣血語意
+                            f.hp = (max(f.hp, min(f.max_hp,
+                                                  f.hp + val))
+                                    if val > 0 else
+                                    min(f.max_hp, f.hp + val))
                 elif atype == "ramp":
                     self.max_pp[p] = min(10, self.max_pp[p] + val)
                 elif atype == "restore_pp":
-                    self.cur_pp[p] = max(0, min(self.max_pp[p], self.cur_pp[p] + val))
+                    # Step193：Bonus PP 使 cur_pp 可為 max+1，
+                    # 回復截斷不得反扣回 max_pp；已超上限
+                    # 維持不變，未超者回復至上限為止
+                    if val > 0:
+                        self.cur_pp[p] = max(
+                            self.cur_pp[p],
+                            min(self.max_pp[p],
+                                self.cur_pp[p] + val))
+                    else:
+                        self.cur_pp[p] = max(
+                            0, self.cur_pp[p] + val)
                 elif atype == "reduce_opp_pp":
                     # Step23: 下回合 PP 鎖定（原永久扣 max_pp 嚴重高估）
                     self._ensure_state()
@@ -6180,9 +6214,14 @@ class SVHeadlessEnv:
                     # Step34A：EP 回復，上限 2（初始值/encode /2）
                     # Step35A：下限 0，負 value（LLM 異常輸出）
                     # 不使 EP/SEP 變負數污染 encode
-                    self.ep[p] = max(0, min(2, self.ep[p] + val))
+                    # Step193：回復不得反扣（同 restore_pp）
+                    self.ep[p] = (max(self.ep[p], min(
+                        2, self.ep[p] + val)) if val > 0
+                        else max(0, self.ep[p] + val))
                 elif atype == "gain_sep":
-                    self.sep[p] = max(0, min(2, self.sep[p] + val))
+                    self.sep[p] = (max(self.sep[p], min(
+                        2, self.sep[p] + val)) if val > 0
+                        else max(0, self.sep[p] + val))
                 elif atype in ("evolve_follower",
                                "super_evolve_follower"):
                     # 效果自動進化：不耗 EP/SEP、不觸發【進化時】/

@@ -272,3 +272,6 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step192
 燒牌定版（Nai：破壞就是進墓地，亡者召還規則老樣子）：手牌滿燒牌計墓地與墓地身分、不觸發 card_drawn；未入過場不入已破壞池、亡者召還拉不到。現行行為本就如此，註解去除未確定標記，補 test_step192，含 step175/136 共 27項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step193
+大批（Nai 指示減少核准頻率，3-5 機制一 PR）：(1) 燒牌更正（Nai：不是進墓地，是進已被破壞區；亡招只拉入場過者）：燒牌登記 destroyed_cards/destroyed_followers 無 _entered_field，不計墓地/影子，亡者召還與已破壞複製皆不具資格（pending-batch 併入）。(2) 回復截斷不得反扣：Bonus PP 使 cur_pp=max+1 時進化回復 PP 舊版 min 截斷反扣回 max，改已超上限維持不變；從者/主戰者回復、EP/SEP 回復同修。(3) remove_keyword 疾馳：非本回合進場者移除疾馳仍可打臉（與 silence 同例，原一律 can_face=False）。(4) chosen_any_follower 多指定後續名額補潛行/光紋/無法指定封鎖與必指優先（原只擋 untargetable）。test_step193 8項 OK，含 step192/175/136/167 共41項 OK；全量 discover 2811項失敗18（12 FAIL+6 ERROR）與基準相同（回復修正後實跑，燒牌/疾馳/指定併入後相關回歸 OK）。核心契約未變，setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。
