@@ -153,10 +153,14 @@ def _env():
             self.assertEqual(hit["keywords"], ["ward"])
     
         def test_out_of_scope_tokens_not_in_table(self):
-            # 神域的物證（護符）、泥塵巨像不在本次範圍，查表須為
-            # None（不臆測、不擴大範圍）；若未來補表，此測試須同步改。
+            # 神域的物證（護符）不在 token 身材表範圍，查表須為
+            # None。泥塵巨像 Step136 已補表（1費2/2，召喚真理
+            # 召喚；Nai 指正）。
             self.assertIsNone(lookup_token("神域的物證"))
-            self.assertIsNone(lookup_token("泥塵巨像"))
+            hit = lookup_token("泥塵巨像")
+            self.assertIsNotNone(hit)
+            self.assertEqual((hit["atk"], hit["hp"], hit["cost"]),
+                             (2, 2, 1))
 
     class TestTokenTemplateDedup102C(unittest.TestCase):
         """覆寫層 keyword 與查表關鍵字重複時不重複授予。"""

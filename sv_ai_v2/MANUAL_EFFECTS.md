@@ -78,13 +78,13 @@ python manual_authoring.py clear-overrides
 - branch `trigger`：`fanfare`入場曲/法術使用、`self_entered`
 此卡進場（打出/召喚皆觸發，與入場曲不同）、`evolve`進化時、
 `super_evolve`超進化時（同時觸發 evolve 分支，勿複製）、
-`last_words`謝幕曲、`strike`攻擊時、`act`策動（費用填
+`last_words`謝幕曲、`banished`此卡在戰場消失時（非破壞離場，如理想鄉‧尼坎赫亞；策動耗盡證據歸零為破壞不觸發）、`strike`攻擊時、`act`策動（費用填
 `act_cost`）、`start_of_turn`/`end_of_turn` 回合開始/結束、
 `ally_follower_entered` 我方其他從者進場等。進化文的
 非進化觸發分支加 `evolved_only: true`。
 - branch `condition_type`：`none`、`combo`連擊、`earth_rite`
 土之秘術、`burial_rite`葬送、`necromancy`死靈術、
-`overflow`覺醒、`evidence`證據、`rally`連携、`fusion`融合、
+`overflow`覺醒、`evidence`證據（場上證據護符攜帶數>=門檻，Step136；消耗以 gain_evidence 負值表達，歸零破壞該護符）、`rally`連携、`fusion`融合、
 `enhance`爆能強化、`faith`信仰、`skybound`奧義、
 `threshold`通用門檻（填 `condition_metric` +
 `condition_op` + `condition_threshold`；常用 metric：
@@ -101,7 +101,7 @@ python manual_authoring.py clear-overrides
 `summon_follower`召喚衍生物、`summon_from_deck`牌組拉怪
 （filter_cost_max/filter_class_id/distinct_name）、
 `gain_keyword`授予關鍵字、`add_to_hand`生成入
-手、`tutor`檢索、`reanimate`亡者召還、`silence`沉默、
+手、`tutor`檢索、`reanimate`亡者召還（value=原始費用上限，從已被破壞從者取最高費用層遞補召喚同名複本，不動墓地）、`silence`沉默、
 `evolve_follower`/`super_evolve_follower`效果進化。
 - action `target`：`self`、`chosen_opp_follower`指定、
 `random_opp_follower`隨機（個數 `target_count`）、

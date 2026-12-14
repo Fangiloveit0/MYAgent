@@ -11377,7 +11377,9 @@
         "action_type": "add_to_hand",
         "source": "generated",
         "token_name": "召喚真理",
-        "value": 3
+        "value": 3,
+        "filter_type": "spell",
+        "filter_cost": 2
        }
       ],
       "choose_group": 0,
@@ -11396,8 +11398,8 @@
     "反應失控",
     "過剰反応"
    ],
-   "reading_notes": "法術增加召喚真理3張到手牌。",
-   "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
+   "reading_notes": "法術增加召喚真理3張到手牌。Step136：召喚真理為2費法術（召喚泥塵巨像2/2），補filter_type=spell/filter_cost=2，sim生成卡身分同步修正（舊版誤生成1費1/1從者）。",
+   "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step136 Nai指正"
   },
   {
    "card_ids": [
@@ -13599,14 +13601,14 @@
    ],
    "mode": "replace",
    "source": "Step101 重核（官方原文）",
-   "reading_notes": "逐段理解:證據護符。當此卡在戰場消失時回復主戰者2,以last_words近似(消失含非破壞離場,語意略窄)。消費1策動抽1張並使自己戰場證據-1(gain_evidence -1),act_cost=1可重複策動近似每回合一次。證據初始計數未在卡文給,不另加。 [近似]「戰場上消失時」以last_words近似，消失含非破壞離場，語意略窄（原筆記已註明，Step101補[近似]標記）。",
+   "reading_notes": "逐段理解:證據護符，進場自帶證據1（場上有舊證據護符時舊者消失、證據數合計到此卡，sim _enter_amulet_entity）。當此卡在戰場消失時回復主戰者2（trigger=banished，Step136 新增；策動耗盡證據歸零是破壞非消失，不回復）。消費1策動抽1張並使自己戰場證據-1(gain_evidence -1)，act_cost=1。",
    "effects": {
     "target_mode": "none",
     "keywords": [],
     "evo_keywords": [],
     "branches": [
      {
-      "trigger": "last_words",
+      "trigger": "banished",
       "condition_type": "none",
       "actions": [
        {
@@ -15847,7 +15849,7 @@
     "洛克塔的審問",
     "ノクターンの尋問"
    ],
-   "reading_notes": "[近似]入場曲：給予敵方戰場上全部從者等同『證據』數量的傷害（dmg_all_opp value 1 × value_source evidence_count；value_source 通用於傷害動作），並放逐自己戰場上全部的『證據』護符（banish_amulet side my filter_trait 證據；sim 遇 filter_trait 證據時亦將 evidence_count 歸零）。缺件：sim 的 banish_amulet 在 side=my 時清除己方全部護符，不論 filter_trait——非證據護符也會被誤放逐，終驗複查。",
+   "reading_notes": "入場曲：給予敵方戰場上全部從者等同『證據』數量的傷害（dmg_all_opp value 1 × value_source evidence_count，Step136 起為場上證據護符攜帶數），並使自己戰場上全部的『證據』護符消失（banish_amulet side my filter_trait 證據；Step136 sim 依 filter 精確消失、觸發 banished 分支，非證據護符不受影響，證據數歸零）。",
    "source": "Step98 官方原文"
   },
   {
@@ -16843,7 +16845,7 @@
     "極惡犯的羈押",
     "最凶の収容"
    ],
-   "reading_notes": "融合護符卡;與此卡融合時召喚1張神域的物證。使用時回復自己主戰者2;證據-2(需證據>=2)並隨機破壞1張敵方攻擊力最高從者。Step87補完:頂層fusion_target=護符卡,融合觸發改trigger=hand_fusion,物證以filter_type=amulet召喚,破壞目標改highest_atk_opp_follower,去除partial/unsupported。",
+   "reading_notes": "融合護符卡;與此卡融合時召喚1張神域的物證（進場與舊證據護符合併、證據+1）。使用時回復自己主戰者2;證據-2(需場上證據護符攜帶數>=2，消耗後歸零則該護符破壞)並隨機破壞1張敵方攻擊力最高從者。Step87補完:頂層fusion_target=護符卡,融合觸發改trigger=hand_fusion,物證以filter_type=amulet召喚,破壞目標改highest_atk_opp_follower,去除partial/unsupported。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
   {

@@ -283,7 +283,9 @@ class TestCompilerStep70(unittest.TestCase):
         env2 = _env_with(hand0=[_compiled_card(
             "y", "亡召者", "入場曲 【亡者召還_4】")])
         env2.graveyard[0] = 2
-        env2.graveyard_cards[0] = [
+        # Step136：亡者召還池為已被破壞從者（destroyed_
+        # followers），非墓地清單。
+        env2.destroyed_followers[0] = [
             _card("g1", "二費亡者", cost=2, atk=2, hp=2),
             _card("g2", "四費亡者", cost=4, atk=4, hp=4)]
         env2.step(0)
