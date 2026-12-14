@@ -963,6 +963,110 @@ def _action_highlight(step) -> dict:
             "source": zone("leader", actor), "target": None}
 
 
+def _multiset_added(before_items, after_items, key):
+    """after 中相對 before 新增的項目（保留 after 順序與索引）。"""
+    pool = {}
+    for item in before_items or []:
+        pool[key(item)] = pool.get(key(item), 0) + 1
+    added = []
+    for index, item in enumerate(after_items or []):
+        k = key(item)
+        if pool.get(k, 0) > 0:
+            pool[k] -= 1
+        else:
+            added.append((index, item))
+    return added
+
+
+def board_changes(before, after) -> list:
+    """Step160：兩快照間場面/手牌變化（回放凸顯動畫用，純函式）。
+
+    回 [{player, zone, index, kind, name, text}]：
+    - board entered/left/changed（新進場、離場、攻防/關鍵字變化）
+    - amulet entered/left/changed（護符進場/消失/倒數變化）
+    - hand drawn/added（牌庫減少張數內的新手牌=抽牌，其餘
+      為效果加入手牌；不把生成卡誤標抽牌）
+    index 為 after 版面位置（left 為 before 位置，僅供文字）。
+    """
+    changes = []
+
+    def players(snap):
+        return (snap or {}).get("players") or []
+
+    for player in (0, 1):
+        b = players(before)[player] if player < len(players(before)) else {}
+        a = players(after)[player] if player < len(players(after)) else {}
+        # 從者：同名多重集合比對新進場/離場
+        b_board, a_board = b.get("board") or [], a.get("board") or []
+        for index, f in _multiset_added(
+                b_board, a_board, lambda x: x.get("name")):
+            changes.append({
+                "player": player, "zone": "board", "index": index,
+                "kind": "entered", "name": f.get("name"),
+                "text": f"進場：{f.get('name')} "
+                        f"{_int(f.get('atk'))}/{_int(f.get('hp'))}"})
+        for index, f in _multiset_added(
+                a_board, b_board, lambda x: x.get("name")):
+            changes.append({
+                "player": player, "zone": "board", "index": index,
+                "kind": "left", "name": f.get("name"),
+                "text": f"離場：{f.get('name')}"})
+        for index, (old, new) in enumerate(zip(b_board, a_board)):
+            if old.get("name") != new.get("name"):
+                continue
+            if (_int(old.get("atk")), _int(old.get("hp")),
+                    list(old.get("keywords") or [])) != (
+                    _int(new.get("atk")), _int(new.get("hp")),
+                    list(new.get("keywords") or [])):
+                changes.append({
+                    "player": player, "zone": "board",
+                    "index": index, "kind": "changed",
+                    "name": new.get("name"),
+                    "text": f"{new.get('name')} "
+                            f"{_int(old.get('atk'))}/{_int(old.get('hp'))}"
+                            f"→{_int(new.get('atk'))}/"
+                            f"{_int(new.get('hp'))}"})
+        # 護符
+        b_am, a_am = b.get("amulets") or [], a.get("amulets") or []
+        for index, am in _multiset_added(
+                b_am, a_am, lambda x: x.get("name")):
+            changes.append({
+                "player": player, "zone": "amulet", "index": index,
+                "kind": "entered", "name": am.get("name"),
+                "text": f"護符進場：{am.get('name')}"})
+        for index, am in _multiset_added(
+                a_am, b_am, lambda x: x.get("name")):
+            changes.append({
+                "player": player, "zone": "amulet", "index": index,
+                "kind": "left", "name": am.get("name"),
+                "text": f"護符消失：{am.get('name')}"})
+        for index, (old, new) in enumerate(zip(b_am, a_am)):
+            if old.get("name") == new.get("name") and \
+                    old.get("countdown") != new.get("countdown"):
+                changes.append({
+                    "player": player, "zone": "amulet",
+                    "index": index, "kind": "changed",
+                    "name": new.get("name"),
+                    "text": f"{new.get('name')} 倒數 "
+                            f"{old.get('countdown')}→"
+                            f"{new.get('countdown')}"})
+        # 手牌新增：牌庫減少量內為抽牌，其餘為效果加入
+        added = _multiset_added(
+            b.get("hand") or [], a.get("hand") or [],
+            lambda x: (x.get("name"), _int(x.get("cost"))))
+        deck_drawn = max(0, _int(b.get("deck_count"))
+                         - _int(a.get("deck_count")))
+        for order, (index, card) in enumerate(added):
+            drawn = order < deck_drawn
+            changes.append({
+                "player": player, "zone": "hand", "index": index,
+                "kind": "drawn" if drawn else "added",
+                "name": card.get("name"),
+                "text": (f"抽牌：{card.get('name')}" if drawn
+                         else f"加入手牌：{card.get('name')}")})
+    return changes
+
+
 def animation_frames(replay, index=-1) -> list:
     """回放第 index 步的動畫影格（開局/無回放回 []）。
 
@@ -987,19 +1091,46 @@ def animation_frames(replay, index=-1) -> list:
     frames = [{
         "phase": "highlight", "kind": kind,
         "highlight": highlight, "banner": banner,
-        "hp_deltas": [], "duration_ms": ANIMATION_FRAME_MS,
+        "hp_deltas": [], "changes": [], "drawn": [],
+        "duration_ms": ANIMATION_FRAME_MS,
     }]
+    # Step160：場面改變凸顯＋抽牌動畫影格（無變化不插入，
+    # 維持既有影格序列相容）。change 亮進場/變化格並橫幅
+    # 列出變化；draw 亮新手牌並橫幅「抽牌：卡名」。
+    changes = board_changes(before, after)
+    board_side = [c for c in changes if c["zone"] != "hand"]
+    drawn = [c for c in changes if c["kind"] == "drawn"]
+    added = [c for c in changes if c["kind"] == "added"]
+    if board_side:
+        frames.append({
+            "phase": "change", "kind": kind,
+            "highlight": highlight,
+            "banner": "場面變化：" + "、".join(
+                c["text"] for c in board_side[:4]),
+            "hp_deltas": [], "changes": board_side, "drawn": [],
+            "duration_ms": ANIMATION_FRAME_MS,
+        })
+    if drawn or added:
+        frames.append({
+            "phase": "draw", "kind": kind,
+            "highlight": highlight,
+            "banner": "、".join(c["text"] for c in drawn + added),
+            "hp_deltas": [], "changes": drawn + added,
+            "drawn": drawn,
+            "duration_ms": ANIMATION_FRAME_MS,
+        })
     deltas = _hp_deltas(before, after)
     if deltas:
         frames.append({
             "phase": "impact", "kind": kind,
             "highlight": highlight, "banner": banner,
-            "hp_deltas": deltas,
+            "hp_deltas": deltas, "changes": changes,
+            "drawn": drawn,
             "duration_ms": ANIMATION_FRAME_MS,
         })
     frames.append({
         "phase": "settle", "kind": kind,
         "highlight": None, "banner": "", "hp_deltas": [],
-        "duration_ms": 0,
+        "changes": [], "drawn": [], "duration_ms": 0,
     })
     return frames
