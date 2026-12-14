@@ -575,13 +575,19 @@ class Follower:
             if getattr(self, "entered_this_turn", False) \
                     and "rush" not in innate \
                     and "rush" not in getattr(
-                        self, "temp_keywords", []):
+                        self, "temp_keywords", []) \
+                    and "rush" not in getattr(
+                        self, "temp_keywords_opp_end", []):
                 self.can_attack = False
         elif kw == "rush":
             # Step72B：本回合進場且無疾馳（can_face）時，
             # 失去突進即不能攻擊。
+            _storm_left = self.can_face or "storm" in getattr(
+                self, "temp_keywords", []) or "storm" in getattr(
+                self, "temp_keywords_opp_end", []) or "storm" in getattr(
+                self, "perm_keywords", [])
             if getattr(self, "entered_this_turn", False) \
-                    and not self.can_face:
+                    and not _storm_left:
                 self.can_attack = False
         self.temp_keywords = [k for k in getattr(
             self, "temp_keywords", []) if k != kw]
@@ -868,17 +874,35 @@ class Follower:
             # Step199：卡面常駐已失去者不算 innate
             innate -= set(getattr(self, "lost_keywords", []))
 
+        _expiring = {k for k in getattr(
+            self, "temp_keywords", [])
+            if k not in getattr(
+                self, "temp_keywords_opp_end", [])}
+        if own_turn_end:
+            _expiring.update(getattr(
+                self, "temp_keywords_opp_end", []))
+
+        def _remaining(kw):
+            return kw in innate or (
+                kw not in _expiring and (
+                    kw in getattr(self, "temp_keywords", [])
+                    or kw in getattr(
+                        self, "temp_keywords_opp_end", [])))
+
         def _expire(kw):
             # Step103 A1：單一暫時關鍵字到期（原迴圈體抽出，
             # temp 與 opp 兩清單共用；行為與舊版逐字相同）。
             if kw in innate:
                 return
             if kw == "storm":
-                self.can_face = False
-                if "rush" not in innate:
+                if not _remaining("storm"):
+                    self.can_face = False
+                if not _remaining("rush") \
+                        and not _remaining("storm"):
                     self.can_attack = False
             elif kw == "rush":
-                if "storm" not in innate:
+                if not _remaining("storm") \
+                        and not _remaining("rush"):
                     self.can_attack = False
             elif kw == "ward":
                 self.ward = False
@@ -1071,7 +1095,7 @@ class SVHeadlessEnv:
         # Step111E：本 step 內首次致死方（0/1），未致死為 None。
         # 終局以首次致死方判負（官方 Q&A：依序傷害先致死者先敗、
         # 同時傷害行動方敗；見 REPORT_E.md W2/W3/W4）。
-        "_first_lethal",
+        "_first_lethal", "_deck_out",
         "last_illegal_action", "illegal_count",
         # Step22: rng（隨機目標/棄牌，determinized 語意：clone 複製
         # rng 狀態，同一搜尋分支的隨機結果一致）、WB 計數器與
@@ -1264,6 +1288,7 @@ class SVHeadlessEnv:
         self.done = False
         self.winner = -1
         self._first_lethal = None  # Step111E：見 __slots__ 註解
+        self._deck_out = None  # 線C4：牌庫抽乾立即敗北方
         self.last_illegal_action = None
         self.illegal_count = 0
         self._state_ready = True  # Step28C
@@ -1336,6 +1361,7 @@ class SVHeadlessEnv:
         env.boards = [[f.clone() for f in self.boards[0]], [f.clone() for f in self.boards[1]]]
         env.done, env.winner = self.done, self.winner
         env._first_lethal = getattr(self, "_first_lethal", None)
+        env._deck_out = getattr(self, "_deck_out", None)
         env.last_illegal_action = getattr(self, "last_illegal_action", None)
         env.illegal_count = getattr(self, "illegal_count", 0)
         # Step22 狀態（getattr 容錯手刻 env，如 bench/舊測試）
@@ -1509,6 +1535,7 @@ class SVHeadlessEnv:
                 ("_seq_state", {}),
                 ("_ctx_card", None),
                 ("_first_lethal", None),
+                ("_deck_out", None),
                 ("_trigger_depth", 0)):
             if getattr(self, attr, None) is None:
                 setattr(self, attr, default)
@@ -4049,6 +4076,7 @@ class SVHeadlessEnv:
                 self.hp[player] = 0
                 if getattr(self, "_first_lethal", None) is None:
                     self._first_lethal = player
+                self._deck_out = player
                 return drawn
             if len(self.hands[player]) >= MAX_HAND:
                 # Step196 Nai 定版：燒牌進獨立燒牌區
@@ -5475,9 +5503,21 @@ class SVHeadlessEnv:
             # 本分支前一隨機選取，不再獨立抽選）。
             _prev_random_targets = []
             for act in br.get("actions", []):
+                # 線C4：牌庫抽乾立即敗北，後續動作不結算
+                if getattr(self, "_deck_out", None) is not None:
+                    break
                 # Step199：付費型 restore_pp 負值（瑟霏融合
                 # 消耗 PP2 召喚實驗體）PP 不足時整段不發：
                 # 只剩 1PP 融合不召喚、不扣 PP。
+                # Step209（Nai）：信仰付費段不足時不給
+                # 任務獎勵（後續 action 跳過），其餘分支
+                # 照常發動。
+                if act.get("action_type") == "gain_faith" \
+                        and int(act.get("value", 0) or 0) < 0 \
+                        and getattr(self, "faith_count",
+                                    [0, 0])[p] < -int(
+                            act.get("value", 0) or 0):
+                    break
                 if act.get("action_type") == "restore_pp" \
                         and int(act.get("value", 0) or 0) < 0 \
                         and self.cur_pp[p] < -int(
@@ -5527,7 +5567,9 @@ class SVHeadlessEnv:
                         # Step182：自己抽到的登記 just_added_hand
                         self._last_added_hand = \
                             self._draw_cards(p, val)
-                        self._draw_cards(opp, val)
+                        if getattr(self, "_deck_out",
+                                   None) is None:
+                            self._draw_cards(opp, val)
                     elif target == "opp_leader":
                         # Step182：只抽敵方時清登記，後續
                         # just_added_hand 不誤作用於舊登記卡
@@ -6009,6 +6051,12 @@ class SVHeadlessEnv:
                             self.boards[opp].remove(f)
                             f.can_attack = f.can_face = False
                             self.boards[p].append(f)
+                            # Step209（Nai）：奪取進自己場上
+                            # 計連携/協作（同物異名，雙方
+                            # 各自計數），進場監視觸發。
+                            self.rally_count[p] += 1
+                            self.rally_this_turn[p] += 1
+                            self._fire_entered_triggers(p, f)
                 elif atype == "summon_follower" and (
                         act.get("filter_type") == "amulet"
                         or act.get("token_name") == "神域的物證"):
@@ -7558,6 +7606,7 @@ class SVHeadlessEnv:
         action = int(action)
         self._ensure_state()
         self._first_lethal = None  # Step111E：每步重計首次致死
+        self._deck_out = None
         p, opp = self.active, 1 - self.active
 
         if action < 117:
