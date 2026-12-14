@@ -131,3 +131,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step144/145
 機制批次稽核：(144) 死靈術消耗墓地影子計數但不刪墓地卡身分（舊版刪最舊身分，亡招/複製參照錯誤）；葬送補謝幕曲觸發（召喚後破壞）。連擊含本卡經查證正確不改。(145) 新增 drawn_this_turn 狀態/metric 與 avarice（貪婪：本回合抽2+）條件，compile schema 同步。實跑 test_step144/145 OK。
+
+## Step146
+信仰隨機分配修正：天晶的深淵 faith_random_split 由 stars-and-bars 組合均勻改官方 Q&A 每點獨立均勻分配至三項。

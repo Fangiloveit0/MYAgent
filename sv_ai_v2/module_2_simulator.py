@@ -5785,14 +5785,17 @@ class SVHeadlessEnv:
                     # rng 狀態，同分支同拆分）。
                     _faith = max(0, int(getattr(
                         self, "faith_count", [0, 0])[p]))
-                    if _faith <= 0:
-                        _x = _y = _z = 0
-                    else:
-                        _cuts = sorted(self.rng.sample(
-                            range(_faith + 2), 2))
-                        _x = _cuts[0]
-                        _y = _cuts[1] - _cuts[0] - 1
-                        _z = _faith - _cuts[1] + 1
+                    # Step146：官方 Q&A 每點信仰獨立均勻分配
+                    # 至三項（非 stars-and-bars 組合均勻）
+                    _x = _y = _z = 0
+                    for _ in range(_faith):
+                        _r = self.rng.randrange(3)
+                        if _r == 0:
+                            _x += 1
+                        elif _r == 1:
+                            _y += 1
+                        else:
+                            _z += 1
                     for _side, _f in targets("just_summoned"):
                         if _x > 0:
                             _f.atk = max(0, _f.atk + _x)
