@@ -120,12 +120,16 @@ class TestSkyboundHandEntry(unittest.TestCase):
         env.evolve_count = [3, 0]
         env._draw_cards(0, 1)
         drawn = env.hands[0][0]
-        # 神抽當下計數應為 1（進手回合），非全域 12
+        # 官方：計數=目前回合數+在手期間進化次數。
+        # 第9回合神抽、進手前已進化3次不計，計數=9。
         self.assertEqual(
-            env._metric("skybound_count", 0, drawn), 1)
+            env._metric("skybound_count", 0, drawn), 9)
         env.turn = 12
         self.assertEqual(
-            env._metric("skybound_count", 0, drawn), 4)
+            env._metric("skybound_count", 0, drawn), 12)
+        env.evolve_count = [5, 0]
+        self.assertEqual(
+            env._metric("skybound_count", 0, drawn), 14)
 
     def test_unstamped_card_falls_back_global(self):
         env = _env()
