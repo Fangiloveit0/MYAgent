@@ -2638,6 +2638,25 @@ class SVHeadlessEnv:
         else:
             self._sync_earth_sigils(side, force=True)
 
+    @staticmethod
+    def _normalized_card_type(card) -> str:
+        """Step174：卡片類型正規化（官方數字 1從者/2護符/
+        3倒數護符/4法術、字串、中文皆可）。滿場出牌守衛
+        與 step 出牌分流共用，避免數字類型繞過滿場限制
+        （滿場仍可拍站場卡、打出後本體消失）。"""
+        raw = (card or {}).get("type", "follower")
+        if isinstance(raw, (int, float)) and not isinstance(
+                raw, bool):
+            return {1: "follower", 2: "amulet", 3: "amulet",
+                    4: "spell"}.get(int(raw), "unknown")
+        text = str(raw or "").strip().lower()
+        return {
+            "follower": "follower", "從者": "follower",
+            "amulet": "amulet", "護符": "amulet",
+            "countdown_amulet": "amulet", "倒數護符": "amulet",
+            "spell": "spell", "法術": "spell",
+        }.get(text, text or "unknown")
+
     def get_legal_mask(self) -> np.ndarray:
         self._ensure_state()
         mask = np.zeros(ACTION_SIZE, dtype=np.float32)
@@ -2661,9 +2680,14 @@ class SVHeadlessEnv:
             if (_cost_preview if _cost_preview is not None
                     else self._effective_cost(card)) > _cur_pp:
                 continue
-            # Step 24: 護符同樣佔場上格，滿場不可打出（舊版僅
-            # 擋從者，護符會被建議打出後 step 失敗）。
-            if card.get("type") in ("follower", "amulet") \
+            # Step 24/174: 從者/護符同樣佔場上格，滿場完全
+            # 不可打出，必須先空出空間（法術/紋章不佔格可打；
+            # 證據/土之印護符與舊者合併消失騰格為例外）。
+            # 類型先正規化，數字類型（1/2/3）不得繞過。
+            _ctype = self._normalized_card_type(card)
+            if (_ctype in ("follower", "amulet")
+                    or (_ctype == "unknown"
+                        and int(card.get("hp", 0) or 0) > 0)) \
                     and _board_full \
                     and not self._is_emblem_card(card) \
                     and not (self._is_evidence_card(card)
@@ -2700,8 +2724,7 @@ class SVHeadlessEnv:
                     and self._follower_target_ok(constraints, f)]
                 for j in targetable:
                     mask[i * 13 + (offset + j)] = 1.0
-                if untargeted_alt or (not targetable and card.get(
-                        "type") in ("follower", "amulet")):
+                if untargeted_alt or (not targetable and _ctype in ("follower", "amulet")):
                     mask[i * 13 + 0] = 1.0
             elif tgt_mode in ("any_card", "opp_card", "my_card"):
                 # Step102A：戰場卡片指定（含護符）——合併實體索引：
@@ -2750,8 +2773,7 @@ class SVHeadlessEnv:
                         if _ok:
                             mask[i * 13 + (_offset + j)] = 1.0
                             _any_targetable = True
-                if untargeted_alt or (not _any_targetable and card.get(
-                        "type") in ("follower", "amulet")):
+                if untargeted_alt or (not _any_targetable and _ctype in ("follower", "amulet")):
                     mask[i * 13 + 0] = 1.0
             else:
                 # "none" 與未知/新版 target_mode 一律可無目標打出：
@@ -6809,7 +6831,7 @@ class SVHeadlessEnv:
                     else int(card.get("cost", 0) or 0))
             except (TypeError, ValueError):
                 pass
-            c_type = card.get("type", "follower")
+            c_type = self._normalized_card_type(card)
             # Step87 融合近似：打出融合卡時若手牌有素材，
             # 自動融合（消耗素材、fused_count+、觸發
             # hand_fusion/fusion_performed/amulet_fusion）。
