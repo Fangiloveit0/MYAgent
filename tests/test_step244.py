@@ -8,12 +8,12 @@ class TestStep244(unittest.TestCase):
         buf = io.BytesIO()
         stream = io.TextIOWrapper(buf, encoding="cp950", errors="strict")
         with self.assertRaises(UnicodeEncodeError):
-            stream.write("實")
+            stream.write("\u5b9f")
             stream.flush()
         stream.reconfigure(encoding="utf-8", errors="replace")
-        stream.write("實")
+        stream.write("\u5b9f")
         stream.flush()
-        self.assertIn("實".encode("utf-8"), buf.getvalue())
+        self.assertIn("\u5b9f".encode("utf-8"), buf.getvalue())
 
     def test_main_has_reconfigure(self):
         with open("sv_ai_v2/main.py", encoding="utf-8") as f:
