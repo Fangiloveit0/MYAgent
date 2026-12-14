@@ -299,3 +299,6 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step206
 融合自選動作獨立編碼（Nai 採用）：ACTION_SIZE 165->246，融合槽165-245（融合卡手牌索引x素材索引），與策動兩套邏輯不混用；玩家自選融或不融/素材/張數，打出自動融合移除；瑟霏2PP扣費召喚、1PP融合照常不召喚。test_fusion_action 5項 OK。舊權重不相容，setup_all 仍 PAUSED。
+
+## Step207
+四線稽核彙整：奧義計數=回合數+在手期間進化次數、連擊計數使用當下+1三種類一致、信仰夾0..10、倒數破壞土之印同步印數（D線patch漏module修正，主代理補齊並實跑）。test_line_a3/b3/c3/d3 共17項 OK。setup_all 仍 PAUSED。
