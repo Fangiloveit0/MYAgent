@@ -1368,6 +1368,30 @@ class SVHeadlessEnv:
             return len(self.decks[p])
         if name == "opp_deck":
             return len(self.decks[opp])
+        if name == "my_hand_neutral_count":
+            # Step140：手牌中立卡張數（class_id 0；10903110）
+            return sum(
+                1 for c in self.hands[p]
+                if str(c.get("class_id", c.get(
+                    "clan", c.get("class", "")))) in ("0", ""))
+        if name.startswith("all_other_board_original_cost_") \
+                and name.endswith("_count"):
+            # Step140：全場（雙方）其他原始消費 N 卡片數，
+            # 含護符（10501110 妙筆精怪官方「戰場上」）
+            _t = name[len("all_other_board_original_cost_"):-6]
+            if _t.isdigit():
+                _want = int(_t)
+                _n = 0
+                for _side in (p, opp):
+                    _n += sum(
+                        1 for f in self.boards[_side]
+                        if f is not self_follower
+                        and self._follower_cost(f) == _want)
+                    _n += sum(
+                        1 for e in self.amulet_entities[_side]
+                        if int((e.get("card") or {}).get(
+                            "cost", 0) or 0) == _want)
+                return _n
         if name == "deck_no_duplicates":
             # Step111E：Highlander 條件（10971110 等）：
             # 自己的牌堆中沒有重複的卡片 → 1，否則 0。
