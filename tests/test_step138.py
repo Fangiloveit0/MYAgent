@@ -68,3 +68,20 @@ class MulliganReplayTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MulliganDisplayStep143Test(unittest.TestCase):
+    def test_rows_with_cost_and_marks(self):
+        env = SVHeadlessEnv(_deck("甲"), _deck("乙"), seed=143)
+        replay = {"player_names": ["先攻", "後攻"],
+                  "initial": snapshot_env(env), "steps": []}
+        view = replay_board_view(replay, -1)
+        rows = view["mulligan_rows"]
+        self.assertTrue(rows)
+        joined = "\n".join(rows)
+        self.assertIn("起手4張", joined)
+        self.assertIn("✓保留", joined)
+        self.assertIn("✗換掉", joined)
+        self.assertIn("費·", joined)
+        text = format_replay_step(replay, -1)
+        self.assertIn("＋換入", text)

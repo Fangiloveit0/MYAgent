@@ -125,3 +125,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step142
 魔力增幅稽核（Nai 追問）：覆寫層增幅相關17張、hand_spellboost/門檻分支6筆逐項核對；機制實跑（打出法術→門檻卡計數+減費、觸發卡 cost_reduce、抽到的卡不吃增幅）正確。修2 bug：(1) 全手牌無差別累積 spellboost_count，改只作用擁有增幅機制/觸發的手牌；(2) _reset_cost_mods 未清 spellboost_count，回手/洗回重抽誤帶門檻與減費，補清除。界線：完整卡池 cards.json 不在 repo，編譯路徑的增幅卡無法在此逐張實跑，未宣稱全卡確認。實跑 test_step142+103_a2+87+28c 共44項 OK。
+
+## Step143
+回放留換展示做完整（Nai 指示）：mulligan_detail 明細改帶費用（「2費·卡名」）；_mulligan_lines 分列雙方（先攻/後攻）起手4張、✓保留、✗換掉＋換入；replay_board_view 新增 mulligan_rows 結構化列，control_panel 開局頁逐列展示（boardMulligan），舊回放仍明示尚無明細。實跑 test_step138 4項 OK、control_panel py_compile OK（UI 實機待 Nai 本機確認）。
