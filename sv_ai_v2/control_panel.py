@@ -6634,6 +6634,11 @@ class ControlPanel(QWidget):
                     "followerCardReady" if ready
                     else "followerCard"),
                 tooltip=follower.get("name"), collect=collect))
+        # Step133 護符與從者共用5格，同列顯示不另佔一列
+        for amulet in (player.get("amulets") or []):
+            board_row.addWidget(self._board_label(
+                "護符：" + self._amulet_text(amulet),
+                "amuletCard", tooltip=amulet.get("name"), collect=collect))
         for _ in range(int(player.get("empty_slots") or 0)):
             board_row.addWidget(self._board_label(
                 "・", "emptySlot", collect=collect))
@@ -6642,12 +6647,8 @@ class ControlPanel(QWidget):
         extra_row = None
         amulets = player.get("amulets") or []
         emblems = player.get("emblems") or []
-        if amulets or emblems:
+        if emblems:
             extra_row = QHBoxLayout()
-            for amulet in amulets:
-                extra_row.addWidget(self._board_label(
-                    "護符：" + self._amulet_text(amulet),
-                    "amuletCard", tooltip=amulet.get("name"), collect=collect))
             for emblem in emblems:
                 extra_row.addWidget(self._board_label(
                     "紋章：" + self._emblem_text(emblem),

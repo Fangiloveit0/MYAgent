@@ -34,8 +34,9 @@ import math
 WIN_REWARD = 1.0
 LOSS_REWARD = -1.0
 DRAW_REWARD = -0.3  # Step132 和局雙方各扣（非零和，防拖和）
-HP_SHAPING_WEIGHT = 0.10
-BOARD_SHAPING_WEIGHT = 0.05
+HP_SHAPING_WEIGHT = 0.15  # Step133 進攻加強
+BOARD_SHAPING_WEIGHT = 0.10  # Step133 進攻加強
+PASS_PENALTY = 0.05  # 有可打牌卻空過每步扣
 TURN_EFFICIENCY_WEIGHT = 0.10  # Step132 加強
 MAX_TURNS = 40
 EFFICIENCY_HORIZON = 20  # 多數對局10回合內分勝負，效率以20回合遞減
@@ -155,7 +156,7 @@ def reward_breakdown(winner, player, hp, board_values, turn,
             "raw": raw, "target": _clamp(raw)}
 
 
-def value_target(winner, player, shaping, turn) -> float:
+def value_target(winner, player, shaping, turn, pass_penalty=0.0) -> float:
     """訓練樣本 value target（純函式）。
 
     outcome(+1/-1/0) + 狀態 shaping(±0.15) + 回合效率
@@ -165,7 +166,8 @@ def value_target(winner, player, shaping, turn) -> float:
     raw = (outcome_reward(winner, player)
            + _clamp(shaping, -STATE_SHAPING_CAP,
                     STATE_SHAPING_CAP)
-           + turn_efficiency(winner, player, turn))
+           + turn_efficiency(winner, player, turn)
+           - max(0.0, float(pass_penalty or 0.0)))
     return _clamp(raw)
 
 

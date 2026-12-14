@@ -1822,6 +1822,9 @@ def run_round(state, db, meta_pool=None,
                     f"{training_store['added']} 筆"
                     f"（buffer 共 {training_store['total']} 筆，"
                     "針對性訓練將混入更新）")
+                from shared_model import train_on_sandbox_buffer
+                _tr = train_on_sandbox_buffer(base_dir=base_dir, weights_path=weights_path)
+                log("[天梯沙盒] 模型參數更新：" + (f"{_tr['steps']}步 loss={_tr['loss']} 變化={_tr['param_delta']} 指紋{_tr['fingerprint_before']}→{_tr['fingerprint_after']}" if _tr.get("ok") else f"未更新 {_tr.get('error')}"))
             else:
                 log("[天梯沙盒] 警告：回饋樣本存檔失敗："
                     f"{training_store.get('error')}")

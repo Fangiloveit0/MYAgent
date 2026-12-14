@@ -212,6 +212,40 @@ def masked_policy_distribution(logits, legal_mask,
     return (exp / total).astype(np.float32)
 
 
+def meaningful_actions(legal_mask):
+    """出牌(<117)/攻擊(127-156)合法動作（進化可選不算）。"""
+    mask = np.asarray(legal_mask).reshape(-1)
+    return [a for a in range(min(len(mask), 157))
+            if mask[a] > 0 and (a < 117 or a >= 127)]
+
+
+def choose_model_action(logits, legal_mask) -> int:
+    """Step133 防空過：有可打/可攻時結束回合被遮罩，
+    避免結束回合 logit 偏置+機率分散使 argmax 永遠空過。"""
+    mask = np.asarray(legal_mask).reshape(-1)
+    scores = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
+    scores[mask <= 0] = -1e18
+    if meaningful_actions(mask):
+        scores[END_TURN_ACTION] = -1e18
+    return int(np.argmax(scores)) if (mask > 0).any() else END_TURN_ACTION
+
+
+def training_pi(logits, legal_mask, temperature=1.0):
+    """pi 目標：有可打/可攻時結束回合質量封頂0.05，
+    其餘按比例分給合法動作，防自我蒸餾強化空過。"""
+    pi = masked_policy_distribution(logits, legal_mask, temperature).astype(np.float64)
+    if meaningful_actions(legal_mask) and pi[END_TURN_ACTION] > 0.05:
+        excess = pi[END_TURN_ACTION] - 0.05
+        pi[END_TURN_ACTION] = 0.05
+        others = pi.copy(); others[END_TURN_ACTION] = 0
+        if others.sum() > 0:
+            pi += excess * others / others.sum()
+        else:
+            acts = meaningful_actions(legal_mask)
+            for a in acts: pi[a] += excess / len(acts)
+    return (pi / pi.sum()).astype(np.float32)
+
+
 def _board_value(env, player) -> float:
     board = (getattr(env, "boards", None) or [[], []])[player]
     return float(sum(getattr(f, "atk", 0) + getattr(f, "hp", 0)
@@ -316,11 +350,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                else replay["initial"])
         results[game["index"]] = (outcome, replay)
         if collect_training:
-            for state_tuple, pi, player, shaping in game["traj"]:
+            for _t in game["traj"]:
+                state_tuple, pi, player, shaping = _t[:4]
+                _pen = _t[4] if len(_t) > 4 else 0.0
                 samples.append((
                     state_tuple, pi,
                     value_target(env.winner, player, shaping,
-                                 env.turn)))
+                                 env.turn, pass_penalty=_pen)))
 
     while next_index < len(matches) or active:
         while next_index < len(matches) \
@@ -350,16 +386,16 @@ def play_model_games_batched(matches, cards, db, evaluator,
             env = game["env"]
             actor = int(env.active)
             mask = np.asarray(env.get_legal_mask())
-            pi = masked_policy_distribution(
-                logits, mask, temperature=temperature)
-            scores = np.asarray(logits, dtype=np.float64).copy()
-            scores[mask <= 0] = -1e18
-            action = int(np.argmax(scores)) \
-                if (mask > 0).any() else END_TURN_ACTION
+            pi = training_pi(logits, mask, temperature=temperature)
+            action = choose_model_action(logits, mask)
             if collect_training:
+                from reward_system import PASS_PENALTY
+                _pen = PASS_PENALTY if (
+                    action == END_TURN_ACTION
+                    and meaningful_actions(mask)) else 0.0
                 game["traj"].append((
                     state_tuple, pi, actor,
-                    _state_shaping(env, actor)))
+                    _state_shaping(env, actor), _pen))
             replay = game["replay"]
             label = None
             if replay is not None:
@@ -408,10 +444,7 @@ def make_model_greedy_policy(db, evaluator):
     def policy(env, player):
         mask = np.asarray(env.get_legal_mask())
         logits, _ = evaluator([env.encode_structured_state(db)])
-        scores = np.asarray(logits[0], dtype=np.float64).copy()
-        scores[mask <= 0] = -1e18
-        return int(np.argmax(scores)) if (mask > 0).any() \
-            else END_TURN_ACTION
+        return choose_model_action(logits[0], mask)
     return policy
 
 
@@ -659,3 +692,63 @@ def sync_sandbox_after_training(base_dir=None, main_name=None,
     except Exception as e:
         info["reason"] = f"沙盒 CR 同步失敗（不影響訓練）：{e}"
         return info
+
+
+def train_on_sandbox_buffer(base_dir=None, weights_path=None,
+                            steps=20, batch_size=128, lr=1e-3,
+                            seed=133) -> dict:
+    """Step133 沙盒每輪真的更新權重（舊版只存buffer，
+    沙盒跑再久參數不變）。回傳前後指紋/loss/參數變化。"""
+    path = weights_path_for(base_dir, weights_path)
+    info = {"ok": False, "steps": 0, "loss": None,
+            "fingerprint_before": weights_fingerprint(path),
+            "fingerprint_after": None, "param_delta": None,
+            "error": None}
+    loaded = load_buffer_arrays(base_dir)
+    if not loaded:
+        info["error"] = "尚無沙盒訓練樣本"
+        return info
+    arrays, _meta = loaded
+    if len(arrays["target"]) < 8 or not os.path.exists(path):
+        info["error"] = "樣本不足或尚無權重"
+        return info
+    try:
+        import torch
+        import torch.nn.functional as F
+        from module_4_brain import SVAlphaNetV2, _load_weights
+        device = torch.device(
+            "cuda" if torch.cuda.is_available() else "cpu")
+        model = SVAlphaNetV2().to(device)
+        if not _load_weights(model, path, device):
+            info["error"] = "權重載入失敗"
+            return info
+        before = [p.detach().clone() for p in model.parameters()]
+        opt = torch.optim.AdamW(model.parameters(), lr=lr,
+                                weight_decay=1e-4)
+        rng = np.random.default_rng(seed)
+        n = len(arrays["target"]); losses = []
+        model.train()
+        for _ in range(max(1, int(steps))):
+            idx = rng.integers(0, n, size=min(batch_size, n))
+            t = lambda k: torch.tensor(  # noqa: E731
+                arrays[k][idx].astype(np.float32), device=device)
+            logits, v = model(t("g"), t("hand"), t("my_b"), t("opp_b"))
+            pi = t("pi"); z = t("target")
+            loss = (-(pi * F.log_softmax(logits, dim=-1)).sum(-1).mean()
+                    + F.mse_loss(v.reshape(-1), z.reshape(-1)))
+            opt.zero_grad(); loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step(); losses.append(float(loss.detach()))
+        delta = float(sum(
+            (p.detach() - b).pow(2).sum().item()
+            for p, b in zip(model.parameters(), before)) ** 0.5)
+        tmp = path + ".tmp"
+        torch.save(model.state_dict(), tmp)
+        os.replace(tmp, path)
+        info.update({"ok": True, "steps": len(losses),
+                     "loss": round(sum(losses) / len(losses), 4),
+                     "param_delta": round(delta, 6),
+                     "fingerprint_after": weights_fingerprint(path)})
+    except Exception as e:
+        info["error"] = str(e)
+    return info
