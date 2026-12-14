@@ -4272,8 +4272,9 @@ class SVHeadlessEnv:
         舊版只有 heal target=my_leader 與信仰分配分派，
         heal opp/both、戰鬥吸血、舊版 effects heal 皆漏。
         上限截斷、實際回復 >0 才分派該方 leader_healed；
-        回傳實際回復量。gain_max_hp 不走此路（是否屬回復
-        未查證，維持原行為）。
+        回傳實際回復量（19 血回 2 只回 1，Nai 確認）。
+        gain_max_hp 屬回復（Step187），但回復前已滿血時
+        回復量強制 0、不觸發。
         """
         if amount <= 0:
             return 0
@@ -6144,8 +6145,15 @@ class SVHeadlessEnv:
                         else:
                             card["cost"] = val
                 elif atype == "gain_max_hp":
+                    # Step187 Nai 確認：上限與現值同增屬回復，
+                    # 觸發 leader_healed；但回復前已滿血時
+                    # 回復量強制 0、不觸發（現值仍隨上限增）
+                    _was_full = self.hp[p] >= self.max_hp_leader[p]
                     self.max_hp_leader[p] += val
                     self.hp[p] += val
+                    if val > 0 and not _was_full:
+                        self._fire_board_triggers(
+                            p, "leader_healed")
                 elif atype == "gain_evidence":
                     # Step136：調整場上證據護符攜帶數，歸零
                     # 破壞該護符（見 _adjust_evidence）。
