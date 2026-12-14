@@ -229,6 +229,24 @@ FPU_REDUCTION = 0.2
 # 防 value 目標跳變/稀有局面造成單步梯度爆炸；正常梯度
 # 範數遠小於 1 時不介入。<=0 停用。
 GRAD_CLIP_NORM = 1.0
+# 模型線B2：主訓練損失權重單一來源（既有值不更動：
+# policy CE 1.0 + value MSE 1.0；沙盒 Huber 0.5 見
+# shared_model.VALUE_LOSS_WEIGHT，兩路徑刻意不同）。
+DEFAULT_LR = 1e-3
+MAX_LR = 1e-2
+POLICY_LOSS_WEIGHT = 1.0
+VALUE_LOSS_WEIGHT = 1.0
+
+
+def sanitize_lr(lr, default=DEFAULT_LR) -> float:
+    """lr 防呆：非有限/<=0/非數值回預設，過大夾 MAX_LR。"""
+    try:
+        value = float(lr)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(value) or value <= 0:
+        return float(default)
+    return min(value, MAX_LR)
 # 溫度退火（僅訓練動作採樣，pi 訓練目標不變）：episode 前
 # TEMP_MOVES 步 tau=1.0（依 pi 採樣，開局多樣性），其後
 # TEMP_DECAY_MOVES 步指數衰減至 tau=0.1（pi^10 近 argmax，
@@ -370,7 +388,16 @@ def clip_gradients(model, max_norm: float = GRAD_CLIP_NORM,
     clip_grad_norm_。stub 環境無 utils 時回 None 不崩潰
     （真實 torch 恆有此函式）。
     """
-    if max_norm is None or float(max_norm) <= 0:
+    if max_norm is None:
+        return None
+    try:
+        max_norm = float(max_norm)
+    except (TypeError, ValueError):
+        max_norm = GRAD_CLIP_NORM
+    if not math.isfinite(max_norm):
+        # NaN/Inf 傳入 clip 會使梯度全 NaN，回退預設上限
+        max_norm = GRAD_CLIP_NORM
+    if max_norm <= 0:
         return None
     fn = clip_fn
     if fn is None:
@@ -378,7 +405,7 @@ def clip_gradients(model, max_norm: float = GRAD_CLIP_NORM,
                      "clip_grad_norm_", None)
     if fn is None:
         return None
-    return fn(model.parameters(), float(max_norm))
+    return fn(model.parameters(), max_norm)
 
 
 # --- 批次葉節點評估（Step 3）---
@@ -410,6 +437,12 @@ def evaluate_states_batch(forward, states: list, buffers: list = None) -> tuple:
         return (np.zeros((0, ACTION_SIZE), dtype=np.float32),
                 np.zeros((0,), dtype=np.float32))
     batch = len(states)
+    # 模型線E2：各狀態形狀須一致，否則 buffer 賦值
+    # broadcasting 會靜默填錯（如 (1,24) 擴成 (9,24)）。
+    _shapes = [tuple(np.asarray(part).shape for part in state)
+               if len(state) == 4 else None for state in states]
+    if any(sh is None or sh != _shapes[0] for sh in _shapes):
+        raise ValueError(f"批次狀態形狀不一致：{_shapes}")
     if buffers is not None and len(buffers) == 4 and all(
             buffers[i] is not None
             and buffers[i].shape == (batch,) + states[0][i].shape
@@ -424,8 +457,18 @@ def evaluate_states_batch(forward, states: list, buffers: list = None) -> tuple:
         if buffers is not None:
             buffers[:] = list(stacked)
     logits, values = forward(stacked)
-    return (_to_numpy(logits).astype(np.float32, copy=False),
-            _to_numpy(values).reshape(-1).astype(np.float32, copy=False))
+    logits = _to_numpy(logits)
+    values = _to_numpy(values).reshape(-1)
+    # 模型線E2：回傳列數不符時呼叫端 zip/index 會靜默
+    # 丟葉或錯位，明示報錯不假裝批次成功。
+    if logits.shape != (batch, ACTION_SIZE) \
+            or values.shape != (batch,):
+        raise ValueError(
+            "批次推論回傳 shape "
+            f"logits{logits.shape}/values{values.shape} != "
+            f"({batch}, {ACTION_SIZE})/({batch},)")
+    return (logits.astype(np.float32, copy=False),
+            values.astype(np.float32, copy=False))
 
 
 def make_torch_forward(model, device):
@@ -1209,6 +1252,14 @@ def format_train_progress(ep: int, episodes: int, elapsed: float,
 def lr_for_episode(base_lr: float, ep: int, episodes: int,
                    min_ratio: float = 0.1) -> float:
     """Step 14 學習率排程（純函式）：cosine decay 至 base*min_ratio。"""
+    base_lr = sanitize_lr(base_lr)
+    try:
+        min_ratio = float(min_ratio)
+    except (TypeError, ValueError):
+        min_ratio = 0.1
+    if not math.isfinite(min_ratio):
+        min_ratio = 0.1
+    min_ratio = max(0.0, min(1.0, min_ratio))
     if episodes <= 1:
         return float(base_lr)
     t = min(1.0, max(0.0, (ep - 1) / max(1, episodes - 1)))
@@ -1287,6 +1338,39 @@ def prev_weights_path(weights_path: str = None) -> str:
     return (weights_path or MODEL_WEIGHTS_PATH) + ".prev.pt"
 
 
+def archive_rejected_weights(weights_path: str = None,
+                             now=None):
+    """模型線H2：拒載的舊權重日期封存（不覆寫 .prev）。
+
+    維度不符/損壞的現役檔訓練前複製為 .bak-<stamp>.pt
+    保留（重名加序號、tmp 原子改名），回封存路徑；無檔
+    回 None。封存後訓練從零開始，結束評估不把隨機初始化
+    誤當舊模型，退步也不還原不相容權重回現役。
+    """
+    path = weights_path or MODEL_WEIGHTS_PATH
+    if not os.path.isfile(path):
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S",
+                          time.localtime(now))
+    root, ext = os.path.splitext(path)
+    dst = f"{root}.bak-{stamp}{ext}"
+    seq = 2
+    while os.path.exists(dst):
+        dst = f"{root}.bak-{stamp}-{seq}{ext}"
+        seq += 1
+    tmp = dst + ".tmp"
+    try:
+        shutil.copyfile(path, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return dst
+
+
 def candidate_weights_path(weights_path: str = None) -> str:
     """退步時新權重候選路徑（.candidate.pt，Step 18）。"""
     return (weights_path or MODEL_WEIGHTS_PATH) + ".candidate.pt"
@@ -1322,7 +1406,9 @@ def handle_regression_weights(model, old_state=None,
     # 1) 還原正式權重檔（優先於 candidate 存檔）
     backup = prev_weights_path(weights_path)
     try:
-        if os.path.exists(backup):
+        # 模型線H2：.prev 可能是 stale/不相容舊檔，只有
+        # 本次訓練前驗證載入的 old_state 存在才可還原它。
+        if old_state is not None and os.path.exists(backup):
             shutil.copyfile(backup, weights_path)
             result["restored_file"] = True
         elif old_state is not None:
@@ -1620,33 +1706,52 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     # Step127：訓練更新寫回選定模型檔（預設現役）
     weights_path = weights_path or MODEL_WEIGHTS_PATH
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    lr = sanitize_lr(lr)
     weight_decay = clamp_weight_decay(weight_decay)
     dropout_rate = clamp_dropout(dropout_rate)
     model = SVAlphaNetV2(dropout_rate=dropout_rate).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr,
                                   weight_decay=weight_decay)
     start_episode = 0
+    weights_loaded = False
     if resume:
         start_episode = load_checkpoint(
             model, optimizer, weights_path=weights_path)
+        weights_loaded = bool(start_episode)
         if start_episode:
             print(f"[Brain V2] 續訓：自 checkpoint 第 "
                   f"{start_episode} episodes 後繼續。", flush=True)
     if not start_episode:
-        _load_weights(model, weights_path, device)
+        weights_loaded = bool(
+            _load_weights(model, weights_path, device))
 
     # Step 18: 訓練前備份舊權重並保存舊 state 供結束評估；
     # 無既有權重檔時 old_state=None（只評估 vs 隨機）。
+    # 模型線H2：檔存在但拒載（舊維度/損壞）時 model 是
+    # 隨機初始化，不可誤當舊模型評估/還原；舊檔日期封存
+    # 保留，old_state=None 從零訓練。
     old_state = None
-    if os.path.exists(weights_path):
+    if os.path.exists(weights_path) and not weights_loaded:
         try:
-            shutil.copyfile(
-                weights_path, prev_weights_path(weights_path))
+            archived = archive_rejected_weights(weights_path)
+            print(f"[Brain V2] 拒載的舊權重已封存至 "
+                  f"{archived}，本次從零訓練。", flush=True)
+        except Exception as e:
+            print(f"[Brain V2] 警告：拒載舊權重封存失敗"
+                  f"（{e}），訓練將覆寫現役檔。")
+    elif weights_loaded:
+        try:
+            # .prev 存實際載入的 state（resume 時 checkpoint
+            # 可能比現役檔新，複製現役檔會與 old_state 不一致）
             old_state = copy.deepcopy(model.state_dict())
+            _prev = prev_weights_path(weights_path)
+            torch.save(old_state, _prev + ".tmp")
+            os.replace(_prev + ".tmp", _prev)
             print(f"[Brain V2] 舊權重已備份至 "
                   f"{prev_weights_path(weights_path)}",
                   flush=True)
         except Exception as e:
+            old_state = None
             print(f"[Brain V2] 警告：舊權重備份失敗（{e}），"
                   "結束評估將略過 vs 舊。")
 
@@ -1962,7 +2067,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     # pi 塌縮到結束回合），舊版完全無此輸出。
     _diag = {"loss_ema": None, "grad_norm_ema": None,
              "pi_end_turn_ema": None, "pi_entropy_ema": None,
-             "updates": 0}
+             "updates": 0, "skipped_nonfinite": 0}
     # Step78：載入沙盒回饋樣本（缺檔明示，不假裝有資料）
     _sandbox_samples = []
     _sandbox_feedback = {
@@ -2333,10 +2438,27 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 pi_b = torch.tensor(np.array([x[1] for x in batch], dtype=np.float32), device=device)
                 z_b = torch.tensor(np.array([x[2] for x in batch], dtype=np.float32), device=device)
                 logits, v_pred = model(g_b, hm_b, mb_b, ob_b)
-                loss = -(pi_b * F.log_softmax(logits, dim=-1)).sum(dim=-1).mean() + F.mse_loss(v_pred, z_b)
+                _policy_loss = -(pi_b * F.log_softmax(
+                    logits, dim=-1)).sum(dim=-1).mean()
+                loss = (POLICY_LOSS_WEIGHT * _policy_loss
+                        + VALUE_LOSS_WEIGHT
+                        * F.mse_loss(v_pred, z_b))
+                if not math.isfinite(float(loss.detach())):
+                    # loss 非有限：跳過本步不更新，避免 NaN
+                    # 污染權重後被 checkpoint 存下
+                    _diag["skipped_nonfinite"] = _diag.get(
+                        "skipped_nonfinite", 0) + 1
+                    continue
                 optimizer.zero_grad()
                 loss.backward()
                 _gnorm = clip_gradients(model, grad_clip_norm)
+                if _gnorm is not None and not math.isfinite(
+                        float(_gnorm)):
+                    # 梯度範數非有限：不 step，清梯度跳過
+                    optimizer.zero_grad()
+                    _diag["skipped_nonfinite"] = _diag.get(
+                        "skipped_nonfinite", 0) + 1
+                    continue
                 optimizer.step()
                 episode_loss = float(loss.detach())
                 _diag["updates"] += 1
@@ -2746,6 +2868,10 @@ class TacticalBrainV2:
         use_sims = clamp_sims(sims) if sims is not None else clamp_sims(
             getattr(self, "sims", DEFAULT_SIMS))
         sim_env = live_env.clone()
+        # 線F2：evaluator 跨規劃步重用（buffers 不每步重建）
+        if evaluator is None:
+            evaluator = make_torch_evaluator(self.model, self.device)
+        self.last_plan_truncated = False
         actions_ui = []
         win_prob = 50.0
         # Step 14: 手牌框隨打出牌左移、場上框依模擬後數量重算，
@@ -2755,6 +2881,15 @@ class TacticalBrainV2:
 
         for step_idx in range(1, 8):
             if sim_env.done or sim_env.active != 0:
+                break
+            # 線F2：live 時間預算——已超 target_ms 且已有
+            # 建議時停止後續步搜尋，先回傳部分規劃，
+            # 不等 7 步全搜完才顯示（adapt 只救下一次）。
+            # 手動 sims（bench）不截斷，量測完整耗時。
+            if sims is None and actions_ui and \
+                    (time.perf_counter() - plan_start) * 1000.0 > \
+                    float(getattr(self, "target_ms", 500.0) or 500.0):
+                self.last_plan_truncated = True
                 break
 
             # Step 17：批次抽池共用一次後驗計算（舊 belief 物件

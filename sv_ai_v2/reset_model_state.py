@@ -21,14 +21,19 @@ checkpoint 進度時仍會載入 data/sv_eval_model_v2.pt 現有
   沙盒 shared_model 指紋清除（權重已移走）。
 - 模型天梯 data/ladder_cr.json 同理備份後重置為初始狀態
   （模型 CR 1500、對手與歷史清空），與新模型重新定位。
+- 模型線H2：沙盒訓練狀態 sandbox_train_state.json（舊
+  total_steps 會關閉空過防呆/退火探索）、沙盒選定模型
+  sandbox_selected_model.json（指向舊備份權重會繞過重設
+  續訓污染權重）、overnight_state.json（舊最佳變體/CR
+  比較基準）同樣日期備份移出現役，新訓練自起始狀態開始。
 - 沙盒/天梯狀態不存在時不捏造檔案，下次啟動自然以起始
   CR 新建；沙盒狀態損壞無法解析時整檔封存為日期備份並
   移出現役位置，下次啟動重新建立族群，明示不假裝重置。
 
 setup_all 每次執行都會在訓練前重設（開頭有警告、備份
 保留可手動還原）；只想補跑 calibrate 等單一步驟時不要
-重跑整個 setup_all。核心契約不變：ACTION_SIZE=160、
-GLOBAL_DIM=18、hand (9,16)、board (5,16)。
+重跑整個 setup_all。核心契約：ACTION_SIZE=246、
+GLOBAL_DIM=32、hand (9,24)、board (5,24)。
 """
 import argparse
 import copy
@@ -63,6 +68,10 @@ ACTIVE_PARAM_RELS = (
     WEIGHTS_REL + ".candidate.pt",
     CALIBRATION_REL,
     SANDBOX_BUFFER_REL,
+    # 模型線H2：舊訓練進度/選定舊權重/overnight 比較基準
+    os.path.join("data", "sandbox_train_state.json"),
+    os.path.join("data", "sandbox_selected_model.json"),
+    os.path.join("data", "overnight_state.json"),
 )
 
 _STAMP_RE = re.compile(r"^[0-9]{8}-[0-9]{6}$")
@@ -102,7 +111,18 @@ def _copy_backup(path: str, stamp: str):
     if not os.path.exists(path):
         return None
     backup = dated_backup_path(path, stamp)
-    shutil.copy2(path, backup)
+    # 模型線H2：先複製到同目錄 tmp 再原子改名，中斷不留
+    # 半份備份冒充完整備份。
+    tmp = backup + ".tmp"
+    try:
+        shutil.copy2(path, tmp)
+        os.replace(tmp, backup)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
     return backup
 
 

@@ -178,6 +178,9 @@ def run_live_suite(db: CardDatabase, sims: int = None,
                 from explain import format_win_prob
                 summary = f"預估勝率: {format_win_prob(win_prob, getattr(brain, 'last_win_prob_uncalibrated', False), calibrated=getattr(brain, 'last_win_prob_calibrated', False), calibration_n=getattr(brain, 'last_calibration_n', None), calibration_games=getattr(brain, 'last_calibration_games', None))} | 建議步驟: {len(actions)} | 耗時: {ms}ms | sims: {brain.sims} | {format_counter_state(perception.counter_state_snapshot())} | 對手: {belief.get_top_prediction_label()}"
                 bridge.sig_full_hud.emit(actions, summary)
+                # 線F2：分析結束才更新防抖起點，長按 Alt+S
+                # 不會在分析剛結束就立刻重觸發連續分析。
+                last_trigger = time.time()
           except Exception as e:
             bridge.sig_full_hud.emit([], f"分析暫時錯誤: {e}")
           time.sleep(0.05)

@@ -663,15 +663,36 @@ class ParallelCollector:
         if not tasks:
             return []
         sequential = fallback_fn or worker_fn
+
+        def _complete(results):
+            # 模型線E2：結果 episode 集合須與任務完全一致，
+            # 缺局/重局會使訓練樣本靜默遺失或重複計入。
+            try:
+                got = sorted(r["episode"] for r in results)
+                want = sorted(t["episode"] for t in tasks)
+            except Exception:
+                return False
+            return got == want
+
+        def _sequential():
+            results = [sequential(t) for t in tasks]
+            if not _complete(results):
+                raise RuntimeError(
+                    "蒐集結果 episode 與任務不一致"
+                    f"（任務 {[t.get('episode') for t in tasks]}、"
+                    f"結果 {[r.get('episode') if isinstance(r, dict) else r for r in results]}）")
+            return sorted(results, key=lambda r: r["episode"])
+
         if self.workers <= 1 or self.fallback_reason:
-            return sorted((sequential(t) for t in tasks),
-                          key=lambda r: r["episode"])
+            return _sequential()
         try:
             pool = self._ensure_pool()
             results = pool.map(worker_fn, tasks)
+            if not _complete(results):
+                raise RuntimeError(
+                    "worker 回傳 episode 與任務不一致")
             self.parallel_used = True
         except Exception as e:
             self._warn_fallback(e)
-            return sorted((sequential(t) for t in tasks),
-                          key=lambda r: r["episode"])
+            return _sequential()
         return sorted(results, key=lambda r: r["episode"])

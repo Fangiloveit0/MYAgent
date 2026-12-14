@@ -265,8 +265,13 @@ def pfsp_deck_weights(entries) -> list:
     for e in entries:
         try: cr = float((e or {}).get("cr") or 1500)
         except (TypeError, ValueError): cr = 1500.0
+        if not math.isfinite(cr):
+            cr = 1500.0
+        cr = min(3000.0, max(0.0, cr))
         try: wr = float((e or {}).get("winrate"))
         except (TypeError, ValueError): wr = 0.5
+        if not math.isfinite(wr):
+            wr = 0.5
         wr = min(1.0, max(0.0, wr))
         raw.append(math.exp((cr - 1500.0) / 300.0)
                    * (1.0 - wr + 0.1) ** 1.5)
