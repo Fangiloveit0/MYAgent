@@ -25,7 +25,7 @@ from module_3_belief_tracker import PlayerDeckManager, OpponentBeliefTracker
 MAX_EP = 2
 MAX_SEP = 2
 MAX_COMBO = 9
-MAX_EARTH_SIGILS = 5
+MAX_EARTH_SIGILS = 99  # Step137：土之印為護符攜帶數，可遠超場地格數
 MAX_GRAVEYARD = 40
 # Step 24: 單人/特殊模式血量上限（實機 25；一般對戰 20）
 MAX_LEADER_HP = LEADER_HP_MAX
