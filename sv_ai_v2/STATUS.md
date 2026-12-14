@@ -299,3 +299,6 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step206
 融合自選動作獨立編碼（Nai 採用）：ACTION_SIZE 165->246，融合槽165-245（融合卡手牌索引x素材索引），與策動兩套邏輯不混用；玩家自選融或不融/素材/張數，打出自動融合移除；瑟霏2PP扣費召喚、1PP融合照常不召喚。test_fusion_action 5項 OK。舊權重不相容，setup_all 仍 PAUSED。
+
+## Step207
+大批（三線稽核；原 Step204 與並行 Step204-205/PR #193、Step206 融合動作/PR #194 撞號改號，戰鬥同時交換已由 Step205 修不重複）：(1) 墓地回收 filter/token_name 已知身分涵蓋墓地且無符合者不憑空生成假卡、不扣墓地（影子計數超過已知從者身分時回收從者仍生成近似）。(2) 先沉默後超進化，超進化系統特性（自己回合免傷/不被能力破壞/追擊）仍生效；先超進化後沉默才失去（super_traits_active 旗標區分順序）。(3) 融合卡回手/洗回/複製 fused_count/cost_sum/kinds 歸零，無素材重打不免素材觸發融合條件；手牌拉怪保留手牌融合狀態。(4) 紋章/護符 once_per_turn 與依序分支以穩定實例鍵（_instance_uid）取代 id(card)，env clone 後搜尋分支不重複觸發。變身攻擊權繼承官方依據未查證，未翻 Step72B 定版，待 Nai 確認。test_step207 13項 OK（修正前7項失敗）；相關回歸82項 OK；全量 discover 失敗96與 origin/main 基準95差1項為 step22 墓地回收情境，已修並實跑通過（其餘逐項相同，本環境既有）。setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。
