@@ -62,6 +62,17 @@ TOKEN_STAT_MAP = {
     "心契的犬伴": {"atk": 2, "hp": 3, "cost": 4,
                    "keywords": ["storm"],
                    "source": "official 11013110 Step139"},
+    # Step154：巨化熊複本（10711110 入場曲召喚同名 6/6；
+    # 官方突進/守護＋受到4點以上傷害轉變為3點，費用未知
+    # 不臆測 cost=None；召喚不觸發入場曲故 branches 空）。
+    "巨化熊": {"atk": 6, "hp": 6, "cost": None,
+               "keywords": ["rush", "ward"],
+               "source": "official 10711110 Step154",
+               "effects_v2": {
+                   "target_mode": "none",
+                   "keywords": ["rush", "ward"], "branches": [],
+                   "damage_cap_threshold": 4,
+                   "damage_cap_value": 3}},
     "骷髏": {"atk": 1, "hp": 1, "cost": None, "keywords": [],
              "source": "corpus: summon 1x 1/1 skeleton"},
     "殭屍": {"atk": 2, "hp": 2, "cost": None, "keywords": [],

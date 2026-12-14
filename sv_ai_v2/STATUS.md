@@ -155,3 +155,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step153
 just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33）：陶醉的研究者爆能強化8「召喚的實驗體獲得守護」此前 gain_keyword target=just_summoned 只命中爆能段額外召喚的第3張，基礎段2張未獲得守護。新增 target just_summoned_all＝本次 execute_compiled_branches 結算內全部進場者（_record_follower_entered 登記、巢狀結算 save/restore 不互染、clone 清空），compile TargetType 同步；just_summoned 維持最近一次召喚批次（劍王逐段 bane/drain 不互染，合成測試驗證）。實跑驗證後清除過時標記：佇天《倒吊人》‧羅弗拉德 just_added_hand 跨 evolve→super_evolve 保留（6張複製卡各-1）、優雅的照護者 my_board_original_cost_1_count 自 Step139 計護符實體。實跑 test_step153 6項 OK，回歸 step152/151/150/149/148/141/139/87/86 共50項 OK（step99_b/91/72b/70/111_e 共7項失敗與 HEAD 基準相同，非本次引入；本環境無 pydantic，verify-all schema 驗證無法跑，TargetType 列舉已同步）。核心契約未變，setup_all 仍 PAUSED。
+
+## Step154
+傷害上限機制＋倒數隨機單體：新增 effects_v2.damage_cap_threshold/damage_cap_value 常駐欄位（compile schema＋覆寫 validator 白名單同步），Follower.damage_cap 於 sim _damage_follower 統一攔截（巨化熊 10711110 受到4點以上轉變為3點、每次皆然、戰鬥/能力傷害皆然；障壁先歸零、免傷/無敵先攔截、沉默清除、暫時沉默到期還原 tuple、clone 跟隨）；token_stats 補巨化熊複本（6/6 突進/守護/傷害上限，費用未知 cost=None 不臆測，此前召喚複本無關鍵字）。adjust_countdown 明文 target_count＝隨機指定 N 張護符（裁神的弒滅者‧羅德歐進化隨機1張月影指環倒數+1，此前全部同名一併+1；無 target_count 維持全部，既有覆寫行為不變，紋章不入隨機池）。解除 2 筆 [近似]（33→31，同步 step111_e/150/151/153 計數）。實跑 test_step154 7項 OK，回歸 step153/152/151/150/149/148/141/140/139/137/136/87/86 共86項 OK（step111_e turn_cap 失敗為既有）。核心契約未變，setup_all 仍 PAUSED。

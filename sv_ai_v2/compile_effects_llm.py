@@ -490,6 +490,11 @@ class CardCompiledSchema(BaseModel):
     fusion_target: str = Field(default="", description="融合對象（卡片/護符卡/特徵）")
     light_rune: bool = Field(default=False, description="光紋（常駐標記）")
     # --- Step99B 常駐旗標 ---
+    # --- Step154 傷害上限常駐（巨化熊 10711110）---
+    damage_cap_threshold: int = Field(
+        default=0, description="受到此值以上傷害時轉變；0=無")
+    damage_cap_value: int = Field(
+        default=0, description="傷害上限轉變後的點數")
     unusable: bool = Field(
         default=False,
         description="無法使用（90071210/20 未來/過往之核）："
@@ -3947,6 +3952,8 @@ _OVERRIDE_TOP_FIELDS = {
     # Step102B：fusion_target_names（精確融合素材卡名清單，
     # 如 90073110 的 ["破滅的創造物β", "破滅的創造物γ"]）。
     "fusion_target_names",
+    # Step154：傷害上限常駐欄位（巨化熊）
+    "damage_cap_threshold", "damage_cap_value",
 }
 _OVERRIDE_BRANCH_FIELDS = {
     "trigger", "condition_type", "condition_threshold",

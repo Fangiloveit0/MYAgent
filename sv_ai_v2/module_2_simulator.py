@@ -228,6 +228,9 @@ class Follower:
         # 後的新實例不繼承；離場即隨實例消失；clone 深複製
         # 跟隨（搜尋分支一致）；沉默清除（見 silence）。
         "granted_branches",
+        # Step154：傷害上限 (門檻, 轉變值) 或 None（巨化熊
+        # 受到4點以上傷害轉變為3點）；沉默清除、clone 跟隨。
+        "damage_cap",
     )
 
     def __init__(self, card: dict, summon_sick: bool = True):
@@ -284,6 +287,13 @@ class Follower:
             card.get("cannot_be_destroyed_by_effects", False)))
         self.must_be_targeted = bool(v2.get(
             "must_be_targeted", card.get("must_be_targeted", False)))
+        # Step154：傷害上限常駐（effects_v2.damage_cap_threshold
+        # /damage_cap_value；門檻<=0 或缺欄位 = 無上限）。
+        _dc_t = int(v2.get("damage_cap_threshold",
+                           card.get("damage_cap_threshold", 0)) or 0)
+        _dc_v = int(v2.get("damage_cap_value",
+                           card.get("damage_cap_value", 0)) or 0)
+        self.damage_cap = (_dc_t, _dc_v) if _dc_t > 0 else None
         self.extra_attack_used = False
         self.silenced = bool(card.get("silenced", False))
         self.temp_silence_state = None
@@ -333,6 +343,7 @@ class Follower:
             self.cannot_be_attacked = False
             self.cannot_be_destroyed_by_effects = False
             self.must_be_targeted = False
+            self.damage_cap = None
             self.sevo_face = 0
 
     def apply_keyword(self, kw: str, duration: str = ""):
@@ -500,7 +511,7 @@ class Follower:
                     "cannot_attack", "double_attack", "triple_attack",
                     "cannot_be_attacked",
                     "cannot_be_destroyed_by_effects",
-                    "must_be_targeted", "sevo_face",
+                    "must_be_targeted", "damage_cap", "sevo_face",
                     "can_attack", "can_face")}
             self.temp_silence_state["temp_keywords"] = list(
                 self.temp_keywords)
@@ -522,6 +533,7 @@ class Follower:
         self.cannot_be_attacked = False
         self.cannot_be_destroyed_by_effects = False
         self.must_be_targeted = False
+        self.damage_cap = None
         self.sevo_face = 0
         self.ignore_ward = False
         self.light_rune = False
@@ -572,6 +584,7 @@ class Follower:
             f.cannot_be_destroyed_by_effects = \
                 self.cannot_be_destroyed_by_effects
             f.must_be_targeted = self.must_be_targeted
+            f.damage_cap = self.damage_cap
             f.entered_recorded = self.entered_recorded
             f.silenced = self.silenced
             f.entered_this_turn = self.entered_this_turn
@@ -627,6 +640,7 @@ class Follower:
             f.cannot_be_destroyed_by_effects = getattr(
                 self, "cannot_be_destroyed_by_effects", False)
             f.must_be_targeted = getattr(self, "must_be_targeted", False)
+            f.damage_cap = getattr(self, "damage_cap", None)
             f.entered_recorded = getattr(
                 self, "entered_recorded", False)
             f.silenced = getattr(self, "silenced", False)
@@ -768,6 +782,10 @@ class Follower:
                     # temp_keywords 同例；永久沉默無快照，
                     # 此處不執行，授予保持清除）。
                     self.granted_branches = copy.deepcopy(v)
+                elif k == "damage_cap":
+                    # Step154：上限 tuple 還原（bool 化會毀值）
+                    self.damage_cap = v or getattr(
+                        self, "damage_cap", None)
                 elif k in ("can_attack", "can_face"):
                     setattr(self, k, bool(
                         v and not getattr(
@@ -4037,6 +4055,12 @@ class SVHeadlessEnv:
         if getattr(follower, "barrier", False):
             follower.barrier = False
             return 0
+        # Step154：傷害上限（巨化熊：受到4點以上轉變為3點，
+        # 每次皆然、戰鬥/能力傷害皆經此路徑；障壁先歸零、
+        # 免傷/無敵先攔截，沉默後 damage_cap 已清除）。
+        _cap = getattr(follower, "damage_cap", None)
+        if _cap and amount >= _cap[0]:
+            amount = _cap[1]
         follower.hp -= amount
         if follower.hp > 0 and self._trigger_depth < 8:
             self._trigger_depth += 1
@@ -5964,8 +5988,26 @@ class SVHeadlessEnv:
                     # all_my_followers：自己全部護符；side=opp 敵方
                     sides = [opp] if act.get("side") == "opp" else [p]
                     for side in sides:
-                        for entity in list(
-                                self.amulet_entities[side]):
+                        _ents = list(self.amulet_entities[side])
+                        # Step154：明文 target_count＝隨機指定 N 張
+                        # （羅德歐進化隨機1張月影指環倒數+1，此前
+                        # 全部同名一併+1）；無 target_count 維持
+                        # 全部符合者（既有覆寫皆未填，行為不變）。
+                        if "target_count" in act:
+                            _pool = [e for e in _ents
+                                     if e.get("countdown")
+                                     is not None
+                                     and (target != "self"
+                                          or e["card"] is card)
+                                     and (not act.get("filter_name")
+                                          or act["filter_name"] in
+                                          e["card"].get("name", ""))]
+                            _n = max(0, int(act.get(
+                                "target_count") or 0))
+                            _ents = self.rng.sample(
+                                _pool, min(_n, len(_pool))) \
+                                if _pool and _n else []
+                        for entity in _ents:
                             if target == "self" and entity[
                                     "card"] is not card:
                                 continue
@@ -6000,7 +6042,9 @@ class SVHeadlessEnv:
                                     self._fire_board_triggers(
                                         side, "ally_amulet_destroyed",
                                         context_card=entity["card"])
-                        for emblem in list(self.emblems[side]):
+                        for emblem in (list(self.emblems[side])
+                                       if "target_count" not in act
+                                       else []):
                             if target == "self" and emblem is not card:
                                 continue
                             if act.get("filter_name") and act[

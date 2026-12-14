@@ -4125,14 +4125,16 @@
      "rush",
      "ward"
     ],
-    "target_mode": "none"
+    "target_mode": "none",
+    "damage_cap_threshold": 4,
+    "damage_cap_value": 3
    },
    "mode": "replace",
    "names": [
     "巨化熊",
     "グロースベア"
    ],
-   "reading_notes": "[近似] 突進、守護。入場曲：將巨化熊複製1張召喚到戰場(6/6)。受到4點以上傷害時轉變為3點無法表達（sim 無傷害上限機制），終驗複查。[Step101 重核：原註「每回合首次」與官方不符，官方為每次受到4點以上傷害皆轉變為3點，已修正註述；傷害上限機制缺件的 [近似] 不變。]",
+   "reading_notes": "[近似解除 Step154] 突進、守護。入場曲：將巨化熊複製1張召喚到戰場(6/6，複本經 token_stats 帶突進/守護/傷害上限)。受到4點以上傷害時轉變為3點：Step154 新增 effects_v2.damage_cap_threshold=4/damage_cap_value=3，sim _damage_follower 統一攔截（每次皆然、戰鬥與能力傷害皆然；障壁先歸零、沉默清除）。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -6612,7 +6614,8 @@
        {
         "action_type": "adjust_countdown",
         "filter_name": "月影指環",
-        "value": 1
+        "value": 1,
+        "target_count": 1
        }
       ],
       "condition_type": "none",
@@ -6628,7 +6631,7 @@
     "裁神的弒滅者‧羅德歐",
     "裁神のアナテマ・ロデオ"
    ],
-   "reading_notes": "[近似] 入場曲：召喚1張月影指環（護符，倒數1）。進化時：隨機使1張自己戰場上的月影指環倒數+1，sim 無隨機單一護符目標，寫為全部同名護符倒數+1，終驗複查。",
+   "reading_notes": "[近似解除 Step154] 入場曲：召喚1張月影指環（護符，倒數1）。進化時：隨機使1張自己戰場上的月影指環倒數+1（Step154 adjust_countdown 明文 target_count=1 隨機指定1張，此前全部同名一併+1）。",
    "source": "Step96 官方原文"
   },
   {
