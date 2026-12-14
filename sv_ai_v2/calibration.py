@@ -87,6 +87,16 @@ def _effective_min_samples(min_samples) -> int:
         return MIN_SAMPLES
 
 
+def _safe_pos_int(value, default):
+    # 線B22：sample_every/max_steps/games 壞值（NaN/Inf/字串）
+    # 原 int() 崩潰；非正/無法解析回退預設。
+    try:
+        n = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return n if n > 0 else default
+
+
 def default_calibration_path() -> str:
     """data/calibration.json（config.DATA_DIR 為準）。"""
     try:
@@ -624,7 +634,12 @@ def _greedy_action(env, logits) -> int:
     for action in range(len(mask)):
         if mask[action] <= 0:
             continue
-        score = float(logits[action])
+        try:
+            score = float(logits[action])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not math.isfinite(score):
+            continue  # 線B22：NaN logits 原使首個合法動作恆勝
         if best_score is None or score > best_score:
             best_action, best_score = action, score
     return best_action
@@ -643,14 +658,18 @@ def collect_from_game(env, evaluator, db=None, policy=None,
     提供時以 evaluator logits 貪婪選動作（與 train_eval
     貪婪評估一致，且取樣步共用同一次評估不重複推論）。
     """
-    sample_every = max(1, int(sample_every))
+    sample_every = _safe_pos_int(sample_every, DEFAULT_SAMPLE_EVERY)
+    max_steps = _safe_pos_int(max_steps, 600)
+    if max_samples_per_game is not None:
+        max_samples_per_game = _safe_pos_int(
+            max_samples_per_game, 0) or None
     pending = []  # [(value, player), ...]
     steps = 0
-    while not env.done and steps < int(max_steps):
+    while not env.done and steps < max_steps:
         player = env.active
         sampling = (steps % sample_every == 0 and (
             max_samples_per_game is None
-            or len(pending) < int(max_samples_per_game)))
+            or len(pending) < max_samples_per_game))
         action = None
         if sampling or policy is None:
             logits, values = evaluator(
@@ -687,7 +706,8 @@ def collect_self_play_samples(decks, evaluator, db=None,
     import，stub 測試不需 simulator/torch）。同模型雙邊
     貪婪對局，兩位玩家的視角樣本皆蒐集。
     """
-    if not decks or int(games) <= 0:
+    games = _safe_pos_int(games, 0)
+    if not decks or games <= 0:
         return []
     if env_factory is None:
         from module_2_simulator import SVHeadlessEnv
@@ -695,7 +715,7 @@ def collect_self_play_samples(decks, evaluator, db=None,
             list(d0), list(d1))
     rng = random.Random(seed)
     samples = []
-    for g in range(int(games)):
+    for g in range(games):
         i0 = g % len(decks)
         i1 = (g + 1) % len(decks) if len(decks) > 1 else i0
         deck_first, deck_second = (decks[i0], decks[i1]) \
@@ -712,7 +732,7 @@ def collect_self_play_samples(decks, evaluator, db=None,
             sample_every=sample_every, max_steps=max_steps)
         samples.extend((v, y, g) for v, y in game_samples)
         if progress_fn is not None:
-            progress_fn(g + 1, int(games), len(samples))
+            progress_fn(g + 1, games, len(samples))
     return samples
 
 

@@ -1581,6 +1581,124 @@ def _extract_actions(segment: str, token_stat_map=None):
                else "chosen_any_follower"))
         acts.append(_act("destroy_amulet", target=_t))
 
+    # 線D24：破壞二輪——陣營在數量前（破壞敵方1個從者）、
+    # 從者/護符全體語序、我方/自己的全部、其他全部、
+    # 指定N個將其破壞、隨機陣營前置。原全漏解析（同段有
+    # 其他動作時靜默丟棄），護符全體更誤判指定單體。
+    _SIDE = r"(敵方|自己的|自己|我方)"
+    def _side_tgt(side, kind):
+        if kind == "all":
+            return ("all_opp_followers" if side == "敵方"
+                    else "all_my_followers")
+        if kind == "random":
+            return ("random_opp_follower" if side == "敵方"
+                    else "random_my_follower")
+        return ("chosen_opp_follower" if side == "敵方"
+                else "chosen_my_follower")
+    def _has_destroy(atype=None):
+        return any(a["action_type"].startswith("destroy")
+                   and (atype is None
+                        or a["action_type"] == atype)
+                   for a in acts)
+    # 其他全部/除此以外全部（不含自身）
+    if re.search(r"(?:破壞|消滅)(?:其他(?:全部|所有|全體)"
+                 r"|(?:除)?此從者以外的(?:全部|所有|全體))從者",
+                 seg) and not _has_destroy("destroy_follower"):
+        acts.append(_act("destroy_follower",
+                         target="all_other_followers"))
+    elif re.search(r"(?:破壞|消滅)(?:其他自己的|自己的其他"
+                   r"|其他我方|我方其他)(?:全部|所有|全體)從者",
+                   seg) and not _has_destroy("destroy_follower"):
+        acts.append(_act("destroy_follower",
+                         target="all_other_my_followers"))
+    elif re.search(r"(?:破壞|消滅)其他(?:敵方)?(?:全部|所有|全體)"
+                   r"(?:敵方)?從者", seg) \
+            and not _has_destroy("destroy_follower"):
+        acts.append(_act("destroy_follower",
+                         target="all_opp_followers"))
+    # 全體語序：敵方/我方/自己從者全體、全部自己的/我方從者、
+    # 自己的/我方（的）全部從者、場上全部從者
+    if (m := re.search(r"(?:破壞|消滅)" + _SIDE
+                       + r"(?:的)?從者全體"
+                       r"|(?:破壞|消滅)(?:全部|所有|全體)" + _SIDE
+                       + r"(?:的)?從者"
+                       r"|(?:破壞|消滅)" + _SIDE
+                       + r"(?:的)?(?:全部|所有)從者", seg)) \
+            and not _has_destroy("destroy_follower"):
+        _sd = m.group(1) or m.group(2) or m.group(3)
+        acts.append(_act("destroy_follower",
+                         target=_side_tgt(_sd, "all"),
+                         **_filter_cost_kwargs(m.group(0))))
+    elif re.search(r"(?:破壞|消滅)(?:場上|戰場上)(?:的)?"
+                   r"(?:全部|所有|全體)從者", seg) \
+            and not _has_destroy("destroy_follower"):
+        acts.append(_act("destroy_follower",
+                         target="all_followers"))
+    # 護符全體語序/我方全部護符（後段護符句式不認我方/全體
+    # 後置，敵方護符全體原誤判指定單體，須先於後段承接）
+    if (m := re.search(r"(?:破壞|消滅)" + _SIDE
+                       + r"(?:的)?護符全體"
+                       r"|(?:破壞|消滅)(?:全部|所有|全體)" + _SIDE
+                       + r"(?:的)?護符"
+                       r"|(?:破壞|消滅)" + _SIDE
+                       + r"(?:的)?(?:全部|所有)護符", seg)) \
+            and not _has_destroy("destroy_amulet"):
+        _sd = m.group(1) or m.group(2) or m.group(3)
+        acts.append(_act("destroy_amulet",
+                         target=_side_tgt(_sd, "all")))
+    elif re.search(r"(?:破壞|消滅)護符全體", seg) \
+            and not _has_destroy("destroy_amulet"):
+        acts.append(_act("destroy_amulet",
+                         target="all_followers"))
+    # 隨機陣營前置：隨機破壞敵方/自己的/我方N個從者/護符
+    if (m := re.search(r"隨機(?:破壞|消滅)" + _SIDE + _NUM
+                       + r"個(從者|護符)", seg)):
+        _at = ("destroy_amulet" if m.group(3) == "護符"
+               else "destroy_follower")
+        if not _has_destroy(_at):
+            acts.append(_act(_at,
+                             target=_side_tgt(m.group(1),
+                                              "random"),
+                             target_count=_n(m.group(2))))
+    # 陣營在數量前：破壞敵方/我方/自己的N個從者/護符
+    # （隨機版已由上承接，隨機守衛防重複指定）
+    if (m := re.search(r"(?:破壞|消滅)" + _SIDE + _NUM
+                       + r"個(從者|護符)", seg)) \
+            and "隨機" not in seg[max(0, m.start() - 2):m.start()]:
+        _at = ("destroy_amulet" if m.group(3) == "護符"
+               else "destroy_follower")
+        if not _has_destroy(_at):
+            acts.append(_act(_at,
+                             target=_side_tgt(m.group(1),
+                                              "chosen"),
+                             target_count=_n(m.group(2))))
+    # 1個我方從者/護符（我方單體原漏，自己的已由上方承接）
+    if re.search(r"(?:破壞|消滅)(?:1個|指定1個)我方從者", seg) \
+            and not _has_destroy("destroy_follower"):
+        acts.append(_act("destroy_follower",
+                         target="chosen_my_follower"))
+    if re.search(r"(?:破壞|消滅)(?:1個|指定1個)我方護符", seg) \
+            and not _has_destroy("destroy_amulet"):
+        acts.append(_act("destroy_amulet",
+                         target="chosen_my_follower"))
+    # 指定/選擇N個（敵方/自己的/我方）從者/護符，將其破壞
+    if (m := re.search(r"(?:指定|選擇)" + _NUM + r"個"
+                       + r"(敵方|自己的|我方)?(從者|護符)"
+                       r"[^。；;]*?(?:將其|並將其|，將其)"
+                       r"(?:破壞|消滅)", seg)):
+        _at = ("destroy_amulet" if m.group(3) == "護符"
+               else "destroy_follower")
+        if not _has_destroy(_at):
+            _t = (_side_tgt(m.group(2), "chosen")
+                  if m.group(2) else "chosen_any_follower")
+            acts.append(_act(_at, target=_t,
+                             target_count=_n(m.group(1))))
+    # 1個其他敵方從者（其他相對自身，敵方全屬其他）
+    if re.search(r"(?:破壞|消滅)1個其他敵方從者", seg) \
+            and not _has_destroy():
+        acts.append(_act("destroy_opp_follower",
+                         target="chosen_opp_follower"))
+
     # --- 回復：主戰者/至上限/從者（Step34A 全體/敵方主戰者）---
     # 線C12：雙方主戰者/全體從者/隨機/任意指定/自身回復原漏解析，
     # 「此從者回復N點生命」更被通用句式誤判為主戰者回復；
@@ -3253,7 +3371,10 @@ def _extract_actions(segment: str, token_stat_map=None):
         acts.append(_act("reanimate", int(m.group(1)), cnt))
     # 破壞護符（全體/隨機/指定/自己/敵方）
     if re.search(r"(?:破壞|消滅)(?:自己戰場上(?:的)?全部護符"
-                 r"|自己的(?:全體|全部)護符|自己全部護符)", seg):
+                 r"|自己的(?:全體|全部)護符|自己全部護符)", seg) \
+            and not any(a["action_type"] == "destroy_amulet"
+                        for a in acts):
+        # 線D24：自己的全部護符已由前段承接不重複
         acts.append(_act("destroy_amulet", target="all_my_followers"))
     elif re.search(r"(?:破壞|消滅)(?:敵方全體護符|敵方全部護符)", seg):
         acts.append(_act("destroy_amulet", target="all_opp_followers"))
@@ -3266,9 +3387,11 @@ def _extract_actions(segment: str, token_stat_map=None):
                else "random_follower")
         acts.append(_act("destroy_amulet", target=tgt,
                          target_count=_n(m.group(1))))
-    elif m := re.search(r"(?:破壞|消滅)(?:1個|指定1個)?(敵方|自己的)護符"
+    elif (m := re.search(r"(?:破壞|消滅)(?:1個|指定1個)?(敵方|自己的)護符"
                         r"|指定1個(敵方|自己的)?護符[^。；;]*?(?:破壞|消滅)",
-                        seg):
+                        seg)) and not any(
+            a["action_type"] == "destroy_amulet" for a in acts):
+        # 線D24：護符全體/陣營前置已承接者不重複指定單體
         side = m.group(1) or m.group(2)
         tgt = ("chosen_my_follower" if side == "自己的"
                else "chosen_opp_follower")
@@ -3351,7 +3474,11 @@ def _extract_actions(segment: str, token_stat_map=None):
     # 多指定目標：破壞N個/給予N個各M點（N>=2，第一個用指定槽，
     # 其餘 sim 選最佳合法目標，不重複）
     if (m := re.search(r"(?:破壞|消滅)" + _NUM + r"個敵方從者", seg)) \
-            and _n(m.group(1)) >= 2:
+            and _n(m.group(1)) >= 2 and not any(
+            a["action_type"].startswith("destroy")
+            and str(a.get("target", "")).startswith("random")
+            for a in acts):
+        # 線D24：隨機多目標已承接，不再重複指定破壞
         acts.append(_act("destroy_opp_follower",
                          target="chosen_opp_follower",
                          target_count=_n(m.group(1))))
@@ -4227,6 +4354,9 @@ def _target_mode_of(raw_text: str) -> str:
         r"使1個" + cf + r"敵方" + cf + r"從者返回",
         r"選擇1個" + cf + r"敵方" + cf + r"從者",
         r"(?:破壞|消滅)\d+個" + cf + r"敵方" + cf + r"從者",
+        # 線D24：陣營在數量前（破壞敵方1個從者）
+        r"(?:破壞|消滅)敵方\d+個" + cf + r"從者",
+        r"(?:指定|選擇)\d+個敵方從者[^。；;]*?(?:將其|並將其)(?:破壞|消滅)",
         r"給予\d+個" + cf + r"敵方" + cf + r"從者各",
         r"(?:破壞|消滅)(?:1個)?(?:攻擊力|生命值)(?:為)?\d+(?:以下|以上)的?敵方從者",
         r"(?:使|移除)1個" + cf + r"敵方" + cf + r"從者(?:失去|的【)",
@@ -4251,6 +4381,9 @@ def _target_mode_of(raw_text: str) -> str:
         # 線H20：沉默多指定/期間中綴亦屬指定目標
         r"(?:使|沉默)\d+個" + cf + r"(?:自己的|我方)" + cf
         + r"從者(?:失去|直到)",
+        # 線D24：陣營在數量前（破壞我方/自己的1個從者）
+        r"(?:破壞|消滅)(?:我方|自己的)\d+個" + cf + r"從者",
+        r"(?:破壞|消滅)(?:1個|指定1個)我方從者",
     ]
     # Step102A：戰場卡片指定（從者或護符）先於從者指定判斷——
     # 「敵方戰場上的從者卡或護符卡」含「從者」字樣，若先跑
