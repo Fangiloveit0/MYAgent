@@ -656,6 +656,55 @@ _KEYWORD_ZH = {"疾馳": "storm", "突進": "rush", "守護": "ward",
 # 觸發標記 → trigger（長標記優先，避免「超進化時」被「進化時」吃掉；
 # Step22 新增回合開始/敵方回合/策動/被攻擊/擊殺/我方死亡觸發）
 _TRIGGER_MARKERS = [
+    # 線G25：手牌觸發標點/當/其他變體（原「手牌中，當自己的
+    # 從者進化時」誤歸場上 ally_evolved、手牌中：回合結束誤歸
+    # end_of_turn、手牌中，回合開始誤歸 start_of_turn，皆在
+    # 場上誤發）；sim 無對應 hand trigger 者安全抑制。
+    *[("手牌中" + _p + _w + _c, _t)
+      for _p in ("，", "、", "：", ":", "")
+      for _w in ("當", "每當", "")
+      for _c, _t in (
+          ("自己的其他從者超進化時", "hand_ally_super_evolved"),
+          ("自己的從者超進化時", "hand_ally_super_evolved"),
+          ("自己的其他從者進化時", "hand_ally_evolved"),
+          ("自己的從者進化時", "hand_ally_evolved"),
+          ("自己的其他從者進入戰場時", "hand_ally_entered"),
+          ("自己的從者進入戰場時", "hand_ally_entered"),
+          ("自己的其他從者進場時", "hand_ally_entered"),
+          ("自己的從者進場時", "hand_ally_entered"),
+          ("自己使用卡片時", "hand_card_played"),
+          ("自己使用法術時", "unsupported"),
+          ("自己進行護符策動時", "hand_amulet_act"),
+          ("自己進行融合時", "unsupported"),
+          ("自己的回合結束時", "hand_end_of_turn"),
+          ("自己回合結束時", "hand_end_of_turn"),
+          ("自己的回合開始時", "unsupported"),
+          ("自己回合開始時", "unsupported"),
+          ("敵方的回合結束時", "unsupported"),
+          ("敵方回合結束時", "unsupported"),
+          ("敵方的回合開始時", "unsupported"),
+          ("敵方回合開始時", "unsupported"),
+      )],
+    # 線G25：其他/卡字尾/敵方的變體（原誤 unsupported 安全但
+    # 漏發；sim trigger 已有）。其他=監視者自身不在事件內，
+    # 與既有其他進化/進場同映射。
+    ("自己的其他從者被破壞時", "ally_follower_destroyed"),
+    ("敵方的其他從者被破壞時", "opp_follower_destroyed"),
+    ("敵方其他從者被破壞時", "opp_follower_destroyed"),
+    ("自己的其他護符被破壞時", "ally_amulet_destroyed"),
+    ("敵方的其他護符被破壞時", "opp_amulet_destroyed"),
+    ("自己的從者卡被破壞時", "ally_follower_destroyed"),
+    ("敵方的從者卡被破壞時", "opp_follower_destroyed"),
+    ("敵方從者卡被破壞時", "opp_follower_destroyed"),
+    ("敵方的護符卡被破壞時", "opp_amulet_destroyed"),
+    ("敵方護符卡被破壞時", "opp_amulet_destroyed"),
+    ("自己的其他卡片在戰場上消失時", "ally_card_vanished"),
+    ("敵方的其他卡片在戰場上消失時", "opp_card_vanished"),
+    ("敵方的卡片在戰場上消失時", "opp_card_vanished"),
+    ("敵方的其他從者進入戰場時", "opp_follower_entered"),
+    ("敵方的從者進入戰場時", "opp_follower_entered"),
+    ("敵方的其他從者進場時", "opp_follower_entered"),
+    ("敵方的從者進場時", "opp_follower_entered"),
     # 線B16：sim 已有 trigger 的句式補標記（原誤 unsupported
     # 或誤歸場上回合觸發）；長標記置頂優先於子字串。
     ("手牌中，自己的回合結束時", "hand_end_of_turn"),
@@ -3871,7 +3920,7 @@ _MECHANIC_COND_PATTERNS = [
     r"信仰[_\s]*\d+", r"協作[_\s]*\d+", r"爆能強化[_\s]*\d+",
     r"激奏[_\s]*\d+", r"結晶[_\s]*\d+", r"解放奧義", r"(?<!解放)奧義",
     r"覺醒", r"魔力增幅\d+次以上",
-    r"若自己已超進化|處於超進化狀態|已超進化",
+    r"若自己已超進化|處於超進化狀態",  # 線A27：裸已超進化含敵方，與門檻pattern重複計雙條件
     r"本回合[^。]*已使用[^。]*?\d+張以上",
     r"連擊(?:數)?(?:未滿|未達|不足)\d+|連擊數(?:為|達)\d+以上",
     r"本回合已進行連携|已進行連携",
@@ -3901,6 +3950,19 @@ _THRESHOLD_CLAUSE_PATTERNS = [
     r"(?:自己的)?墓地有從者|敵方墓地有從者",
     r"原始(?:消費|費用)(?:為)?\d+的(?:卡片|從者)(?:張數|數量)?(?:為|有)?\d+(?:張|個)?以上",
     r"已進入戰場的其他(?:[『「《][^』」》]+[』」》]|同名(?:卡片|從者)?)(?:張數|數量)?(?:為|有)?\d+(?:張|個)?以上",
+    # 線A27：新條件句式納入雙條件偵測，避免第二條件靜默遺失
+    r"(?:敵方(?:已|未|尚未)|(?:自己|自己的)(?:未|尚未))超進化",
+    r"(?:自己的)?生命值比敵方(?:高|低|多|少)|敵方生命值比自己(?:高|低)",
+    r"(?:手牌|自己的從者|從者)比敵方(?:多|少)",
+    r"(?:敵方|自己|自己的)?(?:場上|戰場上)?(?:有)?\d+個(?:以上|以下)(?:的)?護符",
+    r"(?:敵方|自己|自己的)?護符(?:為|有)?\d+個(?:以上|以下)",
+    r"(?:敵方)?手牌(?:恰好|未滿|至少)(?:為|有)?\d+張",
+    r"(?:敵方|自己|自己的)從者(?:未滿|至少)(?:為|有)?\d+個",
+    r"(?:敵方|自己|自己的)?(?:墓地|牌組|牌堆)(?:至少|未滿|恰好)(?:為|有)?\d+張",
+    r"(?:敵方|自己|自己的)?(?:墓地|牌組|牌堆)(?:為|有)?\d+張以上",
+    r"(?:敵方|自己|自己的)?生命值(?:至少|恰好)(?:為)?\d+",
+    r"(?:敵方|自己|自己的)?手牌中(?:有|沒有)(?:法術|從者|護符|中立)",
+    r"回合數(?:為)?\d+(?:以上|以下)|目前PP(?:為)?\d+(?:以上|以下)",
 ]
 
 
@@ -4076,6 +4138,19 @@ def _segment_condition(segment: str):
         return "threshold", 6, "max_pp", "<="
     if "覺醒" in segment:
         return "overflow", 7, "", ">="
+    # 線A27：敵方超進化原誤歸自己 super_evolved_state 且不標
+    # needs_llm（靜默誤判）；自己/敵方未超進化原 none 被抑制。
+    # 敵方場上超進化從者原誤歸 my_super_evolved_on_board。
+    if re.search(r"敵方(?:場上|戰場上)有(?:超進化|已超進化)(?:的)?從者", segment):
+        return "threshold", 1, "opp_super_evolved_on_board", ">="
+    if re.search(r"敵方(?:場上|戰場上)沒有(?:超進化|已超進化)(?:的)?從者", segment):
+        return "threshold", 0, "opp_super_evolved_on_board", "=="
+    if re.search(r"敵方(?:已|已經)超進化", segment):
+        return "threshold", 1, "opp_super_evolved_state", ">="
+    if re.search(r"敵方(?:未|尚未|沒有)超進化", segment):
+        return "threshold", 0, "opp_super_evolved_state", "=="
+    if re.search(r"(?:自己|我方)(?:未|尚未|沒有)超進化", segment):
+        return "threshold", 0, "my_super_evolved_state", "=="
     # Step75：超進化狀態分流——自身/場上存在/主戰者歷史
     # 原一律映射全場歷史（超進化者離場後仍成立誤判）
     if re.search(r"(?:此從者|這張卡片?|自身)(?:處於|已|是)?超進化"
@@ -4225,9 +4300,23 @@ def _segment_condition(segment: str):
     if m := re.search(r"PP最大值(?:為)?(\d+)以上", segment):
         return "threshold", int(m.group(1)), "max_pp", ">="
     # Step70 條件變體
-    if m := re.search(r"(?:自己(?:的)?(?:戰場上|場上))其他從者"
+    # 線A27：「自己的其他從者2個以上」原只回 >=1 丟數量；
+    # 以下/未滿/至少/恰好原遺失。計數句式先於有無判定。
+    if m := re.search(r"(?:自己(?:的)?(?:戰場上|場上)?|自己的)其他從者"
                       r"(?:為|有)?(\d+)(?:個|張)?以上", segment):
         return "threshold", int(m.group(1)), "my_other_board", ">="
+    if m := re.search(r"(?:自己(?:的)?(?:戰場上|場上)?|自己的)其他從者"
+                      r"(?:為|有)?(\d+)(?:個|張)?以下", segment):
+        return "threshold", int(m.group(1)), "my_other_board", "<="
+    if m := re.search(r"(?:自己(?:的)?(?:戰場上|場上)?|自己的)其他從者"
+                      r"未滿(\d+)(?:個|張)?", segment):
+        return "threshold", int(m.group(1)) - 1, "my_other_board", "<="
+    if m := re.search(r"(?:自己(?:的)?(?:戰場上|場上)?|自己的)其他從者"
+                      r"至少(?:為|有)?(\d+)(?:個|張)?", segment):
+        return "threshold", int(m.group(1)), "my_other_board", ">="
+    if m := re.search(r"(?:自己(?:的)?(?:戰場上|場上)?|自己的)其他從者"
+                      r"恰好(?:為|有)?(\d+)(?:個|張)?", segment):
+        return "threshold", int(m.group(1)), "my_other_board", "=="
     if re.search(r"(?:自己(?:的)?(?:戰場上|場上))有其他從者"
                  r"|自己的其他從者", segment) and \
             re.search(r"若|如果", segment):
@@ -4244,10 +4333,31 @@ def _segment_condition(segment: str):
     if m := re.search(r"(?:自己的)?墓地(?:卡片)?(?:為|有)?(\d+)張以上",
                       segment):
         return "threshold", int(m.group(1)), "my_graveyard", ">="
-    if re.search(r"手牌中有法術", segment):
+    # 線A27：敵方手牌類型原誤讀自己手牌；護符/中立原遺失
+    if re.search(r"敵方手牌中有法術", segment):
+        return "threshold", 1, "opp_hand_spell", ">="
+    if re.search(r"敵方手牌中有從者", segment):
+        return "threshold", 1, "opp_hand_follower", ">="
+    if re.search(r"敵方手牌中有護符", segment):
+        return "threshold", 1, "opp_hand_amulet_count", ">="
+    if re.search(r"敵方手牌中沒有法術", segment):
+        return "threshold", 0, "opp_hand_spell", "=="
+    if re.search(r"敵方手牌中沒有從者", segment):
+        return "threshold", 0, "opp_hand_follower", "=="
+    if re.search(r"敵方手牌中沒有護符", segment):
+        return "threshold", 0, "opp_hand_amulet_count", "=="
+    if re.search(r"(?<!敵方)手牌中有法術", segment):
         return "threshold", 1, "my_hand_spell", ">="
-    if re.search(r"手牌中有從者", segment):
+    if re.search(r"(?<!敵方)手牌中有從者", segment):
         return "threshold", 1, "my_hand_follower", ">="
+    if re.search(r"(?<!敵方)手牌中有護符", segment):
+        return "threshold", 1, "my_hand_amulet_count", ">="
+    if re.search(r"(?<!敵方)手牌中沒有護符", segment):
+        return "threshold", 0, "my_hand_amulet_count", "=="
+    if re.search(r"(?<!敵方)手牌中有中立", segment):
+        return "threshold", 1, "my_hand_neutral_count", ">="
+    if re.search(r"(?<!敵方)手牌中沒有中立", segment):
+        return "threshold", 0, "my_hand_neutral_count", "=="
     if m := re.search(r"敵方(?:的)?牌(?:組|堆)(?:為|有|剩餘)?(\d+)張以下",
                       segment):
         return "threshold", int(m.group(1)), "opp_deck", "<="
@@ -4294,6 +4404,79 @@ def _segment_condition(segment: str):
         return "threshold", int(m.group(1)), "my_board", "=="
     if m := re.search(r"敵方從者恰好(?:為|有)?(\d+)個", segment):
         return "threshold", int(m.group(1)), "opp_board", "=="
+    # --- 線A27 條件三輪：比較/護符計數/未滿至少恰好/牌組/回合/PP ---
+    # 原皆 none 被未知條件守衛抑制（needs_llm）；語意明確且
+    # metric 既有或本線補 sim，不臆測（第N回合以後含否不明不編）。
+    if re.search(r"(?:自己的)?生命值比敵方(?:高|多)|敵方生命值比自己(?:低|少)", segment):
+        return "threshold", 0, "hp_lead", ">"
+    if re.search(r"(?:自己的)?生命值比敵方(?:低|少)|敵方生命值比自己(?:高|多)", segment):
+        return "threshold", 0, "hp_lead", "<"
+    if re.search(r"(?:自己的)?生命值(?:與|和)敵方(?:相同|相等|一樣)", segment):
+        return "threshold", 0, "hp_lead", "=="
+    if re.search(r"(?:自己的)?手牌比敵方多|敵方手牌比自己少", segment):
+        return "threshold", 0, "hand_lead", ">"
+    if re.search(r"(?:自己的)?手牌比敵方少|敵方手牌比自己多", segment):
+        return "threshold", 0, "hand_lead", "<"
+    if re.search(r"(?:自己的)?從者比敵方多|敵方從者比自己少", segment):
+        return "threshold", 0, "board_lead", ">"
+    if re.search(r"(?:自己的)?從者比敵方少|敵方從者比自己多", segment):
+        return "threshold", 0, "board_lead", "<"
+    # 護符計數（場上有N個以上護符/護符為N個以上/未滿/至少/恰好）
+    for _side_pat, _metric in ((r"敵方", "opp_amulet_count"),
+                               (r"(?:自己(?:的)?|我方)?", "my_amulet_count")):
+        if m := re.search(_side_pat + r"(?:場上|戰場上)?(?:有)?(\d+)個以上(?:的)?護符"
+                          r"|" + _side_pat + r"護符(?:數量)?(?:為|有)?(\d+)個以上", segment):
+            return "threshold", int(m.group(1) or m.group(2)), _metric, ">="
+        if m := re.search(_side_pat + r"(?:場上|戰場上)?(?:有)?(\d+)個以下(?:的)?護符"
+                          r"|" + _side_pat + r"護符(?:數量)?(?:為|有)?(\d+)個以下", segment):
+            return "threshold", int(m.group(1) or m.group(2)), _metric, "<="
+        if m := re.search(_side_pat + r"護符(?:數量)?未滿(\d+)個", segment):
+            return "threshold", int(m.group(1)) - 1, _metric, "<="
+        if m := re.search(_side_pat + r"護符(?:數量)?至少(?:為|有)?(\d+)個", segment):
+            return "threshold", int(m.group(1)), _metric, ">="
+        if m := re.search(_side_pat + r"護符(?:數量)?恰好(?:為|有)?(\d+)個", segment):
+            return "threshold", int(m.group(1)), _metric, "=="
+    if re.search(r"(?:自己(?:的)?(?:場上|戰場上)|(?<!敵方)場上)有其他護符", segment):
+        return "threshold", 1, "my_other_amulet_count", ">="
+    # 手牌/從者/墓地/生命/牌組 未滿・至少・恰好（敵方先於自己）
+    for _pat, _metric, _unit in (
+            (r"敵方手牌", "opp_hand", "張"), (r"(?<!敵方)手牌", "my_hand", "張"),
+            (r"敵方從者", "opp_board", "個"),
+            (r"(?:自己的|自己)從者", "my_board", "個"),
+            (r"敵方墓地(?:卡片)?", "opp_graveyard", "張"),
+            (r"(?:自己的|自己)?(?<!敵方)墓地(?:卡片)?", "my_graveyard", "張"),
+            (r"敵方(?:的)?生命值", "opp_hp", ""),
+            (r"(?:自己的)?(?<!敵方)生命值", "my_hp", ""),
+            (r"敵方(?:的)?牌(?:組|堆)", "opp_deck", "張"),
+            (r"(?:自己的)?(?<!敵方)牌(?:組|堆)", "my_deck", "張")):
+        if m := re.search(_pat + r"未滿(\d+)" + _unit, segment):
+            return "threshold", int(m.group(1)) - 1, _metric, "<="
+        if m := re.search(_pat + r"至少(?:為|有)?(\d+)" + _unit, segment):
+            return "threshold", int(m.group(1)), _metric, ">="
+        if m := re.search(_pat + r"恰好(?:為|有)?(\d+)" + _unit, segment):
+            return "threshold", int(m.group(1)), _metric, "=="
+    if m := re.search(r"敵方(?:的)?牌(?:組|堆)(?:為|有|剩餘)?(\d+)張以上", segment):
+        return "threshold", int(m.group(1)), "opp_deck", ">="
+    if m := re.search(r"(?:自己的)?(?<!敵方)牌(?:組|堆)(?:為|有|剩餘)?(\d+)張以上", segment):
+        return "threshold", int(m.group(1)), "my_deck", ">="
+    if re.search(r"敵方(?:的)?牌(?:組|堆)沒有卡片", segment):
+        return "threshold", 0, "opp_deck", "=="
+    if re.search(r"(?:自己的)?(?<!敵方)牌(?:組|堆)沒有卡片", segment):
+        return "threshold", 0, "my_deck", "=="
+    if m := re.search(r"回合數(?:為)?(\d+)以上", segment):
+        return "threshold", int(m.group(1)), "turn", ">="
+    if m := re.search(r"回合數(?:為)?(\d+)以下", segment):
+        return "threshold", int(m.group(1)), "turn", "<="
+    if m := re.search(r"回合數恰好(?:為)?(\d+)", segment):
+        return "threshold", int(m.group(1)), "turn", "=="
+    if m := re.search(r"PP最大值恰好(?:為)?(\d+)", segment):
+        return "threshold", int(m.group(1)), "max_pp", "=="
+    if m := re.search(r"目前PP(?:為)?(\d+)以上|PP剩餘(\d+)(?:點)?以上", segment):
+        return "threshold", int(m.group(1) or m.group(2)), "cur_pp", ">="
+    if m := re.search(r"目前PP(?:為)?(\d+)以下|PP剩餘(\d+)(?:點)?以下", segment):
+        return "threshold", int(m.group(1) or m.group(2)), "cur_pp", "<="
+    if m := re.search(r"目前PP恰好(?:為)?(\d+)", segment):
+        return "threshold", int(m.group(1)), "cur_pp", "=="
     return "none", 0, "", ">="
 
 
@@ -4413,6 +4596,15 @@ def _split_segments(raw_text: str):
                     tail)) and marker_trigger[nxt] in (
                     "evolve", "super_evolve", "strike", "attacked",
                     "follower_damaged", "last_words")
+                # 線G25：「當/每當」前綴與自身主語（此從者進化時）
+                # 是觸發句式的一部分，原殘留 fanfare 段誤標
+                # needs_llm；丟棄尾巴、保留句號前正文。
+                if tail and (self_subject or tail in ("當", "每當", "每",
+                        "每當自己", "當自己")):
+                    if head.strip(" 。；;，,"):
+                        segments.append((current, class_prefix + head))
+                    class_prefix = ""
+                    continue
                 if tail and not self_subject and re.fullmatch(
                         r"(?:當|每當)?(?:敵方|自己的其他|自己的|自己"
                         r"|每個玩家的?|其他|此從者|這張卡片?|自身)"
@@ -4560,6 +4752,8 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         raw_text = _pat.sub(_rep, raw_text)
     # Step34A：對手同義詞正規化（對手主戰者/對手的從者/對手回合）
     raw_text = raw_text.replace("對手的", "敵方").replace("對手", "敵方")
+    # 線G25：對方同義詞（原「對方回合結束時」誤歸自己 end_of_turn）
+    raw_text = raw_text.replace("對方的", "敵方").replace("對方", "敵方")
     # 線G15：【守護之壁】即障壁（覆寫卡瞬斷的劍聖 rush+
     # barrier、阻斷的龍鬥士 ward+barrier 佐證守護另計）；
     # 原 _KEYWORD_ZH 無此詞，子字串「守護」誤判 ward 且
