@@ -149,3 +149,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step151
 嫣花獻禮手牌進化減費補寫＋過時 [近似] 清除 10 筆（48→38）：10612310 嫣花獻禮（5費法術，於手牌中自己從者進化時消費-1、抽2）此前缺手牌進化觸發只寫抽2，Step141 已有 hand_ally_evolved，本步補分支（官方原文大輪への献上核對）。實跑驗證後清除過時標記：召喚複本 token effects（純真的報童謝幕曲召喚物證/好奇的探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E token_stats 已補，涉及淘氣/安穩/諾萊芬/鳥獸的陳述/心契的犬伴/彈哭的轉變 6 筆；獸言偵探探鼠段同步，犬伴進化效果仍近似保留）、my_board_original_cost_ge6_count 計護符實體（Step139，刻骨之約/艾路拉戴 2 筆）、信仰隨機分配每點獨立均勻（Step146，天晶的深淵 1 筆）。實跑 test_step151 5項 OK，回歸 step150/141/139/149/148/87 共36項 OK（step111_e turn_cap 失敗為既有，approx 計數同步 38）。核心契約未變，setup_all 仍 PAUSED。未知：超進化是否觸發「進化したとき」監視型效果（ally_evolved/hand_ally_evolved 目前超進化不分派）證據不足未改，待實機/官方 Q&A 確認。
+
+## Step152
+手牌中「自己從者進場時」觸發落地：新增 trigger hand_ally_entered，_fire_entered_triggers 末分派手牌分支（進場者卡資料作 context，event_filter_name/cost_min 過濾；打出/召喚/拉牌/復活/複製統一進場登記皆觸發，敵方進場不觸發）；cost_reduce_self 支援 duration=until_end_of_turn 走 temp 軌到期。補寫 10634120 古老天晶‧卡邇基登斯拉（手牌中天晶的魔手進場消費-1 永久累積）與 10673310 惡劣的天斧（手牌中原始消費5以上從者進場消費-1 至回合結束），解除 2 筆 [近似]（38→36，同步 step111_e/150/151 計數）。實跑 test_step152 4項 OK（名稱/費用過濾、敵方不觸發、召喚路徑、temp 到期），回歸 step151/150/149/148/141/140/139/87/86 共47項 OK（step111_e turn_cap 失敗為既有）。核心契約未變，setup_all 仍 PAUSED。

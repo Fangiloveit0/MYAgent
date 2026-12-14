@@ -2383,6 +2383,17 @@
       ],
       "condition_type": "none",
       "trigger": "evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "cost_reduce_self",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "event_filter_name": "天晶的魔手",
+      "trigger": "hand_ally_entered"
      }
     ],
     "evo_keywords": [],
@@ -2394,7 +2405,7 @@
     "古老天晶‧卡邇基登斯拉",
     "旧き天晶・カルギデンスラ"
    ],
-   "reading_notes": "[近似] 逐段理解：入場曲召喚2張『天晶的魔手』（1費1/1）並使其獲得疾馳（gain_keyword target=just_summoned，沿用 10624110 前例）；進化時將1張『天晶的深淵』（6費法術，official_cht 90034330）加入手牌。缺件：『自己的手牌中的『天晶的魔手』入場時，使其消費-1』——sim 無手牌從者入場觸發，無法表達，留待終驗複查／schema 擴充。另：加入手牌的天晶的深淵為生成卡（其自身覆寫未寫，見 Step93 未寫清單），在 sim 中無效果。官方原文：official_cht/ja 10634120。[Step101 重核：日文名修正 古の天晶・カルキデンスラ → 旧き天晶・カルギデンスラ（official_ja 10634120）。][Step101 重核：上述「轉變為-1」為語意誤寫，官方為消費-1（減1），已修正註述；手牌入場觸發缺件的 [近似] 不變。]",
+   "reading_notes": "逐段理解：於手牌中發動：自己的『天晶的魔手』進場時，使這張卡片消費-1（hand_ally_entered+event_filter_name，Step152 補寫）；入場曲召喚2張『天晶的魔手』（1費1/1）並使其獲得疾馳；進化時將1張『天晶的深淵』（6費法術，official_cht 90034330，覆寫已寫）加入手牌。官方原文：official_cht/ja 10634120。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -3676,6 +3687,18 @@
       ],
       "condition_type": "none",
       "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "cost_reduce_self",
+        "duration": "until_end_of_turn",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "event_filter_cost_min": 5,
+      "trigger": "hand_ally_entered"
      }
     ],
     "evo_keywords": [],
@@ -3687,7 +3710,7 @@
     "惡劣的天斧",
     "劣悪の天斧"
    ],
-   "reading_notes": "[近似] 逐段理解：法術入場曲隨機使1張自己戰場上原始消費為5以上且為進化前的從者進化（evolve_follower + filter_cost_min=5 + filter_evolved=0），並隨機給予1張敵方戰場上的從者6點傷害。缺件：『自己的手牌中的原始消費為5以上的從者卡片入場時，使其消費-1（至回合結束）』——sim 無手牌從者入場觸發，無法表達，留待終驗複查／schema 擴充。官方原文：official_cht/ja 10673310。[Step101 重核：日文名修正 悪辣な天斧 → 劣悪の天斧（official_ja 10673310）。][Step101 重核：上述「轉變為-1」為語意誤寫，官方為消費-1（減1），已修正註述；手牌入場觸發缺件的 [近似] 不變。]",
+   "reading_notes": "逐段理解：於手牌中發動：自己原始消費為5以上的從者進場時，使這張卡片消費-1（至回合結束）（hand_ally_entered+event_filter_cost_min=5+cost_reduce_self duration=until_end_of_turn，Step152 補寫）；法術入場曲隨機使1張自己戰場上原始消費為5以上且為進化前的從者進化，並隨機給予1張敵方戰場上的從者6點傷害。官方原文：official_cht/ja 10673310。",
    "source": "Step101 重核（官方原文）"
   },
   {

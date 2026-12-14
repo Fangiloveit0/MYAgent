@@ -4103,6 +4103,14 @@ class SVHeadlessEnv:
                     owner=1 - side, context_follower=entered)
         finally:
             self._trigger_depth -= 1
+        # Step152：手牌中「自己從者進場時」觸發（10634120
+        # 天晶的魔手進場、10673310 原始消費5以上從者進場）。
+        # 進場者卡資料作 context_card，分支以 event_filter_*
+        # 過濾（名稱/原始消費）；打出/召喚/拉牌/復活/複製
+        # 皆經 _record_follower_entered 統一進場登記到此。
+        self._fire_hand_triggers(
+            side, "hand_ally_entered",
+            context_card=entered.card_data)
 
     def _fire_hand_triggers(self, side, trigger, context_card=None):
         """Step87 手牌中觸發：逐張手牌執行對應分支（防遞迴）。"""
@@ -5583,8 +5591,15 @@ class SVHeadlessEnv:
                     # 避免打出時重複扣減）
                     if trigger.startswith("hand_"):
                         if atype == "cost_reduce_self":
-                            card["cost_reduction"] = int(
-                                card.get("cost_reduction", 0)) + val
+                            # Step152：duration=until_end_of_turn
+                            # 走 temp 軌（回合結束到期，如
+                            # 10673310）；無 duration 永久累積。
+                            _key = ("cost_reduction_temp"
+                                    if act.get("duration") ==
+                                    "until_end_of_turn"
+                                    else "cost_reduction")
+                            card[_key] = int(
+                                card.get(_key, 0)) + val
                         else:
                             card["cost"] = val
                 elif atype == "gain_max_hp":
