@@ -234,6 +234,7 @@ ActionType = Literal[
     "cost_reduce_hand",     # 手牌中符合 filter 的卡費用 -value
     "cost_reduce_self",     # 此卡費用 -value（靜態，_effective_cost 讀取）
     "set_cost_self",        # 此卡費用變為 value（靜態，可帶 condition）
+    "set_cost_hand",        # 線G28：手牌中符合 filter 的卡費用變為 value
     "draw_until",           # 抽牌直到手牌有 value 張
     "discard_hand",         # 捨棄 value 張手牌（rng 隨機近似玩家選擇）
     "banish_hand",          # Step91：手牌消失 value 張（消費最低者優先，同費用隨機；不進墓地、不觸發捨棄）
@@ -661,6 +662,92 @@ _KEYWORD_ZH = {"疾馳": "storm", "突進": "rush", "守護": "ward",
 # 觸發標記 → trigger（長標記優先，避免「超進化時」被「進化時」吃掉；
 # Step22 新增回合開始/敵方回合/策動/被攻擊/擊殺/我方死亡觸發）
 _TRIGGER_MARKERS = [
+    # 線D28：證據/護符策動監視原無標記誤歸 fanfare（打出即
+    # 發、敵方版亦然）；我方手牌變體原誤歸場上觸發；我方
+    # 從者攻擊原被「攻擊時」子字串誤歸自身 strike。長標記
+    # 置頂優先於子字串；sim 已有對應 trigger 分派。
+    *[("手牌中" + _p + _w + _c, _t)
+      for _p in ("，", "、", "：", ":", "")
+      for _w in ("當", "每當", "")
+      for _c, _t in (
+          ("自己進行證據護符策動時", "hand_evidence_act"),
+          ("自己策動證據護符時", "hand_evidence_act"),
+          ("自己進行護符策動時", "hand_amulet_act"),
+          ("自己策動護符時", "hand_amulet_act"),
+          ("敵方進行證據護符策動時", "unsupported"),
+          ("敵方策動證據護符時", "unsupported"),
+          ("敵方進行護符策動時", "unsupported"),
+          ("敵方策動護符時", "unsupported"),
+          ("我方其他從者超進化時", "hand_ally_super_evolved"),
+          ("我方從者超進化時", "hand_ally_super_evolved"),
+          ("我方其他從者進化時", "hand_ally_evolved"),
+          ("我方從者進化時", "hand_ally_evolved"),
+          ("我方其他從者進入戰場時", "hand_ally_entered"),
+          ("我方從者進入戰場時", "hand_ally_entered"),
+          ("我方其他從者進場時", "hand_ally_entered"),
+          ("我方從者進場時", "hand_ally_entered"),
+          ("我方使用卡片時", "hand_card_played"),
+          ("我方使用法術時", "unsupported"),
+          ("我方的回合結束時", "hand_end_of_turn"),
+          ("我方回合結束時", "hand_end_of_turn"),
+          ("我方的回合開始時", "unsupported"),
+          ("我方回合開始時", "unsupported"),
+      )],
+    ("手牌中證據策動時", "hand_evidence_act"),
+    ("自己進行證據護符策動時", "evidence_act"),
+    ("自己策動證據護符時", "evidence_act"),
+    ("敵方進行證據護符策動時", "unsupported"),
+    ("敵方策動證據護符時", "unsupported"),
+    ("自己策動護符時", "amulet_act"),
+    ("敵方策動護符時", "unsupported"),
+    # 線D28：我方/其他攻擊與進場（其他由 event_other 承載，
+    # 見 _split_segments）；敵方攻擊監視未建模安全抑制。
+    ("自己的其他從者攻擊時", "ally_attack"),
+    ("我方其他從者攻擊時", "ally_attack"),
+    ("我方從者攻擊時", "ally_attack"),
+    ("敵方的其他從者攻擊時", "unsupported"),
+    ("敵方其他從者攻擊時", "unsupported"),
+    ("敵方的從者攻擊時", "unsupported"),
+    ("我方其他從者進入戰場時", "ally_follower_entered"),
+    ("我方從者進入戰場時", "ally_follower_entered"),
+    ("我方其他從者進場時", "ally_follower_entered"),
+    ("我方從者進場時", "ally_follower_entered"),
+    ("其他從者進入戰場時", "ally_follower_entered"),
+    ("其他從者進場時", "ally_follower_entered"),
+    ("敵方其他從者進入戰場時", "opp_follower_entered"),
+    ("敵方其他從者進場時", "opp_follower_entered"),
+    # 線D28：我方主語變體原靠子字串命中但殘渣誤標 needs_llm
+    ("我方主戰者回復生命時", "leader_healed"),
+    ("我方主戰者受到傷害時", "leader_damaged"),
+    ("我方使用法術時", "spell_played"),
+    ("我方使用卡片時", "card_played"),
+    ("我方抽取卡片時", "card_drawn"),
+    ("我方抽牌時", "card_drawn"),
+    ("我方進行融合時", "fusion_performed"),
+    # 線D28：自身進場變體原 unsupported/fanfare（召喚進場
+    # 漏發或打出誤發）；消失變體原 unsupported（sim 已有
+    # banished/ally/opp_card_vanished 分派）。
+    ("此卡進入戰場時", "self_entered"),
+    ("這張卡進入戰場時", "self_entered"),
+    ("此從者進場時", "self_entered"),
+    ("此卡進場時", "self_entered"),
+    ("這張卡進場時", "self_entered"),
+    ("自己的其他卡片在戰場上消失時", "ally_card_vanished"),
+    ("自己的其他卡片消失時", "ally_card_vanished"),
+    ("自己的卡片消失時", "ally_card_vanished"),
+    ("自己的從者卡消失時", "ally_card_vanished"),
+    ("自己的從者消失時", "ally_card_vanished"),
+    ("自己的護符消失時", "ally_card_vanished"),
+    ("敵方的其他卡片消失時", "opp_card_vanished"),
+    ("敵方其他卡片消失時", "opp_card_vanished"),
+    ("敵方的卡片消失時", "opp_card_vanished"),
+    ("敵方從者卡消失時", "opp_card_vanished"),
+    ("敵方從者消失時", "opp_card_vanished"),
+    ("敵方護符消失時", "opp_card_vanished"),
+    ("此從者消失時", "banished"),
+    ("這張卡片消失時", "banished"),
+    ("此護符消失時", "banished"),
+    ("這張卡被捨棄時", "discarded"),
     # 線G25：手牌觸發標點/當/其他變體（原「手牌中，當自己的
     # 從者進化時」誤歸場上 ally_evolved、手牌中：回合結束誤歸
     # end_of_turn、手牌中，回合開始誤歸 start_of_turn，皆在
@@ -677,6 +764,12 @@ _TRIGGER_MARKERS = [
           ("自己的從者進入戰場時", "hand_ally_entered"),
           ("自己的其他從者進場時", "hand_ally_entered"),
           ("自己的從者進場時", "hand_ally_entered"),
+          # 線H24：入場時/登場時同義（原手牌監視誤歸 fanfare
+          # 打出即發、且不標 needs_llm）
+          ("自己的其他從者入場時", "hand_ally_entered"),
+          ("自己的從者入場時", "hand_ally_entered"),
+          ("自己的其他從者登場時", "hand_ally_entered"),
+          ("自己的從者登場時", "hand_ally_entered"),
           ("自己使用卡片時", "hand_card_played"),
           ("自己使用法術時", "unsupported"),
           ("自己進行護符策動時", "hand_amulet_act"),
@@ -721,6 +814,21 @@ _TRIGGER_MARKERS = [
     ("敵方的從者進入戰場時", "opp_follower_entered"),
     ("敵方的其他從者進場時", "opp_follower_entered"),
     ("敵方的從者進場時", "opp_follower_entered"),
+    # 線H24：入場時/登場時為進場時同義（原全誤 unsupported；
+    # sim ally/opp_follower_entered 已有分派）
+    *[(_p + _s + _v, _t)
+      for _v in ("入場時", "登場時")
+      for _p in ("當", "每當", "")
+      for _s, _t in (
+          ("自己的其他從者", "ally_follower_entered"),
+          ("自己的從者", "ally_follower_entered"),
+          ("我方其他從者", "ally_follower_entered"),
+          ("我方從者", "ally_follower_entered"),
+          ("敵方的其他從者", "opp_follower_entered"),
+          ("敵方其他從者", "opp_follower_entered"),
+          ("敵方的從者", "opp_follower_entered"),
+          ("敵方從者", "opp_follower_entered"),
+      )],
     # 線B16：sim 已有 trigger 的句式補標記（原誤 unsupported
     # 或誤歸場上回合觸發）；長標記置頂優先於子字串。
     ("手牌中，自己的回合結束時", "hand_end_of_turn"),
@@ -871,6 +979,13 @@ _TRIGGER_MARKERS = [
        "ally_follower_entered") for c in _CLASS_ZH],
     *[("當自己的" + c + "從者進入戰場時",
        "ally_follower_entered") for c in _CLASS_ZH],
+    # 線H24：職業限定進場/入場/登場同義（原誤 unsupported）
+    *[(_p + "自己的" + _o + c + "從者" + _v,
+       "ally_follower_entered")
+      for _v in ("進場時", "入場時", "登場時")
+      for _p in ("當", "")
+      for _o in ("其他", "")
+      for c in _CLASS_ZH],
     ("當自己的其他從者進入戰場時", "ally_follower_entered"),
     ("當自己的從者進入戰場時", "ally_follower_entered"),
     ("當敵方從者進入戰場時", "opp_follower_entered"),
@@ -904,6 +1019,10 @@ _TRIGGER_MARKERS = [
     ("當此卡消失時", "unsupported"), ("此卡消失時", "unsupported"),
     ("消失時", "unsupported"), ("護符進場時", "unsupported"),
     ("護符進入戰場時", "unsupported"),
+    # 線H24：護符/無主體從者入場・登場未建模，抑制不誤歸
+    # 裸入場時 fanfare（ally/opp/self 長標記在前優先）
+    ("護符入場時", "unsupported"), ("護符登場時", "unsupported"),
+    ("從者入場時", "unsupported"), ("從者登場時", "unsupported"),
     ("回復生命時", "unsupported"), ("進化點回復時", "unsupported"),
     ("從者進入戰場時", "unsupported"), ("從者進場時", "unsupported"),
     ("敵方的回合結束時", "opp_end_of_turn"),
@@ -912,6 +1031,12 @@ _TRIGGER_MARKERS = [
     ("這張卡片進入戰場時", "self_entered"),
     ("當此從者進入戰場時", "self_entered"),
     ("此從者進入戰場時", "self_entered"),
+    # 線H24：自身進場/入場/登場同義（原誤 unsupported；
+    # 同進入戰場時，召喚亦觸發 self_entered，非 fanfare）
+    *[(_p + _s + _v, "self_entered")
+      for _v in ("進場時", "入場時", "登場時")
+      for _p in ("當", "")
+      for _s in ("此從者", "這張卡片", "這張卡", "自身")],
     ("敵方回合結束時", "opp_end_of_turn"),
     ("敵方回合開始時", "opp_start_of_turn"),
     ("自己回合結束時", "end_of_turn"),
@@ -924,6 +1049,7 @@ _TRIGGER_MARKERS = [
     ("回合結束時", "end_of_turn"), ("回合開始時", "start_of_turn"),
     ("策動：", "act"), ("策動:", "act"),
     ("進場時", "fanfare"), ("登場時", "fanfare"),
+    ("入場時", "fanfare"),  # 線H24：裸入場時同進場/登場
 ]
 
 # 規則式仍無法可靠處理的複雜語意（出現即標 needs_llm，不臆測）。
@@ -1025,8 +1151,11 @@ def _filter_cost_kwargs(text: str) -> dict:
     """
     # 線D17：原始消費/原始費用同為費用過濾（原 tutor 等
     # 句式靜默丟棄過濾、needs_llm 亦不標）
-    _CP = r"(?:原始消費|原始費用|費用)"
-    if m := re.search(_CP + r"(?:為)?(\d+)\s*(?:至|到|~|～|-)\s*(\d+)", text):
+    # 線G28：消費（裸）同費用過濾；等於/恰好為/不高於/
+    # 不低於/至多/至少/介於A至B/在N以下原靜默丟棄過濾
+    # （檢索誤抽全費用且不標 needs_llm）。
+    _CP = r"(?:原始消費|原始費用|費用|消費)"
+    if m := re.search(_CP + r"(?:介於|為)?(\d+)\s*(?:至|到|~|～|-)\s*(\d+)", text):
         # Step28A 自查：反序範圍（5至3）正規化，避免 min>max
         # 使所有目標被 mask 全擋。
         lo, hi = sorted((int(m.group(1)), int(m.group(2))))
@@ -1037,11 +1166,18 @@ def _filter_cost_kwargs(text: str) -> dict:
         return {"filter_cost_max": int(m.group(1)) - 1}
     if m := re.search(_CP + r"(?:為)?(?:超過|大於)(\d+)", text):
         return {"filter_cost_min": int(m.group(1)) + 1}
+    if m := re.search(_CP + r"(?:為)?(?:不高於|至多)(\d+)", text):
+        return {"filter_cost_max": int(m.group(1))}
+    if m := re.search(_CP + r"(?:為)?(?:不低於|至少)(\d+)", text):
+        return {"filter_cost_min": int(m.group(1))}
+    if m := re.search(_CP + r"(?:等於|恰好為?|為)(\d+)"
+                      r"(?!(?:或)?(?:以下|以上|未滿|不滿|超過|至|到))", text):
+        return {"filter_cost": int(m.group(1))}
     if m := re.search(_CP + r"(?:為)?(\d+)(未滿|不滿|超過)", text):
         return ({"filter_cost_max": int(m.group(1)) - 1}
                 if m.group(2) != "超過"
                 else {"filter_cost_min": int(m.group(1)) + 1})
-    if m := re.search(_CP + r"(?:為)?(\d+)(?:或)?(以下|以上)", text):
+    if m := re.search(_CP + r"(?:為|在)?(\d+)(?:或)?(以下|以上)", text):
         key = "filter_cost_max" if m.group(2) == "以下" \
             else "filter_cost_min"
         return {key: int(m.group(1))}
@@ -1194,9 +1330,13 @@ def _extract_actions(segment: str, token_stat_map=None):
         duration = ""
     # Step26B：目標費用過濾片語（費用為N以下/以上/至M/的），
     # 插入各指定/隨機/全體句式；_filter_cost_kwargs 解析。
-    _CF = (r"(?:(?:原始消費|原始費用|費用)(?:為)?"
-           r"(?:(?:未滿|不滿|小於|超過|大於)\d+"
-           r"|\d+(?:或)?(?:以下|以上|未滿|不滿|超過|至\d+|到\d+)?)的)?")
+    # 線G28：界詞變體（不高於/至少/等於/介於/在N以下/消費）
+    # 同步進目標片語，原破壞指定句式整段無解析。
+    _CF = (r"(?:(?:原始消費|原始費用|費用|消費)"
+           r"(?:介於\d+(?:至|到)\d+"
+           r"|(?:為|等於|恰好為?|在)?"
+           r"(?:(?:未滿|不滿|小於|超過|大於|不高於|不低於|至多|至少)\d+"
+           r"|\d+(?:或)?(?:以下|以上|未滿|不滿|超過|至\d+|到\d+)?))的)?")
     # 線G27：傷害目標關鍵字過濾（具有【守護】的敵方全體/
     # 2個具有【守護】的敵方從者原丟過濾或整段無解析）。
     _KW_ALT = "(?:" + "|".join(_KEYWORD_ZH) + ")"
@@ -1360,7 +1500,8 @@ def _extract_actions(segment: str, token_stat_map=None):
     if m := re.search(
             r"(雙方(?:玩家)?各|自己(?:和|與|及)敵方各"
             r"|敵方(?:和|與|及)自己各|(?:使|讓)?敵方|自己)?"
-            r"(?:抽取|抽)等同於([^。；;，,]+?)的(?:牌|卡片)", seg):
+            # 線A30：「數量張卡片」語序原無解析（needs_llm）
+            r"(?:抽取|抽)等同於([^。；;，,]+?)(?:的|張)(?:牌|卡片)", seg):
         src = _value_source_of(m.group(2))
         if src:
             _who = m.group(1) or ""
@@ -1400,23 +1541,39 @@ def _extract_actions(segment: str, token_stat_map=None):
     # 遺失。改三類全掃描、跳過已佔 span、依原文順序輸出。
     _draw_found = []  # (pos, act)
     _draw_spans = []
+    # 線A30：抽後修正/條件/重複原靜默遺失且不標 needs_llm
+    # （抽並使其費用-1、若為法術卡則…、重複N次只抽一次）；
+    # 無 just_added 費用/條件欄位承載，明示 needs_llm。
+    if re.search(r"抽[^。；;]*?(?:並使其|使其|其中\d+張)[^。；;，,]*費用"
+                 r"|若為(?:從者|法術|護符)卡則"
+                 r"|重複(?:此效果)?\d+次|重複\d+次抽", seg):
+        needs_llm = True
     for m in re.finditer(
             r"(?:雙方(?:玩家)?|每位玩家|所有玩家"
             r"|自己(?:和|與|及)敵方|敵方(?:和|與|及)自己)"
-            r"各?(?:抽取|抽)" + _NUM + r"張", seg):
+            r"各?(?:抽取|抽)" + _NUM + r"張([^。；;，,]{0,24})", seg):
+        # 線A30：雙方各抽法術/職業/特徵卡原 draw+tutor 雙計
+        # （檢索形交 tutor，target=both_players 已承載）
+        if re.match(r"(?:不同名稱的|費用|具有|擁有|攻擊力|生命值|"
+                    + _CLASS_PAT
+                    + r"|從者|法術|護符|[^卡片牌，。；;]{1,8}卡)",
+                    m.group(2) or ""):
+            continue
         _draw_found.append((m.start(), _act(
             "draw", _n(m.group(1)), target="both_players")))
         _draw_spans.append(m.span())
     for m in re.finditer(
             r"(雙方(?:玩家)?|自己(?:和|與|及)敵方"
             r"|敵方(?:和|與|及)自己|(?:使|讓)?敵方|自己)?"
-            r"各?抽(?:牌|取卡片)?直到手牌"
+            # 線A30：「抽卡直到」「直到自己的/敵方手牌」原無解析
+            r"各?抽(?:牌|卡|取卡片)?直到(?:自己的?|敵方的?|對手的?|其)?手牌"
             r"(?:有|變為|達到|達|為)" + _NUM + r"張", seg):
         _who = m.group(1) or ""
         _tgt = ("both_players" if re.search(
                     r"雙方|和敵方|與敵方|及敵方|敵方(?:和|與|及)自己",
                     _who)
-                else "opp_leader" if "敵方" in _who else "")
+                else "opp_leader" if ("敵方" in _who or re.search(
+                    r"直到(?:敵方|對手)的?手牌", m.group(0))) else "")
         _draw_found.append((m.start(), _act(
             "draw_until", _n(m.group(2)),
             **({"target": _tgt} if _tgt else {}))))
@@ -1424,14 +1581,46 @@ def _extract_actions(segment: str, token_stat_map=None):
     for m in re.finditer(
             r"(雙方(?:玩家)?|自己(?:和|與|及)敵方"
             r"|敵方(?:和|與|及)自己|(?:使|讓)?敵方|自己)?"
-            r"各?抽(?:牌|取卡片)?直到手牌上限", seg):
+            r"各?抽(?:牌|卡|取卡片)?直到(?:自己的?|敵方的?|對手的?|其)?手牌上限", seg):
+        _who = m.group(1) or ""
+        _tgt = ("both_players" if re.search(
+                    r"雙方|和敵方|與敵方|及敵方|敵方(?:和|與|及)自己",
+                    _who)
+                else "opp_leader" if ("敵方" in _who or re.search(
+                    r"直到(?:敵方|對手)的?手牌", m.group(0))) else "")
+        _draw_found.append((m.start(), _act(
+            "draw_until", 9,  # MAX_HAND=9
+            **({"target": _tgt} if _tgt else {}))))
+        _draw_spans.append(m.span())
+    # 線A30：「抽滿手牌/將手牌抽滿」原無解析（needs_llm）；
+    # 語意即抽直到手牌上限。敵方/雙方目標同步承載。
+    for m in re.finditer(
+            r"(雙方(?:玩家)?|自己(?:和|與|及)敵方"
+            r"|敵方(?:和|與|及)自己|(?:使|讓)?敵方|自己)?"
+            r"各?(?:抽滿手牌|將手牌抽滿)", seg):
         _who = m.group(1) or ""
         _tgt = ("both_players" if re.search(
                     r"雙方|和敵方|與敵方|及敵方|敵方(?:和|與|及)自己",
                     _who)
                 else "opp_leader" if "敵方" in _who else "")
         _draw_found.append((m.start(), _act(
-            "draw_until", 9,  # MAX_HAND=9
+            "draw_until", 9,
+            **({"target": _tgt} if _tgt else {}))))
+        _draw_spans.append(m.span())
+    # 線A30：語序「抽牌N張/抽取卡片N張/抽卡N張」原無解析
+    for m in re.finditer(
+            r"(雙方(?:玩家)?|自己(?:和|與|及)敵方"
+            r"|敵方(?:和|與|及)自己|(?:使|讓)?敵方|自己)?"
+            r"各?(?:抽牌|抽取卡片|抽卡)" + _NUM + r"張", seg):
+        if any(a <= m.start() < b for a, b in _draw_spans):
+            continue
+        _who = m.group(1) or ""
+        _tgt = ("both_players" if re.search(
+                    r"雙方|和敵方|與敵方|及敵方|敵方(?:和|與|及)自己",
+                    _who)
+                else "opp_leader" if "敵方" in _who else "")
+        _draw_found.append((m.start(), _act(
+            "draw", _n(m.group(2)),
             **({"target": _tgt} if _tgt else {}))))
         _draw_spans.append(m.span())
     for m in re.finditer(
@@ -1443,11 +1632,18 @@ def _extract_actions(segment: str, token_stat_map=None):
         _qual = re.match(
             r"(?:不同名稱的|費用(?:為)?\d+|費用(?:最高|最低)"
             r"|具有|擁有|攻擊力|生命值|" + _CLASS_PAT
-            + r"|從者|法術|護符)", _tail or "")
+            # 線A30：特徵卡（吸血鬼卡等）原丟特徵只剩一般抽
+            + r"|從者|法術|護符|[^卡片牌，。；;]{1,8}卡)",
+            _tail or "")
         if _qual:
             continue  # 檢索形，tutor 段處理（counts_as_draw）
         if _verb == "抽出":
             continue  # 抽出=tutor counts_as_draw（下方）
+        # 線A30：從敵方牌組抽原靜默歸自己牌組抽；來源無欄位
+        # 承載，明示 needs_llm（動作 partial，比照 tutor A29）
+        if re.search(r"從(?:敵方|對手)(?:的)?牌(?:組|堆)中?$",
+                     seg[max(0, m.start() - 12):m.start()]):
+            needs_llm = True
         _tgt = "opp_leader" if (
             _who == "敵方" or "使敵方" in m.group(0)) else ""
         _draw_found.append((m.start(), _act(
@@ -3025,9 +3221,12 @@ def _extract_actions(segment: str, token_stat_map=None):
     # 線B15：限定詞 blob（不同名稱/費用/具有【】/攻防/職業
     # 可交錯）統一捕捉後解析。
     _QUAL = (r"((?:不同名稱的|與此卡相同名稱的|相同名稱的"
-             r"|(?:原始消費|原始費用|費用)(?:為)?"
-             r"(?:(?:未滿|不滿|小於|超過|大於)\d+"
-             r"|\d+(?:或)?(?:以下|以上|未滿|不滿|超過|至\d+|到\d+)?)的?"
+             # 線G28：檢索限定詞同步界詞變體（原靜默丟過濾）
+             r"|(?:原始消費|原始費用|費用|消費)"
+             r"(?:介於\d+(?:至|到)\d+"
+             r"|(?:為|等於|恰好為?|在)?"
+             r"(?:(?:未滿|不滿|小於|超過|大於|不高於|不低於|至多|至少)\d+"
+             r"|\d+(?:或)?(?:以下|以上|未滿|不滿|超過|至\d+|到\d+)?))的?"
              r"|(?:具有|擁有)【?[^】的]+】?的"
              r"|(?:攻擊力|生命值)(?:為)?\d+(?:以下|以上)的?"
              + r"|" + _CLASS_PAT + r")*)")
@@ -3057,22 +3256,32 @@ def _extract_actions(segment: str, token_stat_map=None):
     for m in re.finditer(
             _SIDE + r"(?:從(?:自己的|敵方)?牌(?:組|堆)中?|由牌庫"
             r"|從牌庫中?)?"
-            r"(?P<verb>抽出|抽取|抽(?=\d+張(?:費用|不同名稱|具有|擁有|攻擊力|生命值|從者|法術|護符|「)))"
+            # 線A30：職業卡（精靈卡）原 draw 跳過、tutor 不認
+            # → 無動作；特徵卡（吸血鬼卡）原丟特徵只剩一般抽
+            r"(?P<verb>抽出|抽取|抽(?=\d+張(?:費用|不同名稱|具有|擁有|攻擊力|生命值|從者|法術|護符|「|"
+            + _CLASS_PAT + r"|[^卡片牌，。；;]{1,8}卡)))"
             + _NUM + r"張" + _QUAL
-            + r"(?:「([^」]+)」)?(非)?(從者|法術|護符)?(?:卡片|卡)?",
+            + r"(?:「([^」]+)」)?(非)?"
+            + r"(?:((?:(?!從者卡|法術卡|護符卡)[^，。；;「」]){1,8}?)"
+            + r"(?=(?:從者|法術|護符)?卡))?(從者|法術|護符)?"
+            + r"(?:卡片|卡)?",
             seg):
         _extreme = bool(re.search(
             r"張費用(?:最高|最低)", seg[m.start():m.start() + 24]))
-        # group: side / verb / 張數 / 限定詞 / 具名 / 非 / 類型
+        # group: side / verb / 張數 / 限定詞 / 具名 / 非 / 類型 / 特徵
+        _trait = (m.group(7) or "").strip()
+        if _trait in ("卡", "卡片", "牌"):
+            _trait = ""
         if m.group("verb") == "抽出" or m.group(4) or m.group(5) \
-                or m.group(7) or _extreme:
+                or m.group(8) or _trait or _extreme:
             ftype = {"從者": "follower", "法術": "spell",
-                     "護符": "amulet"}.get(m.group(7) or "", "")
+                     "護符": "amulet"}.get(m.group(8) or "", "")
             _tgt = _tutor_target(m.group(1))
             acts.append(_act(
                 "tutor", _n(m.group(3)), source="deck",
                 filter_type=ftype, counts_as_draw=True,
                 filter_name=m.group(5) or "",
+                **({"filter_trait": _trait} if _trait else {}),
                 **({"target": _tgt} if _tgt else {}),
                 **_filter_cost_kwargs(m.group(0)),
                 **_class_filter_kwargs(m.group(4) or ""),
@@ -3523,7 +3732,7 @@ def _extract_actions(segment: str, token_stat_map=None):
                    **_filter_cost_kwargs(text),
                    **_class_filter_kwargs(text))
         _sides = ("my_leader", "opp_leader") if side == "雙方" \
-            else (("opp_leader",) if side == "敵方"
+            else (("opp_leader",) if side in ("敵方", "對手")
                   else ("my_leader",))
         for _sd in _sides:
             acts.append(_act(
@@ -3593,6 +3802,43 @@ def _extract_actions(segment: str, token_stat_map=None):
             _n(m.group(4)),
             "敵方" if "敵方" in m.group(0) else None,
             m.group(2), m.group(0), limit=_n(m.group(1)))
+    # 線G28：裸手牌費用±N（自己的手牌費用-1/敵方手牌
+    # 費用+1/雙方手牌費用-1）原無解析；手牌費用變為N
+    # （全手牌/類型/N張/指定N張）原無動作，同段有抽牌時
+    # 靜默丟棄。set_cost_hand 由 sim 存 _set_cost；帶
+    # duration 者無到期軌承載，不編（維持 needs_llm）。
+    for m in re.finditer(
+            r"(雙方|敵方|對手|自己|我方)?的?手牌的?費用"
+            + r"(" + _DEC + r"|" + _INC + r")" + _NUM, seg):
+        _emit_hand_cost(
+            "cost_increase_hand"
+            if re.fullmatch(_INC, m.group(2))
+            else "cost_reduce_hand",
+            _n(m.group(3)), m.group(1), None, m.group(0))
+    if not cost_duration:
+        for m in re.finditer(
+                r"(雙方|敵方|對手|自己|我方)?的?手牌中?的?"
+                r"(?:所有|全部)?" + _CF + r"(?:" + _CLS + r")?"
+                + r"(法術|從者|護符|卡片)?卡?的?費用"
+                + r"(?:變為|變成|改為|設定為)" + _NUM, seg):
+            _emit_hand_cost("set_cost_hand", _n(m.group(3)),
+                            m.group(1), m.group(2), m.group(0))
+        for m in re.finditer(
+                r"(雙方|敵方|對手|自己|我方)?的?手牌中(?:隨機)?"
+                + _NUM + r"張(?:隨機)?" + _CF
+                + r"(法術|從者|護符)?(?:卡片|卡)?的?費用"
+                + r"(?:變為|變成|改為|設定為)" + _NUM, seg):
+            _emit_hand_cost("set_cost_hand", _n(m.group(4)),
+                            m.group(1), m.group(3), m.group(0),
+                            limit=_n(m.group(2)))
+        if m := re.search(
+                r"指定(自己|我方|敵方|對手)?的?手牌中" + _NUM
+                + r"張" + _CF
+                + r"(法術|從者|護符)?(?:卡片|卡)?，?使其費用"
+                + r"(?:變為|變成|改為|設定為)" + _NUM, seg):
+            _emit_hand_cost("set_cost_hand", _n(m.group(4)),
+                            m.group(1), m.group(3), m.group(0),
+                            limit=_n(m.group(2)))
     # 自身費用修正：此卡/此從者/自身 ±N（+N 以負減費承載，
     # sim 靜態 cost-=value、手牌觸發累積皆支援負值）
     for m in re.finditer(
@@ -3603,7 +3849,9 @@ def _extract_actions(segment: str, token_stat_map=None):
             -_n(m.group(2)) if re.fullmatch(_INC, m.group(1))
             else _n(m.group(2)),
             duration=cost_duration))
-    if m := re.search(r"(?:此卡|這張卡片?)(?:的)?費用變為" + _NUM, seg):
+    # 線G28：變成/改為/設定為、自身/此從者主體原無解析
+    if m := re.search(r"(?:此卡|這張卡片?|此從者|自身)(?:的)?費用"
+                      r"(?:變為|變成|改為|設定為)" + _NUM, seg):
         acts.append(_act("set_cost_self", _n(m.group(1)),
                          duration=cost_duration))
 
@@ -4693,7 +4941,7 @@ def _segment_condition(segment: str):
     if m := re.search(r"連擊(?:數)?(?:在)?(\d+)以下", segment):
         return "threshold", int(m.group(1)), "combo_count", "<="
     if m := re.search(r"連擊[_\s]*(\d+)", segment) or \
-            re.search(r"連擊數(?:為|達)(\d+)以上", segment) or \
+            re.search(r"連擊(?:數)?(?:為|達)(\d+)以上", segment) or \
             re.search(r"本回合[^。]*已使用[^。]*?(\d+)張以上", segment):
         return "combo", int(m.group(1)), "", ">="
     if m := re.search(r"土之秘術[_\s]*(\d+)", segment) or \
@@ -4982,6 +5230,23 @@ def _segment_condition(segment: str):
         return "threshold", 0, "my_intimidate", "=="
     if re.search(r"敵方(?:的)?(?:場上|戰場上)?沒有【?威壓】?從者", segment):
         return "threshold", 0, "opp_intimidate", "=="
+    # 線E26：潛行條件比照守護/光紋/威壓（原 unsupported，
+    # 計數門檻更遺失條件無條件執行）；潛伏為同義別名，
+    # metric my/opp_ambush 計數。
+    if m := re.search(r"敵方(?:的)?(?:場上|戰場上)?(?:有)?(\d+)個以上的?(?:具有)?【?(?:潛行|潛伏)】?(?:的)?從者"
+                      r"|敵方(?:的)?【?(?:潛行|潛伏)】?從者(?:為|有)?(\d+)個以上", segment):
+        return "threshold", int(m.group(1) or m.group(2)), "opp_ambush", ">="
+    if m := re.search(r"(?:自己的|自己|我方)(?:的)?(?:場上|戰場上)?(?:有)?(\d+)個以上的?(?:具有)?【?(?:潛行|潛伏)】?(?:的)?從者"
+                      r"|(?:自己的|自己|我方)(?:的)?【?(?:潛行|潛伏)】?從者(?:為|有)?(\d+)個以上", segment):
+        return "threshold", int(m.group(1) or m.group(2)), "my_ambush", ">="
+    if re.search(r"敵方(?:的)?(?:場上|戰場上)?有(?:具有)?【?(?:潛行|潛伏)】?(?:的)?從者", segment):
+        return "threshold", 1, "opp_ambush", ">="
+    if re.search(r"(?:自己的|自己|我方)(?:的)?(?:場上|戰場上)?有(?:具有)?【?(?:潛行|潛伏)】?(?:的)?從者", segment):
+        return "threshold", 1, "my_ambush", ">="
+    if re.search(r"(?:自己的|自己|我方)(?:的)?(?:場上|戰場上)?沒有【?(?:潛行|潛伏)】?從者", segment):
+        return "threshold", 0, "my_ambush", "=="
+    if re.search(r"敵方(?:的)?(?:場上|戰場上)?沒有【?(?:潛行|潛伏)】?從者", segment):
+        return "threshold", 0, "opp_ambush", "=="
     if m := re.search(r"敵方手牌(?:為|有)?(\d+)張以上", segment):
         return "threshold", int(m.group(1)), "opp_hand", ">="
     if m := re.search(r"(?<!敵方)手牌(?:為|有)?(\d+)張以上", segment):
@@ -5331,9 +5596,21 @@ def _split_segments(raw_text: str):
                 if current == "ally_follower_entered" else ""
             # 線E12：「其他從者進化時」以 token 保留
             # event_other（sim 以 context 判定非自身）
+            # 線D28：其他攻擊/進場同理（原其他進場 event_other
+            # 遺失、自身進場亦觸發）；職業前綴保留併存。
             if "其他" in part and current in (
-                    "ally_evolved", "ally_super_evolved"):
-                class_prefix = "\x00OTHER\x00"
+                    "ally_evolved", "ally_super_evolved",
+                    "ally_attack", "ally_follower_entered"):
+                class_prefix = "\x00OTHER\x00" + class_prefix
+            # 線D28：從者/護符消失監視以 event_filter_type
+            # 區分（sim ally/opp_card_vanished 兩類皆分派，
+            # 原從者卡消失監視護符消失亦誤發）。
+            if current in ("ally_card_vanished",
+                           "opp_card_vanished"):
+                if "從者" in part:
+                    class_prefix += "\x00EVTYPE:follower\x00"
+                elif "護符" in part:
+                    class_prefix += "\x00EVTYPE:amulet\x00"
             continue
         if part and part.strip(" 。；;，,"):
             # Step74：觸發前綴殘渣（敵方抽牌時/自己的其他從者
@@ -5709,6 +5986,10 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         if "\x00OTHER\x00" in segment:
             segment = segment.replace("\x00OTHER\x00", "")
             act_fields["event_other"] = True
+        if _m := re.search(r"\x00EVTYPE:(follower|amulet)\x00",
+                           segment):
+            segment = segment.replace(_m.group(0), "")
+            act_fields["event_filter_type"] = _m.group(1)
         if act_cost:
             act_fields["act_cost"] = act_cost
         if act_repeatable:
@@ -5734,8 +6015,12 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                           if cond_metric ==
                           "my_other_same_name_entered_count" else "")
         if cond_type != "none" and re.fullmatch(
-                r"[\s。；;，,、]*(?:連擊|土之秘術|死靈術|證據|連携|融合)[_\s]*\d+"
-                r"[\s。；;，,、]*|覺醒", segment.strip()):
+                r"[\s。；;，,、]*(?:連擊|土之秘術|死靈術|證據|連携|融合"
+                # 線H24：爆能/激奏/結晶/協作/信仰前綴原遺失，
+                # 入場曲段變無條件免費執行（激奏/結晶應抑制）
+                r"|爆能強化|激奏|結晶|協作|信仰)[_\s]*\d+"
+                r"[\s。；;，,、]*|覺醒|(?:解放)?奧義(?:[_\s]*\d+)?",
+                segment.strip()):
             pending_cond = (cond_type, cond_val, cond_metric, cond_op,
                             cond_card_name)
             continue

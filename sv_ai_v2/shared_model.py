@@ -513,26 +513,13 @@ def training_pi(logits, legal_mask, temperature=1.0, guard=1.0):
 
 
 def _board_value(env, player) -> float:
-    # 線B21：與 module_4 board_value 一致——排除死亡
-    # 從者、負攻夾 0、護符（amulet_entities）計入，
-    # 原沙盒 shaping 與自我對弈 shaping 不一致。
-    board = (getattr(env, "boards", None) or [[], []])[player]
-    total = 0.0
-    for f in board:
-        hp = getattr(f, "hp", 0) or 0
-        if hp > 0:
-            total += max(0, getattr(f, "atk", 0) or 0) + hp
-    amulets = (getattr(env, "amulet_entities", None)
-               or [[], []])[player]
-    for e in amulets:
-        card = (e or {}).get("card") or {}
-        try:
-            hp = float(card.get("hp") or 0)
-        except (TypeError, ValueError):
-            hp = 0.0
-        total += hp if hp > 0 else 1.0
-    return float(total)
-
+    # 線B21/F23：與 module_4 board_value 共用
+    # reward_system.board_value_of（排除死亡、負攻夾 0、
+    # 護符計入、損壞條目不崩潰），避免兩處漂移。
+    from reward_system import board_value_of
+    return board_value_of(
+        getattr(env, "boards", None),
+        getattr(env, "amulet_entities", None), player)
 
 def _state_shaping(env, player, total_steps=0) -> float:
     from reward_system import state_shaping

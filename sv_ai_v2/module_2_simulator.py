@@ -1431,6 +1431,7 @@ _KNOWN_METRICS = frozenset({
     "destroyed_shikigami_hp_sum_turn", "max_pp", "turn", "opp_ward",
     "my_ward", "my_light_rune", "opp_light_rune",
     "my_intimidate", "opp_intimidate",
+    "my_ambush", "opp_ambush",
     "my_other_same_name_entered_count", "my_other_board", "my_amulet_count",
     "amulet_count", "opp_amulet_count", "faith_count", "skybound_count",
     "my_hand_spell", "my_hand_follower", "my_hand_amulet_count", "my_deck",
@@ -2042,6 +2043,16 @@ class SVHeadlessEnv:
         if name == "my_intimidate":
             return sum(1 for f in self.boards[p]
                        if getattr(f, "intimidate", False)
+                       and f.hp > 0)
+        if name == "opp_ambush":
+            # 線E26：潛行條件計數（比照 my/opp_intimidate；
+            # 已解除潛行者 ambush=False 自然不計）
+            return sum(1 for f in self.boards[opp]
+                       if getattr(f, "ambush", False)
+                       and f.hp > 0)
+        if name == "my_ambush":
+            return sum(1 for f in self.boards[p]
+                       if getattr(f, "ambush", False)
                        and f.hp > 0)
         if name == "my_other_same_name_entered_count":
             # Step71：本場自己已進場的其他同名卡累計。進場時
@@ -3935,7 +3946,8 @@ class SVHeadlessEnv:
                 _cost_acts = {"discard_hand",
                               "shuffle_hand_to_deck",
                               "swap_hands", "fuse",
-                              "cost_increase_hand"}
+                              "cost_increase_hand",
+                              "set_cost_hand"}
                 if int(br.get("choose_group", 0) or 0) > 0 or \
                         any(a.get("action_type") in _cost_acts
                             for a in br.get("actions", [])):
@@ -6647,7 +6659,8 @@ class SVHeadlessEnv:
             if br.get("partial"):
                 _cost_acts = {"discard_hand", "shuffle_hand_to_deck",
                               "swap_hands", "fuse",
-                              "cost_increase_hand"}
+                              "cost_increase_hand",
+                              "set_cost_hand"}
                 if int(br.get("choose_group", 0)) > 0 or any(
                         a.get("action_type") in _cost_acts
                         for a in br.get("actions", [])):
@@ -8210,7 +8223,8 @@ class SVHeadlessEnv:
                                 + int(c.get("hp", 0) or 0)))
                         self._apply_spellboost_to_hand_card(
                             _sb_side, _best, val)
-                elif atype in ("cost_reduce_hand", "cost_increase_hand"):
+                elif atype in ("cost_reduce_hand", "cost_increase_hand",
+                               "set_cost_hand"):
                     # Step25B/26B duration 三軌+雙軌：
                     # until_end_of_turn→temp（任一玩家回合結束
                     # 到期，含對手回合中觸發者）、next_turn→
@@ -8297,8 +8311,16 @@ class SVHeadlessEnv:
                                           list):
                                 c["fused_kinds"] = list(
                                     c["fused_kinds"])
-                            for key in keys:
-                                c[key] = int(c.get(key, 0)) + delta
+                            if atype == "set_cost_hand":
+                                # 線G28：費用變為 value 存實例
+                                # 覆寫（同 set_cost_self，區域
+                                # 變更由 _reset_cost_mods 清除；
+                                # 既有減費軌仍在其上扣減）
+                                c["_set_cost"] = max(0, val)
+                            else:
+                                for key in keys:
+                                    c[key] = int(
+                                        c.get(key, 0)) + delta
                             _replaced[id(_old)] = c
                         new_hand.append(c)
                     self.hands[side] = new_hand
@@ -8719,6 +8741,11 @@ class SVHeadlessEnv:
                         self._heal_leader(p, _y)
                     if _z > 0:
                         self._damage_leader(opp, _z)
+                        # 線E26：信仰分配屬能力傷害，潛行
+                        # 從者造成傷害後解除（同 dmg_face；
+                        # 原只補吸血漏解除）。
+                        if self_follower is not None:
+                            self_follower.lose_ambush()
                         if self_follower is not None and getattr(
                                 self_follower, "drain", False):
                             self._heal_leader(
