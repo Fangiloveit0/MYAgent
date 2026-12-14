@@ -64,7 +64,7 @@ class TestFullBoardCannotPlay(unittest.TestCase):
         env = _env([{"name": "數字法術", "type": 4, "cost": 1,
                      "atk": 0, "hp": 0, "keywords": []}])
         self.assertTrue(env.step(0))
-        self.assertEqual(env.graveyard[0], 1)
+        self.assertEqual(env.graveyard[0], 0)  # Step194 法術不計墓地
         self.assertEqual(len(env.hands[0]), 0)
 
 

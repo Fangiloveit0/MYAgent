@@ -388,10 +388,14 @@ class TestStep99ASummonFromDestroyed(unittest.TestCase):
         env.execute_compiled_branches(
             destroyer, "fanfare", owner=0)
         self.assertEqual(env.amulet_entities[0], [])
-        # 謝幕曲抽 1 張；墓地同時有原真卡與被破壞的複本
+        # 謝幕曲抽 1 張；Step194/195 護符破壞進已被破壞區，
+        # 墓地身分只留原真卡，已被破壞區有原卡與複本
         self.assertEqual(len(env.hands[0]), 1)
         self.assertEqual(
             [c["name"] for c in env.graveyard_cards[0]],
+            ["天書的深淵"])
+        self.assertEqual(
+            [c["name"] for c in env.destroyed_cards[0]],
             ["天書的深淵", "天書的深淵"])
 
     def test_prison_four_distinct_followers_then_buff(self):

@@ -73,7 +73,7 @@ class NamedAmuletSummonTest(unittest.TestCase):
         env.execute_compiled_branches(
             ent["card"], trigger="spell_played", owner=0)
         self.assertEqual(ent["countdown"], 6)
-        # 倒數歸零：破壞進墓地、謝幕曲敵主戰者 2 傷
+        # 倒數歸零：破壞進已被破壞區、謝幕曲敵主戰者 2 傷
         ent["countdown"] = 1
         env.execute_compiled_branches(
             ent["card"], trigger="spell_played", owner=0)

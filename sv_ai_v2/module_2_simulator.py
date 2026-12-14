@@ -372,6 +372,19 @@ class Follower:
             # Step168：與 silence() 一致，沉默者離場消失亦失去
             self.vanish_on_leave = False
 
+    def _restore_storm_face(self):
+        """Step194：已攻擊後授予疾馳、再授予多次攻擊時，
+        恢復攻擊權須同步恢復打臉權（授予順序不應影響）。"""
+        _kw = list(getattr(self, "perm_keywords", []) or []) \
+            + list(getattr(self, "temp_keywords", []) or []) \
+            + list(getattr(
+                self, "temp_keywords_opp_end", []) or []) \
+            + list(self.card_data.get("keywords") or []) \
+            + list((self.card_data.get("effects_v2") or {}).get(
+                "keywords") or [])
+        if "storm" in _kw and not getattr(self, "silenced", False):
+            self.can_face = True
+
     def apply_keyword(self, kw: str, duration: str = ""):
         # Step166：無 duration＝常駐授予，登記 perm_keywords
         # 供暫時授予到期判定（見 remove_temp_effects）。
@@ -438,6 +451,7 @@ class Follower:
                     < getattr(self, "attack_count", 1):
                 self.can_attack = True
                 self.attacked_this_turn = False
+                self._restore_storm_face()
         elif kw == "triple_attack":
             # Step103 A1：三回攻擊（10654110 超進化時授予）
             self.triple_attack = True
@@ -449,6 +463,7 @@ class Follower:
                     < getattr(self, "attack_count", 1):
                 self.can_attack = True
                 self.attacked_this_turn = False
+                self._restore_storm_face()
         elif kw == "light_rune":
             self.light_rune = True
         elif kw == "ignore_ward":
@@ -2432,7 +2447,9 @@ class SVHeadlessEnv:
         名稱含「證據」的一般卡不算，避免子字串誤判。
         """
         card = card or {}
-        if card.get("type") not in ("amulet", None, ""):
+        # Step194：官方數字類型 2/3 亦為護符（Step190 正規化漏此處）
+        if card.get("type") not in (None, "") and \
+                cls._normalized_card_type(card) != "amulet":
             return False
         v2 = card.get("effects_v2") or {}
         if card.get("is_evidence") or v2.get("is_evidence"):
@@ -2613,7 +2630,8 @@ class SVHeadlessEnv:
     @classmethod
     def _is_earth_sigil_card(cls, card) -> bool:
         card = card or {}
-        if card.get("type") not in ("amulet", None, ""):
+        if card.get("type") not in (None, "") and \
+                cls._normalized_card_type(card) != "amulet":
             return False
         v2 = card.get("effects_v2") or {}
         if card.get("is_earth_sigil") or v2.get("is_earth_sigil"):
@@ -3518,6 +3536,20 @@ class SVHeadlessEnv:
         return []
 
     @staticmethod
+    def _note_buff_base(card: dict, deck: bool = False):
+        """Step194：首次手牌/牌庫增益前記錄原攻防與關鍵字。"""
+        key = "_deck_buff_base" if deck else "_buff_base"
+        if key not in card and "_buff_base" not in card:
+            card[key] = {
+                "atk": int(card.get("atk", 0) or 0),
+                "hp": int(card.get("hp", 0) or 0),
+                "keywords": list(card.get("keywords") or []),
+                "v2_keywords": list(
+                    (card.get("effects_v2") or {}).get(
+                        "keywords") or []),
+            }
+
+    @staticmethod
     def _reset_cost_mods(card: dict) -> dict:
         """區域變更重置費用修正（Step26B）：減費綁手牌實例，
         抽牌/檢索進手、回手、複製進手、洗回牌庫時清除
@@ -3525,6 +3557,25 @@ class SVHeadlessEnv:
         複製/回手卡繼承、或洗回後重抽仍帶舊減費。無修正
         時回原物件（身分不變，舊行為）；有修正時複製，
         不污染 clone/牌庫共用的 dict。"""
+        # Step194：手牌增益/授予關鍵字綁手牌實例，區域變更
+        # （回手/洗回/複製/進已破壞池）還原原攻防與關鍵字，
+        # 不可回手再增益無限疊加。牌庫增益（_deck_buff_base）
+        # 抽牌進手不還原，僅回手/洗回時由呼叫端標記還原。
+        _base = card.get("_buff_base")
+        if _base is not None or card.pop(
+                "_restore_buff_base", False):
+            card = dict(card)
+            _base = _base or card.get("_deck_buff_base")
+            if _base:
+                card["atk"] = _base["atk"]
+                card["hp"] = _base["hp"]
+                card["keywords"] = list(_base["keywords"])
+                _v2 = dict(card.get("effects_v2") or {})
+                _v2["keywords"] = list(_base["v2_keywords"])
+                card["effects_v2"] = _v2
+            card.pop("_restore_buff_base", None)
+            card.pop("_buff_base", None)
+            card.pop("_deck_buff_base", None)
         keys = ("cost_reduction", "cost_reduction_temp",
                 "cost_reduction_next_pending",
                 "cost_reduction_opp_temp",
@@ -4595,6 +4646,7 @@ class SVHeadlessEnv:
         if emblem in self.emblems[side]:
             self.emblems[side].remove(emblem)
             self.graveyard_cards[side].append(emblem)
+            # Step194：紋章到期不計墓地
             self.execute_compiled_branches(
                 emblem, trigger="last_words", owner=side)
 
@@ -5252,8 +5304,10 @@ class SVHeadlessEnv:
                             break
                         idx = max(pool, key=lambda i: int(
                             self.hands[p][i].get("cost", 0) or 0))
-                        self.decks[p].append(self._reset_cost_mods(
-                            self.hands[p].pop(idx)))
+                        _shuf = dict(self.hands[p].pop(idx))
+                        _shuf["_restore_buff_base"] = True
+                        self.decks[p].append(
+                            self._reset_cost_mods(_shuf))
                         self.last_shuffled_count[p] += 1
                     self.rng.shuffle(self.decks[p])
                 elif atype == "dmg_face":
@@ -5455,9 +5509,10 @@ class SVHeadlessEnv:
                                 1 - side, "opp_card_vanished",
                                 context_follower=f)
                         else:
+                            _back = dict(f.card_data)
+                            _back["_restore_buff_base"] = True
                             _back_card = self._stamp_skybound(
-                                self._reset_cost_mods(
-                                    dict(f.card_data)), side)
+                                self._reset_cost_mods(_back), side)
                             self.hands[side].append(_back_card)
                             if side == p:
                                 _bounced_own.append(_back_card)
@@ -6740,6 +6795,7 @@ class SVHeadlessEnv:
                                 int(c.get("cost", 0) or 0)),
                             reverse=True)[:_tc]
                     for c in _pool:
+                        self._note_buff_base(c)
                         c["atk"] = max(0, int(
                             c.get("atk", 0) or 0) + val)
                         c["hp"] = int(c.get("hp", 0) or 0) + sec
@@ -6762,6 +6818,7 @@ class SVHeadlessEnv:
                                 int(c.get("atk", 0) or 0)
                                 + int(c.get("hp", 0) or 0),
                                 int(c.get("cost", 0) or 0)))
+                        self._note_buff_base(_best)
                         _best["atk"] = max(0, int(
                             _best.get("atk", 0) or 0) + val)
                         _best["hp"] = int(
@@ -6774,6 +6831,7 @@ class SVHeadlessEnv:
                                   if self._card_filter_ok(act, c)])
                     for c in pool:
                         if c in self.hands[p] and kw:
+                            self._note_buff_base(c)
                             kws = list(c.get("keywords") or [])
                             if kw not in kws:
                                 kws.append(kw)
@@ -6870,6 +6928,7 @@ class SVHeadlessEnv:
                     for c in self.decks[p]:
                         if self._normalized_card_type(c) == "follower":
                             c = dict(c)
+                            self._note_buff_base(c, deck=True)
                             c["atk"] = max(0, int(
                                 c.get("atk", 0) or 0) + val)
                             c["hp"] = int(c.get("hp", 0) or 0) + sec

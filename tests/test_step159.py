@@ -109,7 +109,7 @@ class Step159Test(unittest.TestCase):
         env = self._wing_env(unknown=2)
         self.assertEqual(env.amulet_count, [0, 0])
         self.assertEqual(env.hp[0], 20)
-        self.assertEqual(env.graveyard[0], 2)
+        self.assertEqual(env.graveyard[0], 0)  # Step194 護符不計墓地
 
     def test_wing_three_unknown_summons_falcon(self):
         # 3 張未知護符：依序走到 (3) 召喚神聖獵鷹 2/2 疾走
@@ -126,7 +126,7 @@ class Step159Test(unittest.TestCase):
         self.assertEqual(env.amulet_count, [0, 0])
         self.assertEqual(env.amulet_entities[0], [])
         self.assertEqual(env.hp[0], 20)
-        self.assertEqual(env.graveyard[0], 2)
+        self.assertEqual(env.graveyard[0], 0)  # Step194 護符不計墓地
 
     def test_approx_count_15(self):
         path = os.path.join(os.path.dirname(__file__), "..",

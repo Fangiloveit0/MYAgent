@@ -281,3 +281,6 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step197
 多線稽核彙整（線A/B/C 本地並行、單一 PR 合併）：(A) 爆能強化：入場曲重發不重付爆能（_enhance_tier 記錄原段）、爆能段數打出時決定不因基礎段回 PP 補發，test_line_a_enhance 4項 OK。(B) 守護/威懾/潛行：偽關鍵字 keywords 寫法被忽略修正、暫時 ignore_ward/light_rune 到期補齊，test_line_b_ward 7項 OK。(C) 倒數護符：adjust_countdown 多張調整崩潰守衛，test_line_c_countdown 4項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step198
+稽核大批（與 Step194-197 並行、墓地部分已由 PR #188 先合併，本步只留其餘 3 機制）：(1) 證據/土之印判定補官方數字類型 2/3（Step190 正規化漏此二處，數字類型證據護符原不合併、證據數恆0）。(2) 手牌增益/授予關鍵字回手殘留：首次增益記錄原攻防與關鍵字（_buff_base，牌庫增益 _deck_buff_base 抽牌不還原），回手/洗回/複製/進已破壞池還原，不可無限疊加。(3) 已攻擊後先授予疾馳再授予雙重/三重攻擊，恢復攻擊權同步恢復打臉權（授予順序相依修正）。另同步 step22/72b/99_a/102_a/159/174 墓地舊斷言（PR #188 未涵蓋處）。test_step198 3項 OK。核心契約未變，setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。

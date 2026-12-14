@@ -258,8 +258,8 @@ class TestSimHandOps(unittest.TestCase):
         e.hands[0] = [card("s", ctype="spell",
                            text="將隨機1張自己的從者從墓地加入手牌。")]
         self.assertTrue(e.step(0))
-        # 墓地 1 + 法術本身 1 - 回收 1 = 1
-        self.assertEqual((len(e.hands[0]), e.graveyard[0]), (1, 1))
+        # Step194：法術不計墓地，墓地 1 - 回收 1 = 0
+        self.assertEqual((len(e.hands[0]), e.graveyard[0]), (1, 0))
 
         e = make_env()
         e.boards[0] = [Follower(card("mine", atk=3, hp=3))]

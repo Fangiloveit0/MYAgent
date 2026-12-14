@@ -170,7 +170,7 @@ class TestAmuletEmblemCountdown(unittest.TestCase):
         env.step(158)
         self.assertEqual(env.amulet_count[0], 0)
         self.assertEqual(env.amulet_entities[0], [])
-        self.assertEqual(env.graveyard[0], 1)
+        self.assertEqual(env.graveyard[0], 0)  # Step194 護符不計墓地
         self.assertEqual(len(env.hands[0]), 2)
 
     def test_destroy_amulet_fires_last_words(self):
@@ -339,7 +339,7 @@ class TestTargetsAndCounters(unittest.TestCase):
                 filter_type="follower")])])
         _play(env, spell)
         self.assertEqual(env.hands[0][0]["name"], "回收目標")
-        self.assertEqual(env.graveyard[0], 1)  # 回收法術本身
+        self.assertEqual(env.graveyard[0], 0)  # Step194 法術不計墓地，回收扣1
 
     def test_burial_feeds_reanimate_pool(self):
         env = _env()
@@ -405,7 +405,7 @@ class TestCompilerConventions72(unittest.TestCase):
         env.step(0)
         self.assertEqual([c["name"] for c in env.hands[0]], ["我從"])
         self.assertEqual([c["name"] for c in env.hands[1]], ["敵從"])
-        self.assertEqual(env.graveyard, [2, 1])
+        self.assertEqual(env.graveyard, [0, 0])  # Step194 捨棄不計墓地
 
     def test_gain_pseudo_keyword_temp_expiry(self):
         env = _env()
