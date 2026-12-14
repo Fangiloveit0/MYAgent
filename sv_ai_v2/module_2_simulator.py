@@ -1448,6 +1448,10 @@ _KNOWN_METRICS = frozenset({
     "opp_super_evolved_on_board", "hand_lead", "board_lead",
     "opp_hand_spell", "opp_hand_follower", "opp_hand_amulet_count",
     "my_other_amulet_count", "cur_pp",
+    # 線C25：敵方PP最大值/進化・中立在場/滿場格數（compile 條件四輪）
+    "opp_max_pp", "opp_evolved_board_count",
+    "my_neutral_board_count", "opp_neutral_board_count",
+    "my_board_slots", "opp_board_slots",
 })
 
 
@@ -2232,6 +2236,26 @@ class SVHeadlessEnv:
                        if e.get("card") is not card)
         if name == "cur_pp":
             return int(self.cur_pp[p])
+        if name == "opp_max_pp":
+            return int(self.max_pp[opp])
+        if name == "opp_evolved_board_count":
+            return sum(1 for f in self.boards[opp]
+                       if f.hp > 0
+                       and getattr(f, "evolved", False))
+        if name in ("my_neutral_board_count",
+                    "opp_neutral_board_count"):
+            _side = p if name.startswith("my_") else opp
+            return sum(
+                1 for f in self.boards[_side] if f.hp > 0
+                and str((f.card_data or {}).get(
+                    "class_id", (f.card_data or {}).get(
+                        "clan", (f.card_data or {}).get(
+                            "class", "")))) == "0")
+        if name in ("my_board_slots", "opp_board_slots"):
+            # 滿場：從者與護符共用5格（護符實體佔格）
+            _side = p if name.startswith("my_") else opp
+            return (sum(1 for f in self.boards[_side] if f.hp > 0)
+                    + len(self.amulet_entities[_side]))
         if name == "hp_lead":
             # 10851130：己方主戰者生命 − 敵方主戰者生命；
             # 不夾取（threshold 以 ">" 0 判斷領先，平手/落後

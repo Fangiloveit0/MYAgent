@@ -389,3 +389,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step239
 流水線彙整：傷害compile、檢索compile、謝幕曲。17項 OK。
+
+## Step240
+流水線彙整：buffer、條件compile。8項 OK。

@@ -259,7 +259,8 @@ def weighted_sample_indices(weights, k, rng=None) -> list:
     except (TypeError, ValueError, OverflowError): k = 0
     k = max(0, min(k, len(w)))
     if k == 0: return []
-    r = rng or random
+    # 線B26：rng 無 random 方法（誤傳物件）原崩潰整批抽樣
+    r = rng if callable(getattr(rng, "random", None)) else random
     keys = [(r.random() ** (1.0 / wi), i) for i, wi in enumerate(w)]
     keys.sort(reverse=True)
     return sorted(i for _key, i in keys[:k])
@@ -882,16 +883,31 @@ def load_buffer_arrays(base_dir=None, path=None):
             arrays = {key: data[key] for key in
                       ("g", "hand", "my_b", "opp_b", "pi", "target")}
             meta = json.loads(str(data["meta"].item()))
-        if not isinstance(meta, dict) \
-                or int(meta.get("schema") or 0) != BUFFER_SCHEMA:
+        # 線B26：schema 原 int() 截斷，2.9/"2" 亦被當 schema2
+        # 讀入（未來格式誤讀）；只接受整數值 BUFFER_SCHEMA。
+        _schema = meta.get("schema") if isinstance(meta, dict) else None
+        if not isinstance(meta, dict) or isinstance(_schema, bool) \
+                or not isinstance(_schema, (int, float)) \
+                or _schema != BUFFER_SCHEMA:
             return None
         if not _validate_arrays(arrays):
             return None
+        # 線B26：dtype 正規化（手改/舊工具寫入 float64 時，
+        # append concat 後整檔永久膨脹約 4 倍）；值域已驗證，
+        # 轉 float16 不溢位。
+        arrays = {k: arrays[k].astype(
+            np.float32 if k == "target" else np.float16)
+            for k in arrays}
         # 線C17：meta 計數欄位正規化（損壞值不傳給
         # append/train 的 int() 轉換卡死整條管線）
         meta = dict(meta)
-        meta["cumulative_added"] = _sanitize_cumulative(
-            meta.get("cumulative_added"), len(arrays["target"]))
+        # 線B26：cumulative 不得小於現存樣本（原 append 後
+        # 仍落後 total，門檻判定靠 train 端 max 補救不一致）
+        meta["cumulative_added"] = max(
+            len(arrays["target"]),
+            _sanitize_cumulative(
+                meta.get("cumulative_added"),
+                len(arrays["target"])))
         meta["samples"] = int(len(arrays["target"]))
         return arrays, meta
     except Exception:
@@ -908,14 +924,24 @@ def append_training_samples(samples, base_dir=None, path=None,
     至每輪上限時直接存；本函式再以 max_samples 截斷總量。
     原子寫入（tmp + os.replace），失敗回 ok=False 明示。
     """
-    samples = list(samples or [])
     info = {"ok": True, "path": str(path) if path
             else buffer_path(base_dir),
             "added": 0, "total": 0, "error": None,
             "warning": None}
+    try:
+        # 線B26：samples 非 iterable 原在 try 外崩潰呼叫端
+        samples = list(samples or [])
+    except Exception as e:
+        info.update({"ok": False, "error": str(e)})
+        return info
     if not samples:
         existing = load_buffer_arrays(base_dir, path)
         info["total"] = len(existing[0]["target"]) if existing else 0
+        if existing is None and os.path.exists(info["path"]):
+            # 線B26：空 append 遇損壞 buffer 原 ok 無警示，
+            # 呼叫端誤以為 buffer 健康（total=0）
+            info["warning"] = ("既有 buffer 無法讀取"
+                               "（損壞或 schema 不符）")
         return info
     try:
         new_arrays = _samples_to_arrays(samples)
@@ -937,15 +963,52 @@ def append_training_samples(samples, base_dir=None, path=None,
                                    "舊樣本未保留")
         # 線C17：max_samples=None 才用預設；顯式 0/負值
         # 夾至 1（原 0 被 `or` 當未指定、保留全部）
-        cap = (BUFFER_MAX_SAMPLES if max_samples is None
-               else max(1, int(max_samples)))
+        # 線B26：max_samples NaN/Inf/字串原整批 append 失敗
+        # 遺失樣本；壞值回預設，超大值夾 BUFFER_MAX_SAMPLES
+        # （原 1e30 等同無上限，違 buffer 有界原則）。顯式
+        # 0/負值仍夾至 1（線C17）。
+        try:
+            _cap_f = (float(BUFFER_MAX_SAMPLES)
+                      if max_samples is None
+                      else float(max_samples))
+        except (TypeError, ValueError):
+            _cap_f = float(BUFFER_MAX_SAMPLES)
+        cap = (BUFFER_MAX_SAMPLES if not math.isfinite(_cap_f)
+               else max(1, min(BUFFER_MAX_SAMPLES, int(_cap_f))))
         if len(arrays["target"]) > cap:
             arrays = {key: value[-cap:]
                       for key, value in arrays.items()}
         # 線C17：保留欄位後寫，metadata 不得覆寫
         # schema/cumulative_added/samples（原覆寫使
         # buffer 讀不回或訓練門檻被灌水繞過）
-        meta = {**dict(metadata or {}),
+        # 線B26：metadata 非 dict/含 set/numpy 純量/bytes key
+        # 原 json.dumps 崩潰整批樣本遺失；逐欄正規化，
+        # 不可序列化欄位捨棄並警示，樣本照存。
+        _meta_in = {}
+        if isinstance(metadata, dict):
+            for _k, _v in metadata.items():
+                if not isinstance(_k, str):
+                    continue
+                if hasattr(_v, "item") and not isinstance(
+                        _v, (str, bytes)):
+                    try:
+                        _v = _v.item()
+                    except Exception:
+                        continue
+                try:
+                    json.dumps(_v, ensure_ascii=False)
+                except (TypeError, ValueError):
+                    continue
+                _meta_in[_k] = _v
+            if len(_meta_in) != len(metadata):
+                info["warning"] = (
+                    (info["warning"] + "；") if info["warning"]
+                    else "") + "metadata 部分欄位不可序列化已捨棄"
+        elif metadata is not None:
+            info["warning"] = (
+                (info["warning"] + "；") if info["warning"]
+                else "") + "metadata 非 dict 已忽略"
+        meta = {**_meta_in,
                 "schema": BUFFER_SCHEMA,
                 "cumulative_added": (
                     _sanitize_cumulative(
@@ -1000,8 +1063,14 @@ def load_training_samples(base_dir=None, path=None, limit=None,
         _limit = None if limit is None else int(float(limit))
     except (TypeError, ValueError, OverflowError):
         _limit = None
+    # 線B26：負 limit 原靜默載入 0 筆（誤以為無樣本）；
+    # 視同壞值不限量。limit=0 仍明示載入 0 筆。
+    if _limit is not None and _limit < 0:
+        _limit = None
     if _limit is not None and n > _limit:
-        (rng or random).shuffle(indices)
+        # 線B26：rng 無 shuffle 原崩潰；回退 random 模組
+        _r = rng if callable(getattr(rng, "shuffle", None)) else random
+        _r.shuffle(indices)
         indices = sorted(indices[:max(0, _limit)])
     samples = []
     for i in indices:
