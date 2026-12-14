@@ -6492,35 +6492,27 @@ class SVHeadlessEnv:
                                 if emblem["countdown"] <= 0:
                                     self._expire_emblem(side, emblem)
                 elif atype == "distribute_damage":
-                    # 分配總量：貪婪最優近似——先擊殺可擊殺者
-                    # （低血優先），餘量打最高攻者/主戰者
-                    # Step111B：潛行來源以能力造成傷害後解除。
+                    # Step179 分配傷害（Nai 指正）：由敵方場上
+                    # 由右到左依序分配，每隻最多分配到其目前
+                    # 體質（hp）為止，餘量再往左；非貪婪挑
+                    # 低血擊殺。障壁/免傷/傷害上限使實際傷害
+                    # 減少，但分配額照樣消耗。含主戰者目標時
+                    # 從者分完餘量打主戰者。
                     _dist_dealt = False
                     remaining = val
-                    pool = [(opp, f) for f in self.boards[opp]
-                            if f.hp > 0]
                     include_leader = target in (
                         "all_opp_followers_and_leader",
                         "all_followers_and_leaders")
-                    while remaining > 0 and pool:
-                        killable = [x for x in pool
-                                    if x[1].hp <= remaining]
-                        if killable:
-                            side_f = min(
-                                killable,
-                                key=lambda x: (x[1].hp, -x[1].atk))
-                            dmg = side_f[1].hp
-                        else:
-                            side_f = max(pool, key=lambda x: x[1].atk)
-                            dmg = remaining
+                    for f in reversed(list(self.boards[opp])):
+                        if remaining <= 0:
+                            break
+                        if f.hp <= 0:
+                            continue
+                        dmg = min(remaining, f.hp)
                         dealt = self._damage_follower(
-                            side_f[0], side_f[1], dmg)
+                            opp, f, dmg)
                         _dist_dealt = _dist_dealt or dealt > 0
-                        remaining -= dmg if dealt or dmg else dmg
-                        pool = [(sd, f) for sd, f in pool
-                                if f.hp > 0]
-                        if dealt == 0 and dmg > 0:
-                            break  # 免傷/障壁避免無限迴圈
+                        remaining -= dmg
                     if remaining > 0 and include_leader:
                         self._damage_leader(opp, remaining)
                         _dist_dealt = True

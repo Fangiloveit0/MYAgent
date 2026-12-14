@@ -230,3 +230,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step178
 牌庫拉怪扣牌堆張數確認（Nai 問）：summon_from_deck 自牌堆 pop 真卡（拉 1 少 1、拉 2 少 2，實跑 10→9→7），非複製；回放 deck_count 為牌堆實際長度。補 test_step177 牌堆張數斷言。核心契約未變，setup_all 仍 PAUSED。
+
+## Step179
+分配傷害右到左（Nai 指正）：distribute_damage 舊版貪婪挑低血擊殺，改由敵方場上由右到左依序分配、每隻最多分配到其目前體質，餘量往左；障壁/免傷/傷害上限減少實際傷害但分配額照耗；含主戰者目標從者分完餘量打臉。同步 test_step87 舊貪婪斷言。test_step179 4項 OK，回歸 step87/154 OK。核心契約未變，setup_all 仍 PAUSED。
