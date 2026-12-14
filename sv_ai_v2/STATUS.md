@@ -251,3 +251,6 @@ just_added_hand 登記稽核（「加入手牌的卡片獲得/消費-」身分�
 
 ## Step185
 並行批次碰撞修復：自動批次 Step184（PR #173，once_per_turn 每從者實例獨立、僅自己回合）與手動 Step184（PR #174，進化觸發區分）同號並行，後合併的快照推送覆蓋了前者的 module_2_simulator 修改、test_step184.py 與 STATUS 紀要。本步還原 once_per_turn 修正（測試改名 test_step184_once 5項），與進化觸發 3項合計 8項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step186
+【超進化時】嚴格性確認（Nai：一定要用超進化點）：super_evolve 括號分支僅點數超進化動作分派，效果自動超進化只觸發無括號監視（ally_evolved/hand_ally_evolved/hand_ally_super_evolved）。補 test_step184 自動超進化斷言，4項 OK。核心契約未變，setup_all 仍 PAUSED。
