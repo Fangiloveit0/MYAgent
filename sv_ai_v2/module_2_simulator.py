@@ -358,6 +358,8 @@ class Follower:
             self.must_be_targeted = False
             self.damage_cap = None
             self.sevo_face = 0
+            # Step168：與 silence() 一致，沉默者離場消失亦失去
+            self.vanish_on_leave = False
 
     def apply_keyword(self, kw: str, duration: str = ""):
         # Step166：無 duration＝常駐授予，登記 perm_keywords
@@ -549,7 +551,15 @@ class Follower:
                     "cannot_be_destroyed_by_effects",
                     "must_be_targeted", "damage_cap", "sevo_face",
                     "vanish_on_leave",
+                    # Step168：ignore_ward/light_rune 沉默時一併
+                    # 清除，快照原漏此二欄，到期永久遺失。
+                    "ignore_ward", "light_rune",
                     "can_attack", "can_face")}
+            # Step168：attack_count 沉默時歸 1，快照原未存，
+            # 到期 double/triple_attack 還原但 attack_count
+            # 仍 1，次回合實際只能攻擊 1 次（狀態不一致）。
+            self.temp_silence_state["attack_count"] = int(
+                getattr(self, "attack_count", 1) or 1)
             self.temp_silence_state["temp_keywords"] = list(
                 self.temp_keywords)
             # Step103 A1：暫時沉默快照 opp 清單（到期由
@@ -854,6 +864,13 @@ class Follower:
                     # Step154：上限 tuple 還原（bool 化會毀值）
                     self.damage_cap = v or getattr(
                         self, "damage_cap", None)
+                elif k == "attack_count":
+                    # Step168：攻擊次數還原（bool 化會毀值）；
+                    # 沉默期間新授予 double/triple 者取較大值，
+                    # 不被快照覆寫（同 Step74 新授予保留原則）。
+                    self.attack_count = max(
+                        int(v or 1),
+                        int(getattr(self, "attack_count", 1) or 1))
                 elif k in ("can_attack", "can_face"):
                     setattr(self, k, bool(
                         v and not getattr(
