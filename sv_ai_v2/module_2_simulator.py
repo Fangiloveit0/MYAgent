@@ -2256,13 +2256,11 @@ class SVHeadlessEnv:
         if name == "fused_count":
             return int((card or {}).get("fused_count", 0))
         if name == "my_last_words_board_count":
+            # 線H23：授予謝幕曲（granted_branches）亦計入
+            # （原只認印刷分支，驅趕死神授予者漏計）
             return sum(1 for f in self.boards[p]
                        if f.hp > 0
-                       and not getattr(f, "silenced", False)
-                       and any(
-                           br.get("trigger") == "last_words"
-                              for br in (f.card_data.get("effects_v2")
-                                         or {}).get("branches", [])))
+                       and self._follower_has_last_words(f))
         if name == "field_other_same_cost_as_context":
             # Step111D：10503210 大遊戲世界——官方「場にそれ以外の元の
             # コストXのカードがあるなら」（GameWith／官方 FAQ：僅敵方場上
@@ -2846,6 +2844,23 @@ class SVHeadlessEnv:
         if not cls._cost_filter_ok(
                 act, int(card.get("cost", 0) or 0)):
             return False
+        # 線A29：攻防過濾原只在場上目標檢查，檢索
+        # filter_atk_*/filter_hp_* 被忽略誤取任意身材。
+        for _key, _val, _is_min in (
+                ("filter_atk_min", card.get("atk"), True),
+                ("filter_atk_max", card.get("atk"), False),
+                ("filter_hp_min", card.get("hp"), True),
+                ("filter_hp_max", card.get("hp"), False)):
+            _bound = cls._filter_int(act.get(_key))
+            if _bound < 0:
+                continue
+            try:
+                _have = int(_val or 0)
+            except (TypeError, ValueError):
+                return False
+            if (_is_min and _have < _bound) or \
+                    (not _is_min and _have > _bound):
+                return False
         want_class = cls._filter_int(act.get("filter_class_id"))
         if want_class >= 0:
             have = card.get("class_id", card.get(
@@ -2873,6 +2888,19 @@ class SVHeadlessEnv:
         return any(br.get("trigger") == "last_words"
                    for br in ((card or {}).get("effects_v2")
                               or {}).get("branches", []))
+
+    @classmethod
+    def _follower_has_last_words(cls, f) -> bool:
+        """線H23：場上從者是否擁有謝幕曲——印刷分支或授予
+        分支（grant_last_words）皆算；沉默者能力失去不算
+        （與 my_last_words_board_count 原沉默排除一致）。"""
+        if f is None or getattr(f, "silenced", False):
+            return False
+        if cls._card_has_last_words(getattr(f, "card_data", None)):
+            return True
+        return any(br.get("trigger") == "last_words"
+                   for br in (getattr(f, "granted_branches", [])
+                              or []))
 
     def _note_destroyed_card(self, side, card):
         """Step167：登記「已被破壞的卡片」（從者/護符）。
@@ -3103,8 +3131,9 @@ class SVHeadlessEnv:
                     "barrier": getattr(follower, "barrier", False),
                     "light_rune": getattr(
                         follower, "light_rune", False),
-                    "last_words": self._card_has_last_words(
-                        card_data),
+                    # 線H23：授予計入、沉默不計（同 eligible）
+                    "last_words": self._follower_has_last_words(
+                        follower),
                 }.get(_fk)
                 if _have is None:
                     _have = _fk in ((card_data or {}).get(
@@ -4304,9 +4333,8 @@ class SVHeadlessEnv:
                     "light_rune": getattr(f, "light_rune", False),
                     # Step99A：謝幕曲判定共用 _card_has_last_words
                     # （與 summon_from_destroyed 的 filter_last_words
-                    # 同一判定）。
-                    "last_words": self._card_has_last_words(
-                        getattr(f, "card_data", None)),
+                    # 同一判定）。線H23：授予計入、沉默不計。
+                    "last_words": self._follower_has_last_words(f),
                 }.get(fk)
                 if have is None:
                     have = fk in ((getattr(f, "card_data", None) or {})
@@ -4326,7 +4354,14 @@ class SVHeadlessEnv:
             return [(side, max(cand, key=lambda x: x[1].atk + x[1].hp)[1])]
 
         if target == "self":
-            if self_follower is not None and eligible(self_follower):
+            if self_follower is not None and (
+                    eligible(self_follower)
+                    # 線H23：謝幕曲結算時自身已破壞離場，
+                    # eligible 的 hp<=0 守衛使複製自身/複製
+                    # 入手/回手自身全落空；謝幕曲 self 放行
+                    # （其餘 filter 仍由 eligible 把關活者）。
+                    or (trigger == "last_words"
+                        and getattr(self_follower, "hp", 0) <= 0)):
                 return [(p, self_follower)]
             return []
         if target == "attacker":
@@ -7261,9 +7296,17 @@ class SVHeadlessEnv:
                                     if side == p:
                                         _bounced_own.append(_bc)
                             continue
-                        if f not in self.boards[side]:
+                        # 線H23：謝幕曲回手自身——自身已離場，
+                        # 仍回手（墓地/影子已於破壞時登記，
+                        # 不回滾）；滿手直接不回，不發消失監視。
+                        _lw_self = (f is self_follower
+                                    and trigger == "last_words"
+                                    and f not in self.boards[side])
+                        if f not in self.boards[side] \
+                                and not _lw_self:
                             continue
-                        self.boards[side].remove(f)
+                        if not _lw_self:
+                            self.boards[side].remove(f)
                         # Step189 Nai 確認：「離場消失」指血量
                         # 歸 0 時消失，返回手牌不消失、照常回手。
                         # Step165：手牌已滿（9 張）時返回手牌者
@@ -7274,7 +7317,8 @@ class SVHeadlessEnv:
                         # 不一致，且回手不是破壞。消失依 banish
                         # 路徑登記快照並分派雙方消失觸發。
                         if len(self.hands[side]) >= MAX_HAND:
-                            self._vanish_follower(side, f)
+                            if not _lw_self:
+                                self._vanish_follower(side, f)
                         else:
                             _back = dict(f.card_data)
                             _back["_restore_buff_base"] = True
@@ -7619,6 +7663,12 @@ class SVHeadlessEnv:
                                     _dest, f.name, "複製召喚")
                                 continue
                             clone = f.clone()
+                            # 線H23：謝幕曲複製自身——原體已死亡，
+                            # 複製體以當下上限進場（攻/上限含
+                            # buff 沿用 clone；活者受傷複製維持
+                            # 當下血量不變）。
+                            if clone.hp <= 0:
+                                clone.hp = max(1, clone.max_hp)
                             _v2 = (clone.card_data.get(
                                 "effects_v2") or {})
                             kws = list(clone.card_data.get(
@@ -7943,59 +7993,73 @@ class SVHeadlessEnv:
                         _added.append(_gen)
                     self._last_added_hand = _added
                 elif atype == "tutor":
-                    # Step25B：依費用曲線/手牌需求評分選檢索目標
-                    # （_tutor_score），取代牌頂第一張符合者；多張
-                    # 檢索逐張重評（手牌曲線隨之更新）。同分取近
-                    # 牌頂者（index 大），保留舊行為決勝。
-                    ftype = act.get("filter_type", "")
-                    # Step182：檢索入手者登記 just_added_hand
-                    # （此前未登記，後續授予/減費誤落舊登記卡；
-                    # 無符合/滿手時清空）。
-                    _tutored = []
-                    _tutor_seen = []  # Step211：含燒牌名（distinct）
-                    # 延後清單4：卡文「抽出/抽取」者算抽牌
-                    # （counts_as_draw）：滿手燒牌、計
-                    # drawn_this_turn、觸發 card_drawn；
-                    # 「加入手牌」者滿手不取、不計、不觸發。
-                    _as_draw = bool(act.get("counts_as_draw"))
-                    for _ in range(max(0, val)):
-                        if len(self.hands[p]) >= MAX_HAND \
-                                and not _as_draw:
-                            break
-                        hit, hit_key = None, None
-                        for i, c in enumerate(self.decks[p]):
-                            if not self._card_filter_ok(act, c):
+                    # 線A29：檢索受益方——target=opp_leader/both_players
+                    # 原 sim 一律歸執行者（compile
+                    # 敵方/雙方檢索誤入自己手牌）。逐邊執行，
+                    # just_added 只登記自己入手者。
+                    _tutor_sides = ([p, opp] if target == "both_players"
+                                    else [opp] if target == "opp_leader"
+                                    else [p])
+                    _executor = p
+                    _own_tutored = []
+                    for p in _tutor_sides:
+                        # Step25B：依費用曲線/手牌需求評分選檢索目標
+                        # （_tutor_score），取代牌頂第一張符合者；多張
+                        # 檢索逐張重評（手牌曲線隨之更新）。同分取近
+                        # 牌頂者（index 大），保留舊行為決勝。
+                        ftype = act.get("filter_type", "")
+                        # Step182：檢索入手者登記 just_added_hand
+                        # （此前未登記，後續授予/減費誤落舊登記卡；
+                        # 無符合/滿手時清空）。
+                        _tutored = []
+                        _tutor_seen = []  # Step211：含燒牌名（distinct）
+                        # 延後清單4：卡文「抽出/抽取」者算抽牌
+                        # （counts_as_draw）：滿手燒牌、計
+                        # drawn_this_turn、觸發 card_drawn；
+                        # 「加入手牌」者滿手不取、不計、不觸發。
+                        _as_draw = bool(act.get("counts_as_draw"))
+                        for _ in range(max(0, val)):
+                            if len(self.hands[p]) >= MAX_HAND \
+                                    and not _as_draw:
+                                break
+                            hit, hit_key = None, None
+                            for i, c in enumerate(self.decks[p]):
+                                if not self._card_filter_ok(act, c):
+                                    continue
+                                # Step203：distinct_name 檢索須
+                                # 不同名稱（原 tutor 未實作）。
+                                if act.get("distinct_name") and any(
+                                        str(_t.get("name") or "")
+                                        == str(c.get("name") or "")
+                                        for _t in _tutor_seen):
+                                    continue
+                                key = (self._tutor_score(c, p), i)
+                                if hit_key is None or key > hit_key:
+                                    hit, hit_key = i, key
+                            if hit is None:
+                                break
+                            _hit_card = self._stamp_skybound(
+                                self._reset_cost_mods(
+                                    self.decks[p].pop(hit)), p)
+                            _tutor_seen.append(_hit_card)
+                            if len(self.hands[p]) >= MAX_HAND:
+                                self.burned_cards[p].append(
+                                    _hit_card)
                                 continue
-                            # Step203：distinct_name 檢索須
-                            # 不同名稱（原 tutor 未實作）。
-                            if act.get("distinct_name") and any(
-                                    str(_t.get("name") or "")
-                                    == str(c.get("name") or "")
-                                    for _t in _tutor_seen):
-                                continue
-                            key = (self._tutor_score(c, p), i)
-                            if hit_key is None or key > hit_key:
-                                hit, hit_key = i, key
-                        if hit is None:
-                            break
-                        _hit_card = self._stamp_skybound(
-                            self._reset_cost_mods(
-                                self.decks[p].pop(hit)), p)
-                        _tutor_seen.append(_hit_card)
-                        if len(self.hands[p]) >= MAX_HAND:
-                            self.burned_cards[p].append(
-                                _hit_card)
-                            continue
-                        self.hands[p].append(_hit_card)
-                        _tutored.append(_hit_card)
-                        if _as_draw:
-                            self.drawn_this_turn[p] += 1
-                            self._fire_card_drawn(p)
-                    self._last_added_hand = _tutored
-                    # 線D9：檢索看過牌庫後洗牌，牌序不保留
-                    # （已知牌序外洩會讓後續抽牌可預測）。
-                    if val > 0 and self.decks[p]:
-                        self.rng.shuffle(self.decks[p])
+                            self.hands[p].append(_hit_card)
+                            _tutored.append(_hit_card)
+                            if _as_draw:
+                                self.drawn_this_turn[p] += 1
+                                self._fire_card_drawn(p)
+                        self._last_added_hand = _tutored
+                        # 線D9：檢索看過牌庫後洗牌，牌序不保留
+                        # （已知牌序外洩會讓後續抽牌可預測）。
+                        if val > 0 and self.decks[p]:
+                            self.rng.shuffle(self.decks[p])
+                        if p == _tutor_sides[0] and target != "opp_leader":
+                            _own_tutored = list(_tutored)
+                    p = _executor
+                    self._last_added_hand = _own_tutored
                 elif atype == "gain_keyword" and kw:
                     if target:
                         got = targets("self")
