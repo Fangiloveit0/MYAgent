@@ -2065,7 +2065,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     # Step83 訓練診斷：loss/梯度範數/pi 形狀 EMA，驗證時
     # 印出分辨「學不動」原因（loss 不降、梯度消失/爆炸、
     # pi 塌縮到結束回合），舊版完全無此輸出。
-    _diag = {"loss_ema": None, "grad_norm_ema": None,
+    _diag = {"loss_ema": None, "policy_loss_ema": None,
+             "value_loss_ema": None, "grad_norm_ema": None,
              "pi_end_turn_ema": None, "pi_entropy_ema": None,
              "updates": 0, "skipped_nonfinite": 0}
     # Step78：載入沙盒回饋樣本（缺檔明示，不假裝有資料）
@@ -2440,9 +2441,9 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 logits, v_pred = model(g_b, hm_b, mb_b, ob_b)
                 _policy_loss = -(pi_b * F.log_softmax(
                     logits, dim=-1)).sum(dim=-1).mean()
+                _value_loss = F.mse_loss(v_pred, z_b)
                 loss = (POLICY_LOSS_WEIGHT * _policy_loss
-                        + VALUE_LOSS_WEIGHT
-                        * F.mse_loss(v_pred, z_b))
+                        + VALUE_LOSS_WEIGHT * _value_loss)
                 if not math.isfinite(float(loss.detach())):
                     # loss 非有限：跳過本步不更新，避免 NaN
                     # 污染權重後被 checkpoint 存下
@@ -2462,8 +2463,14 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 optimizer.step()
                 episode_loss = float(loss.detach())
                 _diag["updates"] += 1
+                # 線F11：policy/value 分項 EMA，總 loss 看不出
+                # 哪一頭主導/停滯（平衡不可觀測）。
                 for _key, _value in (
                         ("loss_ema", episode_loss),
+                        ("policy_loss_ema",
+                         float(_policy_loss.detach())),
+                        ("value_loss_ema",
+                         float(_value_loss.detach())),
                         ("grad_norm_ema",
                          float(_gnorm) if _gnorm is not None
                          else None)):
@@ -2477,6 +2484,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 and ep % _val_every == 0):
             print(f"[Brain V2] 訓練診斷 ep{ep}：loss "
                   f"{_diag['loss_ema'] if _diag['loss_ema'] is None else round(_diag['loss_ema'], 4)}、"
+                  f"policy {_diag['policy_loss_ema'] if _diag['policy_loss_ema'] is None else round(_diag['policy_loss_ema'], 4)}、"
+                  f"value {_diag['value_loss_ema'] if _diag['value_loss_ema'] is None else round(_diag['value_loss_ema'], 4)}、"
                   f"梯度範數 "
                   f"{_diag['grad_norm_ema'] if _diag['grad_norm_ema'] is None else round(_diag['grad_norm_ema'], 4)}、"
                   f"pi 結束回合質量 "

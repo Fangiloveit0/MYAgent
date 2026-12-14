@@ -67,6 +67,9 @@ TriggerType = Literal[
     "discarded",         # 此卡被捨棄時
     "clash",             # 交戰時（與從者戰鬥，攻擊/被攻擊皆）
     "ally_evolved",      # 自己的從者進化時（常駐/紋章/信仰）
+    "ally_super_evolved",  # 線E12 自己的從者超進化時
+    "opp_evolved",       # 線E12 敵方從者進化時
+    "opp_super_evolved",  # 線E12 敵方從者超進化時
     "enhance_played",    # 自己以爆能強化使用卡片時
     "amulet_act",        # 場上：自己進行護符策動時
     "evidence_act",      # 場上：自己進行證據護符策動時
@@ -74,6 +77,8 @@ TriggerType = Literal[
     "amulet_fusion",     # 自己將護符卡進行融合時
     "ally_card_vanished",# 自己卡片在戰場消失時（非破壞離場）
     "ally_amulet_destroyed", # 自己的護符卡被破壞時（Step99 D2）
+    "opp_follower_destroyed", # 敵方從者被破壞時（線B12）
+    "opp_amulet_destroyed",   # 敵方護符被破壞時（線B12）
     "opp_card_vanished", # 敵方從者卡在戰場上消失時（Step99 D2）
     "sequential_end_of_turn", # 依序發動（sequence_index）
     "leader_healed",     # 自己主戰者回復生命時
@@ -655,19 +660,20 @@ _TRIGGER_MARKERS = [
     ("每個玩家的回合開始時", "unsupported"),
     ("每個玩家回合結束時", "unsupported"),
     ("每個玩家回合開始時", "unsupported"),
-    ("自己的其他從者超進化時", "unsupported"),
-    ("自己的其他從者進化時", "unsupported"),
-    ("自己的從者超進化時", "unsupported"),
-    ("自己的從者進化時", "unsupported"),
-    ("敵方從者超進化時", "unsupported"),
-    ("敵方從者進化時", "unsupported"),
-    ("其他從者超進化時", "unsupported"),
-    ("其他從者進化時", "unsupported"),
+    ("自己的其他從者超進化時", "ally_super_evolved"),
+    ("自己的其他從者進化時", "ally_evolved"),
+    ("自己的從者超進化時", "ally_super_evolved"),
+    ("自己的從者進化時", "ally_evolved"),
+    ("敵方從者超進化時", "opp_super_evolved"),
+    ("敵方從者進化時", "opp_evolved"),
+    ("其他從者超進化時", "ally_super_evolved"),
+    ("其他從者進化時", "ally_evolved"),
     ("敵方主戰者受到傷害時", "unsupported"),
-    ("敵方從者被破壞時", "unsupported"),
-    ("敵方的從者被破壞時", "unsupported"),
-    ("自己的護符被破壞時", "unsupported"),
-    ("敵方護符被破壞時", "unsupported"),
+    ("敵方從者被破壞時", "opp_follower_destroyed"),
+    ("敵方的從者被破壞時", "opp_follower_destroyed"),
+    ("自己的護符被破壞時", "ally_amulet_destroyed"),
+    ("敵方護符被破壞時", "opp_amulet_destroyed"),
+    ("敵方的護符被破壞時", "opp_amulet_destroyed"),
     ("護符被破壞時", "unsupported"),
     ("自己使用護符時", "unsupported"),
     ("敵方使用護符時", "unsupported"),
@@ -939,6 +945,12 @@ _VALUE_SOURCES = [
     (r"連携數量|連携數", "rally_count"),
     (r"回合數|目前回合", "turn"),
     (r"缺少的生命|已損失的生命", "hp_missing"),
+    # 線C13：等同於此從者/自身攻擊力（原 needs_llm，sim 有
+    # self_atk 來源）；須帶此/自身前綴，裸「攻擊力」可能指
+    # 指定目標不臆測。
+    (r"(?:此從者|自身|這張卡片?)的?攻擊力", "self_atk"),
+    (r"(?:此從者|自身|這張卡片?)的?生命值", "self_hp"),
+    (r"(?:此從者|自身|這張卡片?)的?費用", "self_cost"),
 ]
 
 
@@ -1035,7 +1047,7 @@ def _extract_actions(segment: str, token_stat_map=None):
                              value_source=src))
         else:
             needs_llm = True
-    if m := re.search(r"敵方全體從者[^。；;]*?等同於([^。；;，,]+?)的傷害", seg):
+    if m := re.search(r"敵方全體從者(?!分配)[^。；;]*?等同於([^。；;，,]+?)的傷害", seg):
         src = _value_source_of(m.group(1))
         if src:
             acts.append(_act("dmg_follower", 1, target="all_opp_followers",
@@ -1089,6 +1101,37 @@ def _extract_actions(segment: str, token_stat_map=None):
     else:
         for m in re.finditer(r"(?:抽取|抽)" + _NUM + r"張(?:卡片|牌)?", seg):
             acts.append(_act("draw", _n(m.group(1))))
+
+    # --- 分配傷害（線C13：原無句式，「對敵方全體從者分配
+    # 5點」誤解析為全體各5點 dmg_all_opp；總量分配須用
+    # distribute_damage，與覆寫卡一致）。解析後遮罩該段，
+    # 避免下方全體傷害句式重複命中。---
+    _dist_pats = [
+        (r"(?:對|給予)敵(?:方)?(?:全部|全體)(?:的)?從者(?:與|和|及)敵方(?:的)?主戰者分配(?:總計|合計)?" + _NUM + r"點(?:傷害)?",
+         "all_opp_followers_and_leader"),
+        (r"(?:對|給予)敵(?:方)?(?:全部|全體)(?:的)?從者分配(?:總計|合計)?" + _NUM + r"點(?:傷害)?",
+         "all_opp_followers"),
+        (r"分配(?:總計|合計)?" + _NUM + r"點傷害給敵(?:方)?(?:全部|全體)(?:的)?從者",
+         "all_opp_followers"),
+    ]
+    for _pat, _tgt in _dist_pats:
+        if m := re.search(_pat, seg):
+            acts.append(_act("distribute_damage", _n(m.group(1)),
+                             target=_tgt))
+            seg = seg[:m.start()] + "。" + seg[m.end():]
+            break
+    else:
+        if m := re.search(
+                r"(?:對|給予)敵(?:方)?(?:全部|全體)(?:的)?從者分配"
+                r"(?:等同於|等於)([^。；;，,]+?)的?(?:總)?傷害", seg):
+            _src = _value_source_of(m.group(1))
+            if _src:
+                acts.append(_act("distribute_damage", 1,
+                                 target="all_opp_followers",
+                                 value_source=_src))
+                seg = seg[:m.start()] + "。" + seg[m.end():]
+            else:
+                needs_llm = True
 
     # --- 傷害：全體/隨機/指定/主戰者/自傷/雙方 ---
     dmg_done = any(a["action_type"] in ("dmg_follower", "dmg_face")
@@ -1147,6 +1190,11 @@ def _extract_actions(segment: str, token_stat_map=None):
                              **_filter_cost_kwargs(m.group(0))))
         if m := re.search(r"給予攻擊者" + _NUM + r"點傷害", seg):
             acts.append(_act("dmg_follower", _n(m.group(1)), target="attacker"))
+        # 線C13：自傷句式（原無解析，靜默丟失）
+        if m := re.search(r"(?:給予|對)(?:自身|此從者)" + _NUM
+                          + r"點傷害", seg):
+            acts.append(_act("dmg_follower", _n(m.group(1)),
+                             target="self"))
         # 指定傷害（排除隨機句式已處理者：指定句式不含「隨機」前綴）
         for m in re.finditer(
                 r"(?:(?<!隨機)(?<!隨機給予)(?<!隨機對)1個" + _CF + r"敵方" + _CF + r"從者"
@@ -1255,37 +1303,96 @@ def _extract_actions(segment: str, token_stat_map=None):
         acts.append(_act("destroy_follower", target="self"))
 
     # --- 回復：主戰者/至上限/從者（Step34A 全體/敵方主戰者）---
+    # 線C12：雙方主戰者/全體從者/隨機/任意指定/自身回復原漏解析，
+    # 「此從者回復N點生命」更被通用句式誤判為主戰者回復；
+    # 同段我方+敵方主戰者各回復原 elif 鏈只取第一個。
     if any(a["action_type"] == "heal" for a in acts):
         pass  # 變量回復已處理，避免常數句式重複
-    elif re.search(r"回復(?:自己的|我方)?主戰者至上限|主戰者回復至上限"
-                   r"|自己的生命值回復至上限|生命值回復至上限", seg):
-        acts.append(_act("heal", 1, target="my_leader",
-                         value_source="hp_missing"))
-    elif m := re.search(r"回復(?:1個|指定1個)" + _CF + r"敵方" + _CF
-                        + r"從者" + _NUM + r"點", seg):
-        acts.append(_act("heal", _n(m.group(1)),
-                         target="chosen_opp_follower",
-                         **_filter_cost_kwargs(m.group(0))))
-    elif m := re.search(r"回復敵方主戰者" + _NUM + r"點", seg):
-        acts.append(_act("heal", _n(m.group(1)), target="opp_leader"))
-    elif m := re.search(r"回復(?:1個|指定1個)" + _CF + r"自己的" + _CF
-                        + r"從者" + _NUM + r"點", seg):
-        acts.append(_act("heal", _n(m.group(1)), target="chosen_my_follower",
-                         **_filter_cost_kwargs(m.group(0))))
-    elif m := re.search(r"(?:回復自己的全體" + _CF + r"從者|回復所有自己的"
-                        + _CF + r"從者|自己的全體" + _CF + r"從者回復|"
-                        r"所有自己的" + _CF + r"從者回復)"
-                        + _NUM + r"點", seg):
-        acts.append(_act("heal", _n(m.group(1)), target="all_my_followers",
-                         **_filter_cost_kwargs(m.group(0))))
     else:
-        for pat in (r"回復(?:自己的|我方)?主戰者" + _NUM + r"點",
-                    r"(?:自己的|我方)主戰者回復" + _NUM + r"點",
-                    r"回復" + _NUM + r"點生命"):
-            if m := re.search(pat, seg):
-                if not any(a["action_type"] == "heal" for a in acts):
-                    acts.append(_act("heal", _n(m.group(1)), target="my_leader"))
-                break
+        _healed_leader = False
+        if m := re.search(r"(?:回復雙方(?:玩家)?主戰者|雙方(?:玩家)?"
+                          r"主戰者(?:各)?回復|回復兩方主戰者)"
+                          + _NUM + r"點", seg):
+            acts.append(_act("heal", _n(m.group(1)),
+                             target="both_leaders"))
+            _healed_leader = True
+        elif re.search(r"回復(?:自己的|我方)?主戰者至上限|主戰者回復至上限"
+                       r"|自己的生命值回復至上限|生命值回復至上限", seg):
+            acts.append(_act("heal", 1, target="my_leader",
+                             value_source="hp_missing"))
+            _healed_leader = True
+        else:
+            if m := re.search(r"回復敵方主戰者" + _NUM + r"點"
+                              r"|敵方主戰者回復" + _NUM + r"點", seg):
+                acts.append(_act(
+                    "heal", _n(m.group(1) or m.group(2)),
+                    target="opp_leader"))
+                _healed_leader = True
+            if m := re.search(r"回復(?:自己的|我方)主戰者" + _NUM
+                              + r"點|(?:自己的|我方)主戰者回復"
+                              + _NUM + r"點", seg):
+                acts.append(_act(
+                    "heal", _n(m.group(1) or m.group(2)),
+                    target="my_leader"))
+                _healed_leader = True
+        if m := re.search(r"(?:回復(?:隨機|任意)" + _NUM + r"個"
+                          r"(自己的|我方|敵方)?" + _CF + r"從者"
+                          + _NUM + r"點)", seg):
+            _tgt = ("random_my_follower"
+                    if m.group(2) in ("自己的", "我方")
+                    else "random_opp_follower"
+                    if m.group(2) == "敵方" else "random_follower")
+            acts.append(_act("heal", _n(m.group(3)), target=_tgt,
+                             target_count=_n(m.group(1)),
+                             **_filter_cost_kwargs(m.group(0))))
+        elif m := re.search(r"回復(?:1個|指定1個)" + _CF + r"敵方"
+                            + _CF + r"從者" + _NUM + r"點", seg):
+            acts.append(_act("heal", _n(m.group(1)),
+                             target="chosen_opp_follower",
+                             **_filter_cost_kwargs(m.group(0))))
+        elif m := re.search(r"回復(?:1個|指定1個)" + _CF + r"自己的"
+                            + _CF + r"從者" + _NUM + r"點", seg):
+            acts.append(_act("heal", _n(m.group(1)),
+                             target="chosen_my_follower",
+                             **_filter_cost_kwargs(m.group(0))))
+        elif m := re.search(r"回復(?:1個|指定1個)" + _CF + r"從者"
+                            + _NUM + r"點", seg):
+            acts.append(_act("heal", _n(m.group(1)),
+                             target="chosen_any_follower",
+                             **_filter_cost_kwargs(m.group(0))))
+        elif m := re.search(r"(?:回復敵方全體" + _CF + r"從者"
+                            r"|回復所有敵方" + _CF + r"從者"
+                            r"|敵方全體" + _CF + r"從者回復"
+                            r"|所有敵方" + _CF + r"從者回復)"
+                            + _NUM + r"點", seg):
+            acts.append(_act("heal", _n(m.group(1)),
+                             target="all_opp_followers",
+                             **_filter_cost_kwargs(m.group(0))))
+        elif m := re.search(r"(?:回復自己的全體" + _CF + r"從者|回復所有自己的"
+                            + _CF + r"從者|自己的全體" + _CF + r"從者回復|"
+                            r"所有自己的" + _CF + r"從者回復)"
+                            + _NUM + r"點", seg):
+            acts.append(_act("heal", _n(m.group(1)),
+                             target="all_my_followers",
+                             **_filter_cost_kwargs(m.group(0))))
+        elif m := re.search(r"(?:回復(?:所有|全體)" + _CF + r"從者"
+                            r"|(?:所有|全體)" + _CF + r"從者回復)"
+                            + _NUM + r"點", seg):
+            acts.append(_act("heal", _n(m.group(1)),
+                             target="all_followers",
+                             **_filter_cost_kwargs(m.group(0))))
+        elif m := re.search(r"(?:此從者回復|回復此從者|自身回復"
+                            r"|回復自身)" + _NUM + r"點", seg):
+            acts.append(_act("heal", _n(m.group(1)), target="self"))
+        if not _healed_leader and not any(
+                a["action_type"] == "heal" for a in acts):
+            for pat in (r"回復(?:自己的|我方)?主戰者" + _NUM + r"點",
+                        r"(?:自己的|我方)主戰者回復" + _NUM + r"點",
+                        r"回復" + _NUM + r"點生命"):
+                if m := re.search(pat, seg):
+                    acts.append(_act("heal", _n(m.group(1)),
+                                     target="my_leader"))
+                    break
 
     # --- PP：跳費/回復當回合/敵方減 PP ---
     if m := re.search(r"敵方[^。；;]*?PP最大值-" + _NUM, seg):
@@ -1961,8 +2068,19 @@ def _extract_actions(segment: str, token_stat_map=None):
         acts.append(_act("shuffle_hand_to_deck", 9))
     elif m := re.search(r"將" + _NUM + r"張手牌洗(?:入|回)牌組", seg):
         acts.append(_act("shuffle_hand_to_deck", _n(m.group(1))))
-    if m := re.search(r"生命上限\+" + _NUM, seg):
-        acts.append(_act("gain_max_hp", _n(m.group(1))))
+    # 線C12：生命上限主體區分——敵方主戰者帶 side、負值照記；
+    # 從者主體的生命上限+N 語意未查證，標 needs_llm 不誤加主戰者。
+    if m := re.search(r"敵方主戰者生命上限([+\-])" + _NUM, seg):
+        acts.append(_act("gain_max_hp",
+                         _n(m.group(2)) if m.group(1) == "+"
+                         else -_n(m.group(2)), side="opp"))
+    elif re.search(r"(?:此從者|該從者|自己的從者|敵方從者)"
+                   r"[^。；;]*?生命上限[+\-]", seg):
+        needs_llm = True
+    elif m := re.search(r"生命上限([+\-])" + _NUM, seg):
+        acts.append(_act("gain_max_hp",
+                         _n(m.group(2)) if m.group(1) == "+"
+                         else -_n(m.group(2))))
     if m := re.search(r"證據\+" + _NUM, seg):
         acts.append(_act("gain_evidence", _n(m.group(1))))
     if m := re.search(r"證據-" + _NUM, seg):
@@ -2199,17 +2317,19 @@ def _extract_actions(segment: str, token_stat_map=None):
                          target="chosen_opp_follower",
                          target_count=_n(m.group(1))))
     # 攻防過濾指定目標（攻擊力/生命值N以下/以上）
-    _SF = r"(?:攻擊力|生命值)(?:為)?\d+(?:以下|以上)"
+    _SF = r"(?:攻擊力|生命值|費用)(?:為)?\d+(?:以下|以上)"
     if m := re.search(r"(?:破壞|消滅)(?:1個|指定1個)?" + _SF
                       + r"的?敵方從者", seg):
         acts.append(_act("destroy_opp_follower",
                          target="chosen_opp_follower",
-                         **_filter_stat_kwargs(m.group(0))))
+                         **_filter_stat_kwargs(m.group(0)),
+                         **_filter_cost_kwargs(m.group(0))))
     elif m := re.search(r"(?:給予|對)(?:1個|指定1個)?" + _SF
                         + r"的?敵方從者[^。；;]*?" + _NUM + r"點傷害", seg):
         acts.append(_act("dmg_follower", _n(m.group(1)),
                          target="chosen_opp_follower",
-                         **_filter_stat_kwargs(m.group(0))))
+                         **_filter_stat_kwargs(m.group(0)),
+                         **_filter_cost_kwargs(m.group(0))))
     # 選擇目標後接效果（選擇1個敵方從者。給予其N點傷害/返回手牌）
     if m := re.search(r"選擇1個敵方從者[。；;，,]?(?:給予其|對其造成)"
                       + _NUM + r"點傷害", seg):
@@ -2690,6 +2810,11 @@ def _split_segments(raw_text: str):
             class_prefix = next(
                 (c for c in _CLASS_ZH if c in part), "") \
                 if current == "ally_follower_entered" else ""
+            # 線E12：「其他從者進化時」以 token 保留
+            # event_other（sim 以 context 判定非自身）
+            if "其他" in part and current in (
+                    "ally_evolved", "ally_super_evolved"):
+                class_prefix = "\x00OTHER\x00"
             continue
         if part and part.strip(" 。；;，,"):
             # Step74：觸發前綴殘渣（敵方抽牌時/自己的其他從者
@@ -2947,6 +3072,9 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                     r"[（(]?(?:可重複策動|可多次策動|策動次數不限"
                     r"|每回合可策動多次|重複策動)[）)]?", "", segment)
         act_fields = {}
+        if "\x00OTHER\x00" in segment:
+            segment = segment.replace("\x00OTHER\x00", "")
+            act_fields["event_other"] = True
         if act_cost:
             act_fields["act_cost"] = act_cost
         if act_repeatable:

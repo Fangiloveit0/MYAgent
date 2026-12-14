@@ -115,9 +115,17 @@ def save_train_state(state, base_dir=None):
 
 def planned_train_steps(new_samples, batch_size=128) -> int:
     """replay ratio控制：steps≈新樣本×ratio/batch，封頂防過擬合舊buffer。"""
-    if int(new_samples or 0)<=0: return 0
-    return max(1,min(SANDBOX_MAX_TRAIN_STEPS,
-        int(round(int(new_samples)*SANDBOX_REPLAY_RATIO/max(1,int(batch_size))))))
+    # 線E11：非有限/非數值輸入回退（原 NaN 直接 ValueError
+    # 中止訓練；batch<=0 原以1計使 steps 封頂64、重播比例
+    # 暴增16倍過擬合舊 buffer）。
+    try: ns = float(new_samples or 0)
+    except (TypeError, ValueError): ns = 0.0
+    if not math.isfinite(ns) or ns <= 0: return 0
+    try: bs = int(batch_size)
+    except (TypeError, ValueError): bs = 128
+    if bs <= 0: bs = 128
+    return max(1, min(SANDBOX_MAX_TRAIN_STEPS,
+        int(round(ns * SANDBOX_REPLAY_RATIO / bs))))
 
 def awr_weights(advantages, beta=AWR_BETA, w_max=AWR_W_MAX):
     """AWR 權重（純函式）：batch 標準化 advantage 後
@@ -132,6 +140,14 @@ def awr_weights(advantages, beta=AWR_BETA, w_max=AWR_W_MAX):
     std = float(a.std())
     z = (a - float(a.mean())) / std if std > 1e-8 else a - float(a.mean())
     w = np.clip(np.exp(z / max(1e-6, float(beta))), 0.0, float(w_max))
+    # 線F11 損失平衡：未正規化時 w.mean 隨 batch 組成浮動
+    # 2.3~4.3（探測實測），policy 梯度尺度跟著浮動且壓過
+    # value（0.5*Huber）約 8~16 倍，共用 trunk 幾乎只學
+    # policy。正規化 mean=1 只改整體尺度、不改相對權重，
+    # ESS 對尺度不變；policy_loss 跨輪亦可比較。
+    _mean = float(w.mean())
+    if _mean > 0 and math.isfinite(_mean):
+        w = w / _mean
     ess = float(w.sum() ** 2 / max(1e-12, float((w ** 2).sum())) / a.size)
     return w, ess
 
@@ -145,6 +161,8 @@ def explore_rate(total_steps=0) -> float:
     """課程探索率：P1(<=2000步)0.15、P2 0.10、P3(>=10000)0.05。"""
     try: t = float(total_steps or 0)
     except (TypeError, ValueError): t = 0.0
+    if t != t or abs(t) == float("inf") or t < 0:
+        t = 0.0  # 線E14：與課程階段一致，壞步數回 P1
     return 0.15 if t <= 2000 else 0.05 if t >= 10000 else 0.10
 
 def training_health(metrics, value_ev=None) -> dict:
@@ -984,13 +1002,21 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         before = [p.detach().clone() for p in model.parameters()]
         opt = torch.optim.AdamW(model.parameters(), lr=lr,
                                 weight_decay=1e-4)
-        rng = np.random.default_rng(seed)
+        # 線E11：seed 固定使每輪抽到相同索引序列（buffer
+        # 大小相近時反覆訓練同批樣本）；混入累積樣本數與
+        # 總步數使每輪抽樣不同。
+        rng = np.random.default_rng(
+            int(seed) + int(_cum) * 1000003
+            + int(_state.get("total_steps") or 0))
         n = len(arrays["target"]); losses = []
         ent_c = entropy_coef(_state.get("total_steps") or 0)
         ess_list = []; _ev_z = []; _ev_v = []; _pl = []; _vl = []; _ent = []
         model.train()
         for _step_i in range(max(1, int(steps))):
-            idx = rng.integers(0, n, size=min(batch_size, n))
+            # 線E11：batch 內不放回抽樣（原 integers 放回，
+            # 同一樣本單 batch 重複出現降低多樣性）。
+            idx = rng.choice(n, size=min(batch_size, n),
+                             replace=False)
             t = lambda k: torch.tensor(  # noqa: E731
                 arrays[k][idx].astype(np.float32), device=device)
             logits, v = model(t("g"), t("hand"), t("my_b"), t("opp_b"))
@@ -1009,7 +1035,15 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             logp = F.log_softmax(logits, dim=-1)
             policy_loss = -(w * logp.gather(
                 1, act.unsqueeze(1)).squeeze(1)).mean()
-            entropy = -(logp.exp() * logp).sum(-1).mean()
+            # 線F11：entropy bonus 只算 pi 支撐（合法動作，
+            # pi 對非法恆 0）；舊版對全部 246 logits 攤平，
+            # 系統性把機率推向非法動作且 train_entropy
+            # 上限 ln246 與合法集 ln(~20) 不可比。
+            _sup = (pi > 0).to(logits.dtype)
+            _mlogp = F.log_softmax(
+                logits.masked_fill(pi <= 0, -1e9), dim=-1)
+            entropy = -(_sup * _mlogp.exp()
+                        * _mlogp).sum(-1).mean()
             _value_loss = F.huber_loss(v, z, delta=1.0)
             loss = (policy_loss - ent_c * entropy
                     + VALUE_LOSS_WEIGHT * _value_loss)

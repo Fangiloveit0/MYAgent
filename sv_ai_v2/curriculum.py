@@ -287,6 +287,8 @@ def sandbox_curriculum_phase(total_steps=0) -> dict:
     控制牌比例上限與探索率隨階段調整。"""
     try: t = float(total_steps or 0)
     except (TypeError, ValueError): t = 0.0
+    if not math.isfinite(t) or t < 0:
+        t = 0.0  # 線E14：NaN 原誤判 P2、inf 誤判 P3
     if t <= 2000:
         return {"phase": "P1", "control_cap": 0.10, "explore": 0.15}
     if t >= 10000:
