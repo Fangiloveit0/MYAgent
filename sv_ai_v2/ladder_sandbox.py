@@ -107,16 +107,38 @@ MIN_GAMES_BEFORE_ELIMINATION = 30
 MAX_ELIMINATIONS_PER_CLASS_PER_ROUND = 3
 
 
+def _safe_int(value, default=0):
+    """線B24：壞值/NaN/Inf/bool 安全轉 int（原 int(inf)
+    OverflowError、int("x") 使沙盒整段崩潰）。"""
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if number != number or abs(number) == float("inf"):
+        return default
+    return int(number)
+
+
+def _safe_float(value, default=0.0):
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if number == number \
+        and abs(number) != float("inf") else default
+
+
 def default_max_eliminations(agents_per_class) -> int:
     """每輪每職業淘汰上限預設（Step69 依名額比例）。
 
     固定 3 名在 10 名/職業是 30% 汰換率，100 名/職業只剩
     3%、演進太慢；改約 10%（10->3 下限、40->4、100->10），
     仍避免零和下單輪刪掉半個族群。"""
-    try:
-        n = int(agents_per_class)
-    except (TypeError, ValueError):
-        n = AGENTS_PER_CLASS
+    n = _safe_int(agents_per_class, AGENTS_PER_CLASS)
     return max(MAX_ELIMINATIONS_PER_CLASS_PER_ROUND,
                -(-max(1, n) // 10))
 DEFAULT_GAMES_PER_AGENT_PER_ROUND = 6
@@ -204,8 +226,8 @@ def save_selected_user_decks(base_dir, names):
 def filter_user_decks(user_decks, selected):
     if selected is None:
         return list(user_decks or [])
-    return [d for d in user_decks or []
-            if str(d.get("name") or "") in selected]
+    return [d for d in user_decks or [] if isinstance(d, dict)
+            and str(d.get("name") or "") in selected]
 
 
 def selected_meta_path(base_dir=None):
@@ -236,8 +258,8 @@ def save_selected_meta(base_dir, slugs):
 def filter_meta_pool(meta_pool, selected):
     if not selected:
         return list(meta_pool or [])
-    return [a for a in meta_pool or []
-            if str(a.get("slug") or "") in selected]
+    return [a for a in meta_pool or [] if isinstance(a, dict)
+            and str(a.get("slug") or "") in selected]
 
 SANDBOX_HINT = (
     "天梯沙盒：每職業 AI 數量可調整（預設 10、範圍 "
@@ -269,7 +291,7 @@ def parse_agents_per_class(value, default=AGENTS_PER_CLASS) -> int:
             f"{MAX_AGENTS_PER_CLASS} 的整數")
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(
             f"每職業 AI 數量須為 {MIN_AGENTS_PER_CLASS}-"
             f"{MAX_AGENTS_PER_CLASS} 的整數") from None
@@ -299,7 +321,7 @@ def parse_sandbox_workers(value, default=DEFAULT_SANDBOX_WORKERS) -> int:
         raise ValueError("同時打牌 worker 數須為自動或正整數")
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(
             "同時打牌 worker 數須為自動/1/2/4/8") from None
     if isinstance(value, float) and not value.is_integer():
@@ -366,9 +388,15 @@ def apply_deck_diff(baseline_ids, diff) -> list:
     counts = Counter(map(str, baseline_ids or []))
     diff = diff or {}
     for cid, qty in (diff.get("remove") or {}).items():
-        counts[str(cid)] -= int(qty)
+        qty = _safe_int(qty, -1)
+        if qty < 0:  # 線B24：負 remove 原反向增牌還原出假牌組
+            raise ValueError(f"差異還原失敗：{cid} 張數為負")
+        counts[str(cid)] -= qty
     for cid, qty in (diff.get("add") or {}).items():
-        counts[str(cid)] += int(qty)
+        qty = _safe_int(qty, -1)
+        if qty < 0:
+            raise ValueError(f"差異還原失敗：{cid} 張數為負")
+        counts[str(cid)] += qty
     deck = []
     for cid in sorted(counts):
         if counts[cid] < 0:
@@ -380,8 +408,10 @@ def apply_deck_diff(baseline_ids, diff) -> list:
 def deck_diff_size(diff) -> int:
     """差異總張數（多帶+少帶），0 表示與基準相同。"""
     diff = diff or {}
-    return (sum(int(v) for v in (diff.get("add") or {}).values())
-            + sum(int(v) for v in (diff.get("remove") or {}).values()))
+    return (sum(max(0, _safe_int(v))
+                for v in (diff.get("add") or {}).values())
+            + sum(max(0, _safe_int(v))
+                  for v in (diff.get("remove") or {}).values()))
 
 
 def format_deck_diff_vs_baseline(agent, db=None) -> str:
@@ -462,24 +492,26 @@ def deduplicate_agents(state) -> list:
         agent["fingerprint"] = fp
         by_fp.setdefault(fp, []).append(agent)
     removed = []
-    keep_ids = {a.get("id") for a in agents
-                if len(a.get("deck_ids") or []) != 40}
+    # 線B24：以物件身分保留（id=None/重複 id 原 keep_ids
+    # 碰撞，去重宣告移除卻兩名都留）
+    keep_objs = {id(a) for a in agents
+                 if len(a.get("deck_ids") or []) != 40}
     for fp, group in by_fp.items():
         ranked = sorted(
             group,
             key=lambda a: (a.get("origin") == "user_imported",
-                           float(a.get("cr") or 0),
+                           _safe_float(a.get("cr"), INITIAL_CR),
                            agent_winrate(a) or 0,
-                           int(a.get("games") or 0)),
+                           _safe_int(a.get("games"))),
             reverse=True)
-        keep_ids.add(ranked[0].get("id"))
+        keep_objs.add(id(ranked[0]))
         for agent in ranked[1:]:
             _attach_baseline(state, agent,
                              agent.get("baseline_id"))
             record = _agent_summary(agent)
             record.update({
                 "reason": "duplicate_fingerprint",
-                "eliminated_round": int(state.get("round") or 0),
+                "eliminated_round": _safe_int(state.get("round")),
                 "baseline_id": agent.get("baseline_id"),
                 "baseline_name": agent.get("baseline_name"),
                 "deck_diff": agent.get("deck_diff"),
@@ -488,7 +520,7 @@ def deduplicate_agents(state) -> list:
             removed.append(record)
     if removed:
         state["agents"] = [a for a in agents
-                           if a.get("id") in keep_ids]
+                           if id(a) in keep_objs]
         if len(state.get("eliminated") or []) > \
                 ELIMINATED_ARCHIVE_LIMIT:
             state["eliminated"] = state["eliminated"][
@@ -497,11 +529,13 @@ def deduplicate_agents(state) -> list:
 
 
 def agent_winrate(agent):
-    games = int((agent or {}).get("games") or 0)
+    games = _safe_int((agent or {}).get("games"))
     if games <= 0:
         return None
-    return round((int(agent.get("wins") or 0)
-                  + 0.5 * int(agent.get("draws") or 0)) / games, 4)
+    # 線B24：勝場>局數的損壞統計原回 >1 勝率污染排序/顯示
+    rate = (max(0, _safe_int(agent.get("wins")))
+            + 0.5 * max(0, _safe_int(agent.get("draws")))) / games
+    return round(min(1.0, max(0.0, rate)), 4)
 
 
 def origin_label(agent) -> str:
@@ -546,6 +580,22 @@ def load_state(base_dir=None):
     for key in state:
         if key in data:
             state[key] = data[key]
+    # 線B24：損壞狀態正規化（非 dict agent/字串計數原使
+    # load_state 直接崩潰、整夜沙盒無法續跑）
+    state["agents"] = [a for a in state["agents"]
+                       if isinstance(a, dict)]
+    for _key in ("round", "total_games"):
+        state[_key] = max(0, _safe_int(state.get(_key)))
+    state["next_agent_seq"] = max(
+        1, _safe_int(state.get("next_agent_seq"), 1))
+    for _agent in state["agents"]:
+        for _key in ("games", "wins", "losses", "draws",
+                     "first_games", "first_wins", "generation",
+                     "created_round"):
+            if _key in _agent:
+                _agent[_key] = max(0, _safe_int(_agent.get(_key)))
+        if "class_id" in _agent:
+            _agent["class_id"] = _safe_int(_agent.get("class_id"))
     if not isinstance(state["eliminated"], list):
         state["eliminated"] = []
     if not isinstance(state["history"], list):
@@ -575,7 +625,7 @@ def load_state(base_dir=None):
         record["deck_ids"] = deck
     # Step63 遷移：舊版（起始/淘汰 1000）狀態整體 +500，
     # 避免既有 AI 在新淘汰門檻 1500 下被整批誤刪；只遷移一次。
-    if int(data.get("cr_scale_version") or 1) < 3:  # +500 僅舊版
+    if _safe_int(data.get("cr_scale_version"), 1) < 3:  # +500 僅舊版
         for agent in state["agents"]:
             if isinstance(agent, dict):
                 try:
@@ -594,11 +644,10 @@ def load_state(base_dir=None):
     # Step70 v3：既有 CR 不回溯重算，僅截斷超過 2400 者
     for record in list(state["agents"]) + list(state["eliminated"]):
         if isinstance(record, dict) and "cr" in record:
-            try:
-                record["cr"] = round(
-                    min(2400.0, max(100.0, float(record["cr"]))), 1)
-            except (TypeError, ValueError):
-                record["cr"] = INITIAL_CR
+            # 線B24：CR NaN 原 min/max 夾成 100，下一輪
+            # 必被淘汰；非有限/壞值回退起始分重新定位
+            record["cr"] = round(min(2400.0, max(
+                100.0, _safe_float(record["cr"], INITIAL_CR))), 1)
     state["cr_scale_version"] = CR_SCALE_VERSION
     # Step64：舊狀態無 agents_per_class 時由現役名額推斷
     try:
@@ -608,7 +657,7 @@ def load_state(base_dir=None):
             state.get("agents_per_class"))
     except ValueError:
         counts = Counter(
-            int(a.get("class_id") or 0)
+            _safe_int(a.get("class_id"))
             for a in state["agents"] if isinstance(a, dict))
         inferred = max([counts.get(cid, 0) for cid in CLASS_IDS]
                        or [AGENTS_PER_CLASS])
@@ -1159,7 +1208,7 @@ def resize_roster(state, db, meta_pool=None,
     retired = []
     for class_id in CLASS_IDS:
         roster = [a for a in state["agents"]
-                  if int(a.get("class_id") or 0) == class_id]
+                  if _safe_int(a.get("class_id")) == class_id]
         if len(roster) <= target:
             continue
         ranked = sorted(
@@ -1359,12 +1408,17 @@ def _record_result(agent_a, agent_b, outcome):
     """
     from ladder_cr import update_cr
     score_a = 1.0 if outcome > 0 else 0.5 if outcome == 0 else 0.0
+    # 線B24：CR/局數壞值原崩潰或 NaN 污染雙方 CR
     new_a, new_b, delta = update_cr(
-        agent_a["cr"], agent_b["cr"], score_a,
-        games_a=agent_a["games"], games_b=agent_b["games"])
+        _safe_float(agent_a.get("cr"), INITIAL_CR),
+        _safe_float(agent_b.get("cr"), INITIAL_CR), score_a,
+        games_a=max(0, _safe_int(agent_a.get("games"))),
+        games_b=max(0, _safe_int(agent_b.get("games"))))
     agent_a["cr"], agent_b["cr"] = new_a, new_b
     for agent, opp, won in ((agent_a, agent_b, outcome > 0),
                             (agent_b, agent_a, outcome < 0)):
+        for _key in ("games", "wins", "losses", "draws"):
+            agent[_key] = max(0, _safe_int(agent.get(_key)))
         agent["games"] += 1
         if outcome == 0:
             agent["draws"] += 1
@@ -1372,9 +1426,17 @@ def _record_result(agent_a, agent_b, outcome):
             agent["wins"] += 1
         else:
             agent["losses"] += 1
-        vs = agent.setdefault("vs_class", {}).setdefault(
-            str(opp["class_id"]),
+        if not isinstance(agent.get("vs_class"), dict):
+            agent["vs_class"] = {}
+        vs = agent["vs_class"].setdefault(
+            str(_safe_int(opp.get("class_id"))),
             {"games": 0, "wins": 0, "losses": 0, "draws": 0})
+        if not isinstance(vs, dict):
+            vs = {"games": 0, "wins": 0, "losses": 0, "draws": 0}
+            agent["vs_class"][str(_safe_int(
+                opp.get("class_id")))] = vs
+        for _key in ("games", "wins", "losses", "draws"):
+            vs[_key] = max(0, _safe_int(vs.get(_key)))
         vs["games"] += 1
         vs["draws" if outcome == 0 else "wins" if won
            else "losses"] += 1
@@ -1398,17 +1460,25 @@ def eliminate_and_refill(state, db, meta_pool=None,
     if max_per_class is None:
         # Step69：未指定時依名額比例（100 名/職業 -> 10 名）
         max_per_class = default_max_eliminations(agents_per_class)
-    round_no = int(state.get("round") or 0)
+    # 線B24：淘汰參數壞值（NaN 門檻永不淘汰、inf 上限
+    # OverflowError、負 min_games 新 AI 立即淘汰）正規化
+    elimination_cr = _safe_float(elimination_cr, ELIMINATION_CR)
+    min_games = max(0, _safe_int(
+        min_games, MIN_GAMES_BEFORE_ELIMINATION))
+    max_per_class = max(0, _safe_int(max_per_class, 0))
+    round_no = _safe_int(state.get("round"))
     eliminated = []
     for class_id in CLASS_IDS:
         candidates = [a for a in state["agents"]
-                      if int(a["class_id"]) == class_id
+                      if isinstance(a, dict)
+                      and _safe_int(a.get("class_id")) == class_id
                       and a.get("origin") != "user_imported"
-                      and float(a.get("cr") or 0) < float(elimination_cr)
-                      and int(a.get("games") or 0) >= int(min_games)]
-        candidates.sort(key=lambda a: float(a.get("cr") or 0))
-        if max_per_class is not None:
-            candidates = candidates[:max(0, int(max_per_class))]
+                      and _safe_float(a.get("cr"), INITIAL_CR)
+                      < elimination_cr
+                      and _safe_int(a.get("games")) >= min_games]
+        candidates.sort(key=lambda a: _safe_float(
+            a.get("cr"), INITIAL_CR))
+        candidates = candidates[:max_per_class]
         for agent in candidates:
             state["agents"].remove(agent)
             _attach_baseline(state, agent,
@@ -1417,8 +1487,8 @@ def eliminate_and_refill(state, db, meta_pool=None,
             record.update({
                 "eliminated_round": round_no,
                 "eliminated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                "reason": (f"CR {float(agent['cr']):.0f} < "
-                           f"{float(elimination_cr):.0f}"),
+                "reason": (f"CR {_safe_float(agent.get('cr'), INITIAL_CR):.0f} < "
+                           f"{elimination_cr:.0f}"),
                 "baseline_id": agent.get("baseline_id"),
                 "baseline_name": agent.get("baseline_name"),
                 "deck_diff": agent.get("deck_diff")})
@@ -2016,30 +2086,31 @@ def _agent_summary(agent, all_crs=None) -> dict:
     from ladder_cr import tier_of
     return {
         "id": agent.get("id"), "name": agent.get("name"),
-        "class_id": int(agent.get("class_id") or 0),
+        "class_id": _safe_int(agent.get("class_id")),
         "class_name": agent.get("class_name") or CLASS_NAMES_ZH.get(
-            int(agent.get("class_id") or 0), "?"),
+            _safe_int(agent.get("class_id")), "?"),
         "archetype": agent.get("archetype"),
         "slug": agent.get("slug"),
         "origin": agent.get("origin"),
         "origin_label": origin_label(agent),
         "origin_color": origin_color(agent.get("origin")),
         "parent_names": list(agent.get("parent_names") or []),
-        "generation": int(agent.get("generation") or 0),
+        "generation": _safe_int(agent.get("generation")),
         "fingerprint": agent.get("fingerprint"),
         "baseline_id": agent.get("baseline_id"),
         "baseline_name": agent.get("baseline_name"),
         "deck_diff": agent.get("deck_diff"),
         "deck_diff_size": deck_diff_size(agent.get("deck_diff")),
-        "cr": round(float(agent.get("cr") or 0), 1),
+        "cr": round(_safe_float(agent.get("cr"), INITIAL_CR), 1),
         # Step65：Beyond 需全體前 5%，以全體 AI CR 判定
-        "tier": tier_of(float(agent.get("cr") or 0), all_crs),
-        "games": int(agent.get("games") or 0),
-        "wins": int(agent.get("wins") or 0),
-        "losses": int(agent.get("losses") or 0),
-        "draws": int(agent.get("draws") or 0),
+        "tier": tier_of(_safe_float(agent.get("cr"), INITIAL_CR),
+                        all_crs),
+        "games": max(0, _safe_int(agent.get("games"))),
+        "wins": max(0, _safe_int(agent.get("wins"))),
+        "losses": max(0, _safe_int(agent.get("losses"))),
+        "draws": max(0, _safe_int(agent.get("draws"))),
         "winrate": agent_winrate(agent),
-        "created_round": int(agent.get("created_round") or 0),
+        "created_round": _safe_int(agent.get("created_round")),
     }
 
 
@@ -2049,17 +2120,21 @@ def leaderboard(state, class_id=None, limit=None) -> list:
     Beyond 以全體牌組（所有職業）前 5% 判定，職業篩選
     時仍用全體 CR，不因只看單職業而灌水。
     """
-    agents = (state or {}).get("agents") or []
-    all_crs = [float(a.get("cr") or 0) for a in agents]
+    agents = [a for a in (state or {}).get("agents") or []
+              if isinstance(a, dict)]
+    all_crs = [_safe_float(a.get("cr"), INITIAL_CR) for a in agents]
     rows = [_agent_summary(a, all_crs)
             for a in agents
             if class_id is None
-            or int(a.get("class_id") or 0) == int(class_id)]
+            or _safe_int(a.get("class_id")) == _safe_int(class_id, -1)]
     rows.sort(key=lambda r: (r["cr"], r["winrate"] or 0, r["games"]),
               reverse=True)
     for index, row in enumerate(rows, start=1):
         row["rank"] = index
-    return rows[:int(limit)] if limit else rows
+    if limit is None:
+        return rows
+    # 線B24：負 limit 原 rows[:-1] 幾乎全回、inf 崩潰
+    return rows[:max(0, _safe_int(limit, len(rows)))]
 
 
 def user_deck_rankings(state, user_decks=None) -> list:
@@ -2097,10 +2172,11 @@ def best_by_winrate(state, min_games=MIN_GAMES_BEFORE_ELIMINATION,
                     limit=10) -> list:
     """勝率最高變體（須打滿 min_games，避免小樣本灌水）。"""
     rows = [r for r in leaderboard(state)
-            if r["games"] >= int(min_games)
+            if r["games"] >= max(0, _safe_int(
+                min_games, MIN_GAMES_BEFORE_ELIMINATION))
             and r["winrate"] is not None]
     rows.sort(key=lambda r: (r["winrate"], r["cr"]), reverse=True)
-    return rows[:int(limit)]
+    return rows[:max(0, _safe_int(limit, len(rows)))]
 
 
 def cr_class_distribution(state, threshold=CR_PIE_THRESHOLD) -> dict:
@@ -2110,16 +2186,17 @@ def cr_class_distribution(state, threshold=CR_PIE_THRESHOLD) -> dict:
     該職業現役總數與最高 CR。無人達標時 total=0 明示，
     不捏造比例。
     """
-    threshold = float(threshold)
+    threshold = _safe_float(threshold, CR_PIE_THRESHOLD)
     agents = [a for a in (state or {}).get("agents") or []
               if isinstance(a, dict)]
     slices = []
     total = 0
     for class_id in CLASS_IDS:
         roster = [a for a in agents
-                  if int(a.get("class_id") or 0) == class_id]
+                  if _safe_int(a.get("class_id")) == class_id]
         qualified = [a for a in roster
-                     if float(a.get("cr") or 0) > threshold]
+                     if _safe_float(a.get("cr"), INITIAL_CR)
+                     > threshold]
         total += len(qualified)
         slices.append({
             "class_id": class_id,
@@ -2128,7 +2205,8 @@ def cr_class_distribution(state, threshold=CR_PIE_THRESHOLD) -> dict:
             "roster_count": len(roster),
             "color": CLASS_COLORS[class_id],
             "max_cr": round(max(
-                [float(a.get("cr") or 0) for a in roster],
+                [_safe_float(a.get("cr"), INITIAL_CR)
+                 for a in roster],
                 default=0.0), 1),
             "share": 0.0,
             "percent": 0.0,
@@ -2139,7 +2217,7 @@ def cr_class_distribution(state, threshold=CR_PIE_THRESHOLD) -> dict:
             item["percent"] = round(item["share"] * 100, 1)
     return {"threshold": threshold, "total": total,
             "agent_total": len(agents), "slices": slices,
-            "round": int((state or {}).get("round") or 0)}
+            "round": _safe_int((state or {}).get("round"))}
 
 
 def format_cr_class_distribution(state=None, distribution=None,
@@ -2759,7 +2837,12 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
               "warnings": [], "errors_recovered": 0,
               "error": None, "guidance": None}
     try:
-        games_per_agent = max(1, int(games_per_agent))
+        # 線B24：inf/NaN 局數·輪數·時長原 OverflowError
+        # 崩潰或 deadline 永不到達整夜不停
+        if isinstance(games_per_agent, bool) or \
+                _safe_int(games_per_agent, -1) < 0:
+            raise ValueError("每輪局數須為正整數")
+        games_per_agent = max(1, _safe_int(games_per_agent))
         agents_per_class = parse_agents_per_class(agents_per_class)
         workers = parse_sandbox_workers(workers)
         from shared_model import parse_policy_mode
@@ -2770,9 +2853,18 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             # 視為未指定（依時長無限運行到上限/使用者停止）
             max_rounds = None
         if max_rounds is not None:
-            max_rounds = max(1, int(max_rounds))
+            if _safe_int(max_rounds, -1) < 0:
+                raise ValueError("最大輪數須為正整數")
+            max_rounds = max(1, _safe_int(max_rounds))
         hours_value = None if hours is None else float(hours)
-    except (TypeError, ValueError) as e:
+        if hours_value is not None and (
+                hours_value != hours_value
+                or abs(hours_value) == float("inf")):
+            raise ValueError("時長上限須為有限數字")
+        elimination_cr = _safe_float(elimination_cr, ELIMINATION_CR)
+        min_games = max(0, _safe_int(
+            min_games, MIN_GAMES_BEFORE_ELIMINATION))
+    except (TypeError, ValueError, OverflowError) as e:
         result["error"] = str(e) or "時長/輪數/局數參數須為數字"
         return result
     if (hours_value is None or hours_value <= 0) \
