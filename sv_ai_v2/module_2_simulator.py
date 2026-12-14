@@ -1475,6 +1475,15 @@ class SVHeadlessEnv:
             if self_follower is not None:
                 return int(self_follower.hp)
             return int((card or {}).get("hp", 0) or 0)
+        if name == "self_atk_minus_hp":
+            # Step157：攻防比較條件（表裏偵探 11024110「攻擊力
+            # 小於/大於生命值」）；原以 self_atk<7/>=7 近似，
+            # 多次攻防互換後誤判且攻=防時誤觸大於分支。
+            # 回傳 atk-hp：<0 攻<防、>0 攻>防、=0 相等皆不觸發。
+            if self_follower is not None:
+                return int(self_follower.atk) - int(self_follower.hp)
+            return (int((card or {}).get("atk", 0) or 0)
+                    - int((card or {}).get("hp", 0) or 0))
         if name == "self_cost":
             return self._effective_cost(card) if card else 0
         if name == "artifact_kinds_entered":

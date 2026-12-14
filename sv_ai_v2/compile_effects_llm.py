@@ -171,6 +171,7 @@ ValueSource = Literal[
     "evolve_unlocked", "super_evolve_unlocked",  # Step149
     # --- Step87 新增 ---
     "spellboost_count", "self_atk", "self_hp", "self_cost",
+    "self_atk_minus_hp",  # Step157 攻防比較
     "artifact_kinds_entered", "prev_turn_attacked_leader",
     "my_evolved_board_count", "my_board_cost_ge5_count",
     "evidence_acted_this_turn", "amulet_acted_this_turn",

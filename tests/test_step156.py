@@ -189,7 +189,7 @@ class Step156Test(unittest.TestCase):
         with open(path, encoding="utf-8") as fh:
             ov = json.load(fh)["overrides"]
         n = sum("[近似]" in e["reading_notes"] for e in ov)
-        self.assertEqual(n, 21)  # Step156 再清 7 筆
+        self.assertEqual(n, 18)  # Step157 再清3筆；原 Step156 再清 7 筆
 
 
 if __name__ == "__main__":
