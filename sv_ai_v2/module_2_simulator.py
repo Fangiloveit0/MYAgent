@@ -1254,6 +1254,7 @@ class SVHeadlessEnv:
         if name == "opp_graveyard":
             return int(self.graveyard[opp])
         if name == "earth_sigils":
+            self._sync_earth_sigils(p)
             return int(self.earth_sigils[p])
         if name == "combo_count":
             return int(self.combo_count[p])
@@ -1318,11 +1319,11 @@ class SVHeadlessEnv:
             return sum(1 for f in self.boards[p]
                        if f is not self_follower)
         if name in ("my_amulet_count", "amulet_count"):
-            return int(getattr(self, "amulet_count", [0, 0])[p]) \
-                + int(self.earth_sigils[p])
+            # Step137：土之印/證據皆為一張護符實體，計數
+            # 為護符張數而非攜帶數量合計。
+            return int(getattr(self, "amulet_count", [0, 0])[p])
         if name == "opp_amulet_count":
-            return int(getattr(self, "amulet_count", [0, 0])[opp]) \
-                + int(self.earth_sigils[opp])
+            return int(getattr(self, "amulet_count", [0, 0])[opp])
         if name == "faith_count":
             return int(getattr(self, "faith_count", [0, 0])[p])
         if name == "skybound_count":
@@ -1522,6 +1523,7 @@ class SVHeadlessEnv:
         if ctype == "spellboost":
             return int(card.get("spellboost_count", 0)) >= thresh
         if ctype == "earth_rite":
+            self._sync_earth_sigils(p)
             return self.earth_sigils[p] >= thresh
         if ctype == "necromancy":
             return self.graveyard[p] >= thresh
@@ -1946,13 +1948,6 @@ class SVHeadlessEnv:
         tpl = self._reset_cost_mods(dict(chosen))
         if (chosen.get("type") or "") == "amulet":
             v2 = tpl.get("effects_v2") or {}
-            if v2.get("is_earth_sigil") or tpl.get("is_earth_sigil"):
-                # 土之印只計 earth_sigils 不佔格（_board_slots_used
-                # 同例），故滿場仍可計入。
-                self.earth_sigils[p] += 1
-                return True
-        if (chosen.get("type") or "") == "amulet":
-            v2 = tpl.get("effects_v2") or {}
             # Step136：經 _enter_amulet_entity 登記，證據
             # 護符複本進場同樣合併消失舊證據護符。
             if self._enter_amulet_entity(
@@ -2207,10 +2202,13 @@ class SVHeadlessEnv:
         self._ensure_state()
         card = entity.get("card") or {}
         was_evidence = self._is_evidence_card(card)
+        was_sigil = self._is_earth_sigil_card(card)
         if not self._remove_amulet_entity(side, entity):
             return False
         if was_evidence:
             self._sync_evidence_count(side, force=True)
+        if was_sigil:
+            self._sync_earth_sigils(side, force=True)
         if fire_triggers:
             self.execute_compiled_branches(
                 card, trigger="banished", owner=side)
@@ -2234,25 +2232,44 @@ class SVHeadlessEnv:
         """
         self._ensure_state()
         is_evidence = self._is_evidence_card(card)
-        old_evidence = (self._evidence_entities(side)
-                        if is_evidence else [])
-        if self._board_full(side) and not old_evidence:
+        # Step137：土之印與證據同理——護符實體攜帶數量，
+        # 新土之印護符進場使舊者消失並合計（官方土之印
+        # 說明），佔一格；舊版只計 earth_sigils 不佔格。
+        is_sigil = self._is_earth_sigil_card(card)
+        old_merge = []
+        if is_evidence:
+            old_merge += self._evidence_entities(side)
+        if is_sigil:
+            old_merge += [e for e in
+                          self._earth_sigil_entities(side)
+                          if e not in old_merge]
+        if self._board_full(side) and not old_merge:
             return None
         carried = 0
+        carried_sigil = 0
         banished_cards = []
-        for entity in old_evidence:
-            carried += max(0, int(entity.get("evidence", 1)
-                                  or 0))
+        for entity in old_merge:
+            if self._is_evidence_card(entity.get("card")):
+                carried += max(0, int(entity.get("evidence", 1)
+                                      or 0))
+            if self._is_earth_sigil_card(entity.get("card")):
+                carried_sigil += max(
+                    0, int(entity.get("earth_sigils", 1) or 0))
             banished_cards.append(entity.get("card") or {})
             self._remove_amulet_entity(side, entity)
         entity = {"card": card, "countdown": countdown}
         if is_evidence:
             entity["evidence"] = carried + (
                 1 if evidence is None else max(0, evidence))
+        if is_sigil:
+            entity["earth_sigils"] = carried_sigil + 1
         self.amulet_entities[side].append(entity)
         self.amulet_count[side] += 1
-        if is_evidence:
-            self._sync_evidence_count(side, force=True)
+        if is_evidence or is_sigil:
+            if is_evidence:
+                self._sync_evidence_count(side, force=True)
+            if is_sigil:
+                self._sync_earth_sigils(side, force=True)
             # 舊證據護符消失觸發在新護符登記後結算，順序
             # 近似官方合併（合計先行、消失效果隨後）。
             for old_card in banished_cards:
@@ -2297,6 +2314,78 @@ class SVHeadlessEnv:
         else:
             self._sync_evidence_count(side, force=True)
 
+    # --- Step137 土之印護符（與證據同型合併機制）---
+    @classmethod
+    def _is_earth_sigil_card(cls, card) -> bool:
+        card = card or {}
+        if card.get("type") not in ("amulet", None, ""):
+            return False
+        v2 = card.get("effects_v2") or {}
+        if card.get("is_earth_sigil") or v2.get("is_earth_sigil"):
+            return True
+        if 8 in set(card.get("tribes") or []):
+            return True
+        return str(card.get("name") or "") in (
+            "大地之魔片", "大地の魔片", "Magic Sediment")
+
+    def _earth_sigil_entities(self, side: int) -> list:
+        self._ensure_state()
+        return [e for e in self.amulet_entities[side]
+                if self._is_earth_sigil_card(e.get("card"))]
+
+    def _sync_earth_sigils(self, side: int = None,
+                           force: bool = False):
+        self._ensure_state()
+        sides = (0, 1) if side is None else (side,)
+        for sd in sides:
+            entities = self._earth_sigil_entities(sd)
+            if entities:
+                self.earth_sigils[sd] = sum(
+                    max(0, int(e.get("earth_sigils", 1) or 0))
+                    for e in entities)
+            elif force:
+                self.earth_sigils[sd] = 0
+
+    def _adjust_earth_sigils(self, side: int, delta: int):
+        """土之印增減：調整場上土之印護符攜帶數。
+
+        官方：土之印+N 時場上有土之印護符則其數量+N，
+        無則召喚「大地之魔片」並使其數量為 N（佔一格，
+        滿場無法進場則不產生）。數量歸零時該護符破壞。
+        無實體的感知估計值直接增減（不憑空召喚估計）。
+        """
+        self._ensure_state()
+        entities = self._earth_sigil_entities(side)
+        if not entities:
+            if delta > 0 and int(self.earth_sigils[side]) == 0:
+                token = {
+                    "id": "magic_sediment", "name": "大地之魔片",
+                    "type": "amulet", "cost": 1, "atk": 0,
+                    "hp": 0, "keywords": [], "tribes": [8],
+                    "is_earth_sigil": True,
+                    "effects_v2": {
+                        "target_mode": "none", "keywords": [],
+                        "is_earth_sigil": True, "branches": []}}
+                entity = self._enter_amulet_entity(side, token)
+                if entity is not None:
+                    entity["earth_sigils"] = delta
+                    self._sync_earth_sigils(side, force=True)
+                return
+            self.earth_sigils[side] = max(
+                0, int(self.earth_sigils[side]) + delta)
+            return
+        entity = entities[0]
+        entity["earth_sigils"] = int(
+            entity.get("earth_sigils", 1) or 0) + delta
+        for extra in entities[1:]:
+            entity["earth_sigils"] += max(
+                0, int(extra.get("earth_sigils", 1) or 0))
+            self._banish_amulet_entity(side, extra)
+        if entity["earth_sigils"] <= 0:
+            self._destroy_amulet_entity(side, entity)
+        else:
+            self._sync_earth_sigils(side, force=True)
+
     def get_legal_mask(self) -> np.ndarray:
         self._ensure_state()
         mask = np.zeros(ACTION_SIZE, dtype=np.float32)
@@ -2326,7 +2415,9 @@ class SVHeadlessEnv:
                     and _board_full \
                     and not self._is_emblem_card(card) \
                     and not (self._is_evidence_card(card)
-                             and self._evidence_entities(p)):
+                             and self._evidence_entities(p)) \
+                    and not (self._is_earth_sigil_card(card)
+                             and self._earth_sigil_entities(p)):
                 # Step136：滿場時證據護符仍可打出——舊證據
                 # 護符消失騰格，證據數合計到新護符。
                 continue
@@ -3182,6 +3273,8 @@ class SVHeadlessEnv:
         # 同步（破壞非消失，不觸發 banished 分支）。
         if self._is_evidence_card(entity["card"]):
             self._sync_evidence_count(side, force=True)
+        if self._is_earth_sigil_card(entity["card"]):
+            self._sync_earth_sigils(side, force=True)
         self.execute_compiled_branches(
             entity["card"], trigger="last_words", owner=side)
         self._fire_board_triggers(
@@ -4131,7 +4224,12 @@ class SVHeadlessEnv:
         self._last_target_is_my_amulet[p] = False
 
         if trigger == "fanfare" and v2.get("is_earth_sigil"):
-            self.earth_sigils[p] += 1
+            # Step137：土之印護符進場已由 _enter_amulet_
+            # entity 登記並合計；獨立呼叫 fanfare（無實體）
+            # 時補登記，避免只加計數不佔格。
+            if not any(_e.get("card") is card for _e in
+                       self.amulet_entities[p]):
+                self._enter_amulet_entity(p, card)
 
         chosen_choose = {}  # group -> 選中 branch id（Step25B）
         chosen_random = {}  # Step99C：random_group -> 選中 branch id 集合
@@ -4378,7 +4476,7 @@ class SVHeadlessEnv:
                         strike_vs_follower=_strike_vs_follower):
                     continue
                 if ctype == "earth_rite":
-                    self.earth_sigils[p] -= thresh
+                    self._adjust_earth_sigils(p, -thresh)
                     self._fire_hand_triggers(p, "hand_earth_rite")
                 elif ctype == "necromancy":
                     self.graveyard[p] -= thresh
@@ -4663,6 +4761,10 @@ class SVHeadlessEnv:
                     _own_amulet_destroyed = False
                     for _side, f in targets("chosen_opp_follower"):
                         if self._is_amulet_target(f):
+                            # Step137：土之印護符不能被能力破壞
+                            if self._is_earth_sigil_card(
+                                    f.get("card")):
+                                continue
                             if self._destroy_amulet_entity(_side, f) \
                                     and _side == p:
                                 _own_amulet_destroyed = True
@@ -4693,6 +4795,11 @@ class SVHeadlessEnv:
                         # 同步證據數、清策動佇列、觸發該卡
                         # banished 分支與雙方消失觸發。
                         if self._is_amulet_target(f):
+                            # Step137：土之印不能被對手能力指定
+                            if side != p and \
+                                    self._is_earth_sigil_card(
+                                        f.get("card")):
+                                continue
                             self._banish_amulet_entity(side, f)
                             continue
                         if f in self.boards[side]:
@@ -5281,7 +5388,7 @@ class SVHeadlessEnv:
                                 "value": max(1, val)}]})
                         f.granted_branches = _granted
                 elif atype == "add_earth_sigil":
-                    self.earth_sigils[p] += val
+                    self._adjust_earth_sigils(p, val)
                 elif atype == "spellboost_hand":
                     self._apply_spellboost_to_hand(p, val)
                 elif atype == "spellboost_hand_single":
@@ -5466,14 +5573,11 @@ class SVHeadlessEnv:
                         sides = [opp]
                     elif target in ("chosen_any_follower",
                                     "chosen_any_card"):
-                        sides = [opp] if (self.amulet_count[opp]
-                                          + self.earth_sigils[opp]
-                                          ) else [p]
+                        sides = [opp] if self.amulet_count[opp] \
+                            else [p]
                     elif target == "random_follower":
-                        total_p = self.amulet_count[p] \
-                            + self.earth_sigils[p]
-                        total_o = self.amulet_count[opp] \
-                            + self.earth_sigils[opp]
+                        total_p = self.amulet_count[p]
+                        total_o = self.amulet_count[opp]
                         if total_p + total_o == 0:
                             sides = []
                         else:
@@ -5487,15 +5591,23 @@ class SVHeadlessEnv:
                     _amulet_destroyed = False
                     _own_amulet_destroyed = False
                     for side in sides:
-                        total = self.amulet_count[side] \
-                            + self.earth_sigils[side]
+                        # Step137：土之印護符免疫能力破壞，
+                        # 不計入可破壞護符數。
+                        total = sum(
+                            1 for _e in self.amulet_entities[side]
+                            if not self._is_earth_sigil_card(
+                                _e.get("card")))
                         n = total if str(target).startswith("all") \
                             else min(total, max(
                                 1, int(act.get("target_count", 1))))
                         # Step72B：已知身分護符優先被破壞並觸發
                         # 其謝幕曲、進墓地（原版只扣計數）；
                         # 其次土之印，最後未知計數。
-                        while n > 0 and self.amulet_entities[side]:
+                        while n > 0 and any(
+                                not self._is_earth_sigil_card(
+                                    _e.get("card"))
+                                for _e in
+                                self.amulet_entities[side]):
                             # Step74：self 自毀拆自身實體（以
                             # 執行中卡片身分比對），非最後登記
                             _idx = len(self.amulet_entities[side]) - 1
@@ -5505,6 +5617,14 @@ class SVHeadlessEnv:
                                     if _e["card"] is card:
                                         _idx = _i
                                         break
+                            if self._is_earth_sigil_card(
+                                    self.amulet_entities[side][
+                                        _idx].get("card")):
+                                _idx = next(
+                                    _i for _i, _e in enumerate(
+                                        self.amulet_entities[side])
+                                    if not self._is_earth_sigil_card(
+                                        _e.get("card")))
                             entity = self.amulet_entities[side].pop(
                                 _idx)
                             self.amulet_count[side] = max(
@@ -5536,10 +5656,11 @@ class SVHeadlessEnv:
                             self._fire_board_triggers(
                                 side, "ally_amulet_destroyed",
                                 context_card=entity["card"])
-                        cut_sigil = min(self.earth_sigils[side], n)
-                        self.earth_sigils[side] -= cut_sigil
+                        # 未知身分護符計數扣除（土之印實體
+                        # 免疫，不在此扣除攜帶數）。
                         self.amulet_count[side] = max(
-                            0, self.amulet_count[side] - (n - cut_sigil))
+                            len(self.amulet_entities[side]),
+                            self.amulet_count[side] - n)
                     # Step99A：有實體護符被破壞才設定旗標
                     # （未破壞任何實體時保留原值——通常為入口
                     # 清零的 False）；自己的護符被破壞為 True，
@@ -6221,13 +6342,6 @@ class SVHeadlessEnv:
                 _v2 = card.get("effects_v2") or {}
                 if self._is_emblem_card(card):
                     self.emblems[p].append(card)
-                elif _v2.get("is_earth_sigil") or card.get(
-                        "is_earth_sigil"):
-                    # Step74：v2.is_earth_sigil 由 execute
-                    # fanfare 加計；僅 card 旗標（v2 未標）
-                    # 時在此加計不漏、不重複。
-                    if not _v2.get("is_earth_sigil"):
-                        self.earth_sigils[p] += 1
                 else:
                     # Step136：證據護符打出進場合併消失舊
                     # 證據護符並合計證據數（_enter_amulet_
