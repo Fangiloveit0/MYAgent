@@ -211,6 +211,7 @@ class Follower:
         # 被沉默或變身後重算攻擊權用）
         "silenced", "entered_this_turn", "temp_silence_state",
         "attacked_this_turn",  # Step74 攻擊刷新防護
+        "acted_this_turn",  # Step203 策動每回合限1次（Step202 漏 slots 致回合切換崩潰）
         "cannot_evolve",  # Step75 不能進化
         # Step87：多次攻擊/無視守護/光紋/攻擊次數計數
         "attack_count", "attacks_used", "ignore_ward", "light_rune",
@@ -329,6 +330,7 @@ class Follower:
         self.temp_keywords_opp_end = []
         self.entered_recorded = False
         self.attacked_this_turn = False
+        self.acted_this_turn = False
         # Step87
         self.attack_count = max(1, int(
             v2.get("attack_count", card.get("attack_count", 1)) or 1))
@@ -528,6 +530,10 @@ class Follower:
             self.double_attack = False
             if getattr(self, "attack_count", 1) == 2:
                 self.attack_count = 1
+            # Step203：已攻擊次數達新上限即無攻擊權
+            if int(getattr(self, "attacks_used", 0) or 0) >= \
+                    int(getattr(self, "attack_count", 1) or 1):
+                self.can_attack = False
         elif kw == "triple_attack":
             # Step103 A1：失去三回攻擊；attack_count 為 3 時
             # 還原為 2（仍有 double_attack）或 1
@@ -535,6 +541,9 @@ class Follower:
             if getattr(self, "attack_count", 1) == 3:
                 self.attack_count = 2 if getattr(
                     self, "double_attack", False) else 1
+            if int(getattr(self, "attacks_used", 0) or 0) >= \
+                    int(getattr(self, "attack_count", 1) or 1):
+                self.can_attack = False
         elif kw == "light_rune":
             self.light_rune = False
         elif kw == "ignore_ward":
@@ -653,6 +662,10 @@ class Follower:
         if getattr(self, "entered_this_turn", False):
             self.can_attack = False
             self.can_face = False
+        elif int(getattr(self, "attacks_used", 0) or 0) >= 1:
+            # Step203：已攻擊後被沉默（失去雙重攻擊）
+            # 不得再攻擊第二次。
+            self.can_attack = False
         elif self.can_attack:
             # 已在場且尚未攻擊：失去疾馳不影響正常攻擊權
             self.can_face = True
@@ -698,6 +711,7 @@ class Follower:
             f.silenced = self.silenced
             f.entered_this_turn = self.entered_this_turn
             f.attacked_this_turn = self.attacked_this_turn
+            f.acted_this_turn = getattr(self, "acted_this_turn", False)
             f.cannot_evolve = self.cannot_evolve
             f.attack_count = self.attack_count
             f.attacks_used = self.attacks_used
@@ -771,6 +785,8 @@ class Follower:
                 self, "entered_this_turn", False)
             f.attacked_this_turn = getattr(
                 self, "attacked_this_turn", False)
+            f.acted_this_turn = getattr(
+                self, "acted_this_turn", False)
             f.cannot_evolve = getattr(
                 self, "cannot_evolve", False)
             f.attack_count = getattr(self, "attack_count", 1)
@@ -1946,7 +1962,9 @@ class SVHeadlessEnv:
         # Step99C：到敵方回合結束為止的費用修正
         # （cost_reduction_opp_temp，持有者回合結束到期）
         reduction += int(card.get("cost_reduction_opp_temp", 0))
-        if not static and sb_count <= 0 and not reduction:
+        if "_set_cost" in card:
+            cost = int(card.get("_set_cost", cost) or 0)
+        elif not static and sb_count <= 0 and not reduction:
             return max(0, cost)
         # Step23: set_cost 先行，再扣增幅/減費（原覆寫使減費失效）
         for br, act in static:
@@ -2181,7 +2199,8 @@ class SVHeadlessEnv:
                     "法術卡": "spell", "卡片": None}
         if len(parts) == 2 and parts[1] in type_map \
                 and (type_map[parts[1]] is None
-                     or cand.get("type") == type_map[parts[1]]) \
+                     or cls._normalized_card_type(cand)
+                     == type_map[parts[1]]) \
                 and cls._trait_ok(cand, parts[0]):
             return True
         return cls._trait_ok(cand, target)
@@ -3687,7 +3706,9 @@ class SVHeadlessEnv:
                 # Step142：增幅計數綁手牌實例，區域變更清除
                 "spellboost_count",
                 # 線A：爆能段數綁本次打出，區域變更清除
-                "_enhance_tier")
+                "_enhance_tier",
+                # Step203：手牌觸發 set_cost 覆寫
+                "_set_cost")
         if not any(k in card for k in keys):
             return card
         card = dict(card)
@@ -6246,6 +6267,13 @@ class SVHeadlessEnv:
                         for i, c in enumerate(self.decks[p]):
                             if not self._card_filter_ok(act, c):
                                 continue
+                            # Step203：distinct_name 檢索須
+                            # 不同名稱（原 tutor 未實作）。
+                            if act.get("distinct_name") and any(
+                                    str(_t.get("name") or "")
+                                    == str(c.get("name") or "")
+                                    for _t in _tutored):
+                                continue
                             key = (self._tutor_score(c, p), i)
                             if hit_key is None or key > hit_key:
                                 hit, hit_key = i, key
@@ -6454,7 +6482,11 @@ class SVHeadlessEnv:
                             card[_key] = int(
                                 card.get(_key, 0)) + val
                         else:
-                            card["cost"] = val
+                            # Step203：不改寫印刷費用（污染
+                            # used_costs/原始消費/回手還原），
+                            # 改存手牌實例覆寫欄位，區域變更
+                            # 由 _reset_cost_mods 清除。
+                            card["_set_cost"] = val
                 elif atype == "gain_max_hp":
                     # Step187 Nai 確認：上限與現值同增屬回復，
                     # 觸發 leader_healed；但回復前已滿血時
@@ -7669,10 +7701,19 @@ class SVHeadlessEnv:
                     # 或障壁抵銷）仍在傷害交換後破壞對方從者
                     # （GameWith 必殺說明／SV Evolve 綜合規則
                     # 12.14.2.1）。吸血仍以 dealt 計，不動。
-                    if defender.bane:
+                    # Step203：必殺屬能力破壞，抗能力破壞者
+                    # 不被必殺破壞（只吃戰鬥傷害）。
+                    if defender.bane and not getattr(
+                            attacker,
+                            "cannot_be_destroyed_by_effects",
+                            False):
                         attacker.hp = 0
                 if attacker.bane \
-                        and not self._is_invincible(opp, defender):
+                        and not self._is_invincible(opp, defender) \
+                        and not getattr(
+                            defender,
+                            "cannot_be_destroyed_by_effects",
+                            False):
                     defender.hp = 0
                 defender_died = defender.hp <= 0
                 if defender_died and getattr(
