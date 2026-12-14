@@ -254,3 +254,6 @@ just_added_hand 登記稽核（「加入手牌的卡片獲得/消費-」身分�
 
 ## Step186
 【超進化時】嚴格性確認（Nai：一定要用超進化點）：super_evolve 括號分支僅點數超進化動作分派，效果自動超進化只觸發無括號監視（ally_evolved/hand_ally_evolved/hand_ally_super_evolved）。補 test_step184 自動超進化斷言，4項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step187
+gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_healed 監視；回復前已滿血時回復量強制 0、不觸發（現值仍隨上限增）。一般回復上限截斷（19 血回 2 只回 1）原本正確，補斷言。test_step169 11項 OK。核心契約未變，setup_all 仍 PAUSED。
