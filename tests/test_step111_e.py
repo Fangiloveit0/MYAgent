@@ -374,7 +374,7 @@ class ApproxRecheckTest(unittest.TestCase):
             env._metric("named_on_board_絕命的顯現‧艾茲迪亞_count", 0), 1)
 
     def test_approx_markers_count(self):
-        """E2-07：[近似] 字串統計。修復後期望值 63（Step140 再解除5筆）：
+        """E2-07：[近似] 字串統計。修復後期望值 60（Step141 再解除3筆）：
         本步解除 5 筆（10503210、10761120、10971110、90014320、
         90023110）；其餘標記在各自修復落地驗證前保留。
         協調員變更範圍時同步更新此值。"""
@@ -382,7 +382,7 @@ class ApproxRecheckTest(unittest.TestCase):
         data = json.load(open(path, encoding="utf-8"))
         n = sum(1 for e in data["overrides"]
                 if "[近似]" in (e.get("reading_notes") or ""))
-        self.assertEqual(n, 63)
+        self.assertEqual(n, 60)
 
 
 if __name__ == "__main__":

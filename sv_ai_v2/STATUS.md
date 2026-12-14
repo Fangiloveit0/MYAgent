@@ -119,3 +119,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step140
 [近似] 批次修復（Nai 指示繼續修）：(1) 新增 all_other_board_original_cost_N_count（全場含敵方/護符），妙筆精怪改用；(2) 新增 my_hand_neutral_count，無我的看守 X 改中立手牌數；(3) deck_no_duplicates metric 早已存在但覆寫未用，補寫淬鍊保鑣（無重複指定4傷+回4）、鑄鐵親信（無重複疾馳）、白燐斂（無重複全體破壞、互斥分支）、屈辱的流放（無重複抽2，指定捨棄仍近似）。[近似] 68→63。實跑 test_step140 3項 OK；step111_e turn_cap 失敗為 HEAD 既有。
+
+## Step141
+手牌觸發擴充：新增 hand_ally_evolved / hand_ally_super_evolved / hand_card_played（進化/超進化動作、效果自動進化、自己使用卡片後分派；剛使用的卡已離手不自我觸發），compile schema 同步。覆寫補寫奔躍工兵（超進化時消費變1）、深淵研究家‧薇茜（超進化時消費-3）、香風的轉變‧希硯（使用卡片時消費-1）。[近似] 63→60。實跑 test_step141 2項 OK。
