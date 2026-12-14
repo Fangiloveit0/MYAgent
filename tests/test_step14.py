@@ -323,7 +323,7 @@ class TestSimulatorLegality(unittest.TestCase):
         ok, reason = env.validate_action(0)
         self.assertFalse(ok)
         self.assertIn("非法", reason)
-        self.assertEqual((ACTION_SIZE, GLOBAL_DIM), (160, 18))
+        self.assertEqual((ACTION_SIZE, GLOBAL_DIM), (165, 18))
 
 
 class TestThreading(unittest.TestCase):

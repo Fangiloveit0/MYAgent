@@ -62,7 +62,10 @@ META_ARCHETYPES_PATH = os.path.join(DATA_DIR, "meta_archetypes.json")
 MODEL_WEIGHTS_PATH = os.path.join(DATA_DIR, "sv_eval_model_v2.pt")
 
 # 神經網路與模擬器全局維度契約
-ACTION_SIZE = 160
+# 策動獨立補丁（待 Nai 同意採用）：160-164 主動策動槽位
+# （合併實體索引 0-4），ACTION_SIZE 160->165。
+ACTION_SIZE = 165
+ENGAGE_ACTION_BASE = 160
 ITEM_DIM = 16
 GLOBAL_DIM = 18
 MAX_HAND = 9

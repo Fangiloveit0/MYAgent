@@ -2,7 +2,7 @@ import copy
 import random
 import re
 import numpy as np
-from config import (ACTION_SIZE, ITEM_DIM, GLOBAL_DIM, MAX_HAND, MAX_BOARD,
+from config import (ACTION_SIZE, ENGAGE_ACTION_BASE, ITEM_DIM, GLOBAL_DIM, MAX_HAND, MAX_BOARD,
                     ROI_MAP, board_slot_boxes)
 from module_1_database import CardDatabase
 from token_stats import lookup_token
@@ -2940,8 +2940,57 @@ class SVHeadlessEnv:
         if p == 1 and ((self.turn <= 5 and not self.extra_pp_used[0]) or (self.turn >= 6 and not self.extra_pp_used[1])):
             mask[157] = 1.0
 
+        # 策動獨立補丁：160-164 主動策動，索引=合併實體序
+        for _j, (_kind, _obj) in enumerate(
+                self._board_entities(p)):
+            if self._engage_legal(p, _kind, _obj):
+                mask[ENGAGE_ACTION_BASE + _j] = 1.0
+
         mask[158] = 1.0
         return mask
+
+    def _engage_info(self, card):
+        """回傳 (act_cost, repeatable, evidence_cost) 或 None。"""
+        branches = [br for br in
+                    (card.get("effects_v2") or {}).get(
+                        "branches", [])
+                    if br.get("trigger") == "act"]
+        if not branches:
+            return None
+        cost = max(int(br.get("act_cost", 0) or 0)
+                   for br in branches)
+        repeatable = any(br.get("act_repeatable")
+                         for br in branches)
+        ev_cost = sum(-int(a.get("value", 0) or 0)
+                      for br in branches
+                      for a in br.get("actions", [])
+                      if a.get("action_type") == "gain_evidence"
+                      and int(a.get("value", 0) or 0) < 0)
+        return cost, repeatable, ev_cost
+
+    def _engage_legal(self, side, kind, obj) -> bool:
+        card = obj.card_data if kind == "follower" \
+            else obj.get("card") or {}
+        info = self._engage_info(card)
+        if info is None:
+            return False
+        cost, repeatable, ev_cost = info
+        if cost > self.cur_pp[side]:
+            return False
+        if ev_cost > 0 and self._metric(
+                "evidence_count", side) < ev_cost:
+            return False
+        if kind == "follower" and (
+                obj.hp <= 0
+                or getattr(obj, "silenced", False)):
+            return False
+        if not repeatable:
+            acted = getattr(obj, "acted_this_turn", False) \
+                if kind == "follower" \
+                else obj.get("acted_this_turn", False)
+            if acted:
+                return False
+        return True
 
     def will_action_draw(self, action: int) -> bool:
         if action < 117:
@@ -4300,7 +4349,8 @@ class SVHeadlessEnv:
             self.hands[side] = new_hand
 
     def _try_act(self, card: dict, owner: int,
-                 self_follower: Follower | None = None) -> int:
+                 self_follower: Follower | None = None,
+                 manual: bool = False) -> int:
         """策動觸發（Step25B）：扣 PP、PP 不足不觸發、價值閘門。
 
         回合開始自動觸發近似（無動作編碼可主動策動）：先在
@@ -4340,7 +4390,7 @@ class SVHeadlessEnv:
                 if self._metric("evidence_count", owner) \
                         < evidence_cost:
                     break
-            if act_cost > 0 or executed > 0:
+            if not manual and (act_cost > 0 or executed > 0):
                 clone = self.clone()
                 clone_follower = None
                 if self_follower is not None:
@@ -4372,7 +4422,7 @@ class SVHeadlessEnv:
                     owner, "evidence_act", context_card=card)
                 self._fire_hand_triggers(
                     owner, "hand_evidence_act", context_card=card)
-            if not repeatable:
+            if manual or not repeatable:
                 break
         return executed
 
@@ -4720,6 +4770,31 @@ class SVHeadlessEnv:
                     context_card=context_card)
         finally:
             self._trigger_depth -= 1
+
+    def _hand_sacrifice_score(self, side, card):
+        """指定捨棄/洗回/變身的犧牲選牌啟發式（[近似] 批次）。
+
+        玩家指定無動作編碼，近似玩家挑「最卡手」者：有效費用
+        越高、越打不出（>最大 PP）、手牌已有同名重複者優先
+        犧牲；身材攻血高者保護。分數高＝先犧牲。
+        """
+        cost = self._effective_cost(card)
+        score = cost * 2.0
+        if cost > self.max_pp[side]:
+            score += 10.0
+        score += 3.0 * sum(
+            1 for c in self.hands[side]
+            if c is not card and c.get("name") == card.get("name"))
+        score -= 0.5 * (int(card.get("atk", 0) or 0)
+                        + int(card.get("hp", 0) or 0))
+        return score
+
+    def _pick_hand_sacrifice(self, side, pool):
+        best = max(self._hand_sacrifice_score(
+            side, self.hands[side][i]) for i in pool)
+        cand = [i for i in pool if self._hand_sacrifice_score(
+            side, self.hands[side][i]) == best]
+        return cand[self.rng.randrange(len(cand))]
 
     def _discard_card_at(self, side, idx):
         """Step87 統一捨棄：觸發 discarded（不計墓地）。"""
@@ -5220,6 +5295,14 @@ class SVHeadlessEnv:
             # 本分支前一隨機選取，不再獨立抽選）。
             _prev_random_targets = []
             for act in br.get("actions", []):
+                # Step199：付費型 restore_pp 負值（瑟霏融合
+                # 消耗 PP2 召喚實驗體）PP 不足時整段不發：
+                # 只剩 1PP 融合不召喚、不扣 PP。
+                if act.get("action_type") == "restore_pp" \
+                        and int(act.get("value", 0) or 0) < 0 \
+                        and self.cur_pp[p] < -int(
+                            act.get("value", 0) or 0):
+                    break
                 atype = act.get("action_type", "")
                 val = int(act.get("value", 0))
                 sec = int(act.get("secondary_value", 0))
@@ -5359,16 +5442,8 @@ class SVHeadlessEnv:
                                 idx = pool[self.rng.randrange(
                                     len(pool))]
                             else:
-                                _max_cost = max(int(
-                                    self.hands[side][i].get(
-                                        "cost", 0) or 0)
-                                    for i in pool)
-                                _cand = [i for i in pool if int(
-                                    self.hands[side][i].get(
-                                        "cost", 0) or 0)
-                                    == _max_cost]
-                                idx = _cand[self.rng.randrange(
-                                    len(_cand))]
+                                idx = self._pick_hand_sacrifice(
+                                    side, pool)
                             self._discard_card_at(side, idx)
                 elif atype == "banish_hand":
                     # Step91：手牌消失（90061140 地害之兔）：從手牌
@@ -5399,11 +5474,11 @@ class SVHeadlessEnv:
                     self.last_shuffled_count[p] = 0
                     for _ in range(val):
                         pool = [i for i, c in enumerate(self.hands[p])
-                                if self._card_filter_ok(act, c)]
+                                if self._card_filter_ok(act, c)
+                                and c is not card]
                         if not pool:
                             break
-                        idx = max(pool, key=lambda i: int(
-                            self.hands[p][i].get("cost", 0) or 0))
+                        idx = self._pick_hand_sacrifice(p, pool)
                         _shuf = dict(self.hands[p].pop(idx))
                         _shuf["_restore_buff_base"] = True
                         self.decks[p].append(
@@ -5682,13 +5757,8 @@ class SVHeadlessEnv:
                                 and self._card_filter_ok(act, c)]
                             if not _pool:
                                 break
-                            _min_cost = min(int(
-                                self.hands[p][i].get("cost", 0) or 0)
-                                for i in _pool)
-                            _cand = [i for i in _pool if int(
-                                self.hands[p][i].get("cost", 0) or 0)
-                                == _min_cost]
-                            _idx = _cand[self.rng.randrange(len(_cand))]
+                            _idx = self._pick_hand_sacrifice(
+                                p, _pool)
                             _chosen = _opp_deck[self.rng.randrange(
                                 len(_opp_deck))]
                             _nc = self._stamp_skybound(
@@ -7627,6 +7697,23 @@ class SVHeadlessEnv:
                 attacker.can_attack = True
                 attacker.attacked_this_turn = False
 
+        elif ENGAGE_ACTION_BASE <= action < ACTION_SIZE:
+            _j = action - ENGAGE_ACTION_BASE
+            _ents = self._board_entities(p)
+            if _j < len(_ents):
+                _kind, _obj = _ents[_j]
+                _card = _obj.card_data \
+                    if _kind == "follower" \
+                    else _obj.get("card") or {}
+                if self._try_act(
+                        _card, owner=p, manual=True,
+                        self_follower=_obj
+                        if _kind == "follower" else None):
+                    if _kind == "follower":
+                        _obj.acted_this_turn = True
+                    else:
+                        _obj["acted_this_turn"] = True
+
         elif action == 157:
             self.cur_pp[p] += 1
             self.extra_pp_used[0 if self.turn <= 5 else 1] = True
@@ -7782,25 +7869,18 @@ class SVHeadlessEnv:
                 _turn_start_amulets_opp = list(self.amulet_entities[o])
                 self._activate_next_cost(a)
                 # Step136：證據不隨回合累積（場上護符攜帶數）。
-                pending, self.pending_act[a] = self.pending_act[a], []
-                for act_card in pending:
-                    # Step25B 策動：扣 act_cost PP、價值閘門；未觸發
-                    # （PP 不足/不划算）或可重複者保留待下回合再試，
-                    # 非重複且已觸發者消耗（護符本體未建模，近似）。
-                    done = self._try_act(act_card, owner=a)
-                    v2 = act_card.get("effects_v2") or {}
-                    repeatable = any(
-                        br.get("act_repeatable")
-                        for br in v2.get("branches", [])
-                        if br.get("trigger") == "act")
-                    if done == 0 or repeatable:
-                        self.pending_act[a].append(act_card)
+                # 策動獨立補丁：移除回合開始自動策動近似，
+                # 改由主動動作 160-164 觸發，避免雙重觸發。
+                # pending_act 佇列保留登記相容，不再消費。
+                for _e in self.amulet_entities[a]:
+                    _e["acted_this_turn"] = False
+                for _f in self.boards[a]:
+                    _f.acted_this_turn = False
                 for f in list(self.boards[a]):
                     if f.hp > 0:
                         self.execute_compiled_branches(
                             f.card_data, trigger="start_of_turn",
                             owner=a, self_follower=f)
-                        self._try_act(f.card_data, owner=a, self_follower=f)
                 # Step72B：護符/紋章回合開始觸發
                 # Step115C：走回合開始快照（見上方）：結算中新獲得
                 # 者本回合不觸發。
@@ -8045,6 +8125,22 @@ class SVHeadlessEnv:
                     "target_box": self._board_box(opp_side, tgt_idx - 1,
                                                   dynamic_board_boxes),
                     "color": "#ff9100"}
+
+        if ENGAGE_ACTION_BASE <= action < ACTION_SIZE:
+            idx = action - ENGAGE_ACTION_BASE
+            ents = self._board_entities(p)
+            name = ""
+            if idx < len(ents):
+                kind, obj = ents[idx]
+                card = obj.card_data if kind == "follower" \
+                    else obj.get("card") or {}
+                name = card.get("name", "")
+            return {"type": "engage",
+                    "label": f"策動：{name}" if name
+                    else f"策動第 {idx+1} 格",
+                    "box": self._board_box(
+                        my_side, idx, dynamic_board_boxes),
+                    "color": "#ab47bc"}
 
         if action == 157:
             return {"type": "extra_pp", "label": "啟動額外 PP (+1)", "box": ROI_MAP["extra_pp_btn"], "color": "#ff9100"}

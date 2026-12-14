@@ -46,6 +46,7 @@ import numpy as np
 
 try:
     from config import BASE_DIR as _CONFIG_BASE_DIR
+    from config import ACTION_SIZE as _ACTION_SIZE
 except Exception:
     _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -648,7 +649,7 @@ def _validate_arrays(arrays) -> bool:
             and arrays["my_b"].shape == (n, 5, 16)
             and arrays["opp_b"].shape == (n, 5, 16)
             and arrays["pi"].shape[0] == n
-            and arrays["pi"].shape[1] == 160)
+            and arrays["pi"].shape[1] == _ACTION_SIZE)
     except Exception:
         return False
 
