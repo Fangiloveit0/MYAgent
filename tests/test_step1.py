@@ -500,7 +500,7 @@ def make_card(cid="1", **kw):
 
 class TestConfigContract(unittest.TestCase):
     def test_constants(self):
-        self.assertEqual(config.ACTION_SIZE, 160)
+        self.assertEqual(config.ACTION_SIZE, 165)
         self.assertEqual(config.GLOBAL_DIM, 18)
         self.assertEqual(config.ITEM_DIM, 16)
         self.assertEqual(config.MAX_HAND, 9)
@@ -590,7 +590,7 @@ class TestSimulatorShapes(unittest.TestCase):
         deck = [make_card(str(i), cost=1) for i in range(40)]
         env = SVHeadlessEnv(list(deck), list(deck))
         mask = env.get_legal_mask()
-        self.assertEqual(mask.shape, (160,))
+        self.assertEqual(mask.shape, (165,))
         self.assertEqual(mask[158], 1.0)   # end_turn 合法
         self.assertEqual(mask[159], 0.0)   # 保留位不合法
 
