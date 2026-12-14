@@ -338,3 +338,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step222
 模型八線：探索/截斷樣本、lr/NaN防護、評估配對、buffer驗證/指紋、平行完整性、Alt+S預算、PFSP NaN、reset封存舊狀態。33項 OK。setup_all PAUSED。
+
+## Step223
+流水線八線彙整（牌效+模型）：隨機護符、必指、metric、分配吸血必殺、value0、敵破壞監視、入場幽靈、增益duration、治療/傷害compile、召喚0、消失統一、資源side、死靈術、buffer抽樣、進化監視、奧義、AWR正規化、突進打臉、沉默、回合快照、PP side、choose、爆能、紋章、策動成本、增幅逐次。106項 OK。

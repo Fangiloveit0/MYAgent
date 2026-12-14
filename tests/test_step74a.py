@@ -146,7 +146,6 @@ class TestUnknownTriggers(unittest.TestCase):
     def test_trigger_prefix_residue_unsupported(self):
         for text in ("敵方抽牌時，給予敵方主戰者1點傷害。",
                      "敵方主戰者受到傷害時，抽1張牌。",
-                     "自己的其他從者進化時，抽1張牌。",
                      "每個玩家的回合結束時，抽1張牌。"):
             r = C(text)
             self.assertTrue(r["needs_llm"], text)
