@@ -143,3 +143,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step149
 進化/超進化解禁 metric＋具名倒數護符召喚鏈稽核：新增 evolve_unlocked（先攻T5/後攻T4）/super_evolve_unlocked（先攻T7/後攻T6）metric（sim _metric＋compile ValueSource），沖田總司入場曲由 turn>=6 近似（先攻T6提早一回合誤觸進化）改 super_evolve_unlocked>=1。稽核發現戰慄的海賊旗（倒數7/法術減倒數/謝幕曲2傷）與新約黑/白之章（倒數1謝幕曲互召鏈）早已由 Step111 AMULET_SUMMON_MAP 建模但覆寫筆記未同步，實跑驗證召喚/法術 tick/歸零破壞/逆行 -5 調整/黑白鏈後清除 7 筆過時 [近似]；另補黑/白之章官方 3 費（原召喚預設 1 費誤計原始消費條件，AMULET_SUMMON_MAP 新增 cost 欄）。[近似] 60→52。實跑 test_step149 6項 OK，回歸 step148/144/142/141/140/139/137/136/87/75 共75項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step150
+手牌增益指定張數修正＋過時 [近似] 清除：buff_hand_follower 此前忽略 target_count，運載翼龍進化時「指定手牌 1 張從者 +2/+2」變全手牌從者一併增益；改 target_count>0 時只增益 N 張（啟發式選攻血合計最高、次高印刷費用，同 buff_hand_follower_single），無 target_count 維持全體。實跑驗證 Step111E 已補 token_stats 的腐臭的殭屍（3費2/2）/無心虐殺者‧菲亞（2費1/1必殺）召喚複本費用正確、Step137 後 my_amulet_count 計護符實體張數（月影指環條件正確），清除 4 筆過時 [近似]（52→48），同步 test_step111_e 計數期望（原 60 已過時）。實跑 test_step150 7項 OK。核心契約未變，setup_all 仍 PAUSED。
