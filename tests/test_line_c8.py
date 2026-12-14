@@ -38,7 +38,7 @@ class TestC8(unittest.TestCase):
         e = _env(); e.rally_count = [1, 0]; e.rally_this_turn = [1, 0]
         _act(e, "gain_rally", -5)
         self.assertEqual(e.rally_count, [0, 0])
-        self.assertEqual(e.rally_this_turn, [0, 0])
+        self.assertEqual(e.rally_this_turn, [1, 0])  # Step217 gain不計本回合
         _act(e, "gain_rally", 2)
         self.assertEqual(e.rally_count, [2, 0])
 
