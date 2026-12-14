@@ -1009,7 +1009,7 @@ class SVHeadlessEnv:
         "once_per_turn_used", "_last_summoned", "_last_added_hand",
         "_summoned_this_resolution",
         # Step171：進場紀錄（回放標示入場來源，如亡者召還）
-        "_entered_log", "_vanished_log",
+        "_entered_log", "_vanished_log", "_pending_vanish",
         "_last_vanished_opp_follower",
         # Step99E：最近一次 _draw_cards 實際抽到的卡（_last_drawn，
         # 供 draw_then_summon_drawn 判定；clone 清空，與
@@ -1109,6 +1109,7 @@ class SVHeadlessEnv:
         self._summoned_this_resolution = None
         self._entered_log = []
         self._vanished_log = []
+        self._pending_vanish = []
         # Step99E：最近一次抽牌記錄（見 __slots__）與已使用
         # 原始消費集合（見 __slots__；step() 出牌路徑記錄）。
         self._last_drawn = []
@@ -1308,6 +1309,7 @@ class SVHeadlessEnv:
         env._summoned_this_resolution = None  # Step153
         env._entered_log = []  # Step171 clone 不繼承進場紀錄
         env._vanished_log = []
+        env._pending_vanish = []
         # Step99E：抽牌記錄只在單次 execute 內有效，clone 清空
         # （與 _last_added_hand 同例）；已使用消費集合複製
         # （搜尋分支各自累計，不共用同一 set）。
@@ -1380,6 +1382,7 @@ class SVHeadlessEnv:
                 ("_summoned_this_resolution", None),
                 ("_entered_log", []),
                 ("_vanished_log", []),
+                ("_pending_vanish", []),
                 # Step99E：抽牌記錄與已使用消費集合（見 __init__）
                 ("_last_drawn", []),
                 ("used_costs", [set(), set()]),
@@ -2867,7 +2870,23 @@ class SVHeadlessEnv:
                 return card.get("effects", {}).get("draw", 0) > 0
         return False
 
-    def _cleanup_dead_followers(self, side: int):
+    def _process_vanished(self, side, f):
+        self._ensure_state()
+        self._last_vanished_opp_follower = \
+            self._snapshot_vanished(f)
+        self._fire_board_triggers(
+            side, "ally_card_vanished", context_follower=f)
+        self._fire_board_triggers(
+            1 - side, "opp_card_vanished", context_follower=f)
+
+    def _flush_pending_vanish(self):
+        pending = getattr(self, "_pending_vanish", [])
+        self._pending_vanish = []
+        for side, f in pending:
+            self._process_vanished(side, f)
+
+    def _cleanup_dead_followers(self, side: int,
+                                _defer_vanish: bool = False):
         alive = []
         dead = []
         for f in self.boards[side]:
@@ -2876,23 +2895,16 @@ class SVHeadlessEnv:
             else:
                 dead.append(f)
         self.boards[side] = alive
-        # Step156：離場消失者（怨靈）被破壞時改為消失——
-        # 不進墓地/亡者召還池、不觸發謝幕曲與
-        # ally_follower_destroyed，改發雙方消失觸發。
+        # Step156/189/190：血量歸 0 的離場消失者（怨靈）
+        # 改為消失——不進墓地/亡者召還池、不觸發謝幕曲。
+        # 結算順序：一般破壞（謝幕曲）先、消失後（怨靈撞
+        # 2/1，2/1 先被破壞、怨靈才消失，Nai 確認）。
+        # 戰鬥跨方以 _defer_vanish 延後至雙方破壞結算完。
         _vanished = [f for f in dead
                      if getattr(f, "vanish_on_leave", False)
                      and not getattr(f, "silenced", False)]
         if _vanished:
             dead = [f for f in dead if f not in _vanished]
-            for f in _vanished:
-                self._ensure_state()
-                self._last_vanished_opp_follower = \
-                    self._snapshot_vanished(f)
-                self._fire_board_triggers(
-                    side, "ally_card_vanished", context_follower=f)
-                self._fire_board_triggers(
-                    1 - side, "opp_card_vanished",
-                    context_follower=f)
         for f in dead:
             self.graveyard[side] += 1
             self._ensure_state()
@@ -2961,6 +2973,15 @@ class SVHeadlessEnv:
                             owner=side)
             finally:
                 self._trigger_depth -= 1
+        if _vanished:
+            if _defer_vanish:
+                if not hasattr(self, "_pending_vanish"):
+                    self._pending_vanish = []
+                self._pending_vanish.extend(
+                    (side, f) for f in _vanished)
+            else:
+                for f in _vanished:
+                    self._process_vanished(side, f)
 
     def _apply_spellboost_to_hand(self, player: int, amount: int = 1):
         if amount <= 0:
@@ -7341,8 +7362,11 @@ class SVHeadlessEnv:
                         and not getattr(attacker, "silenced", False):
                     self._damage_leader(opp, 1)
 
-                self._cleanup_dead_followers(p)
-                self._cleanup_dead_followers(opp)
+                self._cleanup_dead_followers(
+                    p, _defer_vanish=True)
+                self._cleanup_dead_followers(
+                    opp, _defer_vanish=True)
+                self._flush_pending_vanish()
                 if defender_died and attacker.hp > 0:
                     self.execute_compiled_branches(
                         attacker.card_data, trigger="strike_destroy",
