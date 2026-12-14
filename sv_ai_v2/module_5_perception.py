@@ -1533,7 +1533,9 @@ class MatchLifecycleTracker:
             self.combo_count = 0
             self.last_hand_count = None
             # Step 25A: 對手回合結束，本回合連携歸零（與 sim 一致）
-            self.rally_this_turn[1] = 0
+            # Step183：雙方一併歸零，敵方回合中我方進場不外洩
+            # 到我方下一回合（與 sim 回合切換重置一致）。
+            self.rally_this_turn = [0, 0]
         elif self.phase == MatchPhase.MY_TURN \
                 and new_phase == MatchPhase.OPP_TURN:
             # Step 25A: 我方回合結束，結算離手從者 pending 連携
@@ -1549,7 +1551,8 @@ class MatchLifecycleTracker:
                 if self._prev_board_counter[0] is not None \
                         or self._prev_board_count[0] is not None:
                     self._board_baseline_stale[0] = True
-            self.rally_this_turn[0] = 0
+            # Step183：雙方一併歸零（見上方）
+            self.rally_this_turn = [0, 0]
         self.phase = new_phase
         if new_phase == MatchPhase.MY_TURN:
             self._had_my_turn = True
