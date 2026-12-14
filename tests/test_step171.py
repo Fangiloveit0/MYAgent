@@ -51,7 +51,7 @@ class TestReanimateEntersField(unittest.TestCase):
 
     def test_full_entered_flow(self):
         env = _env()
-        env.destroyed_followers[0].append(dict(DEAD))
+        env.destroyed_followers[0].append(dict(DEAD, _entered_field=True))  # Step175 入過場
         env.decks[0] = [{"name": "牌庫卡", "type": 1, "cost": 1,
                          "atk": 1, "hp": 1, "keywords": []}]
         watcher = {"name": "進場監視者", "type": 1, "cost": 2,

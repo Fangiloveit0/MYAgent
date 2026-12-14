@@ -63,7 +63,7 @@ class TestOverflowAllSummonPaths(unittest.TestCase):
         env = _env()
         env.destroyed_followers[0].append(
             {"name": "亡者", "type": 1, "cost": 2, "atk": 3,
-             "hp": 3, "keywords": []})
+             "hp": 3, "keywords": [], "_entered_field": True})
         _run(env, {"action_type": "reanimate", "value": 2,
                    "secondary_value": 1})
         self.assert_vanished(env, "亡者召還同名卡", "亡者召還")
@@ -73,7 +73,8 @@ class TestOverflowAllSummonPaths(unittest.TestCase):
         for nm in ("甲亡者", "乙亡者"):
             env.destroyed_cards[0].append(
                 {"name": nm, "type": "follower", "cost": 2,
-                 "atk": 2, "hp": 2, "keywords": []})
+                 "atk": 2, "hp": 2, "keywords": [],
+                 "_entered_field": True})
         _run(env, {"action_type": "summon_from_destroyed",
                    "value": 2, "distinct_name": True})
         self.assertEqual(len(env._vanished_log), 2)
