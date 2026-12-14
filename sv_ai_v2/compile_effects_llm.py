@@ -405,6 +405,12 @@ class AtomicAction(BaseModel):
         description="沿用同分支前一 action 的隨機選取目標"
                     "（「使1張隨機X獲得A與B」同一張時，"
                     "第二個 action 填 true）")
+    # --- Step161 隨機捨棄 vs 指定捨棄 ---
+    random_choice: bool = Field(
+        default=False,
+        description="捨棄為隨機（「隨機捨棄N張手牌」填 true，"
+                    "sim 以 rng 選牌；指定捨棄填 false，sim 以"
+                    "玩家選擇啟發式捨費用最高者）")
 
 
 class ConditionalBranch(BaseModel):
@@ -1884,15 +1890,20 @@ def _extract_actions(segment: str, token_stat_map=None):
     if re.search(r"(?:捨棄|棄置)(?:所有|全部)手牌|將(?:所有|全部)手牌(?:捨棄|棄置)"
                  r"|手牌全部捨棄", seg):
         acts.append(_act("discard_hand", 9))
-    elif m := re.search(r"雙方(?:玩家)?各(?:捨棄|棄置)" + _NUM + r"張手牌", seg):
-        # Step72：雙方捨牌（原只捨自己）
-        acts.append(_act("discard_hand", _n(m.group(1)),
-                         target="both_players"))
+    elif m := re.search(r"雙方(?:玩家)?各(隨機)?(?:捨棄|棄置)"
+                        + _NUM + r"張手牌", seg):
+        # Step72：雙方捨牌（原只捨自己）；Step161 隨機標記
+        acts.append(_act("discard_hand", _n(m.group(2)),
+                         target="both_players",
+                         **({"random_choice": True}
+                            if m.group(1) else {})))
     elif m := re.search(r"(?:使)?敵方(?:玩家)?[^。；;]{0,12}?"
-                        r"(?:捨棄|棄置)" + _NUM + r"張手牌", seg):
-        # Step72：敵方捨牌（原誤捨自己手牌）
-        acts.append(_act("discard_hand", _n(m.group(1)),
-                         target="opp_leader"))
+                        r"(隨機)?(?:捨棄|棄置)" + _NUM + r"張手牌", seg):
+        # Step72：敵方捨牌（原誤捨自己手牌）；Step161 隨機標記
+        acts.append(_act("discard_hand", _n(m.group(2)),
+                         target="opp_leader",
+                         **({"random_choice": True}
+                            if m.group(1) else {})))
     elif m := re.search(r"(?:捨棄|棄置)" + _NUM + r"張費用(?:為)?(\d+)"
                         r"(以上|以下)的手牌", seg):
         acts.append(_act("discard_hand", _n(m.group(1)),
@@ -1923,9 +1934,15 @@ def _extract_actions(segment: str, token_stat_map=None):
                          filter_type={"法術": "spell", "從者": "follower",
                                       "護符": "amulet"}[m.group(2)]))
     elif m := re.search(r"將隨機" + _NUM + r"張手牌(?:捨棄|棄置)", seg):
-        acts.append(_act("discard_hand", _n(m.group(1))))
-    elif m := re.search(r"(?:捨棄|棄置|隨機棄)" + _NUM + r"張手牌", seg):
-        acts.append(_act("discard_hand", _n(m.group(1))))
+        # Step161：隨機捨棄標 random_choice，sim 以 rng 選牌；
+        # 指定捨棄（無隨機字樣）sim 以玩家選擇啟發式選牌。
+        acts.append(_act("discard_hand", _n(m.group(1)),
+                         random_choice=True))
+    elif m := re.search(r"(隨機)?(?:捨棄|棄置|棄)" + _NUM
+                        + r"張手牌", seg):
+        acts.append(_act("discard_hand", _n(m.group(2)),
+                         **({"random_choice": True}
+                            if m.group(1) else {})))
     if re.search(r"將(?:所有|全部)手牌洗(?:入|回)牌組|將手牌全部洗(?:入|回)牌組", seg):
         acts.append(_act("shuffle_hand_to_deck", 9))
     elif m := re.search(r"將" + _NUM + r"張手牌洗(?:入|回)牌組", seg):
@@ -3998,6 +4015,8 @@ _OVERRIDE_ACTION_FIELDS = {
     "keyword_pool", "filter_damaged",
     # Step156：同一隨機目標沿用
     "same_target_as_previous",
+    # Step161：隨機捨棄標記
+    "random_choice",
 }
 # Step91：double_attack 納入可授予關鍵字（90034350 宏大的回歸以
 # gain_keyword 授予指定從者；sim 的 Follower.apply_keyword 與

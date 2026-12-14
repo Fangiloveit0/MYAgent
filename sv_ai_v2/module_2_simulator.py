@@ -4867,9 +4867,10 @@ class SVHeadlessEnv:
                         self._record_follower_entered(p, new_f)
                 elif atype == "discard_hand":
                     # Step87：filter 全面過濾（名稱/特徵/類型/費用/
-                    # 職業）；有 filter 時玩家選擇近似捨最不值者
-                    # （費用最高優先捨？取費用最低保留曲線：
-                    # 捨費用最高者釋放手牌），無 filter 隨機。
+                    # 職業）。Step161：指定捨棄（玩家選擇）以啟發式
+                    # 捨費用最高（最卡手）者，同費用 rng；僅
+                    # random_choice（卡文明示隨機捨棄）才 rng 選牌。
+                    # 舊版無 filter 一律隨機，指定捨棄誤捨關鍵低費卡。
                     # val>=99 或 value_source 手牌數 = 全部。
                     sides = ([p, opp] if target == "both_players"
                              else [opp] if target == "opp_leader"
@@ -4885,15 +4886,20 @@ class SVHeadlessEnv:
                                 # 全部捨棄含自身觸發卡不在手牌，
                                 # pool 空即結束
                                 break
-                            if act.get("filter_name") or act.get(
-                                    "filter_trait") or act.get(
-                                    "filter_type"):
-                                idx = max(pool, key=lambda i: int(
-                                    self.hands[side][i].get(
-                                        "cost", 0) or 0))
-                            else:
+                            if act.get("random_choice"):
                                 idx = pool[self.rng.randrange(
                                     len(pool))]
+                            else:
+                                _max_cost = max(int(
+                                    self.hands[side][i].get(
+                                        "cost", 0) or 0)
+                                    for i in pool)
+                                _cand = [i for i in pool if int(
+                                    self.hands[side][i].get(
+                                        "cost", 0) or 0)
+                                    == _max_cost]
+                                idx = _cand[self.rng.randrange(
+                                    len(_cand))]
                             self._discard_card_at(side, idx)
                 elif atype == "banish_hand":
                     # Step91：手牌消失（90061140 地害之兔）：從手牌

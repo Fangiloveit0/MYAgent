@@ -179,3 +179,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step162
 回放卡牌標體質（Nai 指示）：場上從者與手牌從者卡面明示 ⚔攻 ♥血（受傷顯示現血/上限），開局留換明細從者帶體質。修兩處根因：sim 生成卡 type 為字串（follower/amulet/spell）時快照 _int 歸 0、手牌不標體質，新增 _card_type_id 正規化；_TYPE_LABELS 舊版 {2:法術,3:護符} 與官方 1從者/2護符/3倒數護符/4法術不符（護符誤標法術、法術無標），已更正。view model 新增 stats_text。test_step162 3項 OK，回歸 step138/160/76/61 OK；step62 卡面文字斷言同步新格式。核心契約未變，setup_all 仍 PAUSED。
+
+## Step161
+指定捨棄 vs 隨機捨棄區分：覆寫層 discard_hand 卡文皆「指定捨棄」（玩家選擇，佇天全部捨棄除外），舊 sim 無 filter 時 rng 隨機選牌、誤捨關鍵低費卡，有 filter 才捨費用最高者。新增 action 欄位 random_choice（compile schema＋validator 白名單同步），編譯器僅卡文明示「隨機捨棄」（含敵方/雙方隨機）才標記；sim 指定捨棄以玩家選擇啟發式捨費用最高（最卡手）者、同費用 rng，random_choice 才 rng 選牌。同步 5 筆 [近似] 筆記（隨機→啟發式），[近似] 維持 15（啟發式仍非玩家自選）。test_step161 5項 OK（20 seed 指定皆捨最高費、隨機 rng 分散、編譯標記、果斷的龍人覆寫實跑）；回歸 step72a/86/87/136/144/148/159 共89項 OK（step72b 3項失敗與舊 worktree 基準相同，非本次引入）。核心契約未變，setup_all 仍 PAUSED。
