@@ -227,3 +227,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step177
 牌庫拉從者效果發動確認（Nai 問）：拉出者走完整進場（self_entered/ally entered/連携/常駐關鍵字，突進可打從者不可打臉），入場曲 fanfare 不觸發（召喚非打出，官方規則），實跑驗證。抓到數字類型（type=1）牌堆卡被拉怪池與 _card_filter_ok 排除、會拉錯卡；類型正規化同步至 filter/拉怪池/抽牌拉怪。test_step177 2項 OK（字串/數字類型），回歸 step70/148/176 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step178
+牌庫拉怪扣牌堆張數確認（Nai 問）：summon_from_deck 自牌堆 pop 真卡（拉 1 少 1、拉 2 少 2，實跑 10→9→7），非複製；回放 deck_count 為牌堆實際長度。補 test_step177 牌堆張數斷言。核心契約未變，setup_all 仍 PAUSED。
