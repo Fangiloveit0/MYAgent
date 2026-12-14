@@ -356,3 +356,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step228
 流水線彙整：沉默期間、疾馳突進、捨棄compile。13項 OK。
+
+## Step229
+流水線彙整：獎勵、紋章compile、沉默compile、召喚compile。21項 OK。

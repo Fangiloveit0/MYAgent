@@ -1299,8 +1299,24 @@ def build_random_decks(db: CardDatabase, num_decks: int = 10,
 
 
 def board_value(env: SVHeadlessEnv, side: int) -> float:
-    """場面價值：從者攻防總和（護符以血量計）。"""
-    return float(sum(f.atk + f.hp for f in env.boards[side]))
+    """場面價值：從者攻防總和（護符以血量計）。
+
+    線B21：原只計 boards（從者），護符在 amulet_entities
+    未計入（護符主教場面 shaping 恆低估）；死亡待清理
+    從者（hp<=0）與負攻亦原計入，改排除/夾 0。
+    """
+    total = 0.0
+    for f in env.boards[side]:
+        if f.hp > 0:
+            total += max(0, f.atk) + f.hp
+    for e in getattr(env, "amulet_entities", [[], []])[side]:
+        card = (e or {}).get("card") or {}
+        try:
+            hp = float(card.get("hp") or 0)
+        except (TypeError, ValueError):
+            hp = 0.0
+        total += hp if hp > 0 else 1.0  # 佔格至少計 1
+    return float(total)
 
 
 def reward_shaping(env: SVHeadlessEnv, player: int) -> float:
@@ -1317,7 +1333,11 @@ def reward_shaping(env: SVHeadlessEnv, player: int) -> float:
 
 def shaped_return(z: float, env: SVHeadlessEnv, player: int) -> float:
     """value 訓練目標 = 勝負 z 加 shaping，夾在 [-1, 1]（相容介面）。"""
-    return float(max(-1.0, min(1.0, z + reward_shaping(env, player))))
+    # 線B21：z=NaN 原 clamp 成 +1（勝局目標污染）
+    _z = float(z) if isinstance(z, (int, float)) \
+        and math.isfinite(z) else 0.0
+    return float(max(-1.0, min(1.0,
+                               _z + reward_shaping(env, player))))
 
 
 def episode_reward(env: SVHeadlessEnv) -> dict:

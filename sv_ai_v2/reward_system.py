@@ -123,7 +123,8 @@ def state_shaping(hp, board_values, player, total_steps=0) -> float:
 
 def potential_shaping(prev_potential, next_potential, gamma=0.99) -> float:
     """Potential-based shaping F=γΦ(s')-Φ(s)，不改最優策略。"""
-    return _clamp(_finite(gamma, 0.99)
+    # 線B21：gamma 超出 [0,1] 原放大/反轉 shaping
+    return _clamp(_clamp(_finite(gamma, 0.99), 0.0, 1.0)
                   * _finite(next_potential)
                   - _finite(prev_potential),
                   -STATE_SHAPING_CAP, STATE_SHAPING_CAP)
@@ -218,18 +219,31 @@ def empty_reward_stats() -> dict:
         "board_shaping_sum": 0.0, "efficiency_sum": 0.0,
         "raw_sum": 0.0, "target_sum": 0.0}
     return {"games": 0, "main": side(), "opponent": side(),
-            "avg_turn": None, "_turn_sum": 0.0}
+            "avg_turn": None, "_turn_sum": 0.0,
+            "_turn_games": 0}
+
+
+def _safe_count(value) -> int:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, int(v)) if math.isfinite(v) else 0
 
 
 def _update_side(stats_side, breakdown):
-    stats_side["games"] += 1
+    if not isinstance(stats_side, dict):
+        return
+    stats_side["games"] = _safe_count(
+        stats_side.get("games")) + 1
     outcome = breakdown.get("outcome", 0.0)
     key = ("wins" if outcome > 0.5 else
            "losses" if outcome < -0.5 else "draws")
-    stats_side[key] += 1
+    stats_side[key] = _safe_count(stats_side.get(key)) + 1
     for field in ("outcome", "hp_shaping", "board_shaping",
                   "efficiency", "raw", "target"):
-        stats_side[f"{field}_sum"] += _finite(
+        stats_side[f"{field}_sum"] = _finite(
+            stats_side.get(f"{field}_sum")) + _finite(
             breakdown.get(field))
 
 
@@ -252,11 +266,15 @@ def update_reward_stats(stats, result) -> dict:
         1 - main_player)
     if not isinstance(main, dict) or not isinstance(opp, dict):
         return stats
-    stats["games"] = stats.get("games", 0) + 1
-    _update_side(stats.setdefault("main", empty_reward_stats()["main"]),
-                 main)
-    _update_side(stats.setdefault(
-        "opponent", empty_reward_stats()["opponent"]), opp)
+    # 線B21：損壞統計（games 字串、main 非 dict）原崩潰
+    # 整輪訓練 log，改正規化後續累計。
+    stats["games"] = _safe_count(stats.get("games")) + 1
+    if not isinstance(stats.get("main"), dict):
+        stats["main"] = empty_reward_stats()["main"]
+    if not isinstance(stats.get("opponent"), dict):
+        stats["opponent"] = empty_reward_stats()["opponent"]
+    _update_side(stats["main"], main)
+    _update_side(stats["opponent"], opp)
     turn = result.get("turn")
     if turn is not None:
         try:
@@ -265,25 +283,31 @@ def update_reward_stats(stats, result) -> dict:
                 raise ValueError
             stats["_turn_sum"] = _finite(
                 stats.get("_turn_sum")) + _t
+            # 線B21：分母原用總局數，缺 turn 的局使
+            # 平均終局回合被低估，改只計有 turn 的局。
+            stats["_turn_games"] = _safe_count(
+                stats.get("_turn_games")) + 1
             stats["avg_turn"] = round(
-                stats["_turn_sum"] / stats["games"], 2)
+                stats["_turn_sum"] / stats["_turn_games"], 2)
         except (TypeError, ValueError):
             pass
     return stats
 
 
 def _side_averages(side) -> dict:
-    games = int((side or {}).get("games") or 0)
+    if not isinstance(side, dict):
+        return {"games": 0}
+    games = _safe_count(side.get("games"))
     if not games:
         return {"games": 0}
     avg = {"games": games,
-           "wins": side.get("wins", 0),
-           "losses": side.get("losses", 0),
-           "draws": side.get("draws", 0)}
+           "wins": _safe_count(side.get("wins")),
+           "losses": _safe_count(side.get("losses")),
+           "draws": _safe_count(side.get("draws"))}
     for field in ("outcome", "hp_shaping", "board_shaping",
                   "efficiency", "raw", "target"):
         avg[f"avg_{field}"] = round(
-            float(side.get(f"{field}_sum") or 0.0) / games, 4)
+            _finite(side.get(f"{field}_sum")) / games, 4)
     return avg
 
 
@@ -297,7 +321,8 @@ def reward_stats_summary(stats) -> dict:
     if main.get("avg_raw") is not None \
             and opponent.get("avg_raw") is not None:
         zero_sum = round(main["avg_raw"] + opponent["avg_raw"], 4)
-    return {"games": stats["games"], "main": main,
+    return {"games": _safe_count(stats.get("games")),
+            "main": main,
             "opponent": opponent, "avg_turn": stats.get("avg_turn"),
             "zero_sum_check": zero_sum}
 
@@ -314,7 +339,8 @@ def format_reward_summary(stats) -> str:
         else reward_stats_summary(stats)
     main = summary.get("main") or {}
     opponent = summary.get("opponent") or {}
-    if main.get("avg_raw") is None:
+    if main.get("avg_raw") is None \
+            or opponent.get("avg_raw") is None:
         return ""
     text = (
         f"獎勵統計（零和對稱，{summary['games']} 局）："

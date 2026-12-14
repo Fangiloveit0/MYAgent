@@ -2085,43 +2085,60 @@ def _extract_actions(segment: str, token_stat_map=None):
     # --- Step70 從牌組/手牌召喚（徒姬：隨機召喚2個不同名稱
     # 原始消費2以下夜魔從者；原誤作1/1衍生物佔位沒拉牌）---
     deck_summoned = False
-    if re.search(r"從(?:自己的)?(?:牌組|牌堆|手牌)[^。；;]*召喚"
+    if re.search(r"從(?:自己的|敵方|對手)?(?:牌組|牌堆|手牌)[^。；;]*召喚"
                  r"|(?:牌組|牌堆)中[^。；;]*召喚"
-                 r"|召喚[^。；;]*(?:牌組|牌堆)中",
+                 r"|召喚[^。；;]*(?:牌組|牌堆)中"
+                 # 線G22：將手牌中的N個從者召喚到戰場上（動詞在後）
+                 r"|手牌中的?" + _NUM + r"個[^。；;]*召喚到",
                  seg) and "加入手牌" not in seg:
         # Step72：原「手牌…召喚」會把捨牌+召喚衍生物誤作拉怪
         m_cnt = (re.search(r"召喚" + _NUM + r"個", seg)
                  or re.search(r"將" + _NUM + r"個", seg)
                  or re.search(_NUM + r"個[^。；;]*?從者", seg))
         if m_cnt:
-            # 線D17：範圍（2至4）原靜默丟棄，改共用解析
-            cost_kw = _filter_cost_kwargs(seg)
-            acts.append(_act(
-                "summon_from_deck", _n(m_cnt.group(1)),
-                source="hand" if "手牌" in seg.split("召喚")[0]
-                and "牌組" not in seg and "牌堆" not in seg else "deck",
-                filter_type="follower",
-                distinct_name=("不同名稱" in seg
-                               or "不同卡名" in seg),
-                **cost_kw, **_class_filter_kwargs(seg)))
-            deck_summoned = True
+            # 線G22：從敵方牌組/手牌拉怪原誤拉自己牌組。明示
+            # 到自己戰場者以 side=opp 承載來源（sim 讀敵方區域）；
+            # 其餘敵方來源去向不明，needs_llm 抑制不臆測。
+            _opp_src = re.search(
+                r"從(?:敵方|對手)(?:的)?(?:牌組|牌堆|手牌)", seg)
+            if _opp_src and not re.search(
+                    r"到(?:自己的|我方)(?:戰場|場)上", seg):
+                needs_llm = True
+                deck_summoned = True
+            else:
+                # 線D17：範圍（2至4）原靜默丟棄，改共用解析
+                cost_kw = _filter_cost_kwargs(seg)
+                acts.append(_act(
+                    "summon_from_deck", _n(m_cnt.group(1)),
+                    source="hand" if "手牌" in seg.split("召喚")[0]
+                    and "牌組" not in seg and "牌堆" not in seg
+                    else "deck",
+                    filter_type="follower",
+                    distinct_name=("不同名稱" in seg
+                                   or "不同卡名" in seg),
+                    side="opp" if _opp_src else "",
+                    **cost_kw, **_class_filter_kwargs(seg)))
+                deck_summoned = True
     # --- 召喚（HP/token 身分/陣營/關鍵字）---
     summoned = copied or deck_summoned
     for m in re.finditer(
-            r"(在敵方場上|使敵方(?:場上)?|讓敵方(?:場上)?)?(?:召喚|叫出|特殊召喚)" + _NUM
-            + r"個[^。；;]*?(\d+)/(\d+)(?:並具有【?([^】的]+)】?)?的?([^。；;，,]+?)?(?=到(?:敵方|自己的)?(?:戰場|場)上|與\d+個|。|；|;|，|,|$)",
+            # 線G22：在敵方的戰場上/讓敵方在戰場上原陣營遺失；
+            # 身材搜尋不得跨「具名」或與N個（原具名+身材並列
+            # 把具名吞掉、身材重複計）。
+            r"(在敵方(?:的)?(?:戰場|場)上|使敵方(?:在(?:戰場|場)上)?|讓敵方(?:在(?:戰場|場)上)?)?(?:召喚|叫出|特殊召喚)" + _NUM
+            + r"個(?:(?!與" + _NUM + r"個|「)[^。；;])*?(\d+)/(\d+)(?:並具有【?([^】的]+)】?)?的?([^。；;，,]+?)?(?=到(?:敵方|自己的)?(?:戰場|場)上|與\d+個|。|；|;|，|,|$)",
             seg):
-        count, atk, hp = _n(m.group(2)), int(m.group(3)), int(m.group(4))
-        kw = _KEYWORD_ZH.get((m.group(5) or "").strip(), "")
+        count, atk, hp = _n(m.group(2)), int(m.group(4)), int(m.group(5))
+        kw = _KEYWORD_ZH.get((m.group(6) or "").strip(), "")
         if not kw:
             kw = next((en for zh, en in _KEYWORD_ZH.items()
                        if f"具有【{zh}】" in seg or f"具有{zh}" in seg), "")
-        name = (m.group(6) or "").strip(" 。")
+        name = (m.group(7) or "").strip(" 。")
         acts.append(_act("summon_follower", atk, count, keyword=kw,
                          hp_value=hp if hp != atk else 0,
                          token_name=name,
                          side="opp" if m.group(1) or
-                         "到敵方" in seg[m.end():m.end() + 12]
+                         seg[m.end():].startswith("到敵方")
                          else ""))
         summoned = True
     # 線A15：將N個A/B的X召喚到(敵方/自己)戰場上（動詞在後）
@@ -2139,40 +2156,62 @@ def _extract_actions(segment: str, token_stat_map=None):
                 token_name=(m.group(5) or "").strip(" 。"),
                 side="opp" if m.group(6) == "敵方" else ""))
             summoned = True
-    if summoned:
+    # 線G22：具名語序變體（召喚N張「X」/召喚「X」N個/
+    # 將N個「X」召喚到/將「X」召喚到）原全無解析；具名到敵方
+    # 場上原陣營遺失。統一正規化為 (數量,名稱,敵方?)。
+    _named_hits = []
+    for _m in re.finditer(
+            r"(在敵方(?:的)?(?:戰場|場)上|使敵方(?:在(?:戰場|場)上)?"
+            r"|讓敵方(?:在(?:戰場|場)上)?)?(?:召喚|叫出|特殊召喚)"
+            + _NUM + r"[個張]「([^」]+)」"
+            r"(到敵方(?:的)?(?:戰場|場)上)?", seg):
+        _named_hits.append((_n(_m.group(2)), _m.group(3),
+                            bool(_m.group(1) or _m.group(4))))
+    for _m in re.finditer(
+            r"(?:召喚|叫出|特殊召喚)「([^」]+)」" + _NUM + r"個"
+            r"(到敵方(?:的)?(?:戰場|場)上)?", seg):
+        _named_hits.append((_n(_m.group(2)), _m.group(1),
+                            bool(_m.group(3))))
+    for _m in re.finditer(
+            r"將(?:" + _NUM + r"個)?「([^」]+)」(?:召喚|叫出)到"
+            r"(敵方|自己的|我方)?(?:戰場|場)上", seg):
+        _named_hits.append((_n(_m.group(1)) if _m.group(1) else 1,
+                            _m.group(2), _m.group(3) == "敵方"))
+    if summoned or _named_hits:
         # Step34A：與N個A/B的X（省略召喚動詞的第二召喚）
         for m in re.finditer(
                 r"與" + _NUM + r"個(\d+)/(\d+)(?:並具有【?([^】的]+)】?)?"
-                r"的?([^。；;，,]+?)?(?=與\d+個|。|；|;|，|,|$)", seg):
+                r"的?([^。；;，,]+?)?(?=到(?:敵方|自己的)?(?:戰場|場)上|與\d+個|。|；|;|，|,|$)", seg):
             kw = _KEYWORD_ZH.get((m.group(4) or "").strip(), "")
             acts.append(_act(
                 "summon_follower", int(m.group(2)), _n(m.group(1)),
                 keyword=kw,
                 hp_value=int(m.group(3))
                 if int(m.group(3)) != int(m.group(2)) else 0,
-                token_name=(m.group(5) or "").strip(" 。")))
-    if not summoned and len(re.findall(
-            r"(?:召喚|與)" + _NUM + r"個「[^」]+」", seg)) < 2 and \
-            (m := re.search(
-            r"(在敵方場上|使敵方(?:場上)?|讓敵方(?:場上)?)?(?:召喚|叫出|特殊召喚)" + _NUM
-            + r"個「([^」]+)」", seg)):
+                token_name=(m.group(5) or "").strip(" 。"),
+                # 線G22：第二召喚到敵方原陣營遺失、名稱含後綴
+                side="opp" if seg[m.end():].startswith("到敵方")
+                else ""))
+    if not summoned and len(_named_hits) == 1:
+        _cnt, _name, _opp = _named_hits[0]
+        m = True  # 下方共用查表段以 _cnt/_name/_opp 為準
         # Step26A 具名衍生物查 TOKEN_STAT_MAP/卡池表：查到填
         # 正確身材（關鍵字僅能填一，action schema 限制；多關鍵字
         # token 其餘關鍵字遺失，sim 靜態表查表可補靜態表內者）；
         # 查不到不臆測，標 needs_llm（sim 以 1/1 佔位）。
-        hit = lookup_token(m.group(3), token_stat_map)
+        hit = lookup_token(_name, token_stat_map)
         if hit:
             kws = hit.get("keywords") or []
             acts.append(_act(
-                "summon_follower", hit["atk"], _n(m.group(2)),
+                "summon_follower", hit["atk"], _cnt,
                 keyword=kws[0] if kws else "",
                 hp_value=hit["hp"] if hit["hp"] != hit["atk"] else 0,
-                token_name=m.group(3),
-                side="opp" if m.group(1) else ""))
+                token_name=_name,
+                side="opp" if _opp else ""))
         else:
-            acts.append(_act("summon_follower", 0, _n(m.group(2)),
-                             token_name=m.group(3),
-                             side="opp" if m.group(1) else ""))
+            acts.append(_act("summon_follower", 0, _cnt,
+                             token_name=_name,
+                             side="opp" if _opp else ""))
             needs_llm = True
         summoned = True
     if not summoned and (m := re.search(r"(?:召喚|叫出|特殊召喚)" + _NUM + r"個", seg)) \
@@ -2180,7 +2219,8 @@ def _extract_actions(segment: str, token_stat_map=None):
         # Step72：召喚土之印由 add_earth_sigil 處理，不加 1/1 佔位
         acts.append(_act("summon_follower", 0, _n(m.group(1)),
                          side="opp" if re.search(
-                             r"(?:使|讓)敵方(?:場上)?(?:召喚|叫出)",
+                             r"(?:使|讓)敵方(?:在(?:戰場|場)上)?(?:召喚|叫出)"
+                             r"|在敵方(?:的)?(?:戰場|場)上(?:召喚|叫出)",
                              seg) else ""))
         needs_llm = True
 
@@ -2836,42 +2876,81 @@ def _extract_actions(segment: str, token_stat_map=None):
     # --- Step72 新增句式 ---
     # 沉默：使 target 失去所有能力 / 沉默 target（sim 子任務B）
     _SIL = r"(?:失去所有能力|失去全部能力)"
-    if re.search(r"(?:使)?(?:敵方全體從者|所有敵方從者)" + _SIL
-                 + r"|沉默(?:敵方全體從者|所有敵方從者)", seg):
+    # 線H20：期間片語可夾在目標與「失去」之間（使1個敵方
+    # 從者直到回合結束為止失去所有能力），原整段 needs_llm。
+    _SD = r"(?:直到[^，。；;]*?為止)?"
+    # 線H20：全體語序比照增益（線F19）——從者全體/全部X/
+    # 我方全體/自己的其他全體，原誤歸雙方全體或 needs_llm；
+    # 其他全體須先於泛全體判定，否則「全體從者」子字串誤吃。
+    if re.search(r"(?:使)?(?:自己的其他全體從者|自己其他全體從者"
+                 r"|我方其他全體從者|其他自己的全體從者"
+                 r"|自己的其他從者全體)" + _SD + _SIL
+                 + r"|沉默(?:自己的其他全體從者|我方其他全體從者)",
+                 seg):
+        acts.append(_act("silence",
+                         target="all_other_my_followers",
+                         duration=duration))
+    elif re.search(r"(?:使)?(?:敵方全體從者|所有敵方從者"
+                   r"|敵方從者全體|全部敵方從者)" + _SD + _SIL
+                   + r"|沉默(?:敵方全體從者|所有敵方從者"
+                   r"|敵方從者全體|全部敵方從者)", seg):
         acts.append(_act("silence", target="all_opp_followers",
                          duration=duration))
-    elif re.search(r"(?:使)?(?:自己的全體從者|自己全體從者)" + _SIL
-                   + r"|沉默(?:自己的全體從者)", seg):
+    elif re.search(r"(?:使)?(?:自己的全體從者|自己全體從者"
+                   r"|我方全體從者|自己的從者全體|我方從者全體"
+                   r"|全部自己的從者|全部我方從者)" + _SD + _SIL
+                   + r"|沉默(?:自己的全體從者|我方全體從者"
+                   r"|自己的從者全體|全部自己的從者)", seg):
         acts.append(_act("silence", target="all_my_followers",
                          duration=duration))
-    elif re.search(r"(?:使)?(?:所有從者|全體從者|其他所有從者)" + _SIL
-                   + r"|沉默(?:所有從者|全體從者)", seg):
+    elif re.search(r"(?:使)?(?:所有從者|全體從者|其他所有從者"
+                   r"|所有其他從者|從者全體|全部從者)" + _SD + _SIL
+                   + r"|沉默(?:所有從者|全體從者|從者全體"
+                   r"|全部從者)", seg):
         acts.append(_act("silence",
                          target="all_other_followers"
-                         if "其他所有從者" in seg else "all_followers",
+                         if ("其他所有從者" in seg
+                             or "所有其他從者" in seg)
+                         else "all_followers",
                          duration=duration))
     elif m := re.search(r"(?:隨機使|使隨機|隨機)" + _NUM + r"個"
-                        + r"(敵方|自己的)?從者" + _SIL
-                        + r"|沉默隨機" + _NUM + r"個(敵方|自己的)?從者", seg):
+                        + r"(敵方|自己的|我方)?從者" + _SD + _SIL
+                        + r"|沉默隨機" + _NUM
+                        + r"個(敵方|自己的|我方)?從者", seg):
         _side = m.group(2) or m.group(4)
         _cnt = m.group(1) or m.group(3)
         acts.append(_act("silence",
-                         target="random_my_follower" if _side == "自己的"
+                         target="random_my_follower"
+                         if _side in ("自己的", "我方")
                          else "random_opp_follower" if _side == "敵方"
                          else "random_follower",
                          target_count=_n(_cnt), duration=duration))
-    elif m := re.search(r"(?:使)?1個(敵方|自己的)" + _CF + r"從者" + _SIL
-                        + r"|沉默1個(敵方|自己的)" + _CF + r"從者", seg):
-        _side = m.group(1) or m.group(2)
+    elif m := re.search(r"(?:使)?" + _NUM + r"個" + _CF
+                        + r"(敵方|自己的|我方)" + _CF + r"從者"
+                        + _SD + _SIL
+                        + r"|沉默" + _NUM + r"個" + _CF
+                        + r"(敵方|自己的|我方)" + _CF + r"從者", seg):
+        # 線H20：多指定（2個敵方從者）原 needs_llm，比照
+        # 破壞多指定以 target_count 承載；費用過濾可置於
+        # 陣營之前（1個費用3以下的敵方從者，原 needs_llm）。
+        _side = m.group(2) or m.group(4)
+        _cnt = _n(m.group(1) or m.group(3))
         acts.append(_act("silence",
-                         target="chosen_my_follower" if _side == "自己的"
+                         target="chosen_my_follower"
+                         if _side in ("自己的", "我方")
                          else "chosen_opp_follower",
+                         target_count=_cnt if _cnt > 1 else None,
                          duration=duration,
                          **_filter_cost_kwargs(m.group(0))))
-    elif re.search(r"(?:使)?1個" + _CF + r"從者" + _SIL
-                   + r"|沉默1個" + _CF + r"從者", seg):
+    elif m := re.search(r"(?:使)?" + _NUM + r"個" + _CF + r"從者"
+                        + _SD + _SIL
+                        + r"|沉默" + _NUM + r"個" + _CF + r"從者",
+                        seg):
+        _cnt = _n(m.group(1) or m.group(2))
         acts.append(_act("silence", target="chosen_any_follower",
-                         duration=duration))
+                         target_count=_cnt if _cnt > 1 else None,
+                         duration=duration,
+                         **_filter_cost_kwargs(m.group(0))))
     elif re.search(r"(?:使)?(?:自身|此從者|這張卡片?)" + _SIL, seg):
         acts.append(_act("silence", target="self", duration=duration))
     elif re.search(r"使其" + _SIL, seg):
@@ -3124,6 +3203,42 @@ def _extract_actions(segment: str, token_stat_map=None):
                 acts.append(_act("gain_keyword", keyword=en,
                                  target="all_other_my_followers",
                                  duration=duration))
+    # 線C20：紋章消失/倒數/獲得（原全無 compile 路徑：
+    # 全部紋章消失 needs_llm 無動作、同段有抽牌時獲得紋章
+    # 靜默遺失且不標 needs_llm）。sim remove_emblems 以
+    # side 承載（空=雙方）；單個消失 sim 無數量承載，
+    # 維持 needs_llm 不誤清全部。紋章限定倒數以
+    # filter_name=紋章：承載（覆寫卡同寫法，護符不受影響）。
+    for m in re.finditer(
+            r"使(敵方|自己的|自己|雙方)?(?:所有|全部)紋章消失"
+            r"|使(敵方|自己的|自己|雙方)紋章(?:全部|全數)消失"
+            r"|(敵方|自己的|自己|雙方)(?:所有|全部)紋章消失", seg):
+        _side = m.group(1) or m.group(2) or m.group(3)
+        acts.append(_act("remove_emblems", **(
+            {"side": "opp"} if _side == "敵方"
+            else {"side": "my"} if _side in ("自己", "自己的")
+            else {})))
+    if re.search(r"使(?:敵方|自己的|自己|雙方)?(?:所有|全部)?紋章消失"
+                 r"|紋章(?:全部|全數)消失", seg) and not any(
+            a["action_type"] == "remove_emblems" for a in acts):
+        # 無「全部/所有」限定（單個/未明數量）不臆測清全部
+        needs_llm = True
+    for m in re.finditer(
+            r"使(敵方|自己的|自己|雙方)?(?:所有|全部)紋章的?"
+            r"倒數(?:回合數)?([+\-＋－])" + _NUM, seg):
+        _val = _n(m.group(3)) * (1 if m.group(2) in "+＋" else -1)
+        _sides = (["opp"] if m.group(1) == "敵方"
+                  else [None, "opp"] if m.group(1) == "雙方"
+                  else [None])
+        for _sd in _sides:
+            acts.append(_act("adjust_countdown", _val,
+                             filter_name="紋章：",
+                             **({"side": _sd} if _sd else {})))
+    if re.search(r"(?:獲得|得到)(?:紋章)?[『「《][^』」》]+[』」》]"
+                 r"|(?:獲得|得到)紋章(?!時)", seg):
+        # 紋章定義不在卡文（查無定義不臆測生成空紋章），
+        # 標 needs_llm+partial，同段其他動作不白嫖。
+        needs_llm = True
     # 信仰值增減（消耗由 condition faith 處理；+N 為獲得）
     # 線A22：多筆全取（原只取第一筆）、敵方信仰 side=opp
     # （原誤加自己）、信仰+N/獲得N點信仰值/信仰值增加N
@@ -3144,11 +3259,26 @@ def _extract_actions(segment: str, token_stat_map=None):
     _unnamed_summon = [a for a in acts
                        if a["action_type"] == "summon_follower"
                        and not a.get("token_name")]
+    # 線G22：具名+身材並列時具名原遺失（已有身材召喚即跳過）；
+    # 改補齊尚未入 acts 的具名（以名稱計數去重）。
+    _named_all = [(str(_c), _nm) for _c, _nm, _o in _named_hits]
+    _named_all += [(num, name) for num, name in re.findall(
+        r"與" + _NUM + r"個「([^」]+)」", seg)
+        if name not in [n for _c, n in _named_all]]
+    _have_names = [a.get("token_name") for a in acts
+                   if a["action_type"] == "summon_follower"]
+    _missing_named = []
+    for _num, _nm in _named_all:
+        if _nm in _have_names:
+            _have_names.remove(_nm)
+        else:
+            _missing_named.append((_num, _nm))
     if (not any(a["action_type"] == "summon_follower" for a in acts)
             and not any(a["action_type"] == "copy_follower"
-                        for a in acts)) or _unnamed_summon:
-        named = re.findall(r"(?:召喚|與)" + _NUM + r"個「([^」]+)」", seg)
-        if len(named) >= 2:
+                        for a in acts)) or _unnamed_summon \
+            or _missing_named:
+        named = _missing_named
+        if named:
             for num, name in named:
                 hit = lookup_token(name, token_stat_map)
                 if hit:
@@ -3162,8 +3292,9 @@ def _extract_actions(segment: str, token_stat_map=None):
                     acts.append(_act("summon_follower", 0, _n(num),
                                      token_name=name))
                     needs_llm = True
-        elif m := re.search(r"(?:召喚|叫出)" + _NUM
-                            + r"個([^。；;，,「」]{1,12}?)(?:到自己的戰場上|到戰場上|到自己的場上|。|$)", seg):
+        elif not _named_all and (m := re.search(
+                r"(?:召喚|叫出)" + _NUM
+                + r"個([^。；;，,「」]{1,12}?)(?:到自己的戰場上|到戰場上|到自己的場上|。|$)", seg)):
             name = m.group(2).strip()
             if name and name != "土之印" and not re.search(
                     r"\d+/\d+|從者$|護符$", name):
@@ -3216,7 +3347,20 @@ def _extract_actions(segment: str, token_stat_map=None):
             and a.get("target") == "self" for a in acts):
         acts.append(_act("destroy_follower", target="self"))
 
-    if any(marker in seg for marker in _COMPLEX_MARKERS):
+    # 線C20：已解析紋章句式（全部消失/數量條件/全部倒數）
+    # 不再被「紋章/倒數」複雜標記誤標 partial；獲得紋章/
+    # 單個消失等未解析者仍留標記守衛。
+    _seg_guard = re.sub(
+        r"使(?:敵方|自己的|自己|雙方)?(?:所有|全部)紋章消失"
+        r"|使(?:敵方|自己的|自己|雙方)紋章(?:全部|全數)消失"
+        r"|(?:敵方|自己的|自己|雙方)(?:所有|全部)紋章消失"
+        r"|使(?:敵方|自己的|自己|雙方)?(?:所有|全部)紋章的?"
+        r"倒數(?:回合數)?[+\-＋－]\d+"
+        r"|(?:敵方|自己的|自己)?紋章(?:數量)?(?:為|有)?\d+"
+        r"(?:個)?(?:以上|以下)"
+        r"|(?:敵方|自己)?擁有(?:\d+個以上)?紋章"
+        r"|(?:敵方|自己)?(?:沒有|未擁有)紋章", "", seg)
+    if any(marker in _seg_guard for marker in _COMPLEX_MARKERS):
         needs_llm = True
     if any(re.search(pat, seg) for pat in _COMPLEX_PATTERNS):
         needs_llm = True
@@ -3408,6 +3552,31 @@ def _segment_condition(segment: str):
     if re.search(r"本回合已進行連携|已進行連携", segment):
         # 近似：以累計連携>=1 代替「本回合已連携」（見報告）
         return "rally_this_turn", 1, "", ">="
+    # 線C20：紋章數量條件（原「數量為2以上」無條件執行、
+    # 「擁有紋章」unsupported；metric my_emblem_count 既有，
+    # opp_emblem_count 本線補 sim）。
+    if m := re.search(r"敵方(?:的)?紋章(?:數量)?(?:為|有)?(\d+)"
+                      r"(?:個)?以上", segment) or re.search(
+            r"敵方擁有(\d+)個以上紋章", segment):
+        return "threshold", int(m.group(1)), "opp_emblem_count", ">="
+    if m := re.search(r"(?:自己的)?紋章(?:數量)?(?:為|有)?(\d+)"
+                      r"(?:個)?以上", segment) or re.search(
+            r"(?:自己)?擁有(\d+)個以上紋章", segment):
+        return "threshold", int(m.group(1)), "my_emblem_count", ">="
+    if m := re.search(r"敵方(?:的)?紋章(?:數量)?(?:為|有)?(\d+)"
+                      r"(?:個)?以下", segment):
+        return "threshold", int(m.group(1)), "opp_emblem_count", "<="
+    if m := re.search(r"(?:自己的)?紋章(?:數量)?(?:為|有)?(\d+)"
+                      r"(?:個)?以下", segment):
+        return "threshold", int(m.group(1)), "my_emblem_count", "<="
+    if re.search(r"敵方(?:沒有|未擁有)紋章", segment):
+        return "threshold", 0, "opp_emblem_count", "=="
+    if re.search(r"(?:自己)?(?:沒有|未擁有)紋章", segment):
+        return "threshold", 0, "my_emblem_count", "=="
+    if re.search(r"敵方擁有紋章", segment):
+        return "threshold", 1, "opp_emblem_count", ">="
+    if re.search(r"(?:自己)?擁有紋章", segment):
+        return "threshold", 1, "my_emblem_count", ">="
     # 線A20：此卡自身融合狀態條件（覆寫卡 fused_count /
     # self_fusion_kind_count 寫法）；原 unsupported 整段抑制。
     if m := re.search(r"融合種類(?:數)?(?:為|有)?(\d+)(?:種)?以上",
@@ -3809,6 +3978,9 @@ def _target_mode_of(raw_text: str) -> str:
         r"(?:破壞|消滅)(?:1個)?(?:攻擊力|生命值)(?:為)?\d+(?:以下|以上)的?敵方從者",
         r"(?:使|移除)1個" + cf + r"敵方" + cf + r"從者(?:失去|的【)",
         r"沉默1個" + cf + r"敵方" + cf + r"從者",
+        # 線H20：沉默多指定/期間中綴亦屬指定目標
+        r"(?:使|沉默)\d+個" + cf + r"敵方" + cf
+        + r"從者(?:失去|直到|的【)",
     ]
     my_pats = [
         r"(?:給予|指定|破壞|消滅|複製|回復|選擇)(?:1個|指定1個)" + cf
@@ -3822,6 +3994,9 @@ def _target_mode_of(raw_text: str) -> str:
         r"使1個自己的從者(?:超)?進化",
         r"(?:使|沉默)1個" + cf + r"自己的" + cf + r"從者失去所有能力",
         r"沉默1個" + cf + r"自己的" + cf + r"從者",
+        # 線H20：沉默多指定/期間中綴亦屬指定目標
+        r"(?:使|沉默)\d+個" + cf + r"(?:自己的|我方)" + cf
+        + r"從者(?:失去|直到)",
     ]
     # Step102A：戰場卡片指定（從者或護符）先於從者指定判斷——
     # 「敵方戰場上的從者卡或護符卡」含「從者」字樣，若先跑
