@@ -100,7 +100,7 @@ ConditionType = Literal[
     "enhance",    # 爆能強化：threshold=爆能費用，sim 扣差額 PP
     "faith",      # 信仰：消耗 faith_count >= threshold
     "skybound",   # 奧義/解放奧義：回合+進化次數 >= threshold
-    "rally_this_turn",  # 本回合已進行連携（Step72 補 Literal，原遺漏）
+    "rally_this_turn", "avarice",  # Step145 貪婪  # 本回合已進行連携（Step72 補 Literal，原遺漏）
     "unsupported",  # 未知/替代費用條件：sim 不發動，避免無條件誤觸
     # --- Step99A 新增 ---
     "target_is_my_amulet",  # Step99A：本 trigger 內先前破壞動作
