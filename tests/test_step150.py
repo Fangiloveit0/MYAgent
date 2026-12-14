@@ -87,14 +87,14 @@ class StaleApproxClearedTest(unittest.TestCase):
         env.amulet_count = [2, 0]
         self.assertEqual(env._metric("my_amulet_count", 0), 2)
 
-    def test_approx_count_48(self):
+    def test_approx_count_38(self):
         path = os.path.join(os.path.dirname(__file__), "..",
                             "sv_ai_v2", "effect_overrides.json")
         with open(path, encoding="utf-8") as fh:
             ov = json.load(fh)["overrides"]
         n = sum(1 for e in ov
                 if "[近似]" in (e.get("reading_notes") or ""))
-        self.assertEqual(n, 48)
+        self.assertEqual(n, 38)
 
 
 if __name__ == "__main__":

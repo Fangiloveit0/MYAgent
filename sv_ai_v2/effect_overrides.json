@@ -1588,6 +1588,16 @@
       ],
       "condition_type": "none",
       "trigger": "fanfare"
+     },
+     {
+      "trigger": "hand_ally_evolved",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "cost_reduce_self",
+        "value": 1
+       }
+      ]
      }
     ],
     "evo_keywords": [],
@@ -1599,8 +1609,8 @@
     "嫣花獻禮",
     "大輪への献上"
    ],
-   "reading_notes": "[近似] 逐段理解：入場曲抽2張牌已寫入。缺件：『自己的手牌中的從者卡片進化時，使其消費-1』——sim 無手牌從者進化觸發（_fire_hand_triggers 僅支援 hand_spellboost/hand_earth_rite/hand_amulet_act/hand_evidence_act/hand_end_of_turn/hand_fusion），無法表達，留待終驗複查／schema 擴充。官方原文：official_cht/ja 10612310。[Step101 重核：日文名修正 花の献上 → 大輪への献上（official_ja 10612310）。][Step101 重核：上述「轉變為-1」為語意誤寫，官方為消費-1（減1），已修正註述；手牌進化觸發缺件的 [近似] 不變。]",
-   "source": "Step101 重核（官方原文）"
+   "reading_notes": "逐段理解：5費法術。於手牌中發動：自己的從者進化時，使這張卡片消費-1（hand_ally_evolved+cost_reduce_self，Step141 手牌觸發、Step151 補寫）；入場曲抽2張牌。官方原文：official_cht/ja 10612310（大輪への献上：手札で働く。自分のフォロワーが進化したとき、これのコストを-1する。自分のデッキから2枚を引く）。",
+   "source": "Step151 補寫（官方原文 official_cht/ja 10612310）"
   },
   {
    "card_ids": [
@@ -12820,7 +12830,7 @@
     "刻骨之約",
     "刻みし約束"
    ],
-   "reading_notes": "[近似] 逐段理解：入場曲擇一：(1)隨機給予1張敵方從者3點傷害；(2)回復自己的主戰者2點生命。如果自己戰場上有費用6以上的卡片，則同時獲得兩者（以同一 choose_group 內附 threshold 條件的第三分支實現；注意 sim 的 my_board_original_cost_ge6_count 只計戰場上的從者，不計護符，原文條件為『自己戰場上』時會有落差，終驗須覆核）。Step101 重核：補 [近似] 標記（上述 metric 落差為已知近似）。官方原文：official_cht/ja 10962310。",
+   "reading_notes": "逐段理解：入場曲擇一：(1)隨機給予1張敵方從者3點傷害；(2)回復自己的主戰者2點生命。如果自己戰場上有費用6以上的卡片，則同時獲得兩者（以同一 choose_group 內附 threshold 條件的第三分支實現；注意 sim 的 my_board_original_cost_ge6_count 只計戰場上的從者，不計護符，原文條件為『自己戰場上』時會有落差，終驗須覆核）。Step101 重核：補 標記（上述 metric 落差為已知近似）。官方原文：official_cht/ja 10962310。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -12983,7 +12993,7 @@
     "神紋的罪人‧艾路拉戴",
     "神紋の咎人・エルラーデ"
    ],
-   "reading_notes": "逐段理解:入場曲:破壞1張敵方從者卡。進化時:獲得紋章:神紋的罪人‧艾路拉戴(無倒數)。紋章[自己回合結束時]:若自己場上有原本費用6以上的卡,給予敵方主戰者1點傷害,並回復自己主戰者1點生命值。Step103補完:紋章定義見 Game8 紋章一覽 https://game8.jp/shadowverse-beyond/698642 自分のターン終了時、自分の場に元のコスト6以上のカードがあるなら、相手のリーダーに1ダメージ。自分のリーダーを1回復;官方原文 official_cht/ja 10964110 確認卡名與進化時獲得紋章。[近似]條件 metric my_board_original_cost_ge6_count 僅計自己戰場從者,場上護符不計(sim 通用 metric 僅掃 boards;與 10954110 my_last_words_board_count 同例,官方[場上卡片]含護符,此處低估邊界極小)。",
+   "reading_notes": "逐段理解:入場曲:破壞1張敵方從者卡。進化時:獲得紋章:神紋的罪人‧艾路拉戴(無倒數)。紋章[自己回合結束時]:若自己場上有原本費用6以上的卡,給予敵方主戰者1點傷害,並回復自己主戰者1點生命值。Step103補完:紋章定義見 Game8 紋章一覽 https://game8.jp/shadowverse-beyond/698642 自分のターン終了時、自分の場に元のコスト6以上のカードがあるなら、相手のリーダーに1ダメージ。自分のリーダーを1回復;官方原文 official_cht/ja 10964110 確認卡名與進化時獲得紋章。Step151：my_board_original_cost_ge6_count 自 Step139 起計入護符實體（實跑驗證），清除過時近似標記。",
    "source": "Step97 官方原文 + Step103 紋章補完(Game8 紋章一覽)"
   },
   {
@@ -13497,7 +13507,7 @@
     "弾哭の変貌・アイズエデン",
     "彈哭的轉變·艾斯伊登"
    ],
-   "reading_notes": "入場曲召喚擊針看守3/3。常駐:自己創造物從者進場時隨機破壞1張敵從者。超進化時發動與入場曲相同能力,即再召喚擊針看守1張。Step87補完:ally_follower_entered加event_filter_trait=創造物,去除partial/unsupported。 Step101：召喚的擊針看守官方為3/3守護，補keyword=ward。 [近似]召喚的複製體在sim為無effects_v2的token，其謝幕曲（回復主戰者2）無法表達。",
+   "reading_notes": "入場曲召喚擊針看守3/3。常駐:自己創造物從者進場時隨機破壞1張敵從者。超進化時發動與入場曲相同能力,即再召喚擊針看守1張。Step87補完:ally_follower_entered加event_filter_trait=創造物,去除partial/unsupported。 Step101：召喚的擊針看守官方為3/3守護，補keyword=ward。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -14074,7 +14084,7 @@
     "鳥獸的陳述",
     "鳥獣の述懐"
    ],
-   "reading_notes": "逐段理解:召喚1張神域的物證(證據護符)到戰場,獲得倒數2紋章:回合開始召喚探鼠(好奇的探鼠1/1突進)。Step87補完:summon filter_type=amulet自動證據策動,gain_emblem countdown2+start_of_turn召喚探鼠。 [近似]紋章召喚的好奇的探鼠在sim為無effects_v2的token（突進已補keyword=rush），其進場時條件+2/+1效果無法表達。（Step101重核標記）",
+   "reading_notes": "逐段理解:召喚1張神域的物證(證據護符)到戰場,獲得倒數2紋章:回合開始召喚探鼠(好奇的探鼠1/1突進)。Step87補完:summon filter_type=amulet自動證據策動,gain_emblem countdown2+start_of_turn召喚探鼠。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -14138,7 +14148,7 @@
     "心契的犬伴",
     "伝心の相棒犬"
    ],
-   "reading_notes": "逐段理解:入場曲召喚神域的物證1張;常駐疾馳;進化時若自己戰場原始消費1卡片>=2(本體4費故以other metric等值)召喚好奇的探鼠1張（官方11012110：1/1突進，Step101補keyword=rush；召喚身材1/1已正確）。 [近似]召喚的探鼠在sim為無effects_v2的token，其進場時條件+2/+1效果無法表達。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "逐段理解:入場曲召喚神域的物證1張;常駐疾馳;進化時若自己戰場原始消費1卡片>=2(本體4費故以other metric等值)召喚好奇的探鼠1張（官方11012110：1/1突進，Step101補keyword=rush；召喚身材1/1已正確）。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -14204,7 +14214,7 @@
    ],
    "mode": "replace",
    "source": "Step101 重核（官方原文）",
-   "reading_notes": "逐段理解:入場曲召喚心契的犬伴與好奇的探鼠各1;探鼠官方1/1突進、犬伴官方2/3（Step101修正筆記；召喚身材皆已正確，探鼠補keyword=rush）。 [近似]召喚的犬伴/探鼠在sim為無effects_v2的token，犬伴的入場曲（召喚物證）與進化效果、探鼠的進場時條件+2/+1皆無法表達。超進化時自己其他全部從者+2/+0(不含自身)。",
+   "reading_notes": "逐段理解:入場曲召喚心契的犬伴與好奇的探鼠各1;探鼠官方1/1突進、犬伴官方2/3（Step101修正筆記；召喚身材皆已正確，探鼠補keyword=rush）。 [近似]召喚的犬伴在sim為無effects_v2的token，其進化效果無法表達（入場曲召喚神域的物證，召喚本就不觸發；探鼠進場條件+2/+1自 Step139 token_stats 已表達，Step151 實跑驗證）。超進化時自己其他全部從者+2/+0(不含自身)。",
    "effects": {
     "target_mode": "none",
     "keywords": [],
@@ -14477,7 +14487,7 @@
     "淘氣的設計師",
     "チーキーデザイナー"
    ],
-   "reading_notes": "逐段理解:手牌中自己進行證據護符策動時,此卡攻血互換後+1/+0(hand_evidence_act,swap_atk_hp先行再buff_self,順序不可換);入場曲指定1敵從者給X傷,X=此卡攻擊力(value_source=self_atk倍率1,含手牌增益後攻擊力),並召喚1張神域的物證(護符filter_type=amulet);進化時召喚1張純真的報童(沿用2/1)。target_mode=opp_follower。Step87補完:手牌證據策動觸發/互換/self_atk皆已表達,無partial。 Step101：進化召喚的純真的報童官方為2/1突進，補keyword=rush。 [近似]召喚的複製體在sim為無effects_v2的token，其謝幕曲（召喚神域的物證）無法表達。",
+   "reading_notes": "逐段理解:手牌中自己進行證據護符策動時,此卡攻血互換後+1/+0(hand_evidence_act,swap_atk_hp先行再buff_self,順序不可換);入場曲指定1敵從者給X傷,X=此卡攻擊力(value_source=self_atk倍率1,含手牌增益後攻擊力),並召喚1張神域的物證(護符filter_type=amulet);進化時召喚1張純真的報童(沿用2/1)。target_mode=opp_follower。Step87補完:手牌證據策動觸發/互換/self_atk皆已表達,無partial。 Step101：進化召喚的純真的報童官方為2/1突進，補keyword=rush。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -14649,7 +14659,7 @@
     "安穩的收藏家",
     "安穏の好事家"
    ],
-   "reading_notes": "逐段理解:手牌中自己策動證據護符時本卡攻防互換再+1/+0。入場曲召喚2張純真的報童(基礎2/1沿用)並使其攻防變為本卡當下攻防X/Y:先buff攻(X-2,以base_value-2+self_atk)與血(+Y)再血-1,淨身材=X/Y。進化時自己全部其他從者獲得必殺。Step87補完:hand_evidence_act+swap_atk_hp+just_summoned動態身材。 Step101：召喚的2張純真的報童官方皆為2/1突進，補keyword=rush。 [近似]召喚的複製體在sim為無effects_v2的token，其謝幕曲（召喚神域的物證）無法表達。",
+   "reading_notes": "逐段理解:手牌中自己策動證據護符時本卡攻防互換再+1/+0。入場曲召喚2張純真的報童(基礎2/1沿用)並使其攻防變為本卡當下攻防X/Y:先buff攻(X-2,以base_value-2+self_atk)與血(+Y)再血-1,淨身材=X/Y。進化時自己全部其他從者獲得必殺。Step87補完:hand_evidence_act+swap_atk_hp+just_summoned動態身材。 Step101：召喚的2張純真的報童官方皆為2/1突進，補keyword=rush。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -14701,7 +14711,7 @@
     "諾萊芬的問答",
     "ノー・ライフの問答"
    ],
-   "reading_notes": "法術召喚1張神域的物證;若本回合已進行證據護符卡策動,額外召喚1張純真的報童2/1。Step87補完:神域的物證以filter_type=amulet召喚護符衍生物;第二段以condition threshold metric=evidence_acted_this_turn>=1建模,去除partial/unsupported。 Step101：召喚的純真的報童官方為2/1突進，補keyword=rush。 [近似]召喚的複製體在sim為無effects_v2的token，其謝幕曲（召喚神域的物證）無法表達。",
+   "reading_notes": "法術召喚1張神域的物證;若本回合已進行證據護符卡策動,額外召喚1張純真的報童2/1。Step87補完:神域的物證以filter_type=amulet召喚護符衍生物;第二段以condition threshold metric=evidence_acted_this_turn>=1建模,去除partial/unsupported。 Step101：召喚的純真的報童官方為2/1突進，補keyword=rush。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -17794,7 +17804,7 @@
     "天晶的深淵",
     "天晶の深淵"
    ],
-   "reading_notes": "逐段理解:6費法術,fanfare 單分支依序執行:先召喚 1 張天晶的魔手(1/1,value 1、hp_value 1、secondary_value 1;Step99 已補 token_stats 1/1/1 突進),再由 faith_random_split 將當前信仰值隨機拆為 X/Y/Z,合計等於信仰值:剛召喚者(just_summoned)+X/+X、回復自己主戰者 Y、敵方主戰者受 Z 傷;不消耗信仰值。[近似] 拆分分布:sim 以 stars-and-bars 均勻抽組合,官方 Q&A 為信仰值次數逐點等機率抽選(信仰值 3 時 X=3/Y=0/Z=0 機率 1/27,X=1/Y=1/Z=1 為 6/27),兩者分布不同,合計與效果結構相同。官方原文:official_cht/ja 90034330。",
+   "reading_notes": "逐段理解:6費法術,fanfare 單分支依序執行:先召喚 1 張天晶的魔手(1/1,value 1、hp_value 1、secondary_value 1;Step99 已補 token_stats 1/1/1 突進),再由 faith_random_split 將當前信仰值隨機拆為 X/Y/Z,合計等於信仰值:剛召喚者(just_summoned)+X/+X、回復自己主戰者 Y、敵方主戰者受 Z 傷;不消耗信仰值。Step146 已改官方 Q&A 每點信仰獨立均勻分配至三項，Step151 清除過時近似標記。官方原文:official_cht/ja 90034330。",
    "source": "Step100 官方原文"
   },
   {
