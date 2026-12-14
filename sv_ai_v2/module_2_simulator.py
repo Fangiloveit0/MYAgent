@@ -1201,7 +1201,13 @@ class Follower:
                     self.temp_keywords = list(v)
                 elif k == "temp_keywords_opp_end":
                     # Step103 A1：opp 清單還原（與 temp_keywords 同例）
-                    self.temp_keywords_opp_end = list(v)
+                    # 線H20：沉默期間新授予的 opp_end 關鍵字須
+                    # 合併保留（同 next_end）；原覆寫使清單遺失、
+                    # 旗標殘留變永久（如吸血永不到期）。
+                    self.temp_keywords_opp_end = list(v) + [
+                        kw for kw in getattr(
+                            self, "temp_keywords_opp_end", [])
+                        if kw not in v]
                 elif k == "temp_keywords_next_end":
                     self.temp_keywords_next_end = list(v) + [
                         kw for kw in getattr(
@@ -1361,7 +1367,7 @@ _KNOWN_METRICS = frozenset({
     "my_evolved_board_count", "my_board_cost_ge5_count", "my_board_original_cost_ge5_count", "evidence_acted_this_turn",
     "amulet_acted_this_turn", "last_discarded_count", "board_count_diff", "hp_lead",
     "last_shuffled_count", "used_costs_covered_count", "opp_hp_missing", "combo_plus_one",
-    "fused_count", "my_last_words_board_count", "field_other_same_cost_as_context", "my_emblem_count",
+    "fused_count", "my_last_words_board_count", "field_other_same_cost_as_context", "my_emblem_count", "opp_emblem_count",
 })
 
 
@@ -2150,6 +2156,9 @@ class SVHeadlessEnv:
             return n
         if name == "my_emblem_count":
             return len(getattr(self, "emblems", [[], []])[p])
+        if name == "opp_emblem_count":
+            # 線C20：敵方紋章數量條件（compile 紋章句式）
+            return len(getattr(self, "emblems", [[], []])[opp])
         # Step70：自己場上「其他」原始消費為 N 的卡片數。
         # card_data.cost 是印刷/原始費用，減費另存 cost_reduction
         # 等欄位，不影響此計數；self_follower 以身分排除，
@@ -7321,8 +7330,12 @@ class SVHeadlessEnv:
                     # 出す場合、上限を超えるカードは移動しない），
                     # 留在原區域，非消失。
                     self._last_summoned = []
-                    zone = self.hands[p] if act.get("source") == "hand" \
-                        else self.decks[p]
+                    # 線G22：side=opp 為從敵方牌組/手牌拉到
+                    # 自己場上（compile 僅明示到自己戰場時編）
+                    _src_p = 1 - p if act.get("side") == "opp" else p
+                    zone = self.hands[_src_p] \
+                        if act.get("source") == "hand" \
+                        else self.decks[_src_p]
                     want_class = self._filter_int(
                         act.get("filter_class_id"))
                     excluded_names = set()
