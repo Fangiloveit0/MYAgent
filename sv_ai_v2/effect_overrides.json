@@ -16481,7 +16481,7 @@
         "token_name": "紋章：無果的證詞",
         "emblem_branches": [
          {
-          "trigger": "turn_start",
+          "trigger": "start_of_turn",
           "condition_type": "none",
           "actions": [
            {

@@ -72,7 +72,7 @@ class TestCrests(unittest.TestCase):
         self.assertEqual(len(env.emblems[0]), 1)
         emb = env.emblems[0][0]
         env.execute_compiled_branches(
-            emb, trigger="turn_start", owner=0)
+            emb, trigger="start_of_turn", owner=0)
         self.assertEqual(env.hp[0], 16)
         self.assertIn("神域的物證",
                       [c["name"] for c in env.hands[0]])

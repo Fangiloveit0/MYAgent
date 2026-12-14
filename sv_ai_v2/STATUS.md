@@ -311,3 +311,6 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step210
 Nai確認+四線：信仰不足不給獎勵、奪取計連携、奧義在手進化計數/土印合併確認；疾馳突進授予到期攻擊權、沉默變身稽核、牌庫抽乾停止後續結算（回合幽靈觸發已由Step209合併）。test_step210+line_a4/b4/c4 共19項 OK。setup_all 仍 PAUSED。
+
+## Step211
+大批（四線稽核+pending變身併入）：(1) 無果證詞紋章 trigger 誤寫 turn_start 改 start_of_turn（原回合開始永不發動、test_step200 手動直呼掩蓋）。(2) once_per_turn/式神累計重置與紋章護符快照、pending減費生效移至回合抽牌前（回合抽牌屬新回合、抽牌觸發新獲得紋章本回合不觸發不遞減）。(3) 複製已失去疾馳/突進者不復活攻擊權；雙重攻擊 strike 授予疾馳第二下可打臉。(4) 變身攻擊權推翻 Step72B（WB術語表，pending-batch）：不繼承攻擊/策動狀態、變身後召喚失調，疾馳/突進依新形態例外；必殺能力傷害不破壞鎖定測試。(5) 爆能段預選後不以結算中PP/費用重驗、差額以打出時有效費用計；cost_reduce_self 手牌觸發 duration 三軌（next_turn pending、未知保守本回合）。(6) card_drawn 入口快照（離場不幽靈、新紋章不接收同次抽牌）；牌庫抽乾後後續分支信仰不扣；tutor distinct 含燒牌名；無卡洗回不洗牌庫。test_step211 13項 OK；相關回歸55項 OK；全量 discover 失敗95與既有基準相同（step22/72b等舊期望）。核心契約未變（ACTION_SIZE=246），setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。待確認未翻案：duration 軌完整性（buff/沉默 until_next_turn_end 等）、倒數同時遞減、回合結束順序、吸血能力傷害。
