@@ -226,6 +226,10 @@ class Follower:
         # 被沉默或變身後重算攻擊權用）
         "silenced", "entered_this_turn", "temp_silence_state",
         "attacked_this_turn",  # Step74 攻擊刷新防護
+        # 線A226：進場當回合進化授予的攻擊敵從者權
+        # （進化系統規則，非疾馳/突進關鍵字；沉默或
+        # 移除疾馳/突進不抹掉，複製/奪取不繼承）
+        "evo_attack_this_turn",
         "acted_this_turn",  # Step203 策動每回合限1次（Step202 漏 slots 致回合切換崩潰）
         "cannot_evolve",  # Step75 不能進化
         # Step87：多次攻擊/無視守護/光紋/攻擊次數計數
@@ -349,6 +353,7 @@ class Follower:
         self.temp_keywords_next_end = []
         self.entered_recorded = False
         self.attacked_this_turn = False
+        self.evo_attack_this_turn = False
         self.acted_this_turn = False
         # Step87
         self.attack_count = max(1, int(
@@ -442,6 +447,10 @@ class Follower:
             kw = set(card.get("keywords") or []) | set(
                 v2.get("keywords") or [])
             kw -= set(getattr(self, "lost_keywords", []) or [])
+            if v2.get("double_attack") or card.get("double_attack"):
+                kw.add("double_attack")
+            if v2.get("triple_attack") or card.get("triple_attack"):
+                kw.add("triple_attack")
             if "double_attack" in kw and exclude != "double_attack":
                 base = max(base, 2)
             if "triple_attack" in kw and exclude != "triple_attack":
@@ -453,6 +462,25 @@ class Follower:
             if "triple_attack" in perm and exclude != "triple_attack":
                 base = max(base, 3)
         return max(1, base)
+
+    def _storm_rush_state(self):
+        """線D226：目前有效疾馳/突進（卡面+進化形態須未沉默
+        且未失去；常駐/暫時授予含沉默後新授予者皆生效）。
+        奪取/複製等新進場攻擊權判定共用。"""
+        card = getattr(self, "card_data", None) or {}
+        v2 = card.get("effects_v2") or {}
+        eff = set()
+        if not getattr(self, "silenced", False):
+            eff |= set(card.get("keywords") or [])
+            eff |= set(v2.get("keywords") or [])
+            if getattr(self, "evolved", False):
+                eff |= set(v2.get("evo_keywords") or [])
+        for lst in ("perm_keywords", "temp_keywords",
+                    "temp_keywords_opp_end",
+                    "temp_keywords_next_end"):
+            eff |= set(getattr(self, lst, []) or [])
+        eff -= set(getattr(self, "lost_keywords", []) or [])
+        return "storm" in eff, "rush" in eff
 
     def apply_keyword(self, kw: str, duration: str = ""):
         # Step166：無 duration＝常駐授予，登記 perm_keywords
@@ -689,7 +717,8 @@ class Follower:
             # 線E21：本回合進化者失去疾馳仍可攻擊從者
             # （進化攻擊權非疾馳授予，原誤清）。
             if getattr(self, "entered_this_turn", False) \
-                    and not getattr(self, "evolved", False) \
+                    and not getattr(
+                        self, "evo_attack_this_turn", False) \
                     and "rush" not in innate \
                     and "rush" not in getattr(
                         self, "temp_keywords", []) \
@@ -707,7 +736,8 @@ class Follower:
                 self, "temp_keywords_next_end", []) or "storm" in getattr(
                 self, "perm_keywords", [])
             if getattr(self, "entered_this_turn", False) \
-                    and not getattr(self, "evolved", False) \
+                    and not getattr(
+                        self, "evo_attack_this_turn", False) \
                     and not _storm_left:
                 self.can_attack = False
         self.temp_keywords = [k for k in getattr(
@@ -828,7 +858,13 @@ class Follower:
         self.perm_keywords = []
         self.lost_keywords = []
         if getattr(self, "entered_this_turn", False):
-            self.can_attack = False
+            # 線A226：進場當回合已進化者，進化授予的攻擊
+            # 敵從者權不因沉默消失（僅不可打臉）；預算
+            # 已耗盡（雙重被沉默歸1次）不復活。
+            self.can_attack = bool(
+                getattr(self, "evo_attack_this_turn", False)
+                and int(getattr(self, "attacks_used", 0) or 0)
+                < int(getattr(self, "attack_count", 1) or 1))
             self.can_face = False
         elif int(getattr(self, "attacks_used", 0) or 0) >= 1:
             # Step203：已攻擊後被沉默（失去雙重攻擊）
@@ -894,6 +930,8 @@ class Follower:
             f.silenced = self.silenced
             f.entered_this_turn = self.entered_this_turn
             f.attacked_this_turn = self.attacked_this_turn
+            f.evo_attack_this_turn = getattr(
+                self, "evo_attack_this_turn", False)
             f.acted_this_turn = getattr(self, "acted_this_turn", False)
             f.cannot_evolve = self.cannot_evolve
             f.attack_count = self.attack_count
@@ -977,6 +1015,8 @@ class Follower:
                 self, "entered_this_turn", False)
             f.attacked_this_turn = getattr(
                 self, "attacked_this_turn", False)
+            f.evo_attack_this_turn = getattr(
+                self, "evo_attack_this_turn", False)
             f.acted_this_turn = getattr(
                 self, "acted_this_turn", False)
             f.cannot_evolve = getattr(
@@ -1094,13 +1134,13 @@ class Follower:
                 if _sick and not _remaining("storm"):
                     self.can_face = False
                 if _sick and not getattr(
-                        self, "evolved", False) \
+                        self, "evo_attack_this_turn", False) \
                         and not _remaining("rush") \
                         and not _remaining("storm"):
                     self.can_attack = False
             elif kw == "rush":
                 if _sick and not getattr(
-                        self, "evolved", False) \
+                        self, "evo_attack_this_turn", False) \
                         and not _remaining("storm") \
                         and not _remaining("rush"):
                     self.can_attack = False
@@ -1193,6 +1233,17 @@ class Follower:
         if state:
             self.temp_silence_state = None
             self.silenced = False
+            # 線D226：沉默期間的失去（攻擊解除潛行、移除關鍵字）
+            # 不被快照復活；期間再授予者（任一授予清單在身）保留。
+            _lost_now = set(getattr(self, "lost_keywords", [])
+                            or [])
+            _count_now = int(getattr(
+                self, "attack_count", 1) or 1)
+            _granted_now = set()
+            for _lst in ("perm_keywords", "temp_keywords",
+                         "temp_keywords_opp_end",
+                         "temp_keywords_next_end"):
+                _granted_now |= set(getattr(self, _lst, []) or [])
             for k, v in state.items():
                 if k == "_track":
                     continue
@@ -1225,7 +1276,11 @@ class Follower:
                     # Step166：暫時沉默到期還原常駐授予清單
                     # 線B5：沉默期間新常駐授予（障壁/免傷等）
                     # 登記須保留，否則之後暫時授予到期誤清。
-                    self.perm_keywords = list(v) + [
+                    # 線D226：沉默期間已移除的常駐授予不復活登記
+                    self.perm_keywords = [
+                        kw for kw in v
+                        if kw not in _lost_now or kw in getattr(
+                            self, "perm_keywords", [])] + [
                         kw for kw in getattr(
                             self, "perm_keywords", [])
                         if kw not in v]
@@ -1245,10 +1300,27 @@ class Follower:
                     self.attack_count = max(
                         int(v or 1),
                         int(getattr(self, "attack_count", 1) or 1))
+                    # 線D226：沉默期間移除雙重/三重者，快照次數
+                    # 不復活（上限取排除已失去者的常駐 baseline
+                    # 與現值較大者，期間新授予次數保留）。
+                    _lost_multi = {
+                        kw for kw in ("double_attack",
+                                      "triple_attack")
+                        if kw in _lost_now
+                        and kw not in _granted_now}
+                    if _lost_multi:
+                        self.attack_count = min(
+                            self.attack_count,
+                            max(self._innate_attack_count(
+                                    _lost_multi),
+                                _count_now))
                 elif k in ("can_attack", "can_face"):
                     setattr(self, k, bool(
                         v and not getattr(
                             self, "attacked_this_turn", False)))
+                elif k in _lost_now and k not in _granted_now:
+                    # 線D226：沉默期間已失去的關鍵字不復活
+                    setattr(self, k, False)
                 else:
                     # Step74：沉默期間新授予者不被快照覆寫
                     setattr(self, k, bool(v or getattr(self, k, False)))
@@ -3994,8 +4066,12 @@ class SVHeadlessEnv:
         # 加滿 amount 才連續觸發：門檻條件（增幅>=2）在
         # 第一次觸發就誤讀滿額重複發動；觸發中抽入的
         # 增幅卡被後續觸發減費卻沒拿到計數。
-        _snap = self._hand_snapshot_keys(player)
         for _ in range(amount):
+            # 線B226：快照逐次取——前一次觸發中抽入/生成
+            # 的增幅卡應吃到後續次數的計數與觸發（原快照
+            # 取在迴圈外，計數照加但 hand_spellboost 永不
+            # 分派，計數與減費不一致）。
+            _snap = self._hand_snapshot_keys(player)
             new_hand = []
             for c in self.hands[player]:
                 # Step142：魔力增幅只作用於擁有增幅機制/觸發的
@@ -4883,6 +4959,17 @@ class SVHeadlessEnv:
         stamped.pop("_skybound_frozen", None)
         return stamped
 
+    def _fresh_hand_copy(self, card: dict, side: int) -> dict:
+        # 線B226：複製入手是新實例，不得沿用來源
+        # _instance_uid——否則同手牌原卡與複本（或多複本）
+        # 在手牌觸發快照去重下只觸發一張，once/seq 狀態
+        # 亦互染。真卡移動（抽牌/檢索/回手/墓地回收）
+        # 不走此路徑，實例身分保留。
+        copied = self._stamp_skybound(
+            self._reset_cost_mods(dict(card)), side)
+        copied.pop("_instance_uid", None)
+        return copied
+
     def _draw_cards(self, player: int, n: int):
         # Step99E：回傳本次實際抽到的卡 dict list（手牌滿/牌庫
         # 空時未抽到的不計），並登記 _last_drawn（供
@@ -5490,17 +5577,27 @@ class SVHeadlessEnv:
         if not act_branches:
             return 0
         repeatable = any(br.get("act_repeatable") for br in act_branches)
-        act_cost, _ev_cost = self._act_costs(act_branches)
-        # Step136：證據策動須場上證據護符仍在且證據數足夠
-        # 消耗（gain_evidence 負值）；護符已合併消失/破壞
-        # 或證據耗盡時不可策動（舊版計數器可扣成負數續抽）。
-        evidence_cost = _ev_cost
         executed = 0
         while executed < 10:
             if self_follower is not None and (
                     self_follower.hp <= 0
                     or self_follower not in self.boards[owner]):
                 break
+            # 線C226：成本只計當下條件滿足分支（同 _engage_legal
+            # 線H12）；原彙總全部 act 分支，未滿足分支的證據
+            # 消耗使合法策動空轉不扣費不標記、可無限重選。
+            # 可重複策動逐輪重評（條件隨消耗轉變）。
+            _met = [br for br in act_branches
+                    if self._condition_met(
+                        br, owner, card,
+                        self_follower=self_follower)]
+            if not _met:
+                break
+            act_cost, evidence_cost = self._act_costs(_met)
+            act_cost = max(0, act_cost)
+            # Step136：證據策動須場上證據護符仍在且證據數足夠
+            # 消耗（gain_evidence 負值）；護符已合併消失/破壞
+            # 或證據耗盡時不可策動（舊版計數器可扣成負數續抽）。
             if evidence_cost > 0:
                 if self._is_evidence_card(card) and not any(
                         e.get("card") is card
@@ -6807,12 +6904,16 @@ class SVHeadlessEnv:
                                 and c is not card]
                         if not pool:
                             break
-                        _min_cost = min(int(
-                            self.hands[p][i].get("cost", 0) or 0)
+                        # 線B226：「消費最低」指當下有效費用
+                        # （含手牌減費/增幅減費），非印刷費用
+                        # ——原以印刷費用選，5費減至0者反被
+                        # 1費卡擠掉。原始消費另有明文。
+                        _min_cost = min(
+                            self._effective_cost(self.hands[p][i])
                             for i in pool)
-                        _cand = [i for i in pool if int(
-                            self.hands[p][i].get("cost", 0) or 0)
-                            == _min_cost]
+                        _cand = [i for i in pool if
+                                 self._effective_cost(
+                                     self.hands[p][i]) == _min_cost]
                         self.hands[p].pop(
                             _cand[self.rng.randrange(len(_cand))])
                 elif atype == "shuffle_hand_to_deck":
@@ -7163,7 +7264,14 @@ class SVHeadlessEnv:
                     _transformed = []
                     if _opp_deck:
                         _done_idx = set()
-                        for _ in range(max(1, val)):
+                        # 線B226：明文 value=0/value_source
+                        # 解析為 0 不變身（原 max(1,val) 仍
+                        # 變 1 張，同線D11 召喚守衛）；缺欄位
+                        # 維持預設 1。
+                        for _ in range(
+                                max(0, val) if (
+                                    act.get("value_source")
+                                    or "value" in act) else 1):
                             _pool = [i for i, c in enumerate(
                                 self.hands[p])
                                 if i not in _done_idx
@@ -7175,8 +7283,7 @@ class SVHeadlessEnv:
                                 p, _pool)
                             _chosen = _opp_deck[self.rng.randrange(
                                 len(_opp_deck))]
-                            _nc = self._stamp_skybound(
-                                self._reset_cost_mods(dict(_chosen)), p)
+                            _nc = self._fresh_hand_copy(_chosen, p)
                             self.hands[p][_idx] = _nc
                             _done_idx.add(_idx)
                             # 變身後的手牌登記 _last_added_hand
@@ -7214,13 +7321,21 @@ class SVHeadlessEnv:
                             continue
                         if not self._board_full(p):
                             self.boards[opp].remove(f)
-                            f.can_attack = f.can_face = False
+                            # 線D226：奪取為新進場，疾馳/突進例外
+                            # 比照召喚/複製/變身（原無條件清攻擊權，
+                            # 疾馳被奪不可打臉、突進不可攻擊）。
+                            _storm, _rush = f._storm_rush_state()
+                            f.can_attack = _storm or _rush
+                            f.can_face = _storm
                             # 線A9：奪取為新進場，攻擊預算重置
                             # （原繼承前控制者 attacks_used/
                             # attacked 殘留，授予雙重攻擊可
                             # 借舊預算在奪取當回合攻擊）。
                             f.attacks_used = 0
                             f.attacked_this_turn = False
+                            # 線A226：奪取未在本回合進化，
+                            # 不繼承進化攻擊權
+                            f.evo_attack_this_turn = False
                             f.extra_attack_used = False
                             f.entered_this_turn = True
                             self.boards[p].append(f)
@@ -7475,8 +7590,13 @@ class SVHeadlessEnv:
                                 kws = [k for k in kws
                                        if k not in _lost]
                             if getattr(clone, "silenced", False):
-                                clone.can_attack = False
-                                clone.can_face = False
+                                # 線D226：卡面疾馳/突進被沉默不算，
+                                # 但沉默後新授予者仍生效且跟隨複製
+                                # （原無條件清攻擊權）。
+                                _storm, _rush = \
+                                    clone._storm_rush_state()
+                                clone.can_attack = _storm or _rush
+                                clone.can_face = _storm
                             else:
                                 clone.can_attack = \
                                     "storm" in kws or "rush" in kws
@@ -7487,6 +7607,8 @@ class SVHeadlessEnv:
                             # 攻擊複製體仍可攻擊兩次）。
                             clone.attacks_used = 0
                             clone.attacked_this_turn = False
+                            # 線A226：複製體未在本回合進化
+                            clone.evo_attack_this_turn = False
                             # Step71：複製體是新進場實例，不繼承
                             # 原體的 entered_recorded 歷史登記。
                             clone.entered_recorded = False
@@ -7539,9 +7661,7 @@ class SVHeadlessEnv:
                     for _ in range(max(0, val)):  # 線E10
                         if src_card is not None and \
                                 len(self.hands[p]) < MAX_HAND:
-                            _nc = self._stamp_skybound(
-                                self._reset_cost_mods(
-                                    dict(src_card)), p)
+                            _nc = self._fresh_hand_copy(src_card, p)
                             for _k in ("evolved", "super_evolved",
                                        "silenced",
                                        "_entered_field"):
@@ -7588,9 +7708,7 @@ class SVHeadlessEnv:
                         for _chosen in _chosen_list:
                             if len(self.hands[p]) >= MAX_HAND:
                                 break
-                            _nc = self._stamp_skybound(
-                                self._reset_cost_mods(
-                                    dict(_chosen)), p)
+                            _nc = self._fresh_hand_copy(_chosen, p)
                             _nc.pop("_entered_field", None)
                             for _k in ("evolved", "super_evolved",
                                        "silenced"):
@@ -8136,6 +8254,8 @@ class SVHeadlessEnv:
                         if getattr(f, "attacks_used", 0) \
                                 < getattr(f, "attack_count", 1):
                             f.can_attack = True
+                        if getattr(f, "entered_this_turn", False):
+                            f.evo_attack_this_turn = True
                         f.evolved = True
                         self._apply_evo_form(f)
                         if sup:
@@ -8836,8 +8956,7 @@ class SVHeadlessEnv:
                     self._last_added_hand = []
                     for c in copied:
                         if len(self.hands[p]) < MAX_HAND:
-                            nc = self._stamp_skybound(
-                                self._reset_cost_mods(dict(c)), p)
+                            nc = self._fresh_hand_copy(c, p)
                             self.hands[p].append(nc)
                             self._last_added_hand.append(nc)
                 elif atype == "copy_opp_hand_to_hand":
@@ -8863,8 +8982,7 @@ class SVHeadlessEnv:
                     self._last_added_hand = []
                     for c in copied:
                         if len(self.hands[p]) < MAX_HAND:
-                            nc = self._stamp_skybound(
-                                self._reset_cost_mods(dict(c)), p)
+                            nc = self._fresh_hand_copy(c, p)
                             self.hands[p].append(nc)
                             self._last_added_hand.append(nc)
                 elif atype == "gain_combo":
@@ -9248,6 +9366,8 @@ class SVHeadlessEnv:
             if getattr(f, "attacks_used", 0) \
                     < getattr(f, "attack_count", 1):
                 f.can_attack = True
+            if getattr(f, "entered_this_turn", False):
+                f.evo_attack_this_turn = True
             f.evolved = True
             self._apply_evo_form(f)
             self.evolve_count[p] += 1
@@ -9266,6 +9386,8 @@ class SVHeadlessEnv:
             if getattr(f, "attacks_used", 0) \
                     < getattr(f, "attack_count", 1):
                 f.can_attack = True
+            if getattr(f, "entered_this_turn", False):
+                f.evo_attack_this_turn = True
             f.immune_turn = True
             f.evolved = True
             f.super_evolved = True
@@ -9598,6 +9720,7 @@ class SVHeadlessEnv:
                 f.attacks_used = 0
                 f.entered_this_turn = False
                 f.attacked_this_turn = False
+                f.evo_attack_this_turn = False
                 f.immune_turn = bool(getattr(
                     f, "super_evolved", False)
                     and not getattr(f, "silenced", False))
