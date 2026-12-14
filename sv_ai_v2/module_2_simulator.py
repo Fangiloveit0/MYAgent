@@ -6492,8 +6492,11 @@ class SVHeadlessEnv:
                                 if emblem["countdown"] <= 0:
                                     self._expire_emblem(side, emblem)
                 elif atype == "distribute_damage":
-                    # Step179 分配傷害（Nai 指正）：由敵方場上
-                    # 由右到左依序分配，每隻最多分配到其目前
+                    # Step179/180 分配傷害（Nai 指正）：以自己
+                    # 視角看對手，由右到左依序分配。boards 清單
+                    # 為進場順序，對手場面在自己視角左右鏡像，
+                    # 最右＝最早進場者，故依清單順序分配；每隻
+                    # 最多分配到其目前
                     # 體質（hp）為止，餘量再往左；非貪婪挑
                     # 低血擊殺。障壁/免傷/傷害上限使實際傷害
                     # 減少，但分配額照樣消耗。含主戰者目標時
@@ -6503,7 +6506,7 @@ class SVHeadlessEnv:
                     include_leader = target in (
                         "all_opp_followers_and_leader",
                         "all_followers_and_leaders")
-                    for f in reversed(list(self.boards[opp])):
+                    for f in list(self.boards[opp]):
                         if remaining <= 0:
                             break
                         if f.hp <= 0:
