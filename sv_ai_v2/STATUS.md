@@ -191,3 +191,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step165
 回手手牌滿去向稽核：bounce_follower 手牌已滿（9 張）時舊版把卡塞進 graveyard+graveyard_cards，污染死靈術影子計數與 copy_from_destroyed 已破壞池（回手不是破壞），且與其他加入手牌路徑（add_to_hand/copy/tutor 滿手直接不加入）不一致。官方手牌上限規則：返回手牌時手牌已滿者消失。修：滿手回手改消失，不進墓地/身分池，依 banish 路徑登記 _last_vanished_opp_follower 並分派 ally/opp_card_vanished（與 Step156 vanish_on_leave 同路徑合併判定）；全體回手部分有格時先回手填滿、其餘消失。test_step165 4項 OK（修正前3項失敗），回歸 step22/72a/86/87/136/137/139/144/148-159/161-164 共200項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step166
+暫時授予關鍵字到期誤清常駐授予稽核：remove_temp_effects innate 判定原只看卡面 keywords，常駐授予（效果授予/進化形態 evo_keywords）後再獲同關鍵字「本回合」授予，回合結束到期一併清掉常駐者（守護/雙重攻擊/不能攻擊等，授予順序互換亦然）；「本回合」與「到敵方回合結束」同關鍵字並存時先本回合授予者到期亦誤清。修：Follower.perm_keywords 登記常駐授予（apply_keyword 無 duration，含 _apply_evo_form），到期 innate 含此清單；本回合到期時同關鍵字另有 opp_end 授予不清。明確移除/沉默/障壁消耗/潛行解除（lose_ambush）同步清登記，暫時沉默快照還原，clone 跟隨。test_step166 11項 OK（修正前探測5情境皆誤清）；全量 discover 2707項失敗17（11 FAIL+6 ERROR，step3/49a/54/62/72b/91/99_b/111_e/112_b）與 Step165 基準相同，非本次引入。核心契約未變，setup_all PAUSED，Nai 無需操作。

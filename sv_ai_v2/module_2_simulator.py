@@ -235,6 +235,11 @@ class Follower:
         # 返回手牌時改為消失：不進墓地、不觸發謝幕曲、
         # 不入亡者召還池，改發消失觸發。沉默清除。
         "vanish_on_leave",
+        # Step166：常駐授予關鍵字清單（apply_keyword 無 duration
+        # 者，含進化形態 evo_keywords）。暫時授予到期時 innate
+        # 判定須含此清單，否則「常駐守護＋本回合守護」到期會
+        # 誤清常駐守護（原 innate 只看卡面 keywords）。
+        "perm_keywords",
     )
 
     def __init__(self, card: dict, summon_sick: bool = True):
@@ -306,6 +311,7 @@ class Follower:
         self.temp_silence_state = None
         self.entered_this_turn = bool(summon_sick)
         self.temp_keywords = []
+        self.perm_keywords = []
         self.temp_buffs = []
         # Step103 A1：到敵方回合結束為止的暫時關鍵字（見 apply_keyword）
         self.temp_keywords_opp_end = []
@@ -354,6 +360,14 @@ class Follower:
             self.sevo_face = 0
 
     def apply_keyword(self, kw: str, duration: str = ""):
+        # Step166：無 duration＝常駐授予，登記 perm_keywords
+        # 供暫時授予到期判定（見 remove_temp_effects）。
+        if not duration:
+            _perm = getattr(self, "perm_keywords", None)
+            if _perm is None:
+                self.perm_keywords = _perm = []
+            if kw not in _perm:
+                _perm.append(kw)
         if duration == "until_end_of_turn":
             self.temp_keywords.append(kw)
         elif duration in ("until_end_of_opponent_turn",
@@ -427,8 +441,19 @@ class Follower:
         elif kw == "ignore_ward":
             self.ignore_ward = True
 
+    def lose_ambush(self):
+        """Step166：潛行因攻擊/能力傷害解除，常駐授予登記
+        同步移除（之後暫時授予潛行到期須正常清除）。"""
+        self.ambush = False
+        if "ambush" in getattr(self, "perm_keywords", []):
+            self.perm_keywords.remove("ambush")
+
     def remove_keyword(self, kw: str):
         """Step70 移除關鍵字（守護/必殺/吸血/潛行/威懾/障壁等）。"""
+        # Step166：明確移除同時清常駐授予登記，之後暫時授予
+        # 到期不得因舊登記誤保留。
+        if kw in getattr(self, "perm_keywords", []):
+            self.perm_keywords.remove(kw)
         if kw == "ward":
             self.ward = False
         elif kw == "bane":
@@ -476,6 +501,10 @@ class Follower:
             innate = set(card.get("keywords") or []) | set(
                 (card.get("effects_v2") or {}).get(
                     "keywords") or [])
+            # Step166：常駐授予的突進亦算在身（移除疾馳後
+            # 仍可攻擊從者）；進化形態關鍵字經 _apply_evo_form
+            # 常駐授予登記，同在此列。
+            innate.update(getattr(self, "perm_keywords", []))
             if getattr(self, "entered_this_turn", False) \
                     and "rush" not in innate \
                     and "rush" not in getattr(
@@ -532,6 +561,9 @@ class Follower:
             # 永久沉默不快照，授予永久失去）。
             self.temp_silence_state["granted_branches"] = copy.deepcopy(
                 getattr(self, "granted_branches", []))
+            # Step166：暫時沉默快照常駐授予清單，到期還原
+            self.temp_silence_state["perm_keywords"] = list(
+                getattr(self, "perm_keywords", []))
         self.silenced = True
         self.ward = self.bane = self.drain = False
         self.ambush = self.intimidate = self.barrier = False
@@ -555,6 +587,8 @@ class Follower:
         # 一併清除（授予屬後天能力，非卡片印刷效果；原
         # card_data 不改，返回手牌後以原卡重建即無授予）。
         self.granted_branches = []
+        # Step166：沉默失去常駐授予（暫時沉默由快照還原）
+        self.perm_keywords = []
         if getattr(self, "entered_this_turn", False):
             self.can_attack = False
             self.can_face = False
@@ -584,6 +618,7 @@ class Follower:
             f.triple_attack = self.triple_attack
             f.extra_attack_used = self.extra_attack_used
             f.temp_keywords = list(self.temp_keywords)
+            f.perm_keywords = list(self.perm_keywords)
             # Step103 A1：opp 清單跟隨複製
             f.temp_keywords_opp_end = list(
                 self.temp_keywords_opp_end)
@@ -626,7 +661,10 @@ class Follower:
                  # 兩分支共用同一 list，到期還原互相污染）
                  "granted_branches": copy.deepcopy(
                      self.temp_silence_state.get(
-                         "granted_branches", []))}
+                         "granted_branches", [])),
+                 "perm_keywords": list(
+                     self.temp_silence_state.get(
+                         "perm_keywords", []))}
                 if self.temp_silence_state else None)
         except AttributeError:
             f.ambush = getattr(self, "ambush", False)
@@ -641,6 +679,8 @@ class Follower:
             f.extra_attack_used = getattr(
                 self, "extra_attack_used", False)
             f.temp_keywords = list(getattr(self, "temp_keywords", []))
+            f.perm_keywords = list(getattr(
+                self, "perm_keywords", []))
             f.temp_keywords_opp_end = list(getattr(
                 self, "temp_keywords_opp_end", []))
             f.temp_buffs = list(getattr(self, "temp_buffs", []))
@@ -680,7 +720,9 @@ class Follower:
                      _tss.get("temp_keywords_opp_end", [])),
                  # Step99E：見 try 分支同註解
                  "granted_branches": copy.deepcopy(
-                     _tss.get("granted_branches", []))}
+                     _tss.get("granted_branches", [])),
+                 "perm_keywords": list(
+                     _tss.get("perm_keywords", []))}
                 if _tss else None)
         return f
 
@@ -710,6 +752,11 @@ class Follower:
         if not getattr(self, "silenced", False):
             innate.update((card.get("effects_v2") or {}).get(
                 "keywords") or [])
+            # Step166：常駐授予（效果授予/進化形態）不被暫時
+            # 授予到期清除——原 innate 只看卡面，「常駐守護
+            # 後再獲本回合守護」到期誤失守護，雙重攻擊/不能
+            # 攻擊等偽關鍵字同例。
+            innate.update(getattr(self, "perm_keywords", []))
 
         def _expire(kw):
             # Step103 A1：單一暫時關鍵字到期（原迴圈體抽出，
@@ -769,6 +816,12 @@ class Follower:
                         self.attack_count = 2 if getattr(
                             self, "double_attack", False) else 1
         for kw in getattr(self, "temp_keywords", []):
+            # Step166：同一關鍵字另有「到敵方回合結束」授予
+            # 仍生效時，本回合授予到期不清（先本回合後敵方
+            # 回合授予的順序原會誤清；持有者回合結束時下方
+            # opp 清單到期才清）。
+            if kw in getattr(self, "temp_keywords_opp_end", []):
+                continue
             _expire(kw)
         self.temp_keywords = []
         # Step103 A1：到敵方回合結束為止的授予，只在持有者
@@ -794,6 +847,9 @@ class Follower:
                     # temp_keywords 同例；永久沉默無快照，
                     # 此處不執行，授予保持清除）。
                     self.granted_branches = copy.deepcopy(v)
+                elif k == "perm_keywords":
+                    # Step166：暫時沉默到期還原常駐授予清單
+                    self.perm_keywords = list(v)
                 elif k == "damage_cap":
                     # Step154：上限 tuple 還原（bool 化會毀值）
                     self.damage_cap = v or getattr(
@@ -4129,6 +4185,10 @@ class SVHeadlessEnv:
             return 0
         if getattr(follower, "barrier", False):
             follower.barrier = False
+            # Step166：障壁消耗後常駐登記一併移除，之後暫時
+            # 授予障壁到期須正常清除，不誤保留。
+            if "barrier" in getattr(follower, "perm_keywords", []):
+                follower.perm_keywords.remove("barrier")
             return 0
         # Step154：傷害上限（巨化熊：受到4點以上轉變為3點，
         # 每次皆然、戰鬥/能力傷害皆經此路徑；障壁先歸零、
@@ -4952,7 +5012,7 @@ class SVHeadlessEnv:
                     # 不受影響）。
                     if val > 0 and target != "my_leader" \
                             and self_follower is not None:
-                        self_follower.ambush = False
+                        self_follower.lose_ambush()
                 elif atype in ("dmg_follower", "dmg_all_opp"):
                     default = ("all_opp_followers" if atype == "dmg_all_opp"
                                else "chosen_opp_follower")
@@ -4962,7 +5022,7 @@ class SVHeadlessEnv:
                         _dealt = _dealt or (_side == opp and _d > 0)
                     # Step111B：潛行從者以能力對敵方從者造成傷害後解除。
                     if _dealt and self_follower is not None:
-                        self_follower.ambush = False
+                        self_follower.lose_ambush()
                     self._cleanup_dead_followers(p)
                     self._cleanup_dead_followers(opp)
                 elif atype == "heal":
@@ -6278,7 +6338,7 @@ class SVHeadlessEnv:
                         self._damage_leader(opp, remaining)
                         _dist_dealt = True
                     if _dist_dealt and self_follower is not None:
-                        self_follower.ambush = False
+                        self_follower.lose_ambush()
                     self._cleanup_dead_followers(p)
                     self._cleanup_dead_followers(opp)
                 elif atype == "swap_atk_hp":
@@ -6895,7 +6955,7 @@ class SVHeadlessEnv:
             attacker.can_attack = False
             attacker.attacked_this_turn = True
             # Step72B：潛伏攻擊後失去（原版永久不可被攻擊）
-            attacker.ambush = False
+            attacker.lose_ambush()
 
             defender = (self.boards[opp][tgt_idx - 1]
                         if tgt_idx > 0 else None)
