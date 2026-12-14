@@ -30,11 +30,12 @@ def _src(act, cond=None):
 
 class TestFaithOverflow(unittest.TestCase):
     def test_faith_floor_zero(self):
+        # Step209 Nai：信仰不足不付費、不給獎勵（維持3）
         env = _env(); env.faith_count = [3, 0]
         env.execute_compiled_branches(_src(
             {"action_type": "gain_faith", "value": -10}),
             trigger="fanfare", owner=0)
-        self.assertEqual(env.faith_count[0], 0)
+        self.assertEqual(env.faith_count[0], 3)
 
     def test_faith_cap_ten(self):
         env = _env(); env.faith_count = [9, 0]
