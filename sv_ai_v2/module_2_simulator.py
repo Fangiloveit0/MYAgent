@@ -997,6 +997,8 @@ class SVHeadlessEnv:
         "last_shuffled_count",
         "once_per_turn_used", "_last_summoned", "_last_added_hand",
         "_summoned_this_resolution",
+        # Step171：進場紀錄（回放標示入場來源，如亡者召還）
+        "_entered_log",
         "_last_vanished_opp_follower",
         # Step99E：最近一次 _draw_cards 實際抽到的卡（_last_drawn，
         # 供 draw_then_summon_drawn 判定；clone 清空，與
@@ -1094,6 +1096,7 @@ class SVHeadlessEnv:
         # Step153：本次 execute_compiled_branches 結算內全部
         # 進場者（just_summoned_all 目標用）；結算外為 None。
         self._summoned_this_resolution = None
+        self._entered_log = []
         # Step99E：最近一次抽牌記錄（見 __slots__）與已使用
         # 原始消費集合（見 __slots__；step() 出牌路徑記錄）。
         self._last_drawn = []
@@ -1287,6 +1290,7 @@ class SVHeadlessEnv:
         env._last_summoned = []
         env._last_added_hand = []
         env._summoned_this_resolution = None  # Step153
+        env._entered_log = []  # Step171 clone 不繼承進場紀錄
         # Step99E：抽牌記錄只在單次 execute 內有效，clone 清空
         # （與 _last_added_hand 同例）；已使用消費集合複製
         # （搜尋分支各自累計，不共用同一 set）。
@@ -1357,6 +1361,7 @@ class SVHeadlessEnv:
                 ("_last_summoned", []),
                 ("_last_added_hand", []),
                 ("_summoned_this_resolution", None),
+                ("_entered_log", []),
                 # Step99E：抽牌記錄與已使用消費集合（見 __init__）
                 ("_last_drawn", []),
                 ("used_costs", [set(), set()]),
@@ -2206,7 +2211,8 @@ class SVHeadlessEnv:
         # destroyed）在動作開始前先清空。
         self._last_summoned = list(
             getattr(self, "_last_summoned", [])) + [new_f]
-        self._record_follower_entered(p, new_f)
+        self._record_follower_entered(
+            p, new_f, via="已破壞池召喚")
         return True
 
     def _fanfare_target_filters(self, card: dict, tgt_mode: str):
@@ -4274,7 +4280,8 @@ class SVHeadlessEnv:
         return amount
 
     def _record_follower_entered(self, side, entered,
-                                 fire_ally: bool = True):
+                                 fire_ally: bool = True,
+                                 via: str = "進場"):
         """Step71 統一進場登記：同名歷史/連携計數與進場觸發。
 
         先記錄自身（同名條件 metric 再扣回自身，得「其他」張數），
@@ -4285,6 +4292,14 @@ class SVHeadlessEnv:
         if entered is None:
             return
         self._ensure_state()
+        # Step171：進場紀錄（同名卡入場須走完整進場流程：
+        # self_entered/ally/opp entered/連携/手牌進場觸發，
+        # 不是僅僅把身材放上戰場；via 供回放標示來源）
+        _log = getattr(self, "_entered_log", None)
+        if _log is not None and not getattr(
+                entered, "entered_recorded", False):
+            _log.append({"player": int(side),
+                         "name": entered.name, "via": via})
         # Step153：登記至當前結算的進場清單（巢狀結算各自
         # save/restore，不互染；結算外為 None 不登記）。
         _res = getattr(self, "_summoned_this_resolution", None)
@@ -6018,7 +6033,9 @@ class SVHeadlessEnv:
                         self._last_summoned = list(
                             getattr(self, "_last_summoned", [])
                         ) + [new_f]
-                        self._record_follower_entered(p, new_f)
+                        # Step171：亡者召還同名卡完整入場
+                        self._record_follower_entered(
+                            p, new_f, via="亡者召還")
                 elif atype == "destroy_amulet":
                     # 護符無完整實體：以 amulet_count/土之印計數近似
                     # Step72B：self=自己護符（策動自毀）；任一
