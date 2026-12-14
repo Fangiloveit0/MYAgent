@@ -5556,7 +5556,10 @@ class SVHeadlessEnv:
                     want_class = self._filter_int(
                         act.get("filter_class_id"))
                     excluded_names = set()
-                    for _ in range(max(1, val)):
+                    # Step176：拉怪張數 secondary_value 優先
+                    # （徒姬 value=0/sec=2 召喚 2 種，舊版只拉 1）
+                    _pull_count = sec if sec > 0 else val
+                    for _ in range(max(1, _pull_count)):
                         if self._board_full(p):
                             break
                         pool = []
@@ -6108,9 +6111,10 @@ class SVHeadlessEnv:
                     self._last_summoned = []
                     for _ in range(max(1, sec)):
                         if self._board_full(p):
+                            # Step176：多重亡者召還溢出逐張消失
                             self._note_overflow_vanish(
                                 p, "亡者召還同名卡", "亡者召還")
-                            break
+                            continue
                         # Step175：只拉入過場後被破壞者；
                         # 僅爆牌（燒牌/捨棄/融合素材）或
                         # 未入場紀錄混入池中者不具資格。
