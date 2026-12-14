@@ -998,7 +998,7 @@ class SVHeadlessEnv:
         "once_per_turn_used", "_last_summoned", "_last_added_hand",
         "_summoned_this_resolution",
         # Step171：進場紀錄（回放標示入場來源，如亡者召還）
-        "_entered_log",
+        "_entered_log", "_vanished_log",
         "_last_vanished_opp_follower",
         # Step99E：最近一次 _draw_cards 實際抽到的卡（_last_drawn，
         # 供 draw_then_summon_drawn 判定；clone 清空，與
@@ -1097,6 +1097,7 @@ class SVHeadlessEnv:
         # 進場者（just_summoned_all 目標用）；結算外為 None。
         self._summoned_this_resolution = None
         self._entered_log = []
+        self._vanished_log = []
         # Step99E：最近一次抽牌記錄（見 __slots__）與已使用
         # 原始消費集合（見 __slots__；step() 出牌路徑記錄）。
         self._last_drawn = []
@@ -1291,6 +1292,7 @@ class SVHeadlessEnv:
         env._last_added_hand = []
         env._summoned_this_resolution = None  # Step153
         env._entered_log = []  # Step171 clone 不繼承進場紀錄
+        env._vanished_log = []
         # Step99E：抽牌記錄只在單次 execute 內有效，clone 清空
         # （與 _last_added_hand 同例）；已使用消費集合複製
         # （搜尋分支各自累計，不共用同一 set）。
@@ -1362,6 +1364,7 @@ class SVHeadlessEnv:
                 ("_last_added_hand", []),
                 ("_summoned_this_resolution", None),
                 ("_entered_log", []),
+                ("_vanished_log", []),
                 # Step99E：抽牌記錄與已使用消費集合（見 __init__）
                 ("_last_drawn", []),
                 ("used_costs", [set(), set()]),
@@ -4321,6 +4324,18 @@ class SVHeadlessEnv:
         if fire_ally:
             self._fire_entered_triggers(side, entered)
 
+    def _note_overflow_vanish(self, side, name, via):
+        """Step172 滿場溢出消失：官方用語集「場に出す」——
+        生成卡超出戰場上限者不進場、墓地不增加。先入場者
+        保留、後入場（溢出）者直接消失：不觸發進場/謝幕曲、
+        不計連携、不入墓地/已破壞池、不更新最後消失快照。
+        僅記錄供回放標示「滿場消失」。"""
+        self._ensure_state()
+        log = getattr(self, "_vanished_log", None)
+        if log is not None:
+            log.append({"player": int(side), "name": name,
+                        "via": via})
+
     def _fire_entered_triggers(self, side, entered):
         """Step70 從者進場觸發：場上既有從者（排除進場者）。
         Step103B/D：護符／紋章同樣接收進場觸發（與
@@ -5439,6 +5454,9 @@ class SVHeadlessEnv:
                                 if b.get("trigger") != "last_words"]}}
                     self._last_summoned = []
                     for _ in range(count):
+                        if self._board_full(side):
+                            self._note_overflow_vanish(
+                                side, tpl.get("name"), "召喚")
                         if not self._board_full(side):
                             new_f = Follower(tpl, summon_sick=True)
                             new_f.atk += int(act.get("bonus_atk", 0) or 0)
@@ -5515,10 +5533,15 @@ class SVHeadlessEnv:
                         self._last_summoned = [new_f]
                         self._record_follower_entered(p, new_f)
                 elif atype == "copy_follower":
+                    # Step172：先清 just_summoned，滿場複製消失
+                    # 時後續 just_summoned 授予不誤作用於舊召喚體
+                    self._last_summoned = []
                     for _side, f in targets("chosen_my_follower"):
                         for _ in range(max(1, val)):
                             if self._board_full(p):
-                                break
+                                self._note_overflow_vanish(
+                                    p, f.name, "複製召喚")
+                                continue
                             clone = f.clone()
                             _v2 = (clone.card_data.get(
                                 "effects_v2") or {})
@@ -5558,8 +5581,9 @@ class SVHeadlessEnv:
                             clone.entered_recorded = False
                             clone.entered_this_turn = True
                             self.boards[p].append(clone)
-                            self._last_summoned = [clone]
-                            self._record_follower_entered(p, clone)
+                            self._last_summoned.append(clone)
+                            self._record_follower_entered(
+                                p, clone, via="複製召喚")
                 elif atype == "summon_last_vanished":
                     # Step99 D2（11064120 亞教的偶像）：召喚最後
                     # 消失的敵方從者複製體到我方場上。快照現時攻血
@@ -6010,8 +6034,11 @@ class SVHeadlessEnv:
                     # （舊版以墓地清單為池、移除真卡扣墓地，
                     # 池空還生成 N/N 通用佔位，皆已移除）。
                     self._ensure_state()
+                    self._last_summoned = []
                     for _ in range(max(1, sec)):
                         if self._board_full(p):
+                            self._note_overflow_vanish(
+                                p, "亡者召還同名卡", "亡者召還")
                             break
                         pool = [c for c in
                                 self.destroyed_followers[p]
@@ -6030,9 +6057,7 @@ class SVHeadlessEnv:
                         tpl["type"] = "follower"
                         new_f = Follower(tpl, summon_sick=True)
                         self.boards[p].append(new_f)
-                        self._last_summoned = list(
-                            getattr(self, "_last_summoned", [])
-                        ) + [new_f]
+                        self._last_summoned.append(new_f)
                         # Step171：亡者召還同名卡完整入場
                         self._record_follower_entered(
                             p, new_f, via="亡者召還")
