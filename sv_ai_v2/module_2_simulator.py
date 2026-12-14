@@ -871,7 +871,7 @@ class SVHeadlessEnv:
         # Step71：每方本場已進場卡名累計（離場仍保留）
         "entered_name_counts",
         # Step71：開局留換各方實際換掉張數（回放/診斷）
-        "mulligan_replaced",
+        "mulligan_replaced", "mulligan_detail",
         # Step72B：護符實體（倒數/謝幕曲/回合觸發）與紋章
         # （主戰者常駐效果，不佔場上格、不計 amulet_count）。
         # amulet_entities[side]=[{"card":dict,"countdown":int|None}]
@@ -1007,6 +1007,9 @@ class SVHeadlessEnv:
             [self.decks[1].pop()
              for _ in range(min(4, len(self.decks[1])))],
         ]
+        # Step138：回放需看見開局留換過程，記錄雙方明細
+        # （原起手4張/保留/換掉/換入），不只換掉張數。
+        self.mulligan_detail = [{}, {}]
         self.mulligan_replaced = [
             len(self._perform_opening_mulligan(0)),
             len(self._perform_opening_mulligan(1)),
@@ -1037,10 +1040,14 @@ class SVHeadlessEnv:
         """
         hand = self.hands[side]
         deck = self.decks[side]
+        _initial = [str(c.get("name") or "") for c in hand]
         replace = mulligan_replace_indices(
             hand, hand + deck, is_second=(side == 1))
         replace = replace[:len(deck)]
         if not replace:
+            self.mulligan_detail[side] = {
+                "initial": _initial, "kept": list(_initial),
+                "replaced": [], "replacements": []}
             return []
         replaced_cards = [hand[idx] for idx in replace]
         replacements = [deck.pop() for _ in replace]
@@ -1048,6 +1055,14 @@ class SVHeadlessEnv:
             hand[idx] = card
         deck.extend(replaced_cards)
         self.rng.shuffle(deck)
+        self.mulligan_detail[side] = {
+            "initial": _initial,
+            "kept": [_initial[i] for i in range(len(_initial))
+                     if i not in set(replace)],
+            "replaced": [str(c.get("name") or "")
+                         for c in replaced_cards],
+            "replacements": [str(c.get("name") or "")
+                             for c in replacements]}
         return replace
 
     def clone(self) -> "SVHeadlessEnv":
@@ -1108,6 +1123,8 @@ class SVHeadlessEnv:
                 self, "entered_name_counts", [{}, {}])]
         env.mulligan_replaced = list(getattr(
             self, "mulligan_replaced", [0, 0]))
+        env.mulligan_detail = [dict(d) for d in getattr(
+            self, "mulligan_detail", [{}, {}])]
         env.amulet_entities = [
             [dict(e) for e in side] for side in getattr(
                 self, "amulet_entities", [[], []])]
@@ -1193,6 +1210,7 @@ class SVHeadlessEnv:
                 ("evolved_this_turn", [False, False]),
                 ("entered_name_counts", [{}, {}]),
                 ("mulligan_replaced", [0, 0]),
+                ("mulligan_detail", [{}, {}]),
                 ("amulet_entities", [[], []]),
                 ("emblems", [[], []]),
                 ("prev_attacked_leader", [False, False]),

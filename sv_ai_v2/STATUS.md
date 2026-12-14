@@ -110,3 +110,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step137
 土之印護符實體化（Nai 指示自行找官方/FB/YouTube 效果發動影片核對同類機制；官方土之印說明與證據同型）：舊版 earth_sigils 純計數、不佔格、destroy_amulet 可扣除。修：土之印護符進場佔一格、數量1、舊土之印護符消失合計（滿場騰格可打出）；土之印+N 無護符時召喚大地之魔片使其數量為N（滿場不產生幽靈計數）；土之秘術消耗歸零破壞進墓地；土之印護符不能被能力破壞、不能被對手能力指定放逐；my_amulet_count 改計護符實體張數（非攜帶數合計）；感知 MAX_EARTH_SIGILS 5→99。實跑 test_step137 7項+test_step136 19項 OK；回歸 step25b/28c/72a/102_c OK（step26d/step1 本環境 rapidocr stub import 錯誤、step111_e turn_cap 失敗與 HEAD 基準相同；[近似] 計數期望值同步 Step136 後 68）。核心契約未變，setup_all 仍 PAUSED。
+
+## Step138
+回放開局換牌明細（Nai 指正回放看不到抽4張留換）：模擬器本身 Step71 已有開局留換（雙方各抽4張、依 mulligan 策略保留/換掉、替代牌抽後才洗回、先攻再抽回合牌至5張），但 env 只記換掉張數、回放 initial 快照在留換後才拍，故回放看不到過程。修：env 新增 mulligan_detail（雙方原起手/保留/換掉/換入卡名，clone 同步），sandbox_replay 快照帶明細，開局頁文字與版面 action/delta 顯示「開局換牌（雙方各抽 4 張留換）」及雙方保留/換掉/換入；舊回放無明細明示「尚無換牌明細（舊回放）」。實跑 test_step138 3項+137/136 共29項 OK，回歸 step71/112_a/114_d/119/76/78 共112項 OK。核心契約未變。

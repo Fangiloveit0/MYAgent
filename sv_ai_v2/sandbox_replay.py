@@ -198,6 +198,11 @@ def snapshot_env(env) -> dict:
             "combo": combo[player], "earth_sigils": earth[player],
             "evidence": evidence[player], "rally": rally[player],
             "fusion": fusion[player],
+            # Step138：開局留換明細（舊 env 無此資料為空 dict，
+            # 顯示層明示無資料，不補假明細）
+            "mulligan": dict((getattr(
+                env, "mulligan_detail", [{}, {}]) or [{}, {}])[
+                    player] or {}),
         })
     return {"turn": _int(getattr(env, "turn", 1), 1),
             "active": _int(getattr(env, "active", 0)),
@@ -639,6 +644,24 @@ def _delta_lines(replay, before, after) -> list:
     return ["變化：" + "；".join(changes)] if changes else []
 
 
+def _mulligan_lines(replay, snapshot) -> list:
+    names = (replay or {}).get("player_names") or ["玩家1", "玩家2"]
+    lines = ["開局換牌（雙方各抽 4 張留換）："]
+    for player, info in enumerate(snapshot.get("players") or []):
+        name = names[player] if player < len(names) else f"玩家{player + 1}"
+        detail = info.get("mulligan") or {}
+        if not detail:
+            lines.append(f"  {name}：尚無換牌明細（舊回放）")
+            continue
+        lines.append(
+            f"  {name}起手：{'、'.join(detail.get('initial') or []) or '無'}")
+        lines.append(
+            f"    保留：{'、'.join(detail.get('kept') or []) or '無'}；"
+            f"換掉：{'、'.join(detail.get('replaced') or []) or '無'}；"
+            f"換入：{'、'.join(detail.get('replacements') or []) or '無'}")
+    return lines
+
+
 def format_replay_step(replay, index=-1) -> str:
     """回放第 index 步顯示（-1=開局，0..n-1=動作後狀態）。"""
     replay = replay or {}
@@ -652,6 +675,7 @@ def format_replay_step(replay, index=-1) -> str:
         snapshot = replay.get("initial") or {}
         lines.append(f"開局（共 {len(steps)} 步，按下一步開始回放）")
         lines.append(f"回合 {snapshot.get('turn', 1)}")
+        lines.extend(_mulligan_lines(replay, snapshot))
         lines.extend(_snapshot_lines(replay, snapshot))
         return "\n".join(lines)
     step = steps[index]
@@ -793,8 +817,10 @@ def replay_board_view(replay, index=-1) -> dict:
     index = max(-1, min(_int(index, -1), len(steps) - 1))
     if index < 0:
         snapshot = replay.get("initial") or {}
-        action_text = "開局"
-        delta_text = ""
+        action_text = "開局換牌（雙方各抽 4 張留換）"
+        delta_text = "；".join(
+            line.strip() for line in
+            _mulligan_lines(replay, snapshot)[1:])
     else:
         step = steps[index]
         snapshot = step.get("snapshot") or {}
