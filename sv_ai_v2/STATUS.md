@@ -362,3 +362,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step230
 流水線彙整：抽牌compile、守護、變身compile、複製compile。24項 OK。
+
+## Step231
+流水線彙整：自我對局、破壞compile。12項 OK。

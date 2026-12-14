@@ -27,6 +27,7 @@ hand (9,24)/board (5,24)、determinized 搜尋與 Step37 mover
   蒐集，不假裝平行成功（ParallelCollector.fallback_reason
   與 log 皆可查）。
 """
+import math
 import multiprocessing
 import os
 import random
@@ -40,6 +41,10 @@ import numpy as np
 MAX_WORKERS = 8
 # 保留給主程序（梯度更新/IO）與系統的核心數。
 RESERVED_CORES = 1
+# 線B22：自我對局步數上限（同 train_eval/calibration 600）；
+# 原蒐集迴圈無上限且忽略非法 step（no-op），pi 異常時
+# 無限迴圈且 traj 無界成長。截斷局樣本不進訓練。
+MAX_SELF_PLAY_STEPS = 600
 
 # 樣本格式契約（與單程序 buffer 完全一致）
 STATE_SHAPES = ((32,), (9, 24), (5, 24), (5, 24))
@@ -54,7 +59,7 @@ def _coerce_int(value):
         return int(value)
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -116,6 +121,8 @@ def episodes_per_second(episodes, elapsed_sec) -> float:
         count = float(episodes)
     except (TypeError, ValueError):
         return 0.0
+    if not (math.isfinite(elapsed) and math.isfinite(count)):
+        return 0.0
     if elapsed <= 0 or count <= 0:
         return 0.0
     return count / elapsed
@@ -130,7 +137,7 @@ def format_throughput(episodes, elapsed_sec, workers=1,
     """
     rate = episodes_per_second(episodes, elapsed_sec)
     text = (f"{rate:.3f} episodes/sec"
-            f"（workers={int(workers)}，量測值）")
+            f"（workers={_coerce_int(workers) or 1}，量測值）")
     try:
         baseline = float(baseline_eps_per_sec)
     except (TypeError, ValueError):
@@ -151,7 +158,7 @@ def measure_throughput(collect_fn, episodes, workers=1,
     episodes/elapsed_sec/episodes_per_sec/workers 與
     format_throughput 字串。clock 可注入（測試）。
     """
-    episodes = max(0, int(episodes))
+    episodes = max(0, _coerce_int(episodes) or 0)
     start = clock()
     result = collect_fn(episodes)
     elapsed = max(0.0, clock() - start)
@@ -159,7 +166,7 @@ def measure_throughput(collect_fn, episodes, workers=1,
         result, bool) else episodes
     return {"episodes": int(done), "elapsed_sec": elapsed,
             "episodes_per_sec": episodes_per_second(done, elapsed),
-            "workers": int(workers),
+            "workers": _coerce_int(workers) or 1,
             "text": format_throughput(done, elapsed, workers)}
 
 
@@ -170,8 +177,8 @@ def plan_episode_rounds(episodes, workers) -> list:
     = workers（陳舊上限一輪）；workers<=1 時每輪 1 局
     （等同單程序逐局更新節奏）。
     """
-    episodes = max(0, int(episodes))
-    size = max(1, int(workers))
+    episodes = max(0, _coerce_int(episodes) or 0)
+    size = max(1, _coerce_int(workers) or 1)
     return [list(range(start, min(episodes, start + size - 1) + 1))
             for start in range(1, episodes + 1, size)]
 
@@ -207,13 +214,21 @@ def validate_episode_result(result) -> list:
             problems.append(f"samples[{idx}] state 不是四元組")
             continue
         for part, shape in zip(state, STATE_SHAPES):
-            if np.asarray(part).shape != shape:
+            arr = np.asarray(part, dtype=np.float64)
+            if arr.shape != shape:
                 problems.append(
                     f"samples[{idx}] state shape "
-                    f"{np.asarray(part).shape} != {shape}")
+                    f"{arr.shape} != {shape}")
+            elif not np.isfinite(arr).all():
+                # 線B22：NaN/Inf 狀態原放行進 buffer 污染訓練
+                problems.append(
+                    f"samples[{idx}] state 含非有限值")
         pi_arr = np.asarray(pi, dtype=np.float64).reshape(-1)
         if pi_arr.shape != (PI_SIZE,):
             problems.append(f"samples[{idx}] pi shape 不是 ({PI_SIZE},)")
+        elif not np.isfinite(pi_arr).all() or (pi_arr < 0).any():
+            # 線B22：負 pi（總和仍為 1）原放行，policy loss 反向
+            problems.append(f"samples[{idx}] pi 含負值/非有限值")
         elif not (abs(pi_arr.sum() - 1.0) < 1e-3
                   or pi_arr.sum() == 0.0):
             problems.append(f"samples[{idx}] pi 總和不是約 1")
@@ -494,7 +509,7 @@ def collect_episode_task(task) -> dict:
     from reward_system import value_target
     env = SVHeadlessEnv(decks[task["i0"]], decks[task["i1"]])
     traj = []
-    while not env.done:
+    while not env.done and len(traj) < MAX_SELF_PLAY_STEPS:
         hidden_pool = (env.hands[1 - env.active]
                        + env.decks[1 - env.active])
         active_evaluator = (
@@ -513,7 +528,14 @@ def collect_episode_task(task) -> dict:
             len(traj) - 1, temp_moves=ctx.get("temp_moves", 30),
             tau_init=ctx.get("tau_init", 1.0),
             tau_final=ctx.get("tau_final", 0.1))
-        env.step(sample_action_from_pi(pi, tau))
+        if not env.step(sample_action_from_pi(pi, tau)):
+            # 線B22：非法動作 step 為 no-op，原忽略會同狀態
+            # 無限迴圈；強制結束回合，仍失敗即截斷本局
+            if not env.step(158):
+                break
+    truncated = not env.done
+    if truncated:
+        traj = []  # 截斷局勝負未知，樣本不進訓練（不假裝和局目標）
     samples = []
     skipped_opponent = 0
     for state_tuple, pi, player, shaping in traj:
@@ -534,7 +556,8 @@ def collect_episode_task(task) -> dict:
             "opponent_label": task.get("opponent_label"),
             "samples_trained": len(samples),
             "samples_skipped_opponent": skipped_opponent,
-            "winner": env.winner, "steps": len(samples),
+            "winner": env.winner, "truncated": truncated,
+            "steps": len(samples),
             "turn": env.turn, "reward": episode_reward(env),
             "samples": samples,
             "elapsed_sec": time.monotonic() - start,

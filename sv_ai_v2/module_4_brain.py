@@ -2463,7 +2463,9 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         traj = []
         last_heartbeat = time.monotonic()
         _set_model_mode(model, False)  # 蒐集關 dropout
-        while not env.done:
+        # 線B22：步數上限 600（同平行蒐集/train_eval）；原無
+        # 上限且忽略非法 step（no-op）可無限迴圈、traj 無界。
+        while not env.done and len(traj) < 600:
             hidden_pool = env.hands[1 - env.active] + env.decks[1 - env.active]
             _is_opponent_turn = (
                 main_side is not None and env.active != main_side)
@@ -2486,7 +2488,9 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             tau = temperature_for_step(
                 step_idx, temp_moves=temp_moves,
                 tau_init=tau_init, tau_final=tau_final)
-            env.step(sample_action_from_pi(pi, tau))
+            if not env.step(sample_action_from_pi(pi, tau)):
+                if not env.step(158):
+                    break
             # episode 內心跳：CPU 單局可能很久，每 15 秒報一次步數
             now = time.monotonic()
             if now - last_heartbeat >= 15.0:
@@ -2494,6 +2498,9 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 print(f"[Brain V2] episode {ep}/{episodes} 進行中 | "
                       f"已走 {len(traj)} 步 | "
                       f"已耗時 {now - train_start:.0f}s", flush=True)
+        truncated = not env.done
+        if truncated:
+            traj = []  # 線B22：截斷局勝負未知，樣本不進訓練
         samples = []
         skipped_opponent = 0
         for state_tuple, pi, player, shaping in traj:
@@ -2513,7 +2520,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 "opponent_label": assignment.get("label"),
                 "samples_trained": len(samples),
                 "samples_skipped_opponent": skipped_opponent,
-                "winner": env.winner, "steps": len(samples),
+                "winner": env.winner, "truncated": truncated,
+                "steps": len(samples),
                 "turn": env.turn, "reward": episode_reward(env),
                 "samples": samples}
 
