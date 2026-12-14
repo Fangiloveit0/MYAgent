@@ -392,3 +392,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step240
 流水線彙整：buffer、條件compile。8項 OK。
+
+## Step241
+流水線彙整：獎勵、潛行、費用compile、抽牌compile、入場曲、觸發compile。28項 OK。
