@@ -106,7 +106,7 @@ _TRIGGER_ZH = {
 }
 _CONDITION_ZH = {
     "none": "無條件", "combo": "連擊", "earth_rite": "土之秘術",
-    "burial_rite": "葬送", "necromancy": "死靈術",
+    "necromancy": "死靈術",
     "overflow": "覺醒", "super_evolved_state": "已超進化",
     "spellboost": "魔力增幅", "evidence": "證據",
     "rally": "連携", "fusion": "融合", "threshold": "門檻",

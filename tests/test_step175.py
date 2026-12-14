@@ -142,25 +142,6 @@ class TestReanimateEnteredField(unittest.TestCase):
         env.destroyed_followers[0] = [_card("未入場者")]
         self.assertEqual(_reanimate(env), [])
 
-    def test_burial_counts_as_entered(self):
-        # 葬送＝召喚到戰場後破壞，入過場，具資格；
-        # 同名進場歷史亦登記。
-        env = _env()
-        spell = _card("葬送亡招", ctype="spell", branches=[
-            _branch("fanfare", [_act("reanimate", 3, 1)],
-                    condition_type="burial_rite",
-                    condition_threshold=1)])
-        env.hands[0] = [spell, _card("葬送素材", cost=3,
-                                     atk=3, hp=3)]
-        env.step(0)
-        self.assertEqual([f.name for f in env.boards[0]],
-                         ["葬送素材"])
-        self.assertTrue(
-            env.destroyed_followers[0][0]["_entered_field"])
-        # 葬送進場 1 + 亡者召還招出進場 1。
-        self.assertEqual(
-            env.entered_name_counts[0]["葬送素材"], 2)
-
     def test_copy_from_destroyed_requires_entered(self):
         env = _env()
         env.destroyed_cards[0] = [_card("未入場者")]

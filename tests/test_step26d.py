@@ -395,16 +395,6 @@ class TestFusePrecheck(unittest.TestCase):
         self.assertEqual(e.earth_sigils[0], 2)  # 未白消耗
         self.assertEqual(e.fusion_count[0], 0)
 
-    def test_burial_fodder_counted_in_fuse_need(self):
-        e = make_env()
-        e.hands[0] = [follower("f1"), follower("f2")]
-        # 葬送 1 + fuse 2 需 3 張從者，僅 2 張不執行不消耗
-        done = e.execute_compiled_branches(
-            self._card("burial_rite"), trigger="fanfare")
-        self.assertEqual(done, 0)
-        self.assertEqual(len(e.hands[0]), 2)
-        self.assertEqual(e.graveyard[0], 0)
-
     def test_fuse_executes_when_materials_sufficient(self):
         e = make_env()
         e.hands[0] = [follower(f"f{i}") for i in range(2)]

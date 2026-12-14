@@ -1135,7 +1135,8 @@
        {
         "action_type": "tutor",
         "filter_type": "spell",
-        "value": 1
+        "value": 1,
+        "counts_as_draw": true
        }
       ],
       "condition_type": "none",
@@ -1164,7 +1165,8 @@
         "distinct_name": true,
         "filter_cost": 1,
         "filter_type": "spell",
-        "value": 2
+        "value": 2,
+        "counts_as_draw": true
        }
       ],
       "condition_type": "none",
@@ -6290,7 +6292,8 @@
        {
         "action_type": "tutor",
         "filter_type": "amulet",
-        "value": 2
+        "value": 2,
+        "counts_as_draw": true
        }
       ],
       "condition_type": "none",
@@ -13483,7 +13486,8 @@
         "filter_type": "follower",
         "filter_class_id": 7,
         "filter_keyword": "bane",
-        "value": 1
+        "value": 1,
+        "counts_as_draw": true
        }
       ]
      },
@@ -15552,7 +15556,8 @@
        {
         "action_type": "tutor",
         "filter_cost_min": 5,
-        "value": 1
+        "value": 1,
+        "counts_as_draw": true
        }
       ],
       "condition_type": "none",
@@ -16813,7 +16818,8 @@
         "action_type": "tutor",
         "filter_fusion": true,
         "source": "deck",
-        "value": 1
+        "value": 1,
+        "counts_as_draw": true
        }
       ],
       "condition_type": "none",

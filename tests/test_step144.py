@@ -33,23 +33,6 @@ class NecroBurialTest(unittest.TestCase):
         self.assertEqual(env.graveyard[0], 2)
         self.assertEqual(len(env.graveyard_cards[0]), 5)
 
-    def test_burial_triggers_last_words(self):
-        env = _env()
-        fodder = _card("素材", [{
-            "trigger": "last_words", "condition_type": "none",
-            "actions": [{"action_type": "draw", "value": 1}]}])
-        env.hands[0] = [fodder]
-        card = _card("葬送卡", [{
-            "trigger": "fanfare", "condition_type": "burial_rite",
-            "condition_threshold": 1,
-            "actions": [{"action_type": "heal", "target": "my_leader",
-                         "value": 1}]}])
-        env.hp[0] = 10
-        env.execute_compiled_branches(card, trigger="fanfare", owner=0)
-        self.assertEqual(env.hp[0], 11)
-        self.assertEqual(len(env.hands[0]), 1)  # 謝幕曲抽1
-        self.assertEqual(env.destroyed_followers[0][0]["name"], "素材")
-
 if __name__ == "__main__":
     unittest.main()
 

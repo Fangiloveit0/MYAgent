@@ -32,7 +32,7 @@ class SpellboostTest(unittest.TestCase):
         env.step(0)
         by_name = {c["name"]: c for c in env.hands[0]}
         self.assertEqual(by_name["門檻卡"]["spellboost_count"], 1)
-        self.assertEqual(env._effective_cost(by_name["門檻卡"]), 4)
+        self.assertEqual(env._effective_cost(by_name["門檻卡"]), 5)  # 門檻型不自動減費
         self.assertNotIn("spellboost_count", by_name["普通卡"])
         # 法術抽到的卡不在手牌時不吃這次增幅
         drawn = [c for c in env.hands[0]

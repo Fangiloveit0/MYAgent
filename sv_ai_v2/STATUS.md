@@ -293,3 +293,6 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step203
 大批（三線稽核；原 Step200 與並行 Step200-202/PR #191 撞號改號，瑟霏融合已由 Step201 合併不重複）：(1) 融合複合對象「創造物‧護符卡」補數字類型正規化（Step190 漏處，數字 type=2 素材原融不進）。(2) 必殺屬能力破壞，抗能力破壞者雙向皆不被必殺破壞（只吃戰鬥傷害）。(3) 已攻擊後失去雙重/三重攻擊或被沉默，攻擊權同步收回。(4) tutor distinct_name 實作（抽2種不抽同名）。(5) 手牌觸發 set_cost_self 不再改寫印刷費用，改 _set_cost 覆寫，used_costs 記原始消費、回手還原。(6) Step202 策動 acted_this_turn 漏 Follower __slots__/init/clone，回合切換崩潰（step28c bench 實跑重現）補齊；step28c 契約斷言同步 ACTION_SIZE=165。test_step203 14項 OK；相關回歸100項 OK（skipped1）。setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。
+
+## Step204-205
+大批彙整（四線並行）：(204) 移除葬送機制（Nai 指正本作無此效果，舊作誤植）：sim/compile/manual 全刪 burial_rite，監視照牌面描述。(205) 延後清單7項：爆能×費用修正以剩餘PP判定總付爆能值、增幅門檻不自動減費、戰鬥傷害同時交換、tutor抽出算抽牌（滿手燒牌/計數/觸發）、捨棄全部快照、增益疊加還原原始身材、同名生成複製身分欄位。test_line_a2/b2/c2/d2 共15項 OK。setup_all 仍 PAUSED。
