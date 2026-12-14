@@ -245,3 +245,6 @@ just_added_hand 登記稽核（「加入手牌的卡片獲得/消費-」身分�
 
 ## Step183
 「本回合」計數器跨敵方回合外洩稽核：combo_count/rally_this_turn/drawn_this_turn（貪婪）/amulet_acted_this_turn/evidence_acted_this_turn 原只在結束回合者回合結束時清自己，敵方回合中發生的抽牌/連携/策動累積到自己下一回合（實跑：敵方回合抽2＋回合抽1，貪婪在只抽1張的新回合誤判成立）。修：回合切換時（回合結束觸發之後、下一回合抽牌之前）雙方一併歸零，結束觸發仍讀到本回合數值、回合抽牌計入新回合；感知層 rally_this_turn 同步雙方歸零。另先攻開局第5張為回合抽牌計入 drawn_this_turn（後攻走 _draw_cards 本就計入、留換替代牌不計）。test_step183 4項 OK（修正前探測重現外洩）；回歸 step144/182/71/87 共40項、step25a 32項 OK。核心契約未變，setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。
+
+## Step184
+「每自己回合限1次」(once_per_turn) 稽核：現行覆寫 4 筆（10812110 太古妖精‧露芙蕊、10814120 永恆冰晶‧蒂亞、10822110 越獄逃脫‧卡婕、11021120 珠寶淑女）卡文皆「每個自己的回合僅限1次」。舊版以 (owner, 卡名, trigger, seq, id(br)) 為鍵，兩張同名複本共用 effects_v2 模板時互相擋下只發動1次（實跑探測重現）；且敵方回合 self_buffed 誤觸發動、自己回合開始重置後同輪可再發動。修：Follower 新增 once_used_branches 實例集合（clone 跟隨、持有者回合開始清空、新實例複製/變身/回手重打重新計算），敵方回合不發動亦不消耗，無 self_follower 者（護符/紋章）改以卡實體 id 為鍵。test_step184 5項 OK（同名複本各自1次/敵回合不觸不耗/下回合重置/clone 不重置/新實例可再發動）；回歸 step75/87/166/168/183 共49項 OK；全量 discover 2790項失敗18（12 FAIL+6 ERROR）與 Step183 基準相同。核心契約未變，setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。
