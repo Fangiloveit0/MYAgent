@@ -3863,7 +3863,8 @@ def apply_skipped_old_pack(card: dict) -> dict:
         keywords = probe["keywords"]
         is_sigil = probe["is_earth_sigil"]
     else:
-        is_sigil = "土之印" in text and card.get("type") == "amulet"
+        is_sigil = "土之印" in text and card.get("type") in (
+            "amulet", 2, 3)  # Step187 數字類型
     compiled = {
         "target_mode": "none", "keywords": list(keywords),
         "is_earth_sigil": bool(is_sigil), "branches": [],
