@@ -56,6 +56,7 @@ TriggerType = Literal[
     "hand_ally_evolved",       # Step141 手牌中：自己從者進化時
     "hand_ally_super_evolved", # Step141 手牌中：自己從者超進化時
     "hand_card_played",        # Step141 手牌中：自己使用卡片時
+    "hand_ally_entered",       # Step152 手牌中：自己從者進場時（event_filter_* 過濾進場者）
     # --- Step99B 新增 ---
     # hand_fusion 是「目標角色」觸發（打出融合卡時，在被打出的
     # 目標卡上執行；素材卡自身的 hand_fusion 不發動——素材若
