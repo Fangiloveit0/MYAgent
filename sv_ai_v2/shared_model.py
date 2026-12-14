@@ -63,6 +63,10 @@ SANDBOX_REPLAY_RATIO = 1.0  # 每筆新樣本約被看1次
 SANDBOX_MAX_TRAIN_STEPS = 64
 GUARD_FULL_STEPS = 2000   # 空過遮罩/pi封頂全額熱身步數
 GUARD_OFF_STEPS = 10000   # 之後完全解除（空過懲罰保留）
+# Step135 Gemini hydrogen 三次諮詢採納（AWR 階段一）
+AWR_BETA = 0.5            # advantage 溫度
+AWR_W_MAX = 20.0          # 權重封頂防少數樣本主導
+EXPLORE_TEMPERATURE = 0.5  # 探索採樣溫度（90% argmax+10%採樣）
 TRAIN_STATE_REL = os.path.join("data", "sandbox_train_state.json")
 
 def guard_strength(total_steps=0) -> float:
@@ -93,6 +97,68 @@ def planned_train_steps(new_samples, batch_size=128) -> int:
     if int(new_samples or 0)<=0: return 0
     return max(1,min(SANDBOX_MAX_TRAIN_STEPS,
         int(round(int(new_samples)*SANDBOX_REPLAY_RATIO/max(1,int(batch_size))))))
+
+def awr_weights(advantages, beta=AWR_BETA, w_max=AWR_W_MAX):
+    """AWR 權重（純函式）：batch 標準化 advantage 後
+    w=clip(exp(A/beta),0,w_max)；勝局/高於預期樣本權重大、
+    敗招權重趨近 0，取代 pi 自我蒸餾（hydrogen 建議）。
+    回傳 (weights, ess_ratio)；ESS=(Σw)²/Σw²/n 過低代表
+    權重集中少數樣本，應調大 beta。"""
+    a = np.asarray(advantages, dtype=np.float64).reshape(-1)
+    if a.size == 0:
+        return a, 0.0
+    a = np.where(np.isfinite(a), a, 0.0)
+    std = float(a.std())
+    z = (a - float(a.mean())) / std if std > 1e-8 else a - float(a.mean())
+    w = np.clip(np.exp(z / max(1e-6, float(beta))), 0.0, float(w_max))
+    ess = float(w.sum() ** 2 / max(1e-12, float((w ** 2).sum())) / a.size)
+    return w, ess
+
+def entropy_coef(total_steps=0) -> float:
+    """entropy bonus 係數退火 0.015→0.005（1 萬步）。"""
+    try: t = max(0.0, float(total_steps or 0))
+    except (TypeError, ValueError): t = 0.0
+    return 0.015 - 0.010 * min(1.0, t / 10000.0)
+
+def explore_rate(total_steps=0) -> float:
+    """課程探索率：P1(<=2000步)0.15、P2 0.10、P3(>=10000)0.05。"""
+    try: t = float(total_steps or 0)
+    except (TypeError, ValueError): t = 0.0
+    return 0.15 if t <= 2000 else 0.05 if t >= 10000 else 0.10
+
+def training_health(metrics, value_ev=None) -> dict:
+    """健康門檻檢查（hydrogen 數字，純函式）：回 {ok, alerts}。
+    None 指標不判定、不捏造。警戒：entropy<0.20塌縮/>1.60隨機、
+    費用利用率<0.75、空過率>0.05、平均回合<5或>12、EV<0.20。"""
+    m = metrics or {}
+    alerts = []
+    def _chk(key, lo=None, hi=None, label=""):
+        v = m.get(key)
+        if v is None: return
+        try: v = float(v)
+        except (TypeError, ValueError): return
+        if lo is not None and v < lo: alerts.append(f"{label}={v} 低於警戒{lo}")
+        if hi is not None and v > hi: alerts.append(f"{label}={v} 高於警戒{hi}")
+    _chk("entropy", 0.20, 1.60, "entropy")
+    _chk("pp_utilization", 0.75, None, "費用利用率")
+    _chk("pass_with_play_rate", None, 0.05, "有牌空過率")
+    _chk("avg_end_turn", 5.0, 12.0, "平均結束回合")
+    if value_ev is not None:
+        try:
+            if float(value_ev) < 0.20:
+                alerts.append(f"value EV={float(value_ev):.3f} 低於警戒0.2")
+        except (TypeError, ValueError): pass
+    return {"ok": not alerts, "alerts": alerts}
+
+def weighted_sample_indices(weights, k, rng=None) -> list:
+    """PFSP 加權不放回抽樣索引（Efraimidis-Spirakis key=u^(1/w)）。"""
+    w = [max(1e-9, float(x or 0.0)) for x in (weights or [])]
+    k = max(0, min(int(k or 0), len(w)))
+    if k == 0: return []
+    r = rng or random
+    keys = [(r.random() ** (1.0 / wi), i) for i, wi in enumerate(w)]
+    keys.sort(reverse=True)
+    return sorted(i for _key, i in keys[:k])
 # 每輪最多抽樣存入的樣本數（2100 局/輪全存會瞬間洗掉
 # buffer 且寫檔過大；抽樣保留跨輪多樣性）。
 DEFAULT_SAMPLES_PER_ROUND = 4096
@@ -274,6 +340,29 @@ def choose_model_action(logits, legal_mask, guard=1.0) -> int:
                 scores[END_TURN_ACTION] = -1e18
     return int(np.argmax(scores)) if (mask > 0).any() else END_TURN_ACTION
 
+def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
+                        explore=None, total_steps=0) -> int:
+    """探索採樣（Step135）：(1-explore) argmax、explore 以
+    T=0.5 masked softmax 採樣；guard 遮罩結束回合同
+    choose_model_action，探索不重蹈空過。rng 可注入重現。"""
+    r = rng or random
+    rate = explore_rate(total_steps) if explore is None else float(explore)
+    if rate <= 0 or r.random() >= rate:
+        return choose_model_action(logits, legal_mask, guard=guard)
+    mask = np.asarray(legal_mask).reshape(-1)
+    scores = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
+    acts = meaningful_actions(mask)
+    g = max(0.0, min(1.0, float(guard)))
+    if acts and mask[END_TURN_ACTION] > 0 and g > 0.0:
+        best = max(scores[a] for a in acts)
+        if g >= 1.0 or scores[END_TURN_ACTION] < best + (1.0 - g) * 5.0:
+            mask = mask.copy(); mask[END_TURN_ACTION] = 0
+    pi = masked_policy_distribution(
+        scores, mask, temperature=EXPLORE_TEMPERATURE)
+    if pi.sum() <= 0:
+        return choose_model_action(logits, legal_mask, guard=guard)
+    return int(r.choices(range(len(pi)), weights=pi.tolist())[0])
+
 
 def training_pi(logits, legal_mask, temperature=1.0, guard=1.0):
     """pi目標：結束回合質量封頂隨guard退火0.05→0.50。"""
@@ -323,7 +412,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                              collect_training=False,
                              record_flags=None,
                              max_steps=MAX_MODEL_GAME_STEPS,
-                             temperature=1.0, base_dir=None) -> dict:
+                             temperature=1.0, base_dir=None, explore=None) -> dict:
     """多局 lockstep 批次推論打完 matches（順序對齊回傳）。
 
     matches: [{deck_ids_a, deck_ids_b, a_is_first, seed,
@@ -345,6 +434,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
     flags = list(record_flags or [False] * len(matches))
     results = [None] * len(matches)
     samples = []
+    sample_weights = []
     stats = {"evaluator_calls": 0, "states_evaluated": 0,
              "max_batch_size": 0}
     _ts = load_train_state(base_dir)
@@ -354,7 +444,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "pp_util_n":0,"end_turns":[],"pass_with_play":0,
                "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
-        return {"results": results, "samples": samples, "metrics": {},
+        return {"results": results, "samples": samples,
+                "sample_weights": [], "metrics": {},
                 "avg_batch_size": 0.0, **stats}
 
     from reward_system import value_target
@@ -368,7 +459,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                        int(match["seed"]))
         game = {"index": index, "env": env,
                 "a_player": 0 if match["a_is_first"] else 1,
-                "steps": 0, "traj": [], "replay": None}
+                "steps": 0, "traj": [], "replay": None,
+                "rng": random.Random(int(match["seed"]) ^ 0x5EED),
+                "sample_weight": float(match.get("sample_weight") or 1.0)}
         if index < len(flags) and flags[index]:
             from sandbox_replay import snapshot_env
             names = list(match.get("player_names")
@@ -410,6 +503,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     state_tuple, pi,
                     value_target(env.winner, player, shaping,
                                  env.turn, pass_penalty=_pen)))
+                sample_weights.append(game.get("sample_weight", 1.0))
 
     while next_index < len(matches) or active:
         while next_index < len(matches) \
@@ -440,7 +534,12 @@ def play_model_games_batched(matches, cards, db, evaluator,
             actor = int(env.active)
             mask = np.asarray(env.get_legal_mask())
             pi = training_pi(logits, mask, temperature=temperature, guard=guard)
-            action = choose_model_action(logits, mask, guard=guard)
+            # Step135 探索採樣；錄製回放局維持貪婪展示
+            action = (choose_model_action(logits, mask, guard=guard)
+                      if game["replay"] is not None else
+                      sample_model_action(logits, mask, guard=guard,
+                                          rng=game["rng"], explore=explore,
+                                          total_steps=total_steps))
             _p=np.asarray(pi,dtype=np.float64); _p=_p[_p>0]
             metrics['entropy_sum']+=float(-(_p*np.log(_p)).sum()); metrics['entropy_n']+=1; metrics['decisions']+=1
             if action==END_TURN_ACTION and meaningful_actions(mask): metrics['pass_with_play']+=1
@@ -449,9 +548,15 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 if _mx>0: metrics['pp_util_sum']+=max(0.0,min(1.0,1.0-_cur/_mx)); metrics['pp_util_n']+=1
             if collect_training:
                 from reward_system import PASS_PENALTY
+                # Step135 空過懲罰條件化（護控制牌留解）：
+                # 僅第4回合後且滿PP未用才扣
+                _mx = float((getattr(env, 'max_pp', [0, 0]) or [0, 0])[actor] or 0)
+                _cur = float((getattr(env, 'cur_pp', [0, 0]) or [0, 0])[actor] or 0)
                 _pen = PASS_PENALTY if (
                     action == END_TURN_ACTION
-                    and meaningful_actions(mask)) else 0.0
+                    and meaningful_actions(mask)
+                    and int(getattr(env, "turn", 0) or 0) >= 4
+                    and _mx > 0 and _cur >= _mx) else 0.0
                 game["traj"].append((
                     state_tuple, pi, actor,
                     _state_shaping(env, actor, total_steps), _pen))
@@ -500,7 +605,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "pass_with_play_rate": round(metrics["pass_with_play"]/metrics["decisions"],4) if metrics["decisions"] else None,
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
-    return {"results": results, "samples": samples, "metrics": mon,
+    return {"results": results, "samples": samples,
+            "sample_weights": sample_weights, "metrics": mon,
             "avg_batch_size": round(avg, 2), **stats}
 
 
@@ -808,15 +914,39 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                                 weight_decay=1e-4)
         rng = np.random.default_rng(seed)
         n = len(arrays["target"]); losses = []
+        ent_c = entropy_coef(_state.get("total_steps") or 0)
+        ess_list = []; value_ev = None
         model.train()
-        for _ in range(max(1, int(steps))):
+        for _step_i in range(max(1, int(steps))):
             idx = rng.integers(0, n, size=min(batch_size, n))
             t = lambda k: torch.tensor(  # noqa: E731
                 arrays[k][idx].astype(np.float32), device=device)
             logits, v = model(t("g"), t("hand"), t("my_b"), t("opp_b"))
-            pi = t("pi"); z = t("target")
-            loss = (-(pi * F.log_softmax(logits, dim=-1)).sum(-1).mean()
-                    + F.mse_loss(v.reshape(-1), z.reshape(-1)))
+            pi = t("pi"); z = t("target").reshape(-1)
+            v = v.reshape(-1)
+            # Step135 AWR 階段一：action=argmax(pi_old)，
+            # advantage=target-V.detach() 標準化加權，取代
+            # pi 自我蒸餾；+entropy bonus+Huber value
+            adv = (z - v.detach()).cpu().numpy()
+            w_np, ess = awr_weights(adv)
+            ess_list.append(ess)
+            if _step_i == 0:
+                _z = z.detach().cpu().numpy()
+                _v = v.detach().cpu().numpy()
+                _var = float(np.var(_z))
+                value_ev = (round(1.0 - float(np.var(_z - _v)) / _var, 4)
+                            if _var > 1e-8 else None)
+            w = torch.tensor(w_np.astype(np.float32), device=device)
+            act = pi.argmax(dim=-1)
+            logp = F.log_softmax(logits, dim=-1)
+            policy_loss = -(w * logp.gather(
+                1, act.unsqueeze(1)).squeeze(1)).mean()
+            entropy = -(logp.exp() * logp).sum(-1).mean()
+            loss = (policy_loss - ent_c * entropy
+                    + 0.5 * F.huber_loss(v, z, delta=1.0))
+            if not torch.isfinite(loss):
+                info["error"] = "loss 非有限值（NaN/Inf），中止不寫入權重"
+                return info
             opt.zero_grad(); loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step(); losses.append(float(loss.detach()))
@@ -834,6 +964,8 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                      "total_steps": _state["total_steps"],
                      "guard": guard_strength(_state["total_steps"]),
                      "loss": round(sum(losses) / len(losses), 4),
+                     "awr_ess": round(sum(ess_list) / len(ess_list), 4) if ess_list else None,
+                     "entropy_coef": ent_c, "value_ev": value_ev,
                      "param_delta": round(delta, 6),
                      "fingerprint_after": weights_fingerprint(path)})
     except Exception as e:
