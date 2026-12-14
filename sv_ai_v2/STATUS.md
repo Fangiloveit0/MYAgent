@@ -194,3 +194,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step166
 暫時授予關鍵字到期誤清常駐授予稽核：remove_temp_effects innate 判定原只看卡面 keywords，常駐授予（效果授予/進化形態 evo_keywords）後再獲同關鍵字「本回合」授予，回合結束到期一併清掉常駐者（守護/雙重攻擊/不能攻擊等，授予順序互換亦然）；「本回合」與「到敵方回合結束」同關鍵字並存時先本回合授予者到期亦誤清。修：Follower.perm_keywords 登記常駐授予（apply_keyword 無 duration，含 _apply_evo_form），到期 innate 含此清單；本回合到期時同關鍵字另有 opp_end 授予不清。明確移除/沉默/障壁消耗/潛行解除（lose_ambush）同步清登記，暫時沉默快照還原，clone 跟隨。test_step166 11項 OK（修正前探測5情境皆誤清）；全量 discover 2707項失敗17（11 FAIL+6 ERROR，step3/49a/54/62/72b/91/99_b/111_e/112_b）與 Step165 基準相同，非本次引入。核心契約未變，setup_all PAUSED，Nai 無需操作。
+
+## Step167
+已破壞池複製/召喚稽核：copy_from_destroyed/summon_from_destroyed 卡文皆「已被破壞的從者/護符卡」（雅卡/吉爾克/天書/坎蒂瑪/監獄），舊 _graveyard_pool 誤用 graveyard_cards 墓地身分池，捨棄/融合素材/燒牌/已使用法術皆可被複製或召喚（實跑探測：被捨棄者被複製入手）；Step136 只修亡者召還 destroyed_followers，本路徑未跟上且護符無已破壞池。修：新增 destroyed_cards（從者+護符，clone/_ensure_state 同步），只由真破壞漏斗登記（戰鬥/效果破壞清理、葬送、_destroy_amulet_entity 含證據/土之印消耗、destroy_amulet 動作、adjust_countdown 歸零、回合開始倒數歸零），放逐/消失/回手/捨棄不入池；_graveyard_pool 改讀此池。同步 test_step99_a/99_e setup 至已破壞池。test_step167 6項 OK（修正前捨棄複製 bug 重現），回歸 99a/99e/102a/136/137/144/163-165 共129項 OK；全量 discover 失敗17（11 FAIL+6 ERROR）與 Step166 基準相同。核心契約未變，setup_all PAUSED，Nai 無需操作。
