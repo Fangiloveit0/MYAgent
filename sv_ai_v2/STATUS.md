@@ -329,3 +329,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step217-218
 解放不與奧義同發、本回合連携只計入場（Nai）；八線：攻擊預算、增益到期軌、手牌身分、tutor洗牌、連鎖捨棄、模式選擇、隨機含不可指定、clone深複製。test_step217+line_a9-h9 共34項 OK。setup_all 仍 PAUSED。
+
+## Step219
+八線：連擊敵方作用、生命上限夾限、破壞全部護符、召喚登記、手牌生成獨立、未知條件不誤發、metric死亡守衛、legal mask指定推導。line_a10-h10 共34項 OK。setup_all 仍 PAUSED。
