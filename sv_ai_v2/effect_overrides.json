@@ -18759,7 +18759,7 @@
     "破滅的創造物α",
     "デストロイアーティファクトα"
    ],
-   "reading_notes": "逐段理解:5費3/5從者,[融合]破滅的創造物β或γ(頂層 fusion_target=破滅的創造物，fusion_target_names=[破滅的創造物β, 破滅的創造物γ]精確列出素材);與此卡進行[融合]時,若融合種類數為 2(hand_fusion + threshold self_fusion_kind_count==2),變身為卓絕的創造物Ω(transform_self_in_hand,value 10、hp_value 10),出牌前變身故 Ω 入場曲照常發動;自己的回合結束時回復自己主戰者 3 點生命(end_of_turn + heal 3 target=my_leader)。Step102B 已解除[近似]缺件一:多素材自動融合擴充完成，單次出牌可融 β+γ 兩種素材，種類數==2 單次出牌可達（每種至多 1 張；跨回合已登記種類不再重融，官方 Q&A 跨回合累積語意不變）；其餘融合卡無 fusion_target_names，自動融合維持只融第 1 張，行為不變。Step102B 已解除[近似]缺件二:fusion_target_names 精確卡名比對，α 自身不再被誤當成可融合對象，只允許 β 或 γ 為素材。[近似] 殘留:出牌費用按變身前 α 計 5 費（Ω 官方費用 10 費；實戰融合在手牌中先變身、再以 Ω 10 費打出，sim 出牌時才融合變身故少扣 5 費；legal mask 亦按 α 5 費計價，完整修正需 mask 預判變身後費用，待協調員決議）。官方原文:official_cht/ja 90073110。",
+   "reading_notes": "逐段理解:5費3/5從者,[融合]破滅的創造物β或γ(頂層 fusion_target=破滅的創造物，fusion_target_names=[破滅的創造物β, 破滅的創造物γ]精確列出素材);與此卡進行[融合]時,若融合種類數為 2(hand_fusion + threshold self_fusion_kind_count==2),變身為卓絕的創造物Ω(transform_self_in_hand,value 10、hp_value 10),出牌前變身故 Ω 入場曲照常發動;自己的回合結束時回復自己主戰者 3 點生命(end_of_turn + heal 3 target=my_leader)。Step102B 已解除[近似]缺件一:多素材自動融合擴充完成，單次出牌可融 β+γ 兩種素材，種類數==2 單次出牌可達（每種至多 1 張；跨回合已登記種類不再重融，官方 Q&A 跨回合累積語意不變）；其餘融合卡無 fusion_target_names，自動融合維持只融第 1 張，行為不變。Step102B 已解除[近似]缺件二:fusion_target_names 精確卡名比對，α 自身不再被誤當成可融合對象，只允許 β 或 γ 為素材。[近似] 殘留:Step111D 已修變身預判費用（mask 與扣費皆按 Ω 10 費，Step164 複核）；殘留近似為 sim 出牌自動融合無「不融合以 α 5 費打出」選項，素材齊全且 5～9 PP 時 α 不可打出。官方原文:official_cht/ja 90073110。",
    "source": "Step100 官方原文"
   },
   {

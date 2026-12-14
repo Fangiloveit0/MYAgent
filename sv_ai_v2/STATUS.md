@@ -185,3 +185,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step163
 牌堆中回合結束瞬念召喚（間斷的輪迴‧澤勒爾 10904110）：舊 sim 無牌堆內觸發，『於牌堆中發動：自己回合結束時，已使用原始消費含 1～8 全部則瞬念召喚自身』整段未寫入。新增 trigger deck_end_of_turn（compile TriggerType 同步；action 158 只掃結束回合者自己牌堆快照，結算中洗回者本回合不觸發）＋ action summon_self_from_deck（ActionType 同步；身分比對移除牌堆真卡、同名複本各自召喚、場滿留牌堆、召喚不觸發入場曲觸發進場類能力）；覆寫補分支 condition used_costs_cover_1_to_8（used_costs 只記出牌印刷費用，同 10903210）。[近似] 15→14（同步 9 檔計數測試）。test_step163 6項 OK（條件齊/缺費/敵回合不觸發/場滿/雙複本/覆寫實跑），回歸 step86/87/136/141/148/150/151/153-157/159-162 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step164
+複製新實例狀態稽核：copy_follower 舊版 clone() 連 attacks_used/attacked_this_turn 一併繼承（雙重攻擊疾馳原體攻擊 2 次後複製，複製體只剩 1 次攻擊），且複製體攻擊權只看卡面 keywords，授予突進/疾馳（temp_keywords/temp_keywords_opp_end）與進化形態 evo_keywords 不跟隨、常駐授予疾馳亦遺失。修：複製時重置 attacks_used/attacked_this_turn，攻擊權判定納入 temp 授予與已進化者 evo_keywords，原體本回合進場仍可打臉推定常駐疾馳；env clone（MCTS）完整複製不動。另更正 90073110 過時筆記（Step111D 已修 Ω 10 費預判，殘留為自動融合無不融合選項），[近似] 維持 14。test_step164 6項 OK（修正前 4 項失敗），回歸 step71/72a/99_a/156/159/161/163 共109項 OK；全量 discover 失敗17（11 FAIL+6 ERROR，step3/49a/54/62/72b/91/99_b/111_e/112_b）與 HEAD 基準相同（72b/91/99_b/111_e 已 stash 複跑確認）。核心契約未變，setup_all 仍 PAUSED。
