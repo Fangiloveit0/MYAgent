@@ -4526,6 +4526,16 @@
       ],
       "condition_type": "none",
       "trigger": "fanfare"
+     },
+     {
+      "trigger": "hand_ally_super_evolved",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "set_cost_self",
+        "value": 1
+       }
+      ]
      }
     ],
     "evo_keywords": [],
@@ -4537,7 +4547,7 @@
     "奔躍工兵",
     "曲走の工兵"
    ],
-   "reading_notes": "[近似] 入場曲：對1張敵方從者造成3點傷害。手牌中效果：自己的從者超進化時消費變為1，無法表達（sim 無 hand_ally_evolved 觸發，手牌分支僅在 hand_spellboost/hand_earth_rite/hand_amulet_act/hand_evidence_act/hand_end_of_turn/hand_fusion 時觸發），終驗待 schema 擴充。",
+   "reading_notes": "[近似解除 Step141] 入場曲：對1張敵方從者造成3點傷害。手牌中效果：自己的從者超進化時消費變為1，無法表達（sim 無 hand_ally_evolved 觸發，手牌分支僅在 hand_spellboost/hand_earth_rite/hand_amulet_act/hand_evidence_act/hand_end_of_turn/hand_fusion 時觸發），終驗待 schema 擴充。 Step141 手牌觸發落地。",
    "source": "Step96 官方原文"
   },
   {
@@ -9668,7 +9678,18 @@
     10862120
    ],
    "effects": {
-    "branches": [],
+    "branches": [
+     {
+      "trigger": "hand_ally_super_evolved",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "cost_reduce_self",
+        "value": 3
+       }
+      ]
+     }
+    ],
     "evo_keywords": [],
     "keywords": [
      "rush",
@@ -9681,7 +9702,7 @@
     "深淵研究家‧薇茜",
     "アビスリサーチャー・ヴィーチェ"
    ],
-   "reading_notes": "[近似] 突進、必殺已寫。缺件：手牌中發動，當自己的從者卡超進化時，使這張卡片的消費-3，sim 無手牌超進化觸發與手牌減費的組合，留待終驗複查。",
+   "reading_notes": "[近似解除 Step141] 突進、必殺已寫。缺件：手牌中發動，當自己的從者卡超進化時，使這張卡片的消費-3，sim 無手牌超進化觸發與手牌減費的組合，留待終驗複查。 Step141 手牌觸發落地。",
    "source": "Step95 官方原文"
   },
   {
@@ -10901,6 +10922,16 @@
         "secondary_value": 1
        }
       ]
+     },
+     {
+      "trigger": "hand_card_played",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "cost_reduce_self",
+        "value": 1
+       }
+      ]
      }
     ],
     "evo_keywords": [],
@@ -10912,7 +10943,7 @@
     "香風的轉變‧希硯",
     "香風の変貌・ヒエン"
    ],
-   "reading_notes": "[近似] 逐段理解：入場曲：給予1張敵方從者4點傷害。遺言：召喚1張與這張卡片同名的從者卡（4/4）。另有『在手牌中時每當自己使用卡片，這張卡費用-1』：sim 無手牌內 card_played 觸發（card_played 只對場上卡片發動），無法寫入，本筆只寫入場曲與遺言，終驗須覆核。Step101 重核修正：原 notes『費用依牌池為4』有誤（4 為攻擊力，非費用），已刪除。官方原文：official_cht/ja 10914120。",
+   "reading_notes": "[近似解除 Step141] 逐段理解：入場曲：給予1張敵方從者4點傷害。遺言：召喚1張與這張卡片同名的從者卡（4/4）。另有『在手牌中時每當自己使用卡片，這張卡費用-1』：sim 無手牌內 card_played 觸發（card_played 只對場上卡片發動），無法寫入，本筆只寫入場曲與遺言，終驗須覆核。Step101 重核修正：原 notes『費用依牌池為4』有誤（4 為攻擊力，非費用），已刪除。官方原文：official_cht/ja 10914120。 Step141 手牌觸發落地。",
    "source": "Step101 重核（官方原文）"
   },
   {

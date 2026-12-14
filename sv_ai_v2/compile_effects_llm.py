@@ -53,6 +53,9 @@ TriggerType = Literal[
     "hand_evidence_act", # 手牌中：自己進行證據護符策動時
     "hand_end_of_turn",  # 手牌中：自己回合結束時
     "hand_fusion",       # 與此卡進行融合時（手牌中）
+    "hand_ally_evolved",       # Step141 手牌中：自己從者進化時
+    "hand_ally_super_evolved", # Step141 手牌中：自己從者超進化時
+    "hand_card_played",        # Step141 手牌中：自己使用卡片時
     # --- Step99B 新增 ---
     # hand_fusion 是「目標角色」觸發（打出融合卡時，在被打出的
     # 目標卡上執行；素材卡自身的 hand_fusion 不發動——素材若

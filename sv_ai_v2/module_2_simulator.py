@@ -5572,6 +5572,11 @@ class SVHeadlessEnv:
                         self._fire_board_triggers(
                             side, "ally_evolved",
                             context_follower=f)
+                        # Step141：手牌中進化/超進化觸發
+                        self._fire_hand_triggers(
+                            side, "hand_ally_super_evolved"
+                            if sup else "hand_ally_evolved",
+                            context_card=f.card_data)
                 elif atype == "reanimate":
                     # Step136 亡者召還_N：從本局「已被破壞的
                     # 從者」池（destroyed_followers，見
@@ -6477,6 +6482,10 @@ class SVHeadlessEnv:
                                 context_follower=summoned_follower)
                 finally:
                     self._trigger_depth -= 1
+            # Step141：手牌中「自己使用卡片時」觸發
+            # （剛使用的卡已離手，不會自我觸發）
+            self._fire_hand_triggers(
+                p, "hand_card_played", context_card=card)
 
         elif 117 <= action <= 121:
             self.ep[p] -= 1
@@ -6493,6 +6502,8 @@ class SVHeadlessEnv:
             self.execute_compiled_branches(f.card_data, trigger="evolve", owner=p, self_follower=f)
             self._fire_board_triggers(
                 p, "ally_evolved", context_follower=f)
+            self._fire_hand_triggers(
+                p, "hand_ally_evolved", context_card=f.card_data)
 
         elif 122 <= action <= 126:
             self.sep[p] -= 1
@@ -6525,6 +6536,9 @@ class SVHeadlessEnv:
                 self._damage_leader(opp, f.sevo_face)
             self._fire_board_triggers(
                 p, "ally_evolved", context_follower=f)
+            self._fire_hand_triggers(
+                p, "hand_ally_super_evolved",
+                context_card=f.card_data)
 
         elif 127 <= action <= 156:
             rel = action - 127
