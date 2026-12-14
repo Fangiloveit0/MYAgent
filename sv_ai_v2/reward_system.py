@@ -47,7 +47,7 @@ SHAPING_CAP = round(STATE_SHAPING_CAP + TURN_EFFICIENCY_WEIGHT, 10)
 
 REWARD_MECHANISM_HINT = (
     "獎勵機制（正反方零和對稱）：勝+1／敗-1／和-0.3（雙方各扣防拖），"
-    "加血量差 shaping（±0.10）、場面 shaping（±0.05）"
+    "加血量差 shaping（±0.15）、場面 shaping（±0.10）"
     "與回合效率獎勵（越早分勝負幅度越大，上限±0.10）；"
     "正方獎勵恰為反方相反數，雙方用同一套公式學習。")
 

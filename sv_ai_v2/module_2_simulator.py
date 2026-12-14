@@ -2017,7 +2017,8 @@ class SVHeadlessEnv:
 
     def _condition_met(self, br: dict, p: int, card: dict,
                        self_follower: Follower | None = None,
-                       strike_vs_follower: bool | None = None) -> bool:
+                       strike_vs_follower: bool | None = None,
+                       static_cost: bool = False) -> bool:
         """非消耗型條件檢查（消耗型 earth/necromancy 在
         execute 內處理；此處僅作存在性檢查供費用靜態修正用）。
 
@@ -2039,7 +2040,10 @@ class SVHeadlessEnv:
         if ctype == "none":
             return True
         if ctype == "combo":
-            return self.combo_count[p] >= thresh
+            # Step220（Nai）：【連擊_N】含本卡，前面先拍
+            # N-1 張即可；靜態減費評估時 +1。
+            return self.combo_count[p] + (
+                1 if static_cost else 0) >= thresh
         if ctype == "overflow":
             return self.max_pp[p] >= max(7, thresh)
         if ctype == "super_evolved_state":
@@ -2195,7 +2199,7 @@ class SVHeadlessEnv:
         # Step23: set_cost 先行，再扣增幅/減費（原覆寫使減費失效）
         for br, act in static:
             if act["action_type"] == "set_cost_self" and \
-                    self._condition_met(br, self.active, card):
+                    self._condition_met(br, self.active, card, static_cost=True):
                 cost = int(act.get("value", 0))
         # 魔力增幅不自動減費：門檻/X 累積型無減費卡文；
         # 「增幅時消費-1」由 hand_spellboost 的
@@ -2203,7 +2207,7 @@ class SVHeadlessEnv:
         cost -= reduction
         for br, act in static:
             if act["action_type"] != "set_cost_self" and \
-                    self._condition_met(br, self.active, card):
+                    self._condition_met(br, self.active, card, static_cost=True):
                 cost -= int(act.get("value", 0))
         return max(0, cost)
 
@@ -2642,7 +2646,7 @@ class SVHeadlessEnv:
             # Step28A 自查：choose 無目標選項須條件滿足才算
             # alternative（原版條件未滿足亦開放無目標打出，
             # 法術可繞過指定目標限制）。
-            if not self._condition_met(br, self.active, card):
+            if not self._condition_met(br, self.active, card, static_cost=True):
                 continue
             if group > 0 and not acts:
                 untargeted_alt = True
@@ -3059,7 +3063,7 @@ class SVHeadlessEnv:
         for br in v2.get("branches", []):
             if br.get("trigger") != "fanfare":
                 continue
-            if not self._condition_met(br, self.active, card):
+            if not self._condition_met(br, self.active, card, static_cost=True):
                 continue
             for a in br.get("actions", []):
                 _m = _map.get(a.get("target"))

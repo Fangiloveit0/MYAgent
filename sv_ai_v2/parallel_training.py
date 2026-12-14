@@ -1,7 +1,7 @@
 """Step49A：平行自我對局蒐集（multiprocessing）。
 
-設計（核心契約不變：ACTION_SIZE=160、GLOBAL_DIM=18、
-hand (9,16)/board (5,16)、determinized 搜尋與 Step37 mover
+設計（核心契約：ACTION_SIZE=246、GLOBAL_DIM=32、
+hand (9,24)/board (5,24)、determinized 搜尋與 Step37 mover
 視角、AlphaZero 參數皆由 module_4_brain 原路徑決定）：
 
 - worker 只做自我對局蒐集 trajectory 樣本
@@ -181,7 +181,7 @@ def validate_episode_result(result) -> list:
 
     樣本須與單程序 buffer 格式一致：
     (state_tuple, pi, target)，state_tuple 為
-    ((18,), (9,16), (5,16), (5,16)) 陣列、pi 為 (160,)
+    ((32,), (9,24), (5,24), (5,24)) 陣列、pi 為 (246,)
     且總和約 1（或全零異常局）、target 為 [-1, 1] 數值。
     """
     problems = []
@@ -213,7 +213,7 @@ def validate_episode_result(result) -> list:
                     f"{np.asarray(part).shape} != {shape}")
         pi_arr = np.asarray(pi, dtype=np.float64).reshape(-1)
         if pi_arr.shape != (PI_SIZE,):
-            problems.append(f"samples[{idx}] pi shape 不是 (160,)")
+            problems.append(f"samples[{idx}] pi shape 不是 ({PI_SIZE},)")
         elif not (abs(pi_arr.sum() - 1.0) < 1e-3
                   or pi_arr.sum() == 0.0):
             problems.append(f"samples[{idx}] pi 總和不是約 1")

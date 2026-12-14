@@ -332,3 +332,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step219
 八線：連擊敵方作用、生命上限夾限、破壞全部護符、召喚登記、手牌生成獨立、未知條件不誤發、metric死亡守衛、legal mask指定推導。line_a10-h10 共34項 OK。setup_all 仍 PAUSED。
+
+## Step220-221
+連擊靜態減費含本卡（Nai，緋岸橙醉手牌結束觸發不含）；模型四線：buffer新形狀驗證、搜尋納入策動/融合、AWR健康警戒、舊權重拒載。test_step220+model_a-d 共13項 OK。setup_all 仍 PAUSED，Nai指示開始訓練準備。
