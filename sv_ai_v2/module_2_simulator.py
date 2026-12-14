@@ -3752,6 +3752,10 @@ class SVHeadlessEnv:
                 _o_hp = int(_cd.get("hp", _cd.get("life", 0)) or 0)
                 self.destroyed_shikigami_atk_sum_turn[side] += _o_atk
                 self.destroyed_shikigami_hp_sum_turn[side] += _o_hp
+        # Step225：同時破壞先全數登記墓地/已破壞池/式神合計，
+        # 再依序發謝幕曲——第一隻謝幕曲的死靈術門檻/亡者召還
+        # 須讀得到同批死者（原逐隻登記+發動交錯，門檻少算）。
+        for f in dead:
             self.execute_compiled_branches(
                 f.card_data, trigger="last_words", owner=side,
                 self_follower=f)
@@ -4732,6 +4736,12 @@ class SVHeadlessEnv:
         drawn = []
         self._last_drawn = []
         for _ in range(max(0, n)):
+            # Step225：巢狀觸發已抽乾敗北/致死時停止後續
+            # 抽牌結算（Step210/211 抽乾立即停止定版延伸
+            # 至批內；原續抽並重複觸發 card_drawn）。
+            if getattr(self, "_deck_out", None) is not None \
+                    or self.hp[0] <= 0 or self.hp[1] <= 0:
+                break
             if not self.decks[player]:
                 # Step111E：任何抽牌時點牌庫已空皆立即敗北
                 # （官方用語集：デッキが0枚のときにカードを引くと
@@ -6507,8 +6517,19 @@ class SVHeadlessEnv:
                             self._draw_cards(p, val)
                 elif atype == "draw_until":
                     # Step182：抽到的卡登記 just_added_hand
-                    self._last_added_hand = self._draw_cards(
-                        p, max(0, val - len(self.hands[p])))
+                    # Step225：逐張判定手牌張數——card_drawn
+                    # 觸發生成/捨棄會改變手牌，預算張數一次
+                    # 算死會超抽或少抽。
+                    _du = []
+                    while len(self.hands[p]) < min(
+                            val, MAX_HAND) and \
+                            getattr(self, "_deck_out",
+                                    None) is None:
+                        _one = self._draw_cards(p, 1)
+                        if not _one:
+                            break
+                        _du.extend(_one)
+                    self._last_added_hand = _du
                 elif atype == "draw_then_summon_drawn":
                     # Step99E（11014120 播撒生命的異種）：抽 1 張；
                     # 若為精靈（class_id==1，可由 filter_class_id
@@ -9157,9 +9178,6 @@ class SVHeadlessEnv:
                 _simul = self._begin_simultaneous_damage()
                 dealt = self._damage_follower(
                     opp, defender, _atk_atk)
-                if attacker.drain and dealt > 0:
-                    # Step212（Nai）：吸血回復量看攻擊力
-                    self._heal_leader(p, attacker.atk)
                 if not self._is_invincible(p, attacker):
                     self._damage_follower(p, attacker, _def_atk)
                     # Step111B：必殺不看實際傷害——0 傷（攻擊力 0
@@ -9181,6 +9199,13 @@ class SVHeadlessEnv:
                             False):
                     defender.hp = 0
                 defender_died = defender.hp <= 0
+                if attacker.drain and dealt > 0:
+                    # Step212（Nai）：吸血回復量看攻擊力。
+                    # Step225：回復移至同時交換+bane 判定後、
+                    # 清理（謝幕曲）前——原夾在反擊前，
+                    # leader_healed 監視 buff 可救活本應同歸
+                    # 於盡的攻擊者，破壞同時結算。
+                    self._heal_leader(p, attacker.atk)
                 if defender_died and self._super_traits(attacker):
                     self._damage_leader(opp, 1)
                 self._cleanup_dead_followers(
