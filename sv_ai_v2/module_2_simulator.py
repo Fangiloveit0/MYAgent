@@ -2088,7 +2088,9 @@ class SVHeadlessEnv:
     def _card_filter_ok(cls, act, card) -> bool:
         """Step87 手牌/牌堆卡 filter（名稱/特徵/類型/費用/職業/融合）。"""
         card = card or {}
-        if act.get("filter_type") and card.get("type") != act["filter_type"]:
+        if act.get("filter_type") and cls._normalized_card_type(
+                card) != cls._normalized_card_type(
+                {"type": act["filter_type"]}):
             # 證據護符等 type 可能為 amulet；filter amulet 亦接受證據特徵
             if not (act["filter_type"] == "amulet"
                     and cls._trait_ok(card, "證據")):
@@ -5042,7 +5044,8 @@ class SVHeadlessEnv:
                     # 判定剛抽到的卡（_last_drawn 會被巢狀抽牌
                     # 覆寫，見 _draw_cards 說明）。
                     for _dc in self._draw_cards(p, max(1, val)):
-                        if _dc.get("type") != "follower":
+                        if self._normalized_card_type(
+                                _dc) != "follower":
                             continue
                         _want_class = self._filter_int(
                             act.get("filter_class_id"))
@@ -5564,7 +5567,8 @@ class SVHeadlessEnv:
                             break
                         pool = []
                         for i, c in enumerate(zone):
-                            if c.get("type") != "follower":
+                            if self._normalized_card_type(
+                                    c) != "follower":
                                 continue
                             if act.get("distinct_name") and \
                                     c.get("name") in excluded_names:
