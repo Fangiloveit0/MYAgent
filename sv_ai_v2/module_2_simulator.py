@@ -1616,14 +1616,15 @@ class SVHeadlessEnv:
         if name == "faith_count":
             return int(getattr(self, "faith_count", [0, 0])[p])
         if name == "skybound_count":
-            # Step74：有進手戳記者以進手時點差分計數；
-            # 無戳記（live 快照/手刻 env）退回全域近似。
-            current = int(self.turn) + int(
-                getattr(self, "evolve_count", [0, 0])[p])
+            # 奧義計數（官方）：目前回合數＋此卡在手期間
+            # 自己從者進化次數。戳記只記進手時進化次數，
+            # 回合數用當下值（神抽進手即有回合數計數，
+            # 非自進手起算回合）。無戳記退回全域近似。
+            evo = int(getattr(self, "evolve_count", [0, 0])[p])
             base = (card or {}).get("_skybound_base")
             if base is not None:
-                return max(0, current - int(base))
-            return current
+                return int(self.turn) + max(0, evo - int(base))
+            return int(self.turn) + evo
         if name == "my_hand_spell":
             return sum(1 for c in self.hands[p]
                        if self._normalized_card_type(c) == "spell")
@@ -3994,17 +3995,16 @@ class SVHeadlessEnv:
         return 0
 
     def _stamp_skybound(self, card: dict, side: int) -> dict:
-        # Step74（Gemini P3）：奧義計數自進手起算（回合+
-        # 進化次數差分），神抽不再直接滿充能。複製 dict
-        # 避免污染牌組模板/同名副本。
+        # 奧義戳記：只記進手時進化次數（在手期間進化
+        # 才計入，進手前進化不計）；回合數於讀取時取
+        # 當下值。複製 dict 避免污染牌組模板/同名副本。
         stamped = dict(card)
         # Step99B：複製同時複製 fused_kinds 列表，否則新舊 dict
         # 共用同一列表（見 _note_fused_kind 註解）。
         if isinstance(stamped.get("fused_kinds"), list):
             stamped["fused_kinds"] = list(stamped["fused_kinds"])
-        stamped["_skybound_base"] = (
-            int(self.turn) + int(
-                getattr(self, "evolve_count", [0, 0])[side]) - 1)
+        stamped["_skybound_base"] = int(
+            getattr(self, "evolve_count", [0, 0])[side])
         return stamped
 
     def _draw_cards(self, player: int, n: int):
@@ -6875,6 +6875,10 @@ class SVHeadlessEnv:
                                     entity["card"]):
                                 self._sync_evidence_count(
                                     side, force=True)
+                            if self._is_earth_sigil_card(
+                                    entity["card"]):
+                                self._sync_earth_sigils(
+                                    side, force=True)
                             self.execute_compiled_branches(
                                 entity["card"],
                                 trigger="last_words", owner=side)
@@ -6933,7 +6937,11 @@ class SVHeadlessEnv:
                     self.rally_count[p] += val
                     self.rally_this_turn[p] += val
                 elif atype == "gain_faith":
-                    self.faith_count[p] += val
+                    # 信仰值範圍 0..10（覆寫 notes：信仰上限
+                    # 為10）；負值段（信仰值-10/-5）不足時
+                    # 夾在 0，不可為負。
+                    self.faith_count[p] = max(
+                        0, min(10, self.faith_count[p] + val))
                 elif atype == "faith_random_split":
                     # Step99B：天晶的深淵（90034330）：將當前
                     # faith_count 隨機拆為 X+Y+Z。均勻隨機組合
@@ -7098,6 +7106,10 @@ class SVHeadlessEnv:
                                     if self._is_evidence_card(
                                             entity["card"]):
                                         self._sync_evidence_count(
+                                            side, force=True)
+                                    if self._is_earth_sigil_card(
+                                            entity["card"]):
+                                        self._sync_earth_sigils(
                                             side, force=True)
                                     self.execute_compiled_branches(
                                         entity["card"],
@@ -7519,6 +7531,11 @@ class SVHeadlessEnv:
             except (TypeError, ValueError):
                 pass
             c_type = self._normalized_card_type(card)
+            # 連擊含本卡：使用卡片當下即計數，須在護符進場
+            # 合併消失/法術增幅等觸發之前，否則該些觸發讀到
+            # 的連擊少算本卡（從者 self_entered 原已含本卡，
+            # 護符/法術路徑不一致）。
+            self.combo_count[p] += 1
             # 融合為手牌自選動作（165-245），打出時不再
             # 自動融合；未融合直接打出即不融合（玩家選擇）。
             if c_type == "spell" and self._is_emblem_card(card):
@@ -7542,9 +7559,6 @@ class SVHeadlessEnv:
                     self._enter_amulet_entity(
                         p, card,
                         countdown=self._card_countdown(card))
-            # Step70 連擊含本卡：fanfare 判定前先計數
-            self.combo_count[p] += 1
-
             summoned_follower = None
             if c_type == "follower" and not self._board_full(p):
                 summoned_follower = Follower(card, summon_sick=True)
@@ -8062,6 +8076,8 @@ class SVHeadlessEnv:
                         self.pending_act[a].remove(entity["card"])
                     if self._is_evidence_card(entity["card"]):
                         self._sync_evidence_count(a, force=True)
+                    if self._is_earth_sigil_card(entity["card"]):
+                        self._sync_earth_sigils(a, force=True)
                     self.execute_compiled_branches(
                         entity["card"], trigger="last_words",
                         owner=a)
