@@ -2604,6 +2604,58 @@ def _extract_actions(segment: str, token_stat_map=None):
                          target="opp_leader",
                          **({"random_choice": True}
                             if m.group(1) else {})))
+    elif m := re.search(r"雙方(?:玩家)?(隨機)?(?:捨棄|棄置)"
+                        + _NUM + r"張手牌", seg):
+        # 線A23：雙方無「各」原只捨自己
+        acts.append(_act("discard_hand", _n(m.group(2)),
+                         target="both_players",
+                         **({"random_choice": True}
+                            if m.group(1) else {})))
+    elif m := re.search(r"(?:使)?(?:敵方|對手)(?:玩家)?[^。；;]{0,12}?"
+                        r"(隨機)?(?:捨棄|棄置)" + _NUM
+                        + r"張(法術|從者|護符)(?:卡片|卡)", seg):
+        # 線A23：敵方+類型原遺失 target/random，誤捨自己
+        acts.append(_act("discard_hand", _n(m.group(2)),
+                         target="opp_leader", filter_type=_FT[m.group(3)],
+                         **({"random_choice": True}
+                            if m.group(1) else {})))
+    elif m := re.search(r"隨機(?:捨棄|棄置)" + _NUM
+                        + r"張(法術|從者|護符)(?:卡片|卡)", seg):
+        acts.append(_act("discard_hand", _n(m.group(1)),
+                         filter_type=_FT[m.group(2)],
+                         random_choice=True))
+    elif re.search(r"(?:捨棄|棄置)" + _NUM
+                   + r"張(?:法術|從者|護符)卡或(?:法術|從者|護符)卡", seg):
+        # 線A23：或類型 filter 單欄承載不了，標 needs_llm 不誤捨單一類型
+        needs_llm = True
+    elif m := re.search(r"(?:捨棄|棄置)(?:手牌中)?(?:所有|全部)"
+                        r"(法術|從者|護符)(?:卡片|卡)", seg):
+        acts.append(_act("discard_hand", 9, filter_type=_FT[m.group(1)]))
+    elif m := re.search(r"(?:捨棄|棄置)" + _NUM
+                        + r"張(?:原始消費|原始費用|費用)(?:為)?(\d+)"
+                        r"(以上|以下)的?(法術|從者|護符)?(?:卡片|卡|手牌)", seg):
+        acts.append(_act("discard_hand", _n(m.group(1)),
+                         **({"filter_cost_min": int(m.group(2))}
+                            if m.group(3) == "以上"
+                            else {"filter_cost_max": int(m.group(2))}),
+                         **({"filter_type": _FT[m.group(4)]}
+                            if m.group(4) else {})))
+    elif m := re.search(r"(?:捨棄|棄置)" + _NUM
+                        + r"張(?:原始消費|原始費用|費用)為(\d+)"
+                        r"的?(?:手牌|卡片|卡)", seg):
+        acts.append(_act("discard_hand", _n(m.group(1)),
+                         filter_cost=int(m.group(2))))
+    elif m := re.search(r"(?:捨棄|棄置)(?:手牌中|手牌中的)?(隨機)?"
+                        + _NUM + r"張(?:卡片|卡)", seg):
+        # 線A23：捨棄手牌中N張卡片原無動作、收益免費
+        acts.append(_act("discard_hand", _n(m.group(2)),
+                         **({"random_choice": True}
+                            if m.group(1) else {})))
+    elif m := re.search(r"將(?:手牌中)?(隨機)?" + _NUM
+                        + r"張(?:手牌|卡片|卡)(?:捨棄|棄置)", seg):
+        acts.append(_act("discard_hand", _n(m.group(2)),
+                         **({"random_choice": True}
+                            if m.group(1) else {})))
     elif m := re.search(r"(?:捨棄|棄置)" + _NUM
                         + r"張(?:原始消費|原始費用|費用)(?:為)?(\d+)"
                         r"(以上|以下)的手牌", seg):
@@ -2644,6 +2696,13 @@ def _extract_actions(segment: str, token_stat_map=None):
         acts.append(_act("discard_hand", _n(m.group(2)),
                          **({"random_choice": True}
                             if m.group(1) else {})))
+    if acts and acts[-1].get("action_type") == "discard_hand":
+        # 線A23：再捨棄N張原只算第一筆
+        for _m in re.finditer(r"再(?:隨機)?(?:捨棄|棄置)" + _NUM
+                              + r"張手牌", seg):
+            acts.append(_act("discard_hand", _n(_m.group(1)),
+                             **({"target": acts[-1]["target"]}
+                                if acts[-1].get("target") else {})))
     if re.search(r"將(?:所有|全部)手牌洗(?:入|回)牌組|將手牌全部洗(?:入|回)牌組", seg):
         acts.append(_act("shuffle_hand_to_deck", 9))
     elif m := re.search(r"將" + _NUM + r"張手牌洗(?:入|回)牌組", seg):
@@ -3875,9 +3934,12 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
     static_text = re.sub(r"獲得【?(?:" + "|".join(_KEYWORD_ZH) + r")】?",
                          "", static_text)
     # Step72：給予自身/此從者關鍵字是賦予，非常駐（原雙重計算）
+    # 線E21：「給予自己【疾馳】」原漏剝（自己不在清單），
+    # 賦予誤作常駐疾馳；多關鍵字「與【守護】」第二個同漏。
     static_text = re.sub(
-        r"(?:給予|賦予)(?:自身|此從者|這張卡片?)[^。；;]{0,8}?【?(?:"
-        + "|".join(_KEYWORD_ZH) + r")】?", "", static_text)
+        r"(?:給予|賦予)(?:自己|自身|此從者|這張卡片?)[^。；;]{0,8}?【?(?:"
+        + "|".join(_KEYWORD_ZH) + r")】?(?:與【?(?:"
+        + "|".join(_KEYWORD_ZH) + r")】?)*", "", static_text)
     static_text = re.sub(
         r"(?:使|給予|賦予)(?:所有從者|全體從者)[^。；;]{0,8}?【?(?:"
         + "|".join(_KEYWORD_ZH) + r")】?", "", static_text)
@@ -3897,8 +3959,11 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
     static_text = re.sub(
         r"(?:給予|賦予)[^。；;]{0,16}?(?:從者)[^。；;]{0,12}?【?" + _kw
         + r"】?(?:與【?" + _kw + r"】?)*", "", static_text)
+    # 線E21：移除/失去多關鍵字只剝第一個，第二個起
+    # （【突進】與【守護】）誤作常駐。
     static_text = re.sub(
-        r"(?:移除|失去)[^。；;]{0,16}?【?" + _kw + r"】?", "", static_text)
+        r"(?:移除|失去)[^。；;]{0,16}?【?" + _kw
+        + r"】?(?:[、，與及]【?" + _kw + r"】?)*", "", static_text)
     static_text = re.sub(
         r"(?:給予|賦予)其[^。；;]{0,8}?【?" + _kw + r"】?", "", static_text)
     static_text = re.sub(

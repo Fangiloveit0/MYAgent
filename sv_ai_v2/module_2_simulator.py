@@ -686,7 +686,10 @@ class Follower:
             # 常駐授予登記，同在此列。
             innate.update(getattr(self, "perm_keywords", []))
             innate -= set(getattr(self, "lost_keywords", []))
+            # 線E21：本回合進化者失去疾馳仍可攻擊從者
+            # （進化攻擊權非疾馳授予，原誤清）。
             if getattr(self, "entered_this_turn", False) \
+                    and not getattr(self, "evolved", False) \
                     and "rush" not in innate \
                     and "rush" not in getattr(
                         self, "temp_keywords", []) \
@@ -704,6 +707,7 @@ class Follower:
                 self, "temp_keywords_next_end", []) or "storm" in getattr(
                 self, "perm_keywords", [])
             if getattr(self, "entered_this_turn", False) \
+                    and not getattr(self, "evolved", False) \
                     and not _storm_left:
                 self.can_attack = False
         self.temp_keywords = [k for k in getattr(
@@ -728,10 +732,29 @@ class Follower:
         """
         # Step72B：until_end_of_turn 沉默到期恢復（快照原狀態；
         # 已永久沉默者不快照，到期不誤恢復）。
-        if duration != "until_end_of_turn":
+        # 線H19：until_opp_end_of_turn／until_next_turn_end
+        # 沉默原未登記快照變永久（compile「直到敵方回合
+        # 結束為止失去所有能力」）；比照關鍵字三軌以
+        # _track 記到期軌（any=任一回合結束、opp=持有者
+        # 回合結束、next=撐過一次持有者結束後轉 opp）。
+        _track = {
+            "until_end_of_turn": "any",
+            "until_opp_end_of_turn": "opp",
+            "until_end_of_opponent_turn": "opp",
+            "until_next_turn_end": "next",
+        }.get(duration)
+        if _track is None:
             # Step74：永久沉默取消暫時沉默到期還原
             self.temp_silence_state = None
-        if duration == "until_end_of_turn" and not self.silenced:
+        elif self.silenced and getattr(
+                self, "temp_silence_state", None):
+            # 已暫時沉默再受更長期間沉默：保留原快照，
+            # 到期軌取較長者（any<opp<next）。
+            _rank = {"any": 0, "opp": 1, "next": 2}
+            _cur = self.temp_silence_state.get("_track", "any")
+            if _rank[_track] > _rank.get(_cur, 0):
+                self.temp_silence_state["_track"] = _track
+        if _track is not None and not self.silenced:
             self.temp_silence_state = {
                 k: getattr(self, k) for k in (
                     "ward", "bane", "drain", "ambush", "intimidate",
@@ -770,6 +793,7 @@ class Follower:
                 getattr(self, "perm_keywords", []))
             self.temp_silence_state["lost_keywords"] = list(
                 getattr(self, "lost_keywords", []))
+            self.temp_silence_state["_track"] = _track
         self.silenced = True
         self.ward = self.bane = self.drain = False
         self.ambush = self.intimidate = self.barrier = False
@@ -1061,14 +1085,23 @@ class Follower:
             # temp 與 opp 兩清單共用；行為與舊版逐字相同）。
             if kw in innate:
                 return
+            # 線E21：暫時疾馳/突進到期只影響本回合進場者
+            # （已在場者攻擊/打臉權非授予而來，原誤清
+            # can_attack/can_face）；本回合進化者到期仍可
+            # 攻擊從者。
+            _sick = getattr(self, "entered_this_turn", False)
             if kw == "storm":
-                if not _remaining("storm"):
+                if _sick and not _remaining("storm"):
                     self.can_face = False
-                if not _remaining("rush") \
+                if _sick and not getattr(
+                        self, "evolved", False) \
+                        and not _remaining("rush") \
                         and not _remaining("storm"):
                     self.can_attack = False
             elif kw == "rush":
-                if not _remaining("storm") \
+                if _sick and not getattr(
+                        self, "evolved", False) \
+                        and not _remaining("storm") \
                         and not _remaining("rush"):
                     self.can_attack = False
             elif kw == "ward":
@@ -1146,12 +1179,24 @@ class Follower:
                 self, "temp_keywords_next_end", []))
             self.temp_keywords_next_end = []
         # Step72B：暫時沉默到期恢復能力快照
+        # 線H19：依 _track 判定本回合結束是否到期（同
+        # temp_keywords 三軌）；next 先轉 opp 撐過本次
+        # 持有者結束，opp 非持有者結束保留。
         state = getattr(self, "temp_silence_state", None)
+        if state and state.get("_track", "any") == "next":
+            if own_turn_end:
+                state["_track"] = "opp"
+            state = None
+        elif state and state.get("_track", "any") == "opp" \
+                and not own_turn_end:
+            state = None
         if state:
             self.temp_silence_state = None
             self.silenced = False
             for k, v in state.items():
-                if k == "temp_keywords":
+                if k == "_track":
+                    continue
+                elif k == "temp_keywords":
                     # Step74：暫時關鍵字清單還原（原遺失變永久）
                     self.temp_keywords = list(v)
                 elif k == "temp_keywords_opp_end":
