@@ -89,6 +89,30 @@ TOKEN_STAT_MAP = {
                    "keywords": ["rush", "ward"], "branches": [],
                    "damage_cap_threshold": 4,
                    "damage_cap_value": 3}},
+    # Step170 地害之兔（官方 90061140，1/1）：進場時隨機使
+    # 1 張手牌中消費最低的卡片消失（消失非破壞/非捨棄：
+    # 不進墓地、不入已破壞池、不觸發捨棄/謝幕曲），使這張
+    # 卡片進化；謝幕曲打臉 2。此前 token 表無此卡，被召喚
+    # 的兔子是無效果佔位（不消失手牌、不進化、無謝幕曲）。
+    # 費用語料未給 cost=None 不臆測。
+    "地害之兔": {"atk": 1, "hp": 1, "cost": None, "keywords": [],
+                 "source": "official 90061140 Step101/170",
+                 "effects_v2": {
+                     "target_mode": "none", "keywords": [],
+                     "branches": [
+                         {"trigger": "self_entered",
+                          "condition_type": "none",
+                          "actions": [
+                              {"action_type": "banish_hand",
+                               "value": 1},
+                              {"action_type": "evolve_follower",
+                               "target": "self"}]},
+                         {"trigger": "last_words",
+                          "condition_type": "none",
+                          "actions": [
+                              {"action_type": "dmg_face",
+                               "target": "opp_leader",
+                               "value": 2}]}]}},
     "骷髏": {"atk": 1, "hp": 1, "cost": None, "keywords": [],
              "source": "corpus: summon 1x 1/1 skeleton"},
     "殭屍": {"atk": 2, "hp": 2, "cost": None, "keywords": [],

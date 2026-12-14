@@ -1001,7 +1001,7 @@ def _multiset_added(before_items, after_items, key):
     return added
 
 
-def board_changes(before, after) -> list:
+def board_changes(before, after, played=None) -> list:
     """Step160：兩快照間場面/手牌變化（回放凸顯動畫用，純函式）。
 
     回 [{player, zone, index, kind, name, text}]：
@@ -1073,6 +1073,36 @@ def board_changes(before, after) -> list:
                     "text": f"{new.get('name')} 倒數 "
                             f"{old.get('countdown')}→"
                             f"{new.get('countdown')}"})
+        # 手牌離開（Step170 區分消失/捨棄/破壞）：打出者
+        # （played=(player, before索引)）不計；其餘離開手牌
+        # 者依墓地/牌庫變化區分——墓地未增且牌庫未增＝消失
+        # （如地害之兔進場使手牌消失，非破壞、非捨棄，不進
+        # 墓地）；墓地增加＝捨棄/破壞進墓地；牌庫增加＝洗回。
+        left = _multiset_added(
+            a.get("hand") or [], b.get("hand") or [],
+            lambda x: (x.get("name"), _int(x.get("cost"))))
+        if played is not None and played[0] == player:
+            left = [(i, c) for i, c in left if i != played[1]]
+        grave_delta = _int(a.get("graveyard")) - _int(
+            b.get("graveyard"))
+        deck_delta = _int(a.get("deck_count")) - _int(
+            b.get("deck_count"))
+        for index, card in left:
+            if grave_delta > 0:
+                kind, text = "discarded", (
+                    f"手牌進墓地：{card.get('name')}")
+                grave_delta -= 1
+            elif deck_delta > 0:
+                kind, text = "shuffled_back", (
+                    f"手牌洗回牌庫：{card.get('name')}")
+                deck_delta -= 1
+            else:
+                kind, text = "banished_hand", (
+                    f"手牌消失（非破壞）：{card.get('name')}")
+            changes.append({
+                "player": player, "zone": "hand", "index": index,
+                "kind": kind, "name": card.get("name"),
+                "text": text})
         # 手牌新增：牌庫減少量內為抽牌，其餘為效果加入
         added = _multiset_added(
             b.get("hand") or [], a.get("hand") or [],
@@ -1120,8 +1150,13 @@ def animation_frames(replay, index=-1) -> list:
     # Step160：場面改變凸顯＋抽牌動畫影格（無變化不插入，
     # 維持既有影格序列相容）。change 亮進場/變化格並橫幅
     # 列出變化；draw 亮新手牌並橫幅「抽牌：卡名」。
-    changes = board_changes(before, after)
-    board_side = [c for c in changes if c["zone"] != "hand"]
+    played = None
+    if highlight["kind"] == "play" and highlight.get("source"):
+        played = (highlight["actor"],
+                  highlight["source"].get("index"))
+    changes = board_changes(before, after, played=played)
+    board_side = [c for c in changes
+                  if c["kind"] not in ("drawn", "added")]
     drawn = [c for c in changes if c["kind"] == "drawn"]
     added = [c for c in changes if c["kind"] == "added"]
     if board_side:
