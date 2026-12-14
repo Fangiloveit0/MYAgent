@@ -4796,6 +4796,90 @@ def _segment_condition(segment: str):
         return "super_evolved_state", 0, "", ">="
     if m := re.search(r"魔力增幅(\d+)次以上", segment):
         return "spellboost", int(m.group(1)), "", ">="
+    # 線C25：條件四輪（皆探測重現）。敵方PP最大值原誤讀自己
+    # max_pp、敵方墓地卡片N張以上原誤讀自己墓地；在N以下/以上、
+    # 場上有N個以上從者、手牌張數、恰好為N張/個、復仇狀態、
+    # 進化/中立從者在場、滿場原皆 none 被守衛抑制。
+    if m := re.search(r"敵方(?:的)?PP最大值(?:為|在)?(\d+)以上", segment):
+        return "threshold", int(m.group(1)), "opp_max_pp", ">="
+    if m := re.search(r"敵方(?:的)?PP最大值(?:為|在)?(\d+)以下", segment):
+        return "threshold", int(m.group(1)), "opp_max_pp", "<="
+    if m := re.search(r"敵方(?:的)?PP最大值未滿(\d+)", segment):
+        return "threshold", int(m.group(1)) - 1, "opp_max_pp", "<="
+    if m := re.search(r"敵方(?:的)?PP最大值至少(?:為)?(\d+)", segment):
+        return "threshold", int(m.group(1)), "opp_max_pp", ">="
+    if m := re.search(r"敵方(?:的)?PP最大值恰好(?:為)?(\d+)", segment):
+        return "threshold", int(m.group(1)), "opp_max_pp", "=="
+    if m := re.search(r"敵方墓地卡片(?:為|有)?(\d+)張以上", segment):
+        return "threshold", int(m.group(1)), "opp_graveyard", ">="
+    if re.search(r"敵方(?:處於)?復仇狀態|敵方已復仇", segment):
+        return "threshold", 10, "opp_hp", "<="
+    if re.search(r"(?:自己)?(?:處於)?復仇狀態|(?<!敵方)已復仇", segment):
+        return "threshold", 10, "my_hp", "<="
+    if re.search(r"敵方(?:場上|戰場上)?滿場", segment):
+        return "threshold", 5, "opp_board_slots", ">="
+    if re.search(r"(?:自己(?:的)?)?(?:場上|戰場上)滿場", segment):
+        return "threshold", 5, "my_board_slots", ">="
+    if m := re.search(r"敵方(?:場上|戰場上)有(\d+)個以上的?(?:敵方)?從者", segment):
+        return "threshold", int(m.group(1)), "opp_board", ">="
+    if m := re.search(r"(?:自己(?:的)?|我方)(?:場上|戰場上)有(\d+)個以上的?(?:自己的)?從者", segment):
+        return "threshold", int(m.group(1)), "my_board", ">="
+    if m := re.search(r"敵方手牌張數(?:為|有)?(\d+)張以上", segment):
+        return "threshold", int(m.group(1)), "opp_hand", ">="
+    if m := re.search(r"(?<!敵方)手牌張數(?:為|有)?(\d+)張以上", segment):
+        return "threshold", int(m.group(1)), "my_hand", ">="
+    if m := re.search(r"敵方手牌張數(?:為|有)?(\d+)張以下", segment):
+        return "threshold", int(m.group(1)), "opp_hand", "<="
+    if m := re.search(r"(?<!敵方)手牌張數(?:為|有)?(\d+)張以下", segment):
+        return "threshold", int(m.group(1)), "my_hand", "<="
+    for _pat, _metric, _unit in (
+            (r"敵方(?:的)?生命值", "opp_hp", ""),
+            (r"(?:自己的)?(?<!敵方)生命值", "my_hp", ""),
+            (r"敵方手牌", "opp_hand", "張"),
+            (r"(?<!敵方)手牌", "my_hand", "張"),
+            (r"敵方從者", "opp_board", "個"),
+            (r"(?:自己的|自己)從者", "my_board", "個"),
+            (r"敵方護符", "opp_amulet_count", "個"),
+            (r"(?:自己的|自己)護符", "my_amulet_count", "個")):
+        if m := re.search(_pat + r"在(\d+)" + _unit + r"以下", segment):
+            return "threshold", int(m.group(1)), _metric, "<="
+        if m := re.search(_pat + r"在(\d+)" + _unit + r"以上", segment):
+            return "threshold", int(m.group(1)), _metric, ">="
+    for _pat, _metric, _unit in (
+            (r"敵方手牌", "opp_hand", "張"),
+            (r"(?<!敵方)手牌", "my_hand", "張"),
+            (r"敵方從者", "opp_board", "個"),
+            (r"(?:自己的|自己)從者", "my_board", "個")):
+        if m := re.search(_pat + r"為(\d+)" + _unit + r"(?:時|，|,)", segment):
+            return "threshold", int(m.group(1)), _metric, "=="
+    if m := re.search(r"敵方(?:場上|戰場上)?有(\d+)個以上的?進化從者"
+                      r"|敵方進化從者(?:為|有)?(\d+)個以上", segment):
+        return "threshold", int(m.group(1) or m.group(2)), "opp_evolved_board_count", ">="
+    if m := re.search(r"(?:自己(?:的)?|我方)(?:場上|戰場上)?有(\d+)個以上的?進化從者"
+                      r"|(?:自己的|自己)進化從者(?:為|有)?(\d+)個以上", segment):
+        return "threshold", int(m.group(1) or m.group(2)), "my_evolved_board_count", ">="
+    if re.search(r"敵方(?:場上|戰場上)有進化從者", segment):
+        return "threshold", 1, "opp_evolved_board_count", ">="
+    if re.search(r"(?:自己(?:的)?|我方)(?:場上|戰場上)有進化從者", segment):
+        return "threshold", 1, "my_evolved_board_count", ">="
+    if re.search(r"敵方(?:場上|戰場上)沒有進化從者", segment):
+        return "threshold", 0, "opp_evolved_board_count", "=="
+    if re.search(r"(?:自己(?:的)?|我方)(?:場上|戰場上)沒有進化從者", segment):
+        return "threshold", 0, "my_evolved_board_count", "=="
+    if m := re.search(r"敵方(?:場上|戰場上)?有(\d+)個以上的?中立從者"
+                      r"|敵方中立從者(?:為|有)?(\d+)個以上", segment):
+        return "threshold", int(m.group(1) or m.group(2)), "opp_neutral_board_count", ">="
+    if m := re.search(r"(?:自己(?:的)?|我方)(?:場上|戰場上)?有(\d+)個以上的?中立從者"
+                      r"|(?:自己的|自己)中立從者(?:為|有)?(\d+)個以上", segment):
+        return "threshold", int(m.group(1) or m.group(2)), "my_neutral_board_count", ">="
+    if re.search(r"敵方(?:場上|戰場上)有中立從者", segment):
+        return "threshold", 1, "opp_neutral_board_count", ">="
+    if re.search(r"(?:自己(?:的)?|我方)(?:場上|戰場上)有中立從者", segment):
+        return "threshold", 1, "my_neutral_board_count", ">="
+    if re.search(r"敵方(?:場上|戰場上)沒有中立從者", segment):
+        return "threshold", 0, "opp_neutral_board_count", "=="
+    if re.search(r"(?:自己(?:的)?|我方)(?:場上|戰場上)沒有中立從者", segment):
+        return "threshold", 0, "my_neutral_board_count", "=="
     # --- 通用門檻（Step34A 敵方生命/空場/空手/墓地有從者）---
     # Step71：賽菲巫「入神的實驗體」等本場同名進場歷史。
     # 這是累計歷史（已離場亦計），不是目前場上張數；卡名由
