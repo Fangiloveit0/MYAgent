@@ -261,7 +261,7 @@ class TestStep102ATome(unittest.TestCase):
         self.assertEqual(len(env.amulet_entities[0]), 1)
         self.assertEqual(env.amulet_entities[0][0]["card"]["name"],
                          "崇高的天書")
-        self.assertEqual(env.graveyard[0], 1)  # 被破壞的我方護符
+        self.assertEqual(env.graveyard[0], 0)  # Step194 護符不計墓地
         self.assertEqual(env.cur_pp[0], 8)  # 10 - 4 費 + 2 回復
         self.assertEqual(len(env.boards[1]), 1)  # 敵方從者無恙
 
@@ -277,7 +277,7 @@ class TestStep102ATome(unittest.TestCase):
         _put_amulet(env, 1, _amulet_card("敵方護符", cost=3))
         self.assertTrue(env.step(3))  # 敵方合併索引 1 = 敵方護符
         self.assertEqual(len(env.amulet_entities[1]), 0)
-        self.assertEqual(env.graveyard[1], 1)
+        self.assertEqual(env.graveyard[1], 0)  # Step194 護符不計墓地
         self.assertEqual(env.cur_pp[0], 6)  # 指定敵方護符不發獎勵
 
 

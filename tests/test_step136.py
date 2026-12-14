@@ -223,7 +223,7 @@ class TestEvidence(unittest.TestCase):
         done = env._try_act(ideal, owner=0)
         self.assertEqual(done, 1)
         self.assertEqual(len(env.hands[0]), hand_before + 1)
-        # 證據歸零：護符被破壞（進墓地），非消失，不回復。
+        # 證據歸零：護符被破壞（進已被破壞區），非消失，不回復。
         self.assertEqual(env.evidence_count[0], 0)
         self.assertEqual(env.amulet_entities[0], [])
         self.assertEqual(env.hp[0], 18)
