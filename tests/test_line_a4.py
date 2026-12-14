@@ -50,7 +50,7 @@ class TestBaneDrain(unittest.TestCase):
         env.boards[0] = [_f("a", 5, 5, ["drain"])]
         env.boards[1] = [d]
         env.step(128)
-        self.assertEqual((env.hp[0], d.hp), (18, 2))
+        self.assertEqual((env.hp[0], d.hp), (20, 2))  # Step212 回復=攻擊力5
 
     def test_storm_rush_sick_legality(self):
         for kw, face, foll in ((["storm"], 1, 1),
