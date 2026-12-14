@@ -47,7 +47,7 @@ class TestTransformIdentity(unittest.TestCase):
         self.assertFalse(new_f.vanish_on_leave)
         self.assertEqual(env.graveyard, grave_before)
         # 破壞新卡：照新卡結算，進墓地（非消失）
-        env._damage_follower(new_f, 99, 1)
+        env._damage_follower(1, new_f, 99)
         env._cleanup_dead_followers()
         self.assertEqual(env.boards[1], [])
         self.assertGreater(env.graveyard[1], grave_before[1])
