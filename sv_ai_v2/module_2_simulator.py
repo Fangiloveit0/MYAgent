@@ -1040,7 +1040,11 @@ class SVHeadlessEnv:
         """
         hand = self.hands[side]
         deck = self.decks[side]
-        _initial = [str(c.get("name") or "") for c in hand]
+        # Step143：明細帶費用，回放展示可直接讀曲線
+        def _label(c):
+            return (f"{int(c.get('cost', 0) or 0)}費·"
+                    f"{c.get('name') or ''}")
+        _initial = [_label(c) for c in hand]
         replace = mulligan_replace_indices(
             hand, hand + deck, is_second=(side == 1))
         replace = replace[:len(deck)]
@@ -1059,10 +1063,8 @@ class SVHeadlessEnv:
             "initial": _initial,
             "kept": [_initial[i] for i in range(len(_initial))
                      if i not in set(replace)],
-            "replaced": [str(c.get("name") or "")
-                         for c in replaced_cards],
-            "replacements": [str(c.get("name") or "")
-                             for c in replacements]}
+            "replaced": [_label(c) for c in replaced_cards],
+            "replacements": [_label(c) for c in replacements]}
         return replace
 
     def clone(self) -> "SVHeadlessEnv":

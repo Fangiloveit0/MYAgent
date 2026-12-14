@@ -6701,7 +6701,12 @@ class ControlPanel(QWidget):
         if frame and frame.get("banner"):
             layout.addWidget(self._board_label(
                 frame["banner"], "boardBanner", collect=collect))
-        if view.get("delta_text"):
+        # Step143：開局留換分列展示（雙方起手/保留/換掉/換入）
+        if view.get("mulligan_rows"):
+            for _row in view["mulligan_rows"]:
+                layout.addWidget(self._board_label(
+                    _row, "boardMulligan", collect=collect))
+        elif view.get("delta_text"):
             layout.addWidget(self._board_label(
                 view["delta_text"], "boardDelta", collect=collect))
         self._add_player_rows(view["top"], hand_first=True,

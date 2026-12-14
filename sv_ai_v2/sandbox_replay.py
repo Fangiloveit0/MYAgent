@@ -653,12 +653,16 @@ def _mulligan_lines(replay, snapshot) -> list:
         if not detail:
             lines.append(f"  {name}：尚無換牌明細（舊回放）")
             continue
+        order = "先攻" if player == 0 else "後攻"
         lines.append(
-            f"  {name}起手：{'、'.join(detail.get('initial') or []) or '無'}")
+            f"  {name}（{order}）起手4張："
+            f"{'、'.join(detail.get('initial') or []) or '無'}")
         lines.append(
-            f"    保留：{'、'.join(detail.get('kept') or []) or '無'}；"
-            f"換掉：{'、'.join(detail.get('replaced') or []) or '無'}；"
-            f"換入：{'、'.join(detail.get('replacements') or []) or '無'}")
+            f"    ✓保留：{'、'.join(detail.get('kept') or []) or '無'}")
+        lines.append(
+            f"    ✗換掉：{'、'.join(detail.get('replaced') or []) or '無'}"
+            f"　＋換入："
+            f"{'、'.join(detail.get('replacements') or []) or '無'}")
     return lines
 
 
@@ -818,7 +822,7 @@ def replay_board_view(replay, index=-1) -> dict:
     if index < 0:
         snapshot = replay.get("initial") or {}
         action_text = "開局換牌（雙方各抽 4 張留換）"
-        delta_text = "；".join(
+        delta_text = "\n".join(
             line.strip() for line in
             _mulligan_lines(replay, snapshot)[1:])
     else:
@@ -841,6 +845,11 @@ def replay_board_view(replay, index=-1) -> dict:
                           else f"第 {index + 1}/{len(steps)} 步"),
         "action_text": action_text,
         "delta_text": delta_text,
+        # Step143：開局留換結構化列（UI 分列展示，舊回放空）
+        "mulligan_rows": (
+            [line.strip() for line in
+             _mulligan_lines(replay, snapshot)[1:]]
+            if index < 0 else []),
         "finished": finished,
         "winner_name": (replay.get("winner_name") or "和局")
                        if finished else None,
