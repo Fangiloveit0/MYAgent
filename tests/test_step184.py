@@ -96,6 +96,24 @@ class TestEvolveTriggers(unittest.TestCase):
         self.assertEqual(env.hp[0], 19)     # 進化時監視觸發
         self.assertEqual(hand.get("cost_reduction"), 1)
 
+    def test_auto_super_no_bracket_super(self):
+        # 【超進化時】最嚴格：一定要用超進化點，效果自動
+        # 超進化不觸發【進化時】/【超進化時】，只觸發無括號監視
+        env = _env(); env.hp = [18, 20]
+        _watcher(env); hand = _hand_card(env); f = _target(env)
+        src = {"name": "自動超進化來源", "type": "spell", "cost": 1,
+               "effects_v2": {"branches": [{
+                   "trigger": "fanfare", "actions": [
+                       {"action_type": "super_evolve_follower",
+                        "target": "chosen_my_follower"}]}],
+                   "keywords": [], "target_mode": "my_follower"}}
+        env.execute_compiled_branches(
+            src, trigger="fanfare", owner=0, self_follower=f)
+        self.assertTrue(f.super_evolved)
+        self.assertEqual(env.hp[1], 20)     # 括號分支皆不觸發
+        self.assertEqual(env.hp[0], 19)     # ally_evolved 監視
+        self.assertEqual(hand.get("cost_reduction"), 3)
+
     def test_rabbit_evolves_with_empty_hand(self):
         env = _env()
         hit = lookup_token("地害之兔")
