@@ -155,3 +155,35 @@ class TestStep169LeaderHealed(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGainMaxHpHeal(unittest.TestCase):
+    """Step187：gain_max_hp 屬回復，滿血時回復量 0。"""
+    def _run(self, hp, max_hp, val):
+        env = _env(); env.hp = [hp, 20]
+        env.max_hp_leader = [max_hp, 20]
+        env.boards[0] = [_watcher()]
+        src = {"name": "上限增加", "type": "spell", "cost": 1,
+               "effects_v2": {"branches": [{
+                   "trigger": "fanfare", "actions": [
+                       {"action_type": "gain_max_hp",
+                        "value": val}]}],
+                   "keywords": [], "target_mode": "none"}}
+        env.execute_compiled_branches(
+            src, trigger="fanfare", owner=0)
+        return env
+
+    def test_gain_max_triggers_when_not_full(self):
+        env = self._run(19, 20, 2)
+        self.assertEqual((env.hp[0], env.max_hp_leader[0]), (21, 22))
+        self.assertEqual(len(env.hands[0]), 1)   # 監視抽1
+
+    def test_gain_max_full_no_trigger(self):
+        env = self._run(20, 20, 2)
+        self.assertEqual((env.hp[0], env.max_hp_leader[0]), (22, 22))
+        self.assertEqual(len(env.hands[0]), 0)
+
+    def test_heal_capped_at_max(self):
+        env = _env(); env.hp = [19, 20]
+        self.assertEqual(env._heal_leader(0, 2), 1)
+        self.assertEqual(env.hp[0], 20)
