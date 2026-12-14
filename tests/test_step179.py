@@ -61,11 +61,12 @@ class TestDistributeRightToLeft(unittest.TestCase):
         self.assertEqual(env.hp[1], 20)
 
     def test_barrier_consumes_allocation(self):
+        # Step181：障壁只分配 1 點，其餘往左分配
         env = _env([5, 5])
         env.boards[1][0].barrier = True   # 自己視角最右障壁
         _dist(env, 5)
-        # 分配額全耗在最右障壁，其餘無傷
-        self.assertEqual([f.hp for f in env.boards[1]], [5, 5])
+        self.assertEqual([f.hp for f in env.boards[1]], [5, 1])
+        self.assertFalse(env.boards[1][0].barrier)
 
 
 if __name__ == "__main__":
