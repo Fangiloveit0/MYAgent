@@ -383,3 +383,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step237
 流水線彙整：召喚compile、訓練更新、MCTS。15項 OK。
+
+## Step238
+流水線彙整：破壞compile、威壓、增益compile。17項 OK。
