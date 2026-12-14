@@ -73,12 +73,22 @@ VALUE_LOSS_WEIGHT = 0.5
 
 def sanitize_lr(lr, default=SANDBOX_LR) -> float:
     """lr 防呆：非有限/<=0/非數值回預設，過大夾 MAX_LR。"""
+    # 線B25：default 本身壞值（NaN/負/過大）原原樣回傳，
+    # sanitize 後仍是壞 lr 進 optimizer；default 同樣驗證，
+    # 再壞回 SANDBOX_LR 並夾 MAX_LR。
+    try:
+        _d = float(default)
+    except (TypeError, ValueError):
+        _d = SANDBOX_LR
+    if not math.isfinite(_d) or _d <= 0:
+        _d = SANDBOX_LR
+    _d = min(_d, MAX_LR)
     try:
         value = float(lr)
     except (TypeError, ValueError):
-        return float(default)
+        return _d
     if not math.isfinite(value) or value <= 0:
-        return float(default)
+        return _d
     return min(value, MAX_LR)
 SANDBOX_MIN_NEW_SAMPLES = 512  # buffer累積門檻，達標才訓練
 SANDBOX_REPLAY_RATIO = 1.0  # 每筆新樣本約被看1次
@@ -110,12 +120,23 @@ def load_train_state(base_dir=None) -> dict:
     except Exception: return {}
 
 def save_train_state(state, base_dir=None):
+    # 線B25：非 dict 原寫入後 load 回 {}，total_steps/
+    # last_cumulative 靜默歸零（guard 重置、重訓同批）；
+    # 明示拒絕。tmp 唯一名+失敗清理（原固定名併發互踩、
+    # 序列化失敗留殘檔）。
+    if not isinstance(state, dict):
+        raise ValueError("train state 須為 dict")
     base=str(base_dir) if base_dir else _CONFIG_BASE_DIR
     path=os.path.join(base,TRAIN_STATE_REL)
     os.makedirs(os.path.dirname(path),exist_ok=True)
-    tmp=path+".tmp"
-    with open(tmp,"w",encoding="utf-8") as f: json.dump(state,f,ensure_ascii=False)
-    os.replace(tmp,path)
+    tmp=path+f".tmp{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    try:
+        with open(tmp,"w",encoding="utf-8") as f:
+            json.dump(state,f,ensure_ascii=False)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 def planned_train_steps(new_samples, batch_size=128) -> int:
     """replay ratio控制：steps≈新樣本×ratio/batch，封頂防過擬合舊buffer。"""
@@ -183,6 +204,11 @@ def training_health(metrics, value_ev=None) -> dict:
     """健康門檻檢查（hydrogen 數字，純函式）：回 {ok, alerts}。
     None 指標不判定、不捏造。警戒：entropy<0.20塌縮/>1.60隨機、
     費用利用率<0.75、空過率>0.05、平均回合<5或>12、EV<0.20。"""
+    # 線B25：metrics 非 dict 原 .get 崩潰（監控路徑反噬
+    # 訓練）；明示警戒不假裝健康。
+    if metrics is not None and not isinstance(metrics, dict):
+        return {"ok": False,
+                "alerts": [f"metrics 非 dict（{type(metrics).__name__}）"]}
     m = metrics or {}
     alerts = []
     def _chk(key, lo=None, hi=None, label=""):
@@ -1120,19 +1146,35 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         except (TypeError, ValueError):
             return default
         return int(f) if math.isfinite(f) else default
-    _cum = _safe_int(_meta.get("cumulative_added"), _total) or _total
-    _last_cum = _safe_int(_state.get("last_cumulative_added"))
+    # 線B25：cumulative 不得小於現存樣本（損壞/手改 meta
+    # 使門檻永遠達不到）；last 負值原使 new_samples 灌水
+    # 繞過 512 門檻且 planned 封頂 64 步重播舊 buffer。
+    _cum = max(_total,
+               _safe_int(_meta.get("cumulative_added"), _total))
+    _last_cum = max(0, _safe_int(
+        _state.get("last_cumulative_added")))
     _total_steps0 = max(0, _safe_int(_state.get("total_steps")))
     _state["total_steps"] = _total_steps0
     batch_size = _safe_int(batch_size, 128)
     if batch_size <= 0: batch_size = 128
+    # 線B25：batch 過大原以 min(batch,n) 整 buffer 一次
+    # forward（32768 筆）可能 OOM；夾 1024。
+    batch_size = min(batch_size, 1024)
     seed = _safe_int(seed, 133)
     if steps is not None:
         try:
             _sf = float(steps)
-            steps = max(1, int(_sf)) if math.isfinite(_sf) else None
+            # 線B25：explicit steps 原無上限（1e9 步掛死/
+            # 過擬合，auto 路徑才有 SANDBOX_MAX_TRAIN_STEPS
+            # 封頂）；0/負原變 1 步照訓，改明示不更新。
+            steps = (min(SANDBOX_MAX_TRAIN_STEPS, int(_sf))
+                     if math.isfinite(_sf) else None)
         except (TypeError, ValueError):
             steps = None
+        if steps is not None and steps <= 0:
+            info.update({"planned_steps": 0,
+                         "error": "steps<=0，未更新權重"})
+            return info
     new_samples = _cum if _cum < _last_cum else _cum-_last_cum
     lr = sanitize_lr(lr)
     info.update({"lr": lr, "new_samples": int(new_samples),
@@ -1164,9 +1206,11 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         # 線E11：seed 固定使每輪抽到相同索引序列（buffer
         # 大小相近時反覆訓練同批樣本）；混入累積樣本數與
         # 總步數使每輪抽樣不同。
+        # 線B25：seed 負值原 default_rng 拋錯整輪不訓；
+        # 取模正規化（同 seed 結果不變，負 seed 可重現）。
         rng = np.random.default_rng(
-            int(seed) + int(_cum) * 1000003
-            + int(_state.get("total_steps") or 0))
+            (int(seed) + int(_cum) * 1000003
+             + int(_state.get("total_steps") or 0)) % (2 ** 32))
         n = len(arrays["target"]); losses = []
         ent_c = entropy_coef(_state.get("total_steps") or 0)
         ess_list = []; _ev_z = []; _ev_v = []; _pl = []; _vl = []; _ent = []
@@ -1222,9 +1266,15 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         delta = float(sum(
             (p.detach() - b).pow(2).sum().item()
             for p, b in zip(model.parameters(), before)) ** 0.5)
-        tmp = path + ".tmp"
-        torch.save(model.state_dict(), tmp)
-        os.replace(tmp, path)
+        # 線B25：權重 tmp 唯一名+失敗清理（原固定名，
+        # 併發訓練互踩/殘檔）。
+        tmp = path + f".tmp{os.getpid()}.{uuid.uuid4().hex[:8]}"
+        try:
+            torch.save(model.state_dict(), tmp)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
         _state.update({"total_steps": int(_state.get("total_steps") or 0)+len(losses),
                        "last_cumulative_added": int(_cum),
                        "last_lr": lr, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S")})
