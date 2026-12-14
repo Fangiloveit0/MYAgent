@@ -137,7 +137,7 @@ class Step154Test(unittest.TestCase):
         _effects("巨化熊")
         n = sum(1 for e in _OV
                 if "[近似]" in (e.get("reading_notes") or ""))
-        self.assertEqual(n, 31)  # Step154 再清 2 筆
+        self.assertEqual(n, 28)  # Step155 再清3筆；原 Step154 再清 2 筆
 
 
 if __name__ == "__main__":

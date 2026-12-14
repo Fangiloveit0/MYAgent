@@ -2976,7 +2976,10 @@
         "target": "just_summoned"
        }
       ],
-      "condition_type": "none",
+      "condition_metric": "my_other_board",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "condition_type": "threshold",
       "trigger": "fanfare"
      },
      {
@@ -3007,7 +3010,7 @@
     "渴命的破壞者",
     "渇命の破壊者"
    ],
-   "reading_notes": "[近似] 逐段理解：入場曲破壞1張其他自己戰場上的從者，之後使這張卡片進化，並召喚1張『蝙蝠』（1費1/1）使其進化；進化分支亦召喚蝙蝠並使其進化（evolve_follower 動作不觸發進化分支，故入場曲內嵌；手動進化只走 evolve 分支，不重複破壞）。缺件：戰場上無其他己方從者可指定時，原文整套效果不發動，但 sim 的動作序列在 destroy 目標為空時仍會繼續執行後續進化與召喚，無法以現有條件表達「有可破壞目標才發動」，留待終驗複查／schema 擴充。官方原文：official_cht/ja 10653110。",
+   "reading_notes": "[近似解除 Step155] 逐段理解：入場曲破壞1張其他自己戰場上的從者，之後使這張卡片進化，並召喚1張『蝙蝠』（1費1/1）使其進化；進化分支亦召喚蝙蝠並使其進化（evolve_follower 動作不觸發進化分支，故入場曲內嵌；手動進化只走 evolve 分支，不重複破壞）。缺件：戰場上無其他己方從者可指定時，原文整套效果不發動，但 sim 的動作序列在 destroy 目標為空時仍會繼續執行後續進化與召喚，Step155：入場曲分支加 condition threshold my_other_board>=1（boards 只含從者、排除自身），無其他己方從者時整套不發動（不進化、不召喚蝙蝠），實跑驗證。官方原文：official_cht/ja 10653110。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step94"
   },
   {
@@ -3498,7 +3501,7 @@
       "actions": [
        {
         "action_type": "destroy_follower",
-        "target": "chosen_any_follower",
+        "target": "chosen_any_card",
         "target_count": 3
        }
       ],
@@ -3525,14 +3528,14 @@
     "keywords": [
      "ward"
     ],
-    "target_mode": "none"
+    "target_mode": "any_card"
    },
    "mode": "replace",
    "names": [
     "古老天書‧莉安托絲",
     "旧き天書・リアントース"
    ],
-   "reading_notes": "[近似] 逐段理解：常駐守護；入場曲消滅3張戰場上的其他卡片（destroy_follower target=chosen_any_follower target_count=3）；自己的回合結束時信仰值10以上則消耗10點信仰（condition_type=faith、threshold=10，分支發動時原子消耗，信仰上限為10故等同轉變為0），並將1張『天書的深淵』（1費法術，official_cht 90064320）加入手牌。缺件：入場曲指定範圍在 sim 僅能選敵方從者（chosen_any_follower 多指定只補敵方從者；護符與己方從者無法指定），留待終驗複查／schema 擴充。官方原文：official_cht/ja 10664120。[Step101 重核：日文名修正 古の天書・リアントス → 旧き天書・リアントース（official_ja 10664120）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "[近似解除 Step155] 逐段理解：常駐守護；入場曲消滅3張戰場上的其他卡片（destroy_follower target=chosen_any_card target_count=3）；自己的回合結束時信仰值10以上則消耗10點信仰（condition_type=faith、threshold=10，分支發動時原子消耗，信仰上限為10故等同轉變為0），並將1張『天書的深淵』（1費法術，official_cht 90064320）加入手牌。Step155：改 chosen_any_card（Step102A 合併實體索引含護符/雙方），sim 多指定補足跨雙方（敵方價值遞減、我方最弱優先），實跑驗證。官方原文：official_cht/ja 10664120。[Step101 重核：日文名修正 古の天書・リアントス → 旧き天書・リアントース（official_ja 10664120）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -18967,7 +18970,7 @@
       "actions": [
        {
         "action_type": "destroy_follower",
-        "target": "chosen_my_follower"
+        "target": "chosen_my_card"
        },
        {
         "action_type": "dmg_follower",
@@ -18981,14 +18984,14 @@
     ],
     "evo_keywords": [],
     "keywords": [],
-    "target_mode": "my_follower"
+    "target_mode": "my_card"
    },
    "mode": "replace",
    "names": [
     "奏絕的獨唱",
     "奏絶の独唱"
    ],
-   "reading_notes": "逐段理解:法術，指定1張自己戰場上的卡片破壞(destroy_follower target=chosen_my_follower)；隨機給予1張敵方戰場上的從者卡4點傷害。[近似] 官方指定對象為「自己戰場上的卡片」(含護符)，sim 動作編碼只能指定從者，自己護符目標無對應寫法；指定護符的情形未寫入(僅低估)。官方 Q&A:指定『奏絕的顯現‧里榭娜』後 4 點傷害仍發動，本筆兩動作同分支依序執行，符合。官方原文：official_cht/ja 90074310，技能『指定1張自己戰場上的卡片。將其破壞。隨機給予1張敵方戰場上的從者卡4點傷害。』",
+   "reading_notes": "逐段理解:法術，指定1張自己戰場上的卡片破壞(destroy_follower target=chosen_my_card)；隨機給予1張敵方戰場上的從者卡4點傷害。[近似解除 Step155] 官方指定對象為「自己戰場上的卡片」(含護符)，Step155 改 chosen_my_card＋target_mode=my_card（Step102A 合併實體索引），明確索引可指定自己護符破壞、隨機4傷照常，實跑驗證。官方 Q&A:指定『奏絕的顯現‧里榭娜』後 4 點傷害仍發動，本筆兩動作同分支依序執行，符合。官方原文：official_cht/ja 90074310，技能『指定1張自己戰場上的卡片。將其破壞。隨機給予1張敵方戰場上的從者卡4點傷害。』",
    "source": "Step101 重核（官方原文）"
   },
   {

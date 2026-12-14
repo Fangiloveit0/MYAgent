@@ -158,3 +158,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step154
 傷害上限機制＋倒數隨機單體：新增 effects_v2.damage_cap_threshold/damage_cap_value 常駐欄位（compile schema＋覆寫 validator 白名單同步），Follower.damage_cap 於 sim _damage_follower 統一攔截（巨化熊 10711110 受到4點以上轉變為3點、每次皆然、戰鬥/能力傷害皆然；障壁先歸零、免傷/無敵先攔截、沉默清除、暫時沉默到期還原 tuple、clone 跟隨）；token_stats 補巨化熊複本（6/6 突進/守護/傷害上限，費用未知 cost=None 不臆測，此前召喚複本無關鍵字）。adjust_countdown 明文 target_count＝隨機指定 N 張護符（裁神的弒滅者‧羅德歐進化隨機1張月影指環倒數+1，此前全部同名一併+1；無 target_count 維持全部，既有覆寫行為不變，紋章不入隨機池）。解除 2 筆 [近似]（33→31，同步 step111_e/150/151/153 計數）。實跑 test_step154 7項 OK，回歸 step153/152/151/150/149/148/141/140/139/137/136/87/86 共86項 OK（step111_e turn_cap 失敗為既有）。核心契約未變，setup_all 仍 PAUSED。
+
+## Step155
+指定「卡片」（含護符）目標三筆＋無目標整套不發動：(1) 渴命的破壞者 10653110 入場曲加 condition threshold my_other_board>=1（boards 只含從者、排除自身），無其他己方從者可指定時整套不發動（此前仍進化＋召喚蝙蝠）。(2) 古老天書‧莉安托絲 10664120 消滅3張其他卡片由 chosen_any_follower 改 chosen_any_card（target_mode any_card），sim _resolve_targets 多指定補足改跨雙方（_fill_count：敵方價值遞減、我方最弱優先、不重複；啟發式無索引路徑亦補足名額，此前只回傳1張）。(3) 奏絕的獨唱 90074310 指定自己戰場卡片由 chosen_my_follower 改 chosen_my_card（target_mode my_card），明確合併實體索引可破壞自己護符、隨機4傷照常（Q&A）。解除 3 筆 [近似]（31→28，同步 step111_e/150/151/153/154 計數）。實跑 test_step155 5項 OK，回歸 step136/137/139/140/141/142/144 共40項 OK、step148-154/102_c/87/86 共52項 OK（step70 destroy_amulet_and_audit 1項失敗與 HEAD 基準相同，非本次引入）。核心契約未變，setup_all 仍 PAUSED。
