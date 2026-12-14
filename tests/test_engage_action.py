@@ -44,9 +44,9 @@ def _env(pp=5):
 class TestEngageAction(unittest.TestCase):
     def test_action_size(self):
         self.assertEqual((ACTION_SIZE, ENGAGE_ACTION_BASE),
-                         (165, 160))
+                         (246, 160))
         env = _env()
-        self.assertEqual(len(env.get_legal_mask()), 165)
+        self.assertEqual(len(env.get_legal_mask()), 246)
 
     def test_manual_engage_pays_and_draws_once(self):
         env = _env()
@@ -94,7 +94,7 @@ class TestEngageAction(unittest.TestCase):
                          "engage")
         self.assertTrue(env.validate_action(160)[0])
         self.assertFalse(env.validate_action(159)[0])
-        self.assertFalse(env.validate_action(165)[0])
+        self.assertFalse(env.validate_action(246)[0])
 
 
 if __name__ == "__main__":

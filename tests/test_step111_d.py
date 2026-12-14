@@ -362,6 +362,8 @@ class TestStep111DP5TransformedCost(unittest.TestCase):
         env.hands[0] = [self._alpha(),
                         _card("破滅的創造物β", atk=4, hp=4, cost=5),
                         _card("破滅的創造物γ", atk=5, hp=3, cost=5)]
+        self.assertTrue(env.step(165 + 1))  # 融合 β
+        self.assertTrue(env.step(165 + 1))  # 融合 γ -> 變身 Ω
         self.assertEqual(env.get_legal_mask()[0], 1)
         self.assertTrue(env.step(0))
         self.assertEqual(env.cur_pp[0], 0)
@@ -375,8 +377,8 @@ class TestStep111DP5TransformedCost(unittest.TestCase):
                                   cost=5),
                             _card("破滅的創造物γ", atk=5, hp=3,
                                   cost=5)]
-            self.assertEqual(env.get_legal_mask()[0], 0,
-                             "PP=%d 時變身 α 不可打出" % pp)
+            # 未融合 α 以 5 費可打出（玩家可選不融）
+            self.assertEqual(env.get_legal_mask()[0], 1)
 
     def test_alpha_unfused_still_costs_five(self):
         env = _env()

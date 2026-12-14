@@ -174,7 +174,7 @@ def make_env(hand0=None, board0=None, board1=None):
 class TestContract(unittest.TestCase):
     def test_contract_unchanged(self):
         self.assertEqual((ACTION_SIZE, GLOBAL_DIM, ITEM_DIM),
-                         (165, 18, 16))
+                         (246, 18, 16))
         self.assertEqual((MAX_HAND, MAX_BOARD), (9, 5))
         env = make_env(hand0=[card()],
                        board0=[Follower(card("b"))])

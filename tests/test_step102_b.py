@@ -124,6 +124,31 @@ def _gamma_card():
     return _card("破滅的創造物γ", atk=5, hp=3, cost=5)
 
 
+
+def _fuse_then_play(env):
+    """融合自選後打出：重現舊測試的融合選擇（具名每種一張、
+    已登記種類不重融；無具名只融第一張合格素材），再 step(0)。"""
+    hand = env.hands[env.active]
+    if hand:
+        v2 = hand[0].get("effects_v2") or {}
+        names = v2.get("fusion_target_names") or []
+        if isinstance(names, str):
+            names = [names]
+        seen = set(hand[0].get("fused_kinds") or [])
+        while True:
+            j = next((k for k in range(1, len(hand))
+                      if env._fusion_legal(env.active, 0, k)
+                      and (not names or hand[k].get("name")
+                           not in seen)), None)
+            if j is None:
+                break
+            seen.add(hand[j].get("name"))
+            assert env.step(165 + j)
+            if not names:
+                break
+    return env.step(0)
+
+
 class TestStep102BValidator(unittest.TestCase):
     def test_alpha_draft_validates(self):
         self.assertTrue(validate_override_effects(
@@ -160,7 +185,7 @@ class TestMultiMaterialAutoFusion(unittest.TestCase):
         env.boards[1] = [Follower(_card("敵從者", atk=2, hp=5),
                                   summon_sick=False)]
         env.hands[0] = [_alpha_card(), _beta_card(), _gamma_card()]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual(env.fusion_count[0], 2)
         self.assertEqual(env.fusion_cost_sum[0], 10)
         self.assertEqual([c["name"] for c in env.graveyard_cards[0]],
@@ -183,7 +208,7 @@ class TestMultiMaterialAutoFusion(unittest.TestCase):
     def test_single_kind_beta_no_transform(self):
         env = _env()
         env.hands[0] = [_alpha_card(), _beta_card()]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual(env.fusion_count[0], 1)
         self.assertEqual(env.fusion_cost_sum[0], 5)
         got = env.boards[0][0]
@@ -196,7 +221,7 @@ class TestMultiMaterialAutoFusion(unittest.TestCase):
     def test_single_kind_gamma_no_transform(self):
         env = _env()
         env.hands[0] = [_alpha_card(), _gamma_card()]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual(env.fusion_count[0], 1)
         got = env.boards[0][0]
         self.assertEqual(got.name, "破滅的創造物α")
@@ -208,7 +233,7 @@ class TestMultiMaterialAutoFusion(unittest.TestCase):
         env = _env()
         env.hands[0] = [_alpha_card(), _alpha_card(),
                         _beta_card(), _gamma_card()]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual(env.fusion_count[0], 2)
         self.assertEqual([c["name"] for c in env.hands[0]],
                          ["破滅的創造物α"])
@@ -218,7 +243,7 @@ class TestMultiMaterialAutoFusion(unittest.TestCase):
         # 手牌只有另一張 α：舊制子字串比對會誤融它；新制完全不融。
         env = _env()
         env.hands[0] = [_alpha_card(), _alpha_card()]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual(env.fusion_count[0], 0)
         self.assertEqual(env.fusion_cost_sum[0], 0)
         self.assertEqual([c["name"] for c in env.hands[0]],
@@ -234,7 +259,7 @@ class TestMultiMaterialAutoFusion(unittest.TestCase):
         alpha = _alpha_card()
         alpha["fused_kinds"] = ["破滅的創造物β"]
         env.hands[0] = [alpha, _gamma_card()]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual(env.fusion_count[0], 1)
         self.assertEqual(env.fusion_cost_sum[0], 5)
         got = env.boards[0][0]
@@ -248,7 +273,7 @@ class TestMultiMaterialAutoFusion(unittest.TestCase):
         alpha = _alpha_card()
         alpha["fused_kinds"] = ["破滅的創造物β"]
         env.hands[0] = [alpha, _beta_card(), _gamma_card()]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual(env.fusion_count[0], 1)
         self.assertEqual(env.fusion_cost_sum[0], 5)
         self.assertEqual([c["name"] for c in env.hands[0]],
@@ -260,7 +285,7 @@ class TestMultiMaterialAutoFusion(unittest.TestCase):
         env = _env()
         env.hands[0] = [_alpha_card(), _beta_card(),
                         _beta_card(), _gamma_card()]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual(env.fusion_count[0], 2)
         self.assertEqual(env.fusion_cost_sum[0], 10)
         self.assertEqual([c["name"] for c in env.hands[0]],
@@ -271,7 +296,7 @@ class TestMultiMaterialAutoFusion(unittest.TestCase):
         # γ 在手牌中排在 β 之前：仍融兩種，種類數==2 變身。
         env = _env()
         env.hands[0] = [_alpha_card(), _gamma_card(), _beta_card()]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual(env.fusion_count[0], 2)
         got = env.boards[0][0]
         self.assertEqual(got.name, "卓絕的創造物Ω")
@@ -295,7 +320,7 @@ class TestAttackArtifactUnchanged(unittest.TestCase):
             art["effects_v2"]["fusion_target"] = "創造物"
             mat = _card("古老的創造物", atk=1, hp=1, cost=mat_cost)
             env.hands[0] = [art, mat]
-            env.step(0)
+            _fuse_then_play(env)
             self.assertEqual(env.fusion_cost_sum[0], mat_cost)
             got = env.boards[0][0]
             self.assertEqual(got.name, want_name)
@@ -308,7 +333,7 @@ class TestAttackArtifactUnchanged(unittest.TestCase):
                     branches=DRAFT_ATTACK_ARTIFACT_BRANCHES)
         art["effects_v2"]["fusion_target"] = "創造物"
         env.hands[0] = [art]
-        env.step(0)
+        _fuse_then_play(env)
         self.assertEqual(env.fusion_cost_sum[0], 0)
         self.assertEqual(env.boards[0][0].name, "進攻的創造物")
 
@@ -323,7 +348,7 @@ class TestAttackArtifactUnchanged(unittest.TestCase):
         mat1 = _card("古老的創造物", atk=3, hp=1, cost=1)
         mat2 = _card("絢爛的創造物", atk=2, hp=2, cost=2)
         env.hands[0] = [art, mat1, mat2]
-        env.step(0)
+        _fuse_then_play(env)
         self.assertEqual(env.fusion_count[0], 1)
         self.assertEqual(env.fusion_cost_sum[0], 1)
         self.assertEqual([c["name"] for c in env.hands[0]],

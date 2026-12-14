@@ -46,7 +46,7 @@ STATE_SHAPES = ((18,), (9, 16), (5, 16), (5, 16))
 try:
     from config import ACTION_SIZE as PI_SIZE
 except Exception:
-    PI_SIZE = 165
+    PI_SIZE = 246
 
 
 def _coerce_int(value):
