@@ -63,11 +63,18 @@ MAX_EVAL_STEPS = 600
 
 def make_random_policy(rng: random.Random = None):
     """隨機合法動作 policy（基準線）。"""
-    rng = rng or random.Random()
+    rng = rng if rng is not None else random.Random()
 
     def policy(env, player):
-        mask = env.get_legal_mask()
-        legal = [i for i in range(ACTION_SIZE) if mask[i] > 0]
+        # 線F24：mask 長度不符/型別損壞原 IndexError/TypeError
+        # 崩潰整批評估；無從判定合法動作時回結束回合。
+        try:
+            mask = np.asarray(env.get_legal_mask(), dtype=np.float64)
+        except (TypeError, ValueError):
+            return 158
+        if mask.shape != (ACTION_SIZE,):
+            return 158
+        legal = [int(i) for i in np.flatnonzero(mask > 0)]
         return rng.choice(legal) if legal else 158
 
     return policy
@@ -83,7 +90,12 @@ def _policy_scores(evaluator, env, db):
     if mask.shape != (ACTION_SIZE,):
         raise ValueError(
             f"legal mask 維度 {mask.shape} != ({ACTION_SIZE},)")
-    logits, _ = evaluator([env.encode_structured_state(db)])
+    try:
+        logits, _ = evaluator([env.encode_structured_state(db)])
+    except (TypeError, ValueError) as exc:
+        # 線F24：evaluator 回 None/單值原 TypeError 崩潰，
+        # 與 logits 維度不符同樣明示 ValueError。
+        raise ValueError("evaluator 回傳格式不符 (logits, values)") from exc
     try:
         first = logits[0]
     except (TypeError, IndexError, KeyError) as exc:
@@ -107,10 +119,13 @@ def make_greedy_policy(evaluator, db):
     def policy(env, player):
         mask, scores = _policy_scores(evaluator, env, db)
         # 線F18：無合法動作回結束回合（原 argmax 回 0 非法動作）。
-        if not np.any(mask > 0):
+        legal = np.flatnonzero(mask > 0)
+        if len(legal) == 0:
             return 158
-        scores[mask <= 0] = -1e18
-        return int(np.argmax(scores))
+        # 線F24：合法 logits 全非有限（已換 -1e18）或
+        # <= -1e18 時，舊版把非法動作也設 -1e18 後全域
+        # argmax 回索引 0 非法動作；只在合法子集取 argmax。
+        return int(legal[int(np.argmax(scores[legal]))])
 
     return policy
 
@@ -126,7 +141,7 @@ def make_sampled_policy(evaluator, db, temperature: float = 0.7,
     仍反映 policy 分布品質；rng 逐局播種可重現。
     temperature<=0 退回貪婪 argmax。
     """
-    rng = rng or random.Random()
+    rng = rng if rng is not None else random.Random()
 
     def policy(env, player):
         mask, scores = _policy_scores(evaluator, env, db)
@@ -198,8 +213,13 @@ def evaluate_policies(decks: list, policy_a, policy_b,
     # 線B23：pair_offset/user_deck_index 壞值原崩潰；
     # offset 夾 >=0，使用者索引非法/超範圍退回均勻輪替。
     pair_offset = max(0, _int_or(pair_offset, 0))
+    # 線F24：decks 元素非序列（None/數字/字串）原在
+    # list(deck) 或 env 內崩潰整批；視同無牌組不評估
+    #（winrate=None，退步判定 unknown，不捏造結果）。
     if isinstance(decks, (str, bytes, dict)) or not decks \
-            or games <= 0:
+            or games <= 0 or any(
+                isinstance(d, (str, bytes, dict))
+                or not hasattr(d, "__iter__") for d in decks):
         return {"games": 0, "wins": 0, "losses": 0, "draws": 0,
                 "winrate": None, "a_actions": 0, "a_end_turns": 0,
                 "a_illegal": 0}
@@ -256,18 +276,24 @@ def evaluate_policies(decks: list, policy_a, policy_b,
                             action = int(raw)
                 if actor_is_a:
                     a_actions += 1
-                    if action == 158:
-                        a_end_turns += 1
                 if action is None or not 0 <= action < ACTION_SIZE \
                         or not env.step(action):
                     # policy 回傳非法動作：強制結束回合避免死循環
                     if actor_is_a:
                         a_illegal += 1
                     env.step(158)
+                elif actor_is_a and action == 158:
+                    # 線F24：主動結束只計成功者；158 被 env
+                    # 拒絕時舊版同時計 end_turns 與 illegal，
+                    # 診斷數字自相矛盾。
+                    a_end_turns += 1
                 steps += 1
         finally:
             random.setstate(state)
-        if not env.done or env.winner not in (0, 1):
+        # 線F24：winner=True/False/0.0 原以 == 混入 (0,1)
+        # 捏造勝負；只認嚴格整數 0/1，其餘記和局。
+        if not env.done or type(env.winner) is not int \
+                or env.winner not in (0, 1):
             draws += 1
         elif (env.winner == 0) == a_is_first:
             wins += 1
@@ -375,7 +401,16 @@ def is_regression(vs_old: dict | None) -> bool:
 def _binom_pmf(n: int, k: int, p: float) -> float:
     if k < 0 or k > n:
         return 0.0
-    return math.comb(n, k) * p ** k * (1.0 - p) ** (n - k)
+    # 線F24：math.comb(n,k) * p**k 在 n>=~1000 時 comb
+    # 轉 float OverflowError；改 log 空間（lgamma）計算。
+    if p <= 0.0:
+        return 1.0 if k == 0 else 0.0
+    if p >= 1.0:
+        return 1.0 if k == n else 0.0
+    log_pmf = (math.lgamma(n + 1) - math.lgamma(k + 1)
+               - math.lgamma(n - k + 1)
+               + k * math.log(p) + (n - k) * math.log1p(-p))
+    return math.exp(log_pmf) if log_pmf > -745.0 else 0.0
 
 
 def _binom_cdf(n: int, k: int, p: float) -> float:
@@ -383,7 +418,7 @@ def _binom_cdf(n: int, k: int, p: float) -> float:
         return 0.0
     if k >= n:
         return 1.0
-    return sum(_binom_pmf(n, i, p) for i in range(k + 1))
+    return min(1.0, sum(_binom_pmf(n, i, p) for i in range(k + 1)))
 
 
 def regression_test_operating_characteristics(
@@ -411,14 +446,14 @@ def regression_test_operating_characteristics(
     p = _prob(true_winrate, 0.5)
     stage1_winrate = _prob(stage1_winrate, REGRESSION_WINRATE)
     final_winrate = _prob(final_winrate, REGRESSION_FINAL_WINRATE)
-    try:
-        stage1_games = max(1, int(stage1_games))
-    except (TypeError, ValueError, OverflowError):
-        stage1_games = REGRESSION_STAGE1_GAMES
-    try:
-        final_games = max(stage1_games, int(final_games))
-    except (TypeError, ValueError, OverflowError):
-        final_games = max(stage1_games, REGRESSION_FINAL_GAMES)
+    # 線F24：bool/小數局數原截斷成 1/30 靜默改校準
+    # 參數；嚴格整數（整數值 float 可）才採信，否則預設。
+    _s1 = _strict_count(stage1_games)
+    stage1_games = max(1, _s1) if _s1 is not None \
+        else REGRESSION_STAGE1_GAMES
+    _fin = _strict_count(final_games)
+    final_games = max(stage1_games, _fin) if _fin is not None \
+        else max(stage1_games, REGRESSION_FINAL_GAMES)
     # 第一階段加跑：勝場 k 滿足 k/stage1 < stage1_winrate
     k1_max = max([k for k in range(stage1_games + 1)
                   if k / stage1_games < stage1_winrate],
@@ -428,10 +463,18 @@ def regression_test_operating_characteristics(
                   if k / final_games < final_winrate],
                  default=-1)
     extension_prob = _binom_cdf(stage1_games, k1_max, p)
+    # 線F24：第二階段 CDF 預算一次（舊版逐 k 重算，
+    # 大局數 O(stage1*final)）；累計陣列 O(final)。
+    extra = final_games - stage1_games
+    cdf_extra = [0.0] * (extra + 2)
+    running = 0.0
+    for i in range(extra + 1):
+        running += _binom_pmf(extra, i, p)
+        cdf_extra[i + 1] = min(1.0, running)
     regression_prob = sum(
         _binom_pmf(stage1_games, k, p)
-        * _binom_cdf(final_games - stage1_games, k2_max - k, p)
-        for k in range(k1_max + 1))
+        * cdf_extra[min(extra, k2_max - k) + 1]
+        for k in range(k1_max + 1) if k2_max - k >= 0)
     return {
         "true_winrate": p,
         "regression_prob": regression_prob,
@@ -476,11 +519,25 @@ def append_train_eval(record: dict, path: str = None) -> str:
         raise TypeError("train_eval record 須為 dict")
     path = path or TRAIN_EVAL_PATH
     from io_utils import append_text_capped
+
+    def _sanitize(value):
+        # 線F24：NaN/Infinity 原寫入 jsonl 成非法 JSON
+        # 字面（嚴格解析器整行讀壞）；非有限數字記 None
+        #（同 loss 不編造），巢狀 dict/list/tuple 一併處理。
+        if isinstance(value, float):
+            return value if math.isfinite(value) else None
+        if isinstance(value, dict):
+            return {k: _sanitize(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [_sanitize(v) for v in value]
+        return value
+
     # 線B23：time 以落檔時刻為準，record 內舊 time 不覆寫。
-    entry = {**record,
+    entry = {**_sanitize(record),
              "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     return append_text_capped(
-        path, json.dumps(entry, ensure_ascii=False) + "\n",
+        path, json.dumps(entry, ensure_ascii=False,
+                         allow_nan=False) + "\n",
         max_lines=TRAIN_EVAL_MAX_LINES,
         max_bytes=TRAIN_EVAL_MAX_BYTES)
 
@@ -494,6 +551,11 @@ def format_eval_summary(vs_old: dict | None, vs_random: dict | None,
         games, wr = _eval_games_winrate(res)
         if not games or wr is None:
             return f"{label}: 未評估"
+        if not any(k in res for k in ("wins", "losses", "draws")):
+            # 線F24：只有 games/winrate 的紀錄退步判定可判，
+            # 舊版摘要卻印未評估自相矛盾；只印已知勝率，
+            # 不捏造勝敗和計數。
+            return f"{label}: 勝率{wr * 100:.1f}%（{games}局）"
         wins = _strict_count(res.get("wins", 0)) or 0
         losses = _strict_count(res.get("losses", 0)) or 0
         draws = _strict_count(res.get("draws", 0)) or 0

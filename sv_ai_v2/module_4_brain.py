@@ -273,6 +273,9 @@ TAU_FINAL = 0.1
 REPLAY_BUFFER_CAP = 8000
 TRAJ_STEPS_PER_UPDATE = 8
 MAX_UPDATES_PER_EPISODE = 16
+# 線B27：explicit updates 上限（同沙盒 planned steps 夾 64）；
+# 原 explicit=1e9 每 episode 無界梯度更新整輪訓練卡死。
+MAX_EXPLICIT_UPDATES_PER_EPISODE = 64
 
 
 def apply_dirichlet_noise(priors, alpha: float = DIRICHLET_ALPHA,
@@ -287,7 +290,10 @@ def apply_dirichlet_noise(priors, alpha: float = DIRICHLET_ALPHA,
     np.random.RandomState / Generator（皆有 dirichlet），
     None 用全域 np.random（訓練以 seed 控制）。
     """
-    p = np.asarray(priors, dtype=np.float64).copy()
+    try:
+        p = np.asarray(priors, dtype=np.float64).reshape(-1).copy()
+    except (TypeError, ValueError):
+        return np.zeros(0, dtype=np.float64)  # 線B27：字串先驗原崩潰
     try:
         alpha = float(alpha)
         epsilon = float(epsilon)
@@ -300,10 +306,20 @@ def apply_dirichlet_noise(priors, alpha: float = DIRICHLET_ALPHA,
             or alpha <= 0 or epsilon <= 0 or p.size == 0:
         return p
     epsilon = min(1.0, epsilon)
+    # 線B27：噪聲開啟時先驗含 NaN/Inf/負值原混出 NaN 先驗；
+    # 清理重正規化（全壞退均勻），關閉時維持原樣回傳契約。
+    p = np.where(np.isfinite(p) & (p > 0), p, 0.0)
+    p = p / p.sum() if p.sum() > 0 else np.full(
+        p.size, 1.0 / p.size)
     source = rng if rng is not None else np.random
-    noise = source.dirichlet([alpha] * p.size)
-    return (1.0 - epsilon) * p + epsilon * np.asarray(
-        noise, dtype=np.float64)
+    try:
+        noise = np.asarray(source.dirichlet([alpha] * p.size),
+                           dtype=np.float64).reshape(-1)
+    except Exception:
+        return p
+    if noise.size != p.size or not np.isfinite(noise).all():
+        return p
+    return (1.0 - epsilon) * p + epsilon * noise
 
 
 def temperature_for_step(step: int, temp_moves: int = TEMP_MOVES,
@@ -321,6 +337,8 @@ def temperature_for_step(step: int, temp_moves: int = TEMP_MOVES,
     # 線B20：壞 step/tau/decay 原 int(NaN) 崩潰或回傳 NaN
     # 溫度使採樣機率全 NaN；非有限回退預設值。
     def _f(v, default):
+        if isinstance(v, bool):
+            return float(default)
         try:
             v = float(v)
         except (TypeError, ValueError):
@@ -330,6 +348,8 @@ def temperature_for_step(step: int, temp_moves: int = TEMP_MOVES,
     temp_moves = max(0, int(_f(temp_moves, TEMP_MOVES)))
     decay_moves = _f(decay_moves, TEMP_DECAY_MOVES)
     tau_init = _f(tau_init, TAU_INIT)
+    if tau_init <= 0:
+        tau_init = float(TAU_INIT)  # 線B27：負起始溫度原全程 argmax
     tau_final = _f(tau_final, TAU_FINAL)
     if step < temp_moves:
         return float(tau_init)
@@ -352,9 +372,12 @@ def sample_action_from_pi(pi, tau: float = 1.0, rng=None) -> int:
     rng 可注入 RandomState/Generator，None 用全域 np.random。
     注意：pi 本身不被修改——訓練目標維持 visits 分布。
     """
-    p = np.asarray(pi, dtype=np.float64).reshape(-1)
+    try:
+        p = np.asarray(pi, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return 158  # 線B27：字串 pi 原崩潰整局蒐集；結束回合保底
     if p.size == 0:
-        return 0
+        return 158
     # 線B20：pi 非有限/負值清理（原 Inf 使 scaled 全 NaN
     # 採樣崩潰）；tau 壞值回退 1.0。
     p = np.where(np.isfinite(p) & (p > 0), p, 0.0)
@@ -374,7 +397,10 @@ def sample_action_from_pi(pi, tau: float = 1.0, rng=None) -> int:
     probs = np.exp(scaled)
     probs /= probs.sum()
     source = rng if rng is not None else np.random
-    return int(source.choice(p.size, p=probs))
+    try:
+        return int(source.choice(p.size, p=probs))
+    except Exception:
+        return int(np.argmax(p))  # 線B27：壞 rng 原崩潰整局
 
 
 def unvisited_q(parent_q: float,
@@ -413,15 +439,18 @@ def gradient_updates_for_episode(
     """
     # 線B20：壞 updates/traj 原 int(NaN/Inf/字串) 崩潰整輪
     # 訓練；壞 explicit 回退 auto、壞 traj 以 0 計（auto 下限 1）。
-    if updates_per_episode is not None:
+    if updates_per_episode is not None and not isinstance(
+            updates_per_episode, bool):
         try:
             _u = float(updates_per_episode)
         except (TypeError, ValueError):
             _u = float("nan")
         if math.isfinite(_u):
-            return max(0, int(_u))
+            return max(0, min(MAX_EXPLICIT_UPDATES_PER_EPISODE,
+                              int(_u)))
     try:
-        _t = float(traj_len)
+        _t = float(traj_len) if not isinstance(
+            traj_len, bool) else 0.0
     except (TypeError, ValueError):
         _t = 0.0
     auto = (int(_t) if math.isfinite(_t) else 0) \
@@ -1474,9 +1503,19 @@ def lr_for_episode(base_lr: float, ep: int, episodes: int,
     if not math.isfinite(min_ratio):
         min_ratio = 0.1
     min_ratio = max(0.0, min(1.0, min_ratio))
+    def _num(v, default):
+        if isinstance(v, bool):
+            return default
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return default
+        return v if math.isfinite(v) else default
+    episodes = _num(episodes, 1)
+    ep = _num(ep, 1)
     if episodes <= 1:
         return float(base_lr)
-    t = min(1.0, max(0.0, (ep - 1) / max(1, episodes - 1)))
+    t = min(1.0, max(0.0, (ep - 1) / max(1.0, episodes - 1)))
     cos = 0.5 * (1.0 + math.cos(math.pi * t))
     return float(base_lr * (min_ratio + (1.0 - min_ratio) * cos))
 

@@ -142,7 +142,7 @@ def format_throughput(episodes, elapsed_sec, workers=1,
         baseline = float(baseline_eps_per_sec)
     except (TypeError, ValueError):
         baseline = 0.0
-    if baseline > 0 and rate > 0:
+    if math.isfinite(baseline) and baseline > 0 and rate > 0:
         text += (f"；相對 baseline {baseline:.3f} episodes/sec "
                  f"量測加速比 x{rate / baseline:.2f}"
                  "（量測值，非保證，隨機器/牌組/sims 變動）")
@@ -159,11 +159,20 @@ def measure_throughput(collect_fn, episodes, workers=1,
     format_throughput 字串。clock 可注入（測試）。
     """
     episodes = max(0, _coerce_int(episodes) or 0)
-    start = clock()
+    try:
+        start = float(clock())
+    except Exception:
+        start = 0.0
     result = collect_fn(episodes)
-    elapsed = max(0.0, clock() - start)
+    try:
+        elapsed = max(0.0, float(clock()) - start)
+    except Exception:
+        elapsed = 0.0
+    if not math.isfinite(elapsed):
+        elapsed = 0.0
     done = result if isinstance(result, int) and not isinstance(
         result, bool) else episodes
+    done = max(0, min(done, episodes)) if episodes else max(0, done)
     return {"episodes": int(done), "elapsed_sec": elapsed,
             "episodes_per_sec": episodes_per_second(done, elapsed),
             "workers": _coerce_int(workers) or 1,
@@ -178,7 +187,9 @@ def plan_episode_rounds(episodes, workers) -> list:
     （等同單程序逐局更新節奏）。
     """
     episodes = max(0, _coerce_int(episodes) or 0)
-    size = max(1, _coerce_int(workers) or 1)
+    # 線B27：workers 超大原一輪塞入全部局共用陳舊快照，
+    # 且 range list 無界；夾至 MAX_WORKERS（resolve 同上限）
+    size = max(1, min(MAX_WORKERS, _coerce_int(workers) or 1))
     return [list(range(start, min(episodes, start + size - 1) + 1))
             for start in range(1, episodes + 1, size)]
 
@@ -197,11 +208,20 @@ def validate_episode_result(result) -> list:
     for key in ("episode", "winner", "steps", "samples"):
         if key not in result:
             problems.append(f"缺少欄位 {key}")
+    # 線B27：episode/winner/steps 型別未驗，bool/字串原放行
+    # 進統計與排序（episode 字串使彙總排序崩潰）
+    if not isinstance(result.get("episode"), int) or isinstance(
+            result.get("episode"), bool):
+        problems.append("episode 不是整數")
+    if result.get("winner") not in (0, 1, None) or isinstance(
+            result.get("winner"), bool):
+        problems.append("winner 不是 0/1/None")
     samples = result.get("samples")
     if not isinstance(samples, list):
         problems.append("samples 不是 list")
         return problems
-    if result.get("steps") != len(samples):
+    if result.get("steps") != len(samples) or isinstance(
+            result.get("steps"), bool):
         problems.append("steps 與 samples 長度不一致")
     for idx, sample in enumerate(samples):
         if not (isinstance(sample, (tuple, list))
@@ -214,7 +234,13 @@ def validate_episode_result(result) -> list:
             problems.append(f"samples[{idx}] state 不是四元組")
             continue
         for part, shape in zip(state, STATE_SHAPES):
-            arr = np.asarray(part, dtype=np.float64)
+            try:
+                arr = np.asarray(part, dtype=np.float64)
+            except (TypeError, ValueError):
+                # 線B27：字串 state 原驗證本身崩潰而非回問題清單，
+                # 主程序無法降級重蒐集
+                problems.append(f"samples[{idx}] state 非數值")
+                continue
             if arr.shape != shape:
                 problems.append(
                     f"samples[{idx}] state shape "
@@ -223,7 +249,11 @@ def validate_episode_result(result) -> list:
                 # 線B22：NaN/Inf 狀態原放行進 buffer 污染訓練
                 problems.append(
                     f"samples[{idx}] state 含非有限值")
-        pi_arr = np.asarray(pi, dtype=np.float64).reshape(-1)
+        try:
+            pi_arr = np.asarray(pi, dtype=np.float64).reshape(-1)
+        except (TypeError, ValueError):
+            problems.append(f"samples[{idx}] pi 非數值")
+            continue
         if pi_arr.shape != (PI_SIZE,):
             problems.append(f"samples[{idx}] pi shape 不是 ({PI_SIZE},)")
         elif not np.isfinite(pi_arr).all() or (pi_arr < 0).any():
@@ -233,7 +263,8 @@ def validate_episode_result(result) -> list:
                   or pi_arr.sum() == 0.0):
             problems.append(f"samples[{idx}] pi 總和不是約 1")
         try:
-            if not -1.0 <= float(target) <= 1.0:
+            if isinstance(target, bool) or not (
+                    -1.0 <= float(target) <= 1.0):
                 problems.append(f"samples[{idx}] target 超出 [-1,1]")
         except (TypeError, ValueError):
             problems.append(f"samples[{idx}] target 不是數值")
@@ -315,7 +346,9 @@ def snapshot_state_dict(state_dict) -> dict:
     權重時污染已排入佇列的快照。
     """
     snapshot = {}
-    for key, value in dict(state_dict or {}).items():
+    if not isinstance(state_dict, dict):
+        return snapshot  # 線B27：非 dict 原 dict() 轉換崩潰
+    for key, value in state_dict.items():
         if hasattr(value, "detach"):
             snapshot[key] = value.detach().cpu().numpy().copy()
         else:
@@ -390,7 +423,8 @@ def init_worker(context) -> None:
     global _WORKER_EVALUATOR
     global _WORKER_OPPONENT_MODEL, _WORKER_OPPONENT_EVALUATOR
     limit_worker_threads()
-    _WORKER_CONTEXT = dict(context or {})
+    _WORKER_CONTEXT = dict(context) if isinstance(
+        context, dict) else {}  # 線B27：字串 context 原崩潰
     _WORKER_DB = None
     _WORKER_MODEL = None
     _WORKER_EVALUATOR = None
@@ -422,7 +456,7 @@ def _worker_evaluator(state_dict_snapshot):
         _WORKER_MODEL = SVAlphaNetV2()
         _WORKER_EVALUATOR = make_torch_evaluator(
             _WORKER_MODEL, torch.device("cpu"))
-    if state_dict_snapshot:
+    if isinstance(state_dict_snapshot, dict) and state_dict_snapshot:
         _WORKER_MODEL.load_state_dict({
             key: torch.from_numpy(np.array(value, copy=True))
             for key, value in state_dict_snapshot.items()})
@@ -448,7 +482,7 @@ def _worker_opponent_evaluator(state_dict_snapshot):
         _WORKER_OPPONENT_MODEL = SVAlphaNetV2()
         _WORKER_OPPONENT_EVALUATOR = make_torch_evaluator(
             _WORKER_OPPONENT_MODEL, torch.device("cpu"))
-    if state_dict_snapshot:
+    if isinstance(state_dict_snapshot, dict) and state_dict_snapshot:
         _WORKER_OPPONENT_MODEL.load_state_dict({
             key: torch.from_numpy(np.array(value, copy=True))
             for key, value in state_dict_snapshot.items()})
@@ -479,19 +513,38 @@ def collect_episode_task(task) -> dict:
     if _WORKER_CONTEXT is None:
         raise RuntimeError(
             "worker context 未初始化（init_worker 未執行）")
+    if not isinstance(task, dict):
+        raise ValueError("collect_episode_task task 不是 dict")
     start = time.monotonic()
+    # 線B27：seed 字串/NaN/bool 原 int() 崩潰 worker 整批降級
+    # 後主程序重蒐集同樣崩潰；壞 seed 視同未指定。
     seed = task.get("seed")
+    if isinstance(seed, bool):
+        seed = None
+    elif seed is not None:
+        try:
+            seed = int(seed)
+        except (TypeError, ValueError, OverflowError):
+            seed = None
     if seed is not None:
         random.seed(seed)
-        np.random.seed(int(seed) % (2 ** 32))
+        np.random.seed(seed % (2 ** 32))
         try:
             import torch
-            torch.manual_seed(int(seed) % (2 ** 63))
+            torch.manual_seed(seed % (2 ** 63))
         except Exception:
             pass
     ctx = _WORKER_CONTEXT
     db = _worker_db()
-    decks = ctx["decks"]
+    decks = ctx.get("decks")
+    if not isinstance(decks, (list, tuple)) or not decks:
+        raise ValueError("worker context decks 缺失/格式錯誤")
+    for _k in ("i0", "i1"):
+        _idx = task.get(_k)
+        if not isinstance(_idx, int) or isinstance(_idx, bool) \
+                or not (0 <= _idx < len(decks)):
+            raise ValueError(
+                f"collect_episode_task {_k} 索引越界：{_idx!r}")
     evaluator = _worker_evaluator(task.get("state_dict"))
     opponent_source = task.get("opponent_source") or "current"
     main_side = None
