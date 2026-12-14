@@ -36,7 +36,7 @@ LOSS_REWARD = -1.0
 DRAW_REWARD = -0.3  # Step132 和局雙方各扣（非零和，防拖和）
 HP_SHAPING_WEIGHT = 0.15  # Step133 進攻加強
 BOARD_SHAPING_WEIGHT = 0.10  # Step133 進攻加強
-PASS_PENALTY = 0.05  # 有可打牌卻空過每步扣
+PASS_PENALTY = 0.02  # Step135 降至0.02且僅T>=4滿PP未用才扣（護控制牌）
 TURN_EFFICIENCY_WEIGHT = 0.10  # Step132 加強
 MAX_TURNS = 40
 EFFICIENCY_HORIZON = 20  # 多數對局10回合內分勝負，效率以20回合遞減
@@ -77,11 +77,11 @@ def outcome_reward(winner, player) -> float:
 
 
 def shaping_scale(total_steps=0) -> float:
-    """Step134 shaping衰減：熱身期全額，5萬步降至20%低值，
-    後期以勝負為主避免shaping主導策略。"""
+    """Step134/135 shaping衰減：熱身期全額，5萬步降至10%低值
+    （hydrogen：後期純勝負為主才學得會賣血斬殺）。"""
     try: t=max(0.0,float(total_steps or 0))
     except (TypeError,ValueError): t=0.0
-    return max(0.2, 1.0-0.8*min(1.0,t/50000.0))
+    return max(0.1, 1.0-0.9*min(1.0,t/50000.0))
 
 def hp_shaping(hp, player, scale=1.0) -> float:
     """血量差 shaping：0.10 * clamp(血量差/20)（對稱）。"""

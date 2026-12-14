@@ -101,3 +101,6 @@ CR分差+沙盒重設+模型選擇（Nai要求，瘦身單人）：CR基礎±15�
 
 ## Step134
 採納Gemini hydrogen建議（已驗證）：沙盒訓練lr 1e-3→3e-4（AdamW+梯度裁切1.0沿用）、buffer新樣本累積達512才訓練（cumulative_added追蹤，截斷不誤判）、replay ratio=1.0（steps≈新樣本/128封頂64）；空過遮罩/pi封頂熱身退火（訓練步數<=2000全額、10000解除，pi封頂0.05→0.50，空過懲罰0.05保留，步數持久化data/sandbox_train_state.json）；shaping權重衰減（血差/場面5萬步降至20%，potential_shaping F=γΦ'-Φ）；log監控entropy/費用利用率/平均結束回合/有牌空過率/guard/訓練步數（對規則AI勝率無現成對照局明示不捏造）。實跑test_step134 4項OK（累積10/512未訓練、shaping 0.175→0.035），回歸55/132/133 OK。未推送。
+
+## Step135
+Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：沙盒訓練loss改AWR階段一（advantage標準化權重clip exp(A/0.5)<=20、action=argmax pi、entropy0.015→0.005、Huber value，log印AWR-ESS/valueEV，NaN中止不寫權重）取代pi自我蒸餾；探索採樣課程率P1 0.15/P2 0.10/P3 0.05 T=0.5（guard遮罩不空過、回放局貪婪）；PFSP權重（匯入保底15%/主流35%/餘50%高CR低勝率）用於訓練樣本保留加權抽樣不動CR賽程；空過懲罰0.02且僅T>=4滿PP、shaping衰減至10%、和局-0.3維持、效率0.10維持（Nai提速要求）；training_health警戒門檻log、validation_match_plan固定140局計畫。延後：GAE/buffer新欄位、自動回滾刪checkpoint、驗證集自動執行（理由見STEP135_REPORT）。實跑test_step135 5項OK，回歸55/132/133/134/78 OK（59四錯誤同基準）。未推送，待實機看AWR-ESS/EV與警戒log。

@@ -1531,6 +1531,19 @@ def run_round(state, db, meta_pool=None,
     schedule = schedule_round(state["agents"], games_per_agent,
                               rng=rng)
     by_id = {a["id"]: a for a in state["agents"]}
+    # Step135 PFSP 樣本權重（匯入/主流保底+高CR低勝率加權）
+    try:
+        from curriculum import pfsp_deck_weights as _pfsp
+        _agents_list = list(state["agents"])
+        _pfsp_w = _pfsp([{
+            "origin": a.get("origin"), "cr": a.get("cr"),
+            "winrate": (a.get("wins", 0) / a["games"]
+                        if a.get("games") else None)}
+            for a in _agents_list])
+        _pfsp_by_id = {a["id"]: w * len(_agents_list)
+                       for a, w in zip(_agents_list, _pfsp_w)}
+    except Exception:
+        _pfsp_by_id = {}
     # Step66：先固定每局種子（順序同舊版逐局抽種子），
     # 平行分批打局後依賽程順序套用結果，CR 與單程序等價
     for match in schedule:
@@ -1547,6 +1560,7 @@ def run_round(state, db, meta_pool=None,
     # batch 大小），不走 spawn 貪婪 worker。
     model_batch = None
     training_samples_all = []
+    training_sample_weights_all = []
     training_samples_collected_total = 0
     batch_stats = {"evaluator_calls": 0, "states_evaluated": 0,
                    "max_batch_size": 0}
@@ -1609,6 +1623,9 @@ def run_round(state, db, meta_pool=None,
                         "deck_ids_b": list(agent_b["deck_ids"]),
                         "a_is_first": match["a_is_first"],
                         "seed": match["seed"],
+                        "sample_weight": (
+                            _pfsp_by_id.get(match["a_id"], 1.0)
+                            + _pfsp_by_id.get(match["b_id"], 1.0)) / 2.0,
                         "player_names": (
                             [agent_a["name"], agent_b["name"]]
                             if match["a_is_first"]
@@ -1624,18 +1641,31 @@ def run_round(state, db, meta_pool=None,
                 if played_batch.get("metrics"):
                     _m=played_batch["metrics"]
                     log(f"[監控] entropy={_m.get('entropy')} 費用利用率={_m.get('pp_utilization')} 平均結束回合={_m.get('avg_end_turn')} 有牌空過率={_m.get('pass_with_play_rate')} guard={_m.get('guard')} 訓練步數={_m.get('total_steps')} 對規則AI勝率=無對照局")
+                    from shared_model import training_health as _th
+                    _health = _th(_m)
+                    if not _health["ok"]:
+                        log("[監控警戒] " + "；".join(_health["alerts"])
+                            + "（持續警戒請停訓檢查/還原備份模型）")
                 _block_samples = played_batch.get("samples") or []
                 training_samples_collected_total += len(
                     _block_samples)
                 training_samples_all.extend(_block_samples)
+                training_sample_weights_all.extend(
+                    played_batch.get("sample_weights")
+                    or [1.0] * len(_block_samples))
                 # 記憶體封頂：2100 局/輪全樣本可達十餘萬筆，
                 # 超過抽樣上限兩倍即中途抽樣保留上限筆數
                 _sample_cap = max(
                     0, int(training_samples_per_round or 0))
                 if _sample_cap and len(training_samples_all) \
                         > _sample_cap * 2:
-                    training_samples_all = rng.sample(
-                        training_samples_all, _sample_cap)
+                    from shared_model import weighted_sample_indices as _wsi
+                    _keep = _wsi(training_sample_weights_all,
+                                 _sample_cap, rng=rng)
+                    training_samples_all = [
+                        training_samples_all[i] for i in _keep]
+                    training_sample_weights_all = [
+                        training_sample_weights_all[i] for i in _keep]
                 for key in batch_stats:
                     if key == "max_batch_size":
                         batch_stats[key] = max(
@@ -1804,7 +1834,9 @@ def run_round(state, db, meta_pool=None,
         cap = max(0, int(training_samples_per_round or 0))
         sampled = training_samples_all
         if cap and len(sampled) > cap:
-            sampled = rng.sample(sampled, cap)
+            from shared_model import weighted_sample_indices as _wsi2
+            _keep = _wsi2(training_sample_weights_all, cap, rng=rng)
+            sampled = [sampled[i] for i in _keep]
         elif not cap:
             sampled = []
         if sampled:
@@ -1827,7 +1859,7 @@ def run_round(state, db, meta_pool=None,
                     "針對性訓練將混入更新）")
                 from shared_model import train_on_sandbox_buffer
                 _tr = train_on_sandbox_buffer(base_dir=base_dir, weights_path=weights_path)
-                log("[天梯沙盒] 模型參數更新：" + (f"{_tr['steps']}步 loss={_tr['loss']} 變化={_tr['param_delta']} 指紋{_tr['fingerprint_before']}→{_tr['fingerprint_after']}" if _tr.get("ok") else f"未更新 {_tr.get('error')}"))
+                log("[天梯沙盒] 模型參數更新：" + (f"{_tr['steps']}步 loss={_tr['loss']} AWR-ESS={_tr.get('awr_ess')} valueEV={_tr.get('value_ev')} 變化={_tr['param_delta']} 指紋{_tr['fingerprint_before']}→{_tr['fingerprint_after']}" if _tr.get("ok") else f"未更新 {_tr.get('error')}"))
             else:
                 log("[天梯沙盒] 警告：回饋樣本存檔失敗："
                     f"{training_store.get('error')}")

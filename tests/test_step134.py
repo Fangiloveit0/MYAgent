@@ -30,12 +30,12 @@ class T(unittest.TestCase):
         self.assertLessEqual(float(sm.training_pi(logits,mask,guard=1.0)[158]),0.051)
         self.assertGreater(float(sm.training_pi(logits,mask,guard=0.0)[158]),0.4)
         # 空過懲罰保留
-        self.assertEqual(rs.PASS_PENALTY,0.05)
+        self.assertEqual(rs.PASS_PENALTY,0.02)  # Step135
     def test_shaping_decay_potential(self):
-        self.assertEqual(rs.shaping_scale(0),1.0); self.assertAlmostEqual(rs.shaping_scale(50000),0.2)
+        self.assertEqual(rs.shaping_scale(0),1.0); self.assertAlmostEqual(rs.shaping_scale(50000),0.1)  # Step135
         early=rs.state_shaping([20,10],[20,0],0,total_steps=0)
         late=rs.state_shaping([20,10],[20,0],0,total_steps=50000)
-        self.assertGreater(early,late); self.assertAlmostEqual(late/early,0.2,places=5)
+        self.assertGreater(early,late); self.assertAlmostEqual(late/early,0.1,places=5)
         self.assertAlmostEqual(rs.potential_shaping(0.1,0.2),0.99*0.2-0.1)
         print(f"[diag] shaping early={early:.4f} late={late:.4f}")
     def test_metrics_wiring(self):

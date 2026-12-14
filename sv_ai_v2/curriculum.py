@@ -226,3 +226,94 @@ def curriculum_summary(episodes: int, num_decks: int,
             sum(p.count(user_index) for p in back_pairs)
             / (2 * len(back_pairs)), 4)
     return summary
+
+
+# Step135 Gemini hydrogen：PFSP 樣本權重與課程階段（純函式）
+PFSP_IMPORTED_FLOOR = 0.15   # 匯入牌組保底佔比
+PFSP_META_FLOOR = 0.35       # 主流代表保底佔比（每套>=2.5%）
+PFSP_REST = 0.50             # 餘依高CR低勝率加權
+
+def pfsp_deck_weights(entries) -> list:
+    """PFSP 權重（正規化總和1）：entries=[{origin,cr,winrate}]。
+    匯入保底15%、主流代表保底35%（類內均分），餘50%依
+    exp((CR-1500)/300)*(1-WR+0.1)^1.5 分給全部（專打高CR
+    低勝率）；缺類別時保底併入餘額。CR賽程不動，此權重
+    用於訓練樣本保留抽樣，避免改配對破壞天梯公平性。"""
+    entries = list(entries or [])
+    n = len(entries)
+    if n == 0:
+        return []
+    def _origin(e):
+        return str((e or {}).get("origin") or "")
+    imported = [i for i, e in enumerate(entries)
+                if _origin(e) == "user_imported"]
+    meta = [i for i, e in enumerate(entries)
+            if _origin(e) == "representative"]
+    w = [0.0] * n
+    rest = PFSP_REST
+    if imported:
+        for i in imported:
+            w[i] += PFSP_IMPORTED_FLOOR / len(imported)
+    else:
+        rest += PFSP_IMPORTED_FLOOR
+    if meta:
+        for i in meta:
+            w[i] += PFSP_META_FLOOR / len(meta)
+    else:
+        rest += PFSP_META_FLOOR
+    raw = []
+    for e in entries:
+        try: cr = float((e or {}).get("cr") or 1500)
+        except (TypeError, ValueError): cr = 1500.0
+        try: wr = float((e or {}).get("winrate"))
+        except (TypeError, ValueError): wr = 0.5
+        wr = min(1.0, max(0.0, wr))
+        raw.append(math.exp((cr - 1500.0) / 300.0)
+                   * (1.0 - wr + 0.1) ** 1.5)
+    total = sum(raw) or 1.0
+    for i in range(n):
+        w[i] += rest * raw[i] / total
+    s = sum(w) or 1.0
+    return [x / s for x in w]
+
+def sandbox_curriculum_phase(total_steps=0) -> dict:
+    """課程階段（依訓練步數，對齊 guard 退火）：
+    P1<=2000 搶血熱身、P2 變體、P3>=10000 實戰；
+    控制牌比例上限與探索率隨階段調整。"""
+    try: t = float(total_steps or 0)
+    except (TypeError, ValueError): t = 0.0
+    if t <= 2000:
+        return {"phase": "P1", "control_cap": 0.10, "explore": 0.15}
+    if t >= 10000:
+        return {"phase": "P3", "control_cap": 0.25, "explore": 0.05}
+    return {"phase": "P2", "control_cap": 0.20, "explore": 0.10}
+
+def validation_match_plan(meta_names, seeds=(135001, 135002)) -> list:
+    """固定驗證集計畫（hydrogen）：35組配對x先後互換x2種子
+    =140局，種子固定可重現。僅產生計畫，不自動暫停沙盒
+    執行（無規則AI對照接線前不假裝已驗證）。"""
+    names = list(meta_names or [])
+    if len(names) < 2:
+        return []
+    pairs = []
+    n = len(names)
+    for i in range(n):
+        pairs.append((names[i], names[(i + 1) % n]))
+        pairs.append((names[i], names[(i + n // 2) % n]))
+    # 去重保序，取35組（14套時28組+鏡像7組補滿）
+    seen, uniq = set(), []
+    for p in pairs:
+        if p not in seen:
+            seen.add(p); uniq.append(p)
+    for name in names:
+        if len(uniq) >= 35:
+            break
+        if (name, name) not in seen:
+            uniq.append((name, name))
+    plan = []
+    for a, b in uniq[:35]:
+        for a_first in (True, False):
+            for seed in seeds:
+                plan.append({"deck_a": a, "deck_b": b,
+                             "a_is_first": a_first, "seed": int(seed)})
+    return plan
