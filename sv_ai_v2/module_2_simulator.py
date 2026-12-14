@@ -700,7 +700,17 @@ class Follower:
         f.can_attack, f.can_face = self.can_attack, self.can_face
         f.ward, f.bane, f.drain = self.ward, self.bane, self.drain
         f.immune_turn, f.sevo_face = self.immune_turn, self.sevo_face
-        f.card_data = self.card_data
+        # Step212D：複製體 card_data 獨立複本（原共用 dict，
+        # 一方費用/身材/關鍵字改寫污染原體與搜尋分支）
+        _cd = dict(self.card_data or {})
+        if isinstance(_cd.get("keywords"), list):
+            _cd["keywords"] = list(_cd["keywords"])
+        if isinstance(_cd.get("effects_v2"), dict):
+            _v2 = dict(_cd["effects_v2"])
+            if isinstance(_v2.get("keywords"), list):
+                _v2["keywords"] = list(_v2["keywords"])
+            _cd["effects_v2"] = _v2
+        f.card_data = _cd
         # Step28C：正常 Follower 直接欄位存取（免 13 次 getattr）；
         # 手刻缺欄位者 AttributeError 後走原 getattr 預設路徑。
         try:
@@ -989,12 +999,23 @@ class Follower:
                     # Step99E：暫時沉默到期還原授予分支（與
                     # temp_keywords 同例；永久沉默無快照，
                     # 此處不執行，授予保持清除）。
-                    self.granted_branches = copy.deepcopy(v)
+                    # 線B5：沉默期間新授予分支不被快照覆寫
+                    _cur = getattr(self, "granted_branches", [])
+                    self.granted_branches = copy.deepcopy(v) + [
+                        b for b in _cur if b not in v]
                 elif k == "perm_keywords":
                     # Step166：暫時沉默到期還原常駐授予清單
-                    self.perm_keywords = list(v)
+                    # 線B5：沉默期間新常駐授予（障壁/免傷等）
+                    # 登記須保留，否則之後暫時授予到期誤清。
+                    self.perm_keywords = list(v) + [
+                        kw for kw in getattr(
+                            self, "perm_keywords", [])
+                        if kw not in v]
                 elif k == "lost_keywords":
-                    self.lost_keywords = list(v)
+                    self.lost_keywords = list(v) + [
+                        kw for kw in getattr(
+                            self, "lost_keywords", [])
+                        if kw not in v]
                 elif k == "damage_cap":
                     # Step154：上限 tuple 還原（bool 化會毀值）
                     self.damage_cap = v or getattr(
@@ -2346,6 +2367,10 @@ class SVHeadlessEnv:
         # 破壞漏斗呼叫，被破壞者必曾在戰場上（召喚
         # 後破壞）；燒牌/捨棄/融合/放逐/回手不經此處。
         _entry = self._reset_cost_mods(dict(card))
+        # Step212D：已破壞身分是原卡，非場上狀態——進化/
+        # 超進化/沉默旗標不入池，召還複本不繼承
+        for _k in ("evolved", "super_evolved", "silenced"):
+            _entry.pop(_k, None)
         _entry["_entered_field"] = True
         self.destroyed_cards[side].append(_entry)
 
@@ -2386,6 +2411,8 @@ class SVHeadlessEnv:
         self._ensure_state()
         tpl = self._reset_cost_mods(dict(chosen))
         tpl.pop("_entered_field", None)  # Step175 複本重新進場
+        for _k in ("evolved", "super_evolved", "silenced"):
+            tpl.pop(_k, None)  # Step212D 複本原卡身分
         if self._normalized_card_type(chosen) == "amulet":
             v2 = tpl.get("effects_v2") or {}
             # Step136：經 _enter_amulet_entity 登記，證據
@@ -2996,14 +3023,16 @@ class SVHeadlessEnv:
                 mask[122 + i] = 1.0
 
         def _attackable(t):
-            return not (getattr(t, "cannot_be_attacked", False)
-                        or getattr(t, "intimidate", False)
-                        or getattr(t, "ambush", False))
+            # 線A5：hp<=0 未清理者不擋守護、不作攻擊目標
+            return t.hp > 0 and not (
+                getattr(t, "cannot_be_attacked", False)
+                or getattr(t, "intimidate", False)
+                or getattr(t, "ambush", False))
         has_ward = any(f.ward and _attackable(f) for f in opp_board)
         for i, f in enumerate(board):
             # Step111B：攻擊力 0 的從者仍可攻擊（0 傷；官方必殺
             # 說明「0 攻必殺仍可破壞敵方從者」為據）。
-            if not f.can_attack or \
+            if f.hp <= 0 or not f.can_attack or \
                     getattr(f, "cannot_attack", False):
                 continue
             _ignore = getattr(f, "ignore_ward", False)
@@ -3216,6 +3245,8 @@ class SVHeadlessEnv:
             # 費用修正，原始消費以 card_data.cost 為準。
             _df_entry = self._reset_cost_mods(
                 dict(f.card_data or {}))
+            for _k in ("evolved", "super_evolved", "silenced"):
+                _df_entry.pop(_k, None)  # Step212D 原卡身分
             _df_entry["_entered_field"] = True  # Step175 入過場
             self.destroyed_followers[side].append(_df_entry)
             self._note_destroyed_card(side, f.card_data)
@@ -3561,7 +3592,7 @@ class SVHeadlessEnv:
             # 在此直接略過護符實體，不回傳。
             _can_amulet = act.get("action_type") in (
                 "destroy_follower", "destroy_opp_follower",
-                "banish_follower")
+                "banish_follower", "bounce_follower")  # 線C5
 
             def _is_self(kind, obj):
                 if kind == "follower":
@@ -5757,6 +5788,11 @@ class SVHeadlessEnv:
                     if val > 0 and target != "my_leader" \
                             and self_follower is not None:
                         self_follower.lose_ambush()
+                        # Step212（Nai）：吸血能力傷害亦回復，
+                        # 回復量看從者攻擊力。
+                        if getattr(self_follower, "drain", False):
+                            self._heal_leader(
+                                p, self_follower.atk)
                 elif atype in ("dmg_follower", "dmg_all_opp"):
                     default = ("all_opp_followers" if atype == "dmg_all_opp"
                                else "chosen_opp_follower")
@@ -5765,7 +5801,24 @@ class SVHeadlessEnv:
                     for _side, f in targets(default):
                         _d = self._damage_follower(_side, f, val)
                         _dealt = _dealt or (_side == opp and _d > 0)
+                        # Step212（Nai）：必殺能力傷害亦破壞
+                        # 對方從者（僅從者之間）。
+                        if val > 0 and _side == opp \
+                                and self_follower is not None \
+                                and getattr(self_follower,
+                                            "bane", False) \
+                                and not self._is_invincible(
+                                    _side, f) \
+                                and not getattr(
+                                    f,
+                                    "cannot_be_destroyed_by_effects",
+                                    False):
+                            f.hp = 0
                     self._flush_simultaneous_damage(_sim_owner)
+                    if _dealt and self_follower is not None \
+                            and getattr(self_follower,
+                                        "drain", False):
+                        self._heal_leader(p, self_follower.atk)
                     # Step111B：潛行從者以能力對敵方從者造成傷害後解除。
                     if _dealt and self_follower is not None:
                         self_follower.lose_ambush()
@@ -5900,6 +5953,10 @@ class SVHeadlessEnv:
                             # 觸發分支以 event_own_turn 限自己回合。
                             self._last_vanished_opp_follower = \
                                 self._snapshot_vanished(f)
+                            # 線C5：自身 banished 分支先發
+                            self.execute_compiled_branches(
+                                f.card_data, trigger="banished",
+                                owner=side, self_follower=f)
                             self._fire_board_triggers(
                                 side, "ally_card_vanished",
                                 context_follower=f)
@@ -5931,6 +5988,25 @@ class SVHeadlessEnv:
                     # （先清空，舊登記不殘留誤作用）。
                     _bounced_own = []
                     for side, f in targets("chosen_opp_follower"):
+                        if self._is_amulet_target(f):
+                            # 線C5：護符回持有者手牌
+                            _card = f.get("card") or {}
+                            if self._remove_amulet_entity(side, f):
+                                if self._is_evidence_card(_card):
+                                    self._sync_evidence_count(
+                                        side, force=True)
+                                if self._is_earth_sigil_card(
+                                        _card):
+                                    self._sync_earth_sigils(
+                                        side, force=True)
+                                if len(self.hands[side]) < MAX_HAND:
+                                    _bc = self._stamp_skybound(
+                                        self._reset_cost_mods(
+                                            dict(_card)), side)
+                                    self.hands[side].append(_bc)
+                                    if side == p:
+                                        _bounced_own.append(_bc)
+                            continue
                         if f not in self.boards[side]:
                             continue
                         self.boards[side].remove(f)
@@ -6334,6 +6410,10 @@ class SVHeadlessEnv:
                             _nc = self._stamp_skybound(
                                 self._reset_cost_mods(
                                     dict(src_card)), p)
+                            for _k in ("evolved", "super_evolved",
+                                       "silenced",
+                                       "_entered_field"):
+                                _nc.pop(_k, None)  # Step212D
                             self.hands[p].append(_nc)
                             _copied.append(_nc)
                     # Step91：登記最後加入手牌者（90074320 天斧的
@@ -6380,6 +6460,9 @@ class SVHeadlessEnv:
                                 self._reset_cost_mods(
                                     dict(_chosen)), p)
                             _nc.pop("_entered_field", None)
+                            for _k in ("evolved", "super_evolved",
+                                       "silenced"):
+                                _nc.pop(_k, None)  # Step212D
                             self.hands[p].append(_nc)
                             _copied.append(_nc)
                     # Step182：複製失敗（滿手/池空）亦清空，
@@ -6459,7 +6542,12 @@ class SVHeadlessEnv:
                         if len(self.hands[p]) >= MAX_HAND:
                             break
                         if act.get("source") == "graveyard":
-                            if self.graveyard[p] <= 0:
+                            # Step212D：墓地數只計被破壞從者；
+                            # 回收法術/護符身分不需也不扣墓地數
+                            if self.graveyard[p] <= 0 and not any(
+                                    self._normalized_card_type(c)
+                                    != "follower"
+                                    for c in self.graveyard_cards[p]):
                                 break
                             # Step72B：墓地有身分時回收真卡
                             # （依 filter_type/token_name 隨機抽），
@@ -6475,9 +6563,13 @@ class SVHeadlessEnv:
                                          or c.get("name") == act.get(
                                              "token_name"))]
                             if pool:
-                                self.graveyard[p] -= 1
                                 chosen = pool[self.rng.randrange(
                                     len(pool))]
+                                if self._normalized_card_type(
+                                        chosen) == "follower":
+                                    if self.graveyard[p] <= 0:
+                                        break
+                                    self.graveyard[p] -= 1
                                 self.graveyard_cards[p].remove(chosen)
                                 _rec = self._stamp_skybound(
                                     self._reset_cost_mods(
@@ -6919,6 +7011,9 @@ class SVHeadlessEnv:
                             len(pool))]
                         tpl = self._reset_cost_mods(dict(chosen))
                         tpl.pop("_entered_field", None)
+                        for _k in ("evolved", "super_evolved",
+                                   "silenced"):
+                            tpl.pop(_k, None)  # Step212D
                         tpl["type"] = "follower"
                         new_f = Follower(tpl, summon_sick=True)
                         self.boards[p].append(new_f)
@@ -7939,7 +8034,8 @@ class SVHeadlessEnv:
                 dealt = self._damage_follower(
                     opp, defender, _atk_atk)
                 if attacker.drain and dealt > 0:
-                    self._heal_leader(p, dealt)
+                    # Step212（Nai）：吸血回復量看攻擊力
+                    self._heal_leader(p, attacker.atk)
                 if not self._is_invincible(p, attacker):
                     self._damage_follower(p, attacker, _def_atk)
                     # Step111B：必殺不看實際傷害——0 傷（攻擊力 0
