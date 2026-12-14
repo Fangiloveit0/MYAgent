@@ -2934,12 +2934,14 @@ class SVHeadlessEnv:
                 constraints, untargeted_alt = \
                     self._fanfare_target_filters(card, tgt_mode)
                 _must = [j for j, f in enumerate(tgt_board)
-                         if getattr(f, "must_be_targeted", False)
+                         if f.hp > 0
+                         and getattr(f, "must_be_targeted", False)
                          and not self._enemy_target_blocked(f)] \
                     if tgt_mode == "opp_follower" else []
                 targetable = [
                     j for j, f in enumerate(tgt_board)
-                    if not (getattr(f, "untargetable", False)
+                    if f.hp > 0
+                    and not (getattr(f, "untargetable", False)
                             or (tgt_mode == "opp_follower"
                                 and (getattr(f, "ambush", False)
                                      or getattr(f, "light_rune", False))))
@@ -2967,7 +2969,7 @@ class SVHeadlessEnv:
                 for _side, _offset in _sides:
                     _ents = self._board_entities(_side)
                     _must = [j for j, (k, o) in enumerate(_ents)
-                             if k == "follower"
+                             if k == "follower" and o.hp > 0
                              and getattr(o, "must_be_targeted", False)
                              and not (getattr(o, "untargetable", False)
                                       or (_side == opp and (
@@ -2977,7 +2979,8 @@ class SVHeadlessEnv:
                     for j, (k, o) in enumerate(_ents):
                         if k == "follower":
                             _ok = (
-                                not (getattr(o, "untargetable", False)
+                                o.hp > 0
+                                and not (getattr(o, "untargetable", False)
                                      or (_side == opp and (
                                          getattr(o, "ambush", False)
                                          or getattr(o, "light_rune", False))))
@@ -3286,22 +3289,26 @@ class SVHeadlessEnv:
             try:
                 for _ in dead:
                     for f in list(self.boards[side]):
-                        if f.hp > 0:
+                        if f.hp > 0 and f in self.boards[side]:
                             self.execute_compiled_branches(
                                 f.card_data,
                                 trigger="ally_follower_destroyed",
                                 owner=side, self_follower=f)
                     self._ensure_state()
                     for entity in list(self.amulet_entities[side]):
-                        self.execute_compiled_branches(
-                            entity["card"],
-                            trigger="ally_follower_destroyed",
-                            owner=side)
+                        if any(e is entity for e in
+                               self.amulet_entities[side]):
+                            self.execute_compiled_branches(
+                                entity["card"],
+                                trigger="ally_follower_destroyed",
+                                owner=side)
                     for emblem in list(self.emblems[side]):
-                        self.execute_compiled_branches(
-                            emblem,
-                            trigger="ally_follower_destroyed",
-                            owner=side)
+                        if any(e is emblem
+                               for e in self.emblems[side]):
+                            self.execute_compiled_branches(
+                                emblem,
+                                trigger="ally_follower_destroyed",
+                                owner=side)
             finally:
                 self._trigger_depth -= 1
         if _vanished:
@@ -3430,6 +3437,9 @@ class SVHeadlessEnv:
             return []
 
         def eligible(f):
+            # 線C6：hp<=0 未清理者不作指定/隨機/全體目標
+            if getattr(f, "hp", 0) <= 0:
+                return False
             if not (self._cost_filter_ok(act, self._follower_cost(f))
                     and self._stat_filter_ok(act, f)):
                 return False
@@ -3573,6 +3583,15 @@ class SVHeadlessEnv:
                     pool.sort(key=lambda f: f.atk + f.hp,
                               reverse=True)
                     got += [(opp, f) for f in pool[:count - 1]]
+                    if len(got) < count:
+                        # 線C6：敵方不足名額補我方最弱者
+                        own = [f for f in self.boards[p]
+                               if eligible(f)
+                               and not getattr(
+                                   f, "untargetable", False)]
+                        own.sort(key=lambda f: f.atk + f.hp)
+                        got += [(p, f) for f in
+                                own[:count - len(got)]]
                 return got
             cand = [f for f in self.boards[p]
                     if eligible(f)
@@ -5037,22 +5056,29 @@ class SVHeadlessEnv:
         self._trigger_depth += 1
         try:
             for f in list(self.boards[side]):
-                if f.hp > 0:
+                # 線D6：結算中離場/死亡者不幽靈觸發
+                # （比照 Step209 回合觸發守衛）
+                if f.hp > 0 and f in self.boards[side]:
                     self.execute_compiled_branches(
                         f.card_data, trigger=trigger, owner=side,
                         self_follower=f,
                         context_follower=context_follower,
                         context_card=context_card)
             for entity in list(self.amulet_entities[side]):
-                self.execute_compiled_branches(
-                    entity["card"], trigger=trigger, owner=side,
-                    context_follower=context_follower,
-                    context_card=context_card)
+                if any(e is entity
+                       for e in self.amulet_entities[side]):
+                    self.execute_compiled_branches(
+                        entity["card"], trigger=trigger,
+                        owner=side,
+                        context_follower=context_follower,
+                        context_card=context_card)
             for emblem in list(self.emblems[side]):
-                self.execute_compiled_branches(
-                    emblem, trigger=trigger, owner=side,
-                    context_follower=context_follower,
-                    context_card=context_card)
+                if any(e is emblem
+                       for e in self.emblems[side]):
+                    self.execute_compiled_branches(
+                        emblem, trigger=trigger, owner=side,
+                        context_follower=context_follower,
+                        context_card=context_card)
         finally:
             self._trigger_depth -= 1
 
@@ -7673,8 +7699,11 @@ class SVHeadlessEnv:
         self._damage_leader(opp, int(eff.get("dmg_face", 0)))
         self._ensure_state()
         self._heal_leader(p, int(eff.get("heal", 0) or 0))
-        if eff.get("ramp", 0) and self.max_pp[p] < 10:
-            self.max_pp[p] += 1
+        if eff.get("ramp", 0):
+            # 線B6：legacy ramp 依 value 增加（原只 +1），
+            # 上限 10 與 compiled ramp 一致；只加上限不加現值。
+            self.max_pp[p] = min(
+                10, self.max_pp[p] + int(eff.get("ramp", 0)))
         dmg_f = eff.get("dmg_follower", 0)
         if dmg_f > 0:
             # Step72B：舊版傷害同樣受障壁/免傷與受傷觸發約束
