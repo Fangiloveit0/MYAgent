@@ -350,3 +350,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step226
 流水線彙整：評估、進化compile、策動合法、攻擊次數、治療compile、沙盒蒐集、傷害compile、連擊compile、融合compile、buffer、增益compile、期間解析。61項 OK。衝突線留pending。
+
+## Step227
+流水線彙整：策動compile、土之印compile、吸血、死靈術compile、信仰compile、爆能compile、訓練守衛。28項 OK。衝突線留pending。

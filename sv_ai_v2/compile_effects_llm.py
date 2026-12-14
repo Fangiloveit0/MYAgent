@@ -665,6 +665,14 @@ _TRIGGER_MARKERS = [
     ("手牌中自己的從者超進化時", "hand_ally_super_evolved"),
     ("手牌中自己的從者進化時", "hand_ally_evolved"),
     ("手牌中自己使用卡片時", "hand_card_played"),
+    # 線C18：手牌土之秘術監視（原誤歸 fanfare 打出即發）
+    ("手牌中：當自己發動土之秘術時", "hand_earth_rite"),
+    ("手牌中：自己發動土之秘術時", "hand_earth_rite"),
+    ("手牌中，當自己發動土之秘術時", "hand_earth_rite"),
+    ("手牌中自己發動土之秘術時", "hand_earth_rite"),
+    ("當自己發動土之秘術時", "hand_earth_rite"),
+    ("自己發動土之秘術時", "hand_earth_rite"),
+    ("敵方發動土之秘術時", "unsupported"),
     # sim 無 hand_start_of_turn：安全抑制，不誤歸場上開始
     ("手牌中自己的回合開始時", "unsupported"),
     ("手牌中自己回合開始時", "unsupported"),
@@ -679,6 +687,15 @@ _TRIGGER_MARKERS = [
     ("當此卡在戰場上消失時", "banished"),
     ("此卡在戰場上消失時", "banished"),
     ("當自己的從者攻擊時", "ally_attack"),
+    # 線G18：爆能監視（sim enhance_played 已有，原無標記被
+    # 「使用卡片時」子字串切碎誤 unsupported）；敵方版未建模抑制
+    ("當自己以爆能強化使用卡片時", "enhance_played"),
+    ("自己以爆能強化使用卡片時", "enhance_played"),
+    ("當自己以爆能強化打出卡片時", "enhance_played"),
+    ("自己以爆能強化打出卡片時", "enhance_played"),
+    ("以爆能強化使用卡片時", "enhance_played"),
+    ("敵方以爆能強化使用卡片時", "unsupported"),
+    ("敵方以爆能強化打出卡片時", "unsupported"),
     ("自己進行護符策動時", "amulet_act"),
     # 線A20：融合觸發句式（原缺標記，【融合】標頭卡誤歸
     # fanfare 打出即發、無標頭則整段遺失/unsupported）。
@@ -1017,6 +1034,8 @@ _VALUE_SOURCES = [
     (r"(?:自己的)?(?<!敵方)PP最大值", "max_pp"),
     # Step34A
     (r"證據數量|證據數", "evidence_count"),
+    # 線A22：等同於信仰值（敵方信仰無 metric，不臆測）
+    (r"(?<!敵方)信仰值", "faith_count"),
     (r"連携數量|連携數", "rally_count"),
     (r"回合數|目前回合", "turn"),
     (r"缺少的生命|已損失的生命", "hp_missing"),
@@ -2725,10 +2744,31 @@ def _extract_actions(segment: str, token_stat_map=None):
                        rf"[^。；;]{{0,6}}【?{zh}】?", seg) and not any(
                 a.get("keyword") == en for a in acts):
             needs_llm = True
-    if m := re.search(r"土之印\+" + _NUM, seg) or \
-            re.search(r"(?:獲得|增加|召喚)" + _NUM + r"個土之印", seg) or \
-            re.search(r"將" + _NUM + r"個土之印加入(?:自己的)?(?:戰場上|場上|戰場)", seg):
-        acts.append(_act("add_earth_sigil", _n(m.group(1))))
+    # 線C18：土之印增減逐筆（原只取第一筆、敵方/雙方誤歸
+    # 自己、負值遺失）；side=opp sim 已支援，雙方拆兩筆。
+    for m in re.finditer(
+            r"(雙方各|自己與敵方各|敵方與自己各)?"
+            r"(?:土之印([+-])" + _NUM
+            + r"|(使)?(敵方)?(?:獲得|增加|召喚)" + _NUM + r"個土之印"
+            + r"|將" + _NUM + r"個土之印加入(敵方|自己的)?(?:戰場上|場上|戰場)"
+            + r"|(使)?(敵方)?失去" + _NUM + r"個土之印)", seg):
+        _both = bool(m.group(1))
+        if m.group(2):
+            _val = _n(m.group(3)) * (1 if m.group(2) == "+" else -1)
+            _opp = False
+        elif m.group(6):
+            _val, _opp = _n(m.group(6)), bool(m.group(5))
+        elif m.group(7):
+            _val, _opp = _n(m.group(7)), m.group(8) == "敵方"
+        else:
+            _val, _opp = -_n(m.group(11)), bool(m.group(10))
+        if _both:
+            acts.append(_act("add_earth_sigil", _val))
+            acts.append(_act("add_earth_sigil", _val, side="opp"))
+        elif _opp:
+            acts.append(_act("add_earth_sigil", _val, side="opp"))
+        else:
+            acts.append(_act("add_earth_sigil", _val))
     if m := re.search(r"魔力增幅\+" + _NUM, seg) or \
             re.search(r"手牌[^。；;]*魔力增幅" + _NUM + r"次", seg) or \
             re.search(r"(?:進行|獲得)魔力增幅" + _NUM + r"次", seg):
@@ -2823,12 +2863,27 @@ def _extract_actions(segment: str, token_stat_map=None):
             acts.append(_act("gain_keyword", keyword=_kw, target=_tgt,
                              duration=duration))
     # 破壞此護符（策動自毀）/破壞1個護符（任一）
-    if re.search(r"(?:破壞|消滅)(?:此護符|這個護符|自身護符)", seg):
+    # 線G19：破壞這張卡片/此卡（策動自毀，覆寫卡陽光耳飾/
+    # 完美之錶以 destroy_amulet self 表達）原靜默丟棄。
+    if re.search(r"(?:破壞|消滅)(?:此護符|這個護符|自身護符"
+                 r"|這張卡片|此卡)", seg):
         acts.append(_act("destroy_amulet", target="self"))
     elif re.search(r"(?:破壞|消滅)(?:1個|指定1個)護符", seg) \
             and "隨機" not in seg:
         acts.append(_act("destroy_amulet", target="chosen_any_follower"))
 
+    # 線D21：墓地/影子增加（sim gain_graveyard，side=opp
+    # 作用敵方）；原全 needs_llm 無動作，同段有其他動作時
+    # 靜默丟棄。覆寫卡「回合結束墓地+2」即此寫法。
+    for m in re.finditer(
+            r"(敵方|自己的?)?(?:墓地|影子)\+(\d+)"
+            r"|使(敵方|自己的?)?墓地增加(\d+)張?"
+            r"|獲得(\d+)個影子", seg):
+        _side = m.group(1) or m.group(3) or ""
+        _val = int(m.group(2) or m.group(4) or m.group(5))
+        acts.append(_act("gain_graveyard", _val,
+                         **({"side": "opp"}
+                            if _side == "敵方" else {})))
     # --- Step70 新增句式 ---
     # 亡者召還_N（可多次：發動3次「亡者召還_2」/亡者召還_4與_2）
     for m in re.finditer(r"亡者召還[_\s]*(\d+)", seg):
@@ -3011,8 +3066,21 @@ def _extract_actions(segment: str, token_stat_map=None):
                                  target="all_other_my_followers",
                                  duration=duration))
     # 信仰值增減（消耗由 condition faith 處理；+N 為獲得）
-    if m := re.search(r"信仰值\+" + _NUM, seg):
-        acts.append(_act("gain_faith", _n(m.group(1))))
+    # 線A22：多筆全取（原只取第一筆）、敵方信仰 side=opp
+    # （原誤加自己）、信仰+N/獲得N點信仰值/信仰值增加N
+    # 變體；敵方信仰值-N 為扣敵方動作（非自己消耗條件）。
+    for m in re.finditer(
+            r"(敵方|對手)?(?:使)?(?:信仰值|信仰)\+" + _NUM
+            + r"|獲得" + _NUM + r"點信仰值"
+            + r"|信仰值增加" + _NUM, seg):
+        _val = _n(m.group(2) or m.group(3) or m.group(4))
+        acts.append(_act(
+            "gain_faith", _val,
+            **({"side": "opp"} if m.group(1) else {})))
+    for m in re.finditer(
+            r"(?:使)?(?:敵方|對手)信仰值-" + _NUM, seg):
+        acts.append(_act("gain_faith", -_n(m.group(1)),
+                         side="opp"))
     # 具名召喚：多具名/無引號（查表；查不到 needs_llm，數量正確）
     _unnamed_summon = [a for a in acts
                        if a["action_type"] == "summon_follower"
@@ -3140,13 +3208,14 @@ _THRESHOLD_CLAUSE_PATTERNS = [
     r"敵方墓地(?:為|有)?\d+張(?:以上|以下)",
     r"(?<!敵方)(?:自己的|自己)?墓地(?:為|有)?\d+張(?:以上|以下)",
     r"墓地有\d+張以上",
-    r"土之印(?:為|有)?\d+個以上",
+    r"(?:敵方|自己的|自己)?土之印(?:數量)?(?:為|有)?\d+個(?:以上|以下)",
+    r"(?:敵方|自己的|自己)?(?:場上|戰場上)?沒有土之印",
     r"PP最大值(?:為)?\d+以上",
     r"敵方(?:場上|戰場上)沒有從者",
     r"(?:自己的場上|自己場上|(?<!敵方)場上)沒有(?:自己的)?從者",
     r"敵方手牌(?:為)?0張|敵方沒有手牌",
     r"(?<!敵方)手牌(?:為)?0張|沒有手牌",
-    r"場上有土之印|場上有護符|敵方場上有守護從者|敵方場上有護符",
+    r"(?:敵方|自己的|自己)?(?:場上|戰場上)?有土之印|場上有護符|敵方場上有守護從者|敵方場上有護符",
     r"手牌中有(?:法術|從者)",
     r"(?:自己的)?墓地有從者|敵方墓地有從者",
     r"原始(?:消費|費用)(?:為)?\d+的(?:卡片|從者)(?:張數|數量)?(?:為|有)?\d+(?:張|個)?以上",
@@ -3217,8 +3286,20 @@ def _segment_condition(segment: str):
         return "unsupported", 0, "", ">="
     if m := re.search(r"爆能強化[_\s]*(\d+)", segment):
         return "enhance", int(m.group(1)), "", ">="
-    if m := re.search(r"信仰[_\s]*(\d+)", segment) or \
-            re.search(r"使信仰值-(\d+)", segment):
+    # 線A22：信仰條件分流（原僅【信仰_N】/使信仰值-N，
+    # 其餘句式獎勵免費執行）：未滿/不足/以下為非消耗
+    # threshold；消耗N點/信仰值-N 為消耗型 faith；
+    # 信仰值N以上（無消耗）為非消耗 threshold。
+    if m := re.search(r"信仰值(?:未滿|不足|小於)(\d+)", segment):
+        return "threshold", int(m.group(1)), "faith_count", "<"
+    if m := re.search(r"信仰值(?:為)?(\d+)以下", segment):
+        return "threshold", int(m.group(1)), "faith_count", "<="
+    if m := re.search(r"消耗(\d+)點信仰", segment) or \
+            re.search(r"(?<!敵方)(?<!對手)信仰值-(\d+)", segment):
+        return "faith", int(m.group(1)), "", ">="
+    if m := re.search(r"信仰值(?:為)?(\d+)以上", segment):
+        return "threshold", int(m.group(1)), "faith_count", ">="
+    if m := re.search(r"信仰[_\s]*(\d+)", segment):
         return "faith", int(m.group(1)), "", ">="
     if "解放奧義" in segment:
         return "skybound", 15, "", ">="
@@ -3243,8 +3324,24 @@ def _segment_condition(segment: str):
             re.search(r"消耗(\d+)個土之印", segment):
         return "earth_rite", int(m.group(1)), "", ">="
     if m := re.search(r"死靈術[_\s]*(\d+)", segment) or \
-            re.search(r"消耗墓地[^。]*?(\d+)", segment):
+            re.search(r"消耗墓地[^。]*?(\d+)", segment) or \
+            re.search(r"消耗(\d+)(?:張墓地|個影子)", segment):
+        # 線D21：「消耗4張墓地卡片」「消耗2個影子」原未認，
+        # 收益無條件免費執行（影子=墓地計數，同 sim）。
         return "necromancy", int(m.group(1)), "", ">="
+    if m := re.search(r"敵方影子(?:數量)?(?:為|有)?(\d+)(?:個)?以上",
+                      segment):
+        return "threshold", int(m.group(1)), "opp_graveyard", ">="
+    if m := re.search(r"(?:自己的)?影子(?:數量)?(?:為|有)?(\d+)"
+                      r"(?:個)?以上", segment):
+        # 線D21：影子數量門檻原遺失無條件執行
+        return "threshold", int(m.group(1)), "my_graveyard", ">="
+    if re.search(r"敵方墓地沒有從者", segment):
+        return "threshold", 0, "opp_graveyard", "=="
+    if re.search(r"(?:自己的)?(?<!敵方)墓地沒有從者", segment):
+        # 線D21：原遺失無條件執行；同「墓地有從者」近似
+        # 以墓地計數判定（計數含法術，報告明示）。
+        return "threshold", 0, "my_graveyard", "=="
     if m := re.search(r"證據[_\s]*(\d+)", segment):
         return "evidence", int(m.group(1)), "", ">="
     if m := re.search(r"連携[_\s]*(\d+)", segment):
@@ -3388,9 +3485,23 @@ def _segment_condition(segment: str):
         return "threshold", int(m.group(1)), "my_hp", "=="
     if m := re.search(r"墓地有(\d+)張以上|墓地(\d+)張以上", segment):
         return "threshold", int(m.group(1) or m.group(2)), "my_graveyard", ">="
-    if m := re.search(r"土之印(?:為|有)?(\d+)個以上", segment):
+    # 線C18：土之印條件敵我/以下/沒有（原敵方誤讀自己、
+    # 以下/沒有 unsupported、自己數量句式遺失）
+    if m := re.search(r"敵方(?:的)?土之印(?:數量)?(?:為|有)?(\d+)個以上", segment):
+        return "threshold", int(m.group(1)), "opp_earth_sigils", ">="
+    if m := re.search(r"敵方(?:的)?土之印(?:數量)?(?:為|有)?(\d+)個以下", segment):
+        return "threshold", int(m.group(1)), "opp_earth_sigils", "<="
+    if re.search(r"敵方(?:場上|戰場上)?有土之印", segment):
+        return "threshold", 1, "opp_earth_sigils", ">="
+    if re.search(r"敵方(?:場上|戰場上)?沒有土之印", segment):
+        return "threshold", 0, "opp_earth_sigils", "=="
+    if m := re.search(r"(?:自己的|自己)?土之印(?:數量)?(?:為|有)?(\d+)個以上", segment):
         return "threshold", int(m.group(1)), "earth_sigils", ">="
-    if re.search(r"場上有土之印", segment):
+    if m := re.search(r"(?:自己的|自己)?土之印(?:數量)?(?:為|有)?(\d+)個以下", segment):
+        return "threshold", int(m.group(1)), "earth_sigils", "<="
+    if re.search(r"(?:自己的|自己)?(?:場上|戰場上)?沒有土之印", segment):
+        return "threshold", 0, "earth_sigils", "=="
+    if re.search(r"(?<!敵方)(?:自己的|自己)?(?:場上|戰場上)?有土之印", segment):
         return "threshold", 1, "earth_sigils", ">="
     if m := re.search(r"PP最大值(?:為)?(\d+)以上", segment):
         return "threshold", int(m.group(1)), "max_pp", ">="
@@ -3480,19 +3591,46 @@ def _split_segments(raw_text: str):
     # Step25B 策動費用句式正規化：策動_2：/策動（2費）：/策動2點PP：
     # /支付2點PP策動： → 策動：\x00ACTCOST2\x00，費用由呼叫端
     # 自段落取出填 branch.act_cost（無費用句式維持舊行為 act_cost=0）。
+    # 線G19：官方句式【策動】消費N：/策動（消費N）/策動（0費，
+    # 不可重複）/消費N策動/策動_N（可重複策動）原不認，整段落入
+    # fanfare 入場免費觸發（覆寫卡消費N策動/策動（0費，不可
+    # 重複）佐證）。括號內可重複資訊保留供 act_repeatable 判定，
+    # 不可重複不保留（預設 False）。
+    def _act_norm(m):
+        inner = m.group(2) or ""
+        rep = "（可重複策動）" if ("可重複" in inner
+                                   and "不可重複" not in inner) else ""
+        return "策動：\x00ACTCOST" + m.group(1) + "\x00" + rep
     raw_text = re.sub(r"(?:支付|消耗)(\d+)點PP(?:來)?策動\s*[：:]?",
                       lambda m: "策動：\x00ACTCOST" + m.group(1) + "\x00", raw_text)
+    raw_text = re.sub(r"消費(\d+)(?:點PP)?策動\s*[：:]",
+                      lambda m: "策動：\x00ACTCOST" + m.group(1) + "\x00", raw_text)
+    raw_text = re.sub(r"策動[_\s]*(\d+)\s*[（(]([^）)]*)[）)]\s*[：:]",
+                      _act_norm, raw_text)
     raw_text = re.sub(r"策動[_\s]*(\d+)\s*[：:]", lambda m: "策動：\x00ACTCOST" + m.group(1) + "\x00",
                       raw_text)
-    raw_text = re.sub(r"策動[（(](\d+)(?:費|點PP)?[）)]\s*[：:]?",
+    raw_text = re.sub(
+        r"策動[（(](?:消費|支付)?(\d+)(?:費|點PP)?"
+        r"((?:[，,][^）)]*)?)[）)]\s*[：:]?", _act_norm, raw_text)
+    raw_text = re.sub(r"策動\s*(?:消費|支付)(\d+)(?:點PP)?\s*[：:]",
                       lambda m: "策動：\x00ACTCOST" + m.group(1) + "\x00", raw_text)
     raw_text = re.sub(r"策動\s*(\d+)\s*(?:費|點PP)\s*[：:]",
                       lambda m: "策動：\x00ACTCOST" + m.group(1) + "\x00", raw_text)
+    raw_text = re.sub(r"策動[（(](可重複策動|不可重複策動|不可重複)[）)]\s*[：:]",
+                      lambda m: "策動：" + (
+                          "（可重複策動）" if m.group(1) == "可重複策動"
+                          else ""), raw_text)
     # Step72：條件句在句號後另起一句時切段，條件只套該句
     # （原「抽1。爆能強化_7：…」整段被 enhance 門檻污染，
     # 連擊/奧義/激奏等同理）。\x00SEG\x00 保持目前 trigger。
     raw_text = re.sub(r"。(?=(?:若|如果)[^。]{0,30}?(?:，|,))",
                       lambda m: "。\x00SEG\x00", raw_text)
+    # 線G18：爆能段無冒號（。爆能強化_5抽2/，爆能強化_5時抽2）
+    # 原整段被 enhance 門檻污染、基礎段亦被門檻擋下；標點後
+    # 爆能強化_N（非「的」描述）切新段。
+    raw_text = re.sub(
+        r"([。；;，,])(?=爆能強化[_\s]*\d+(?!的))",
+        lambda m: m.group(1) + "\x00SEG\x00", raw_text)
     raw_text = re.sub(
         r"([。；;])(?=(?:激奏|結晶|爆能強化|連擊|土之秘術|死靈術|證據"
         r"|連携|融合|信仰|協作)[_\s]*\d+\s*[：:]"
@@ -3837,6 +3975,10 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                     r"(?:支付|消耗)(\d+)點PP", segment)):
                 act_cost = int(m.group(1))
                 segment = segment.replace(m.group(0), "", 1)
+            # 線G19：不可重複策動含可重複策動子字串，原誤判
+            # 可重複；先剔除否定句式再判定。
+            segment = re.sub(r"[（(]?(?:不可重複策動|不可重複)[）)]?",
+                             "", segment)
             if re.search(r"可重複策動|可多次策動|策動次數不限"
                          r"|每回合可策動多次|重複策動", segment):
                 act_repeatable = True
@@ -3906,7 +4048,7 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                 r"以下|以上|為\d|沒有|增幅|覺醒|超進化狀態"
                 r"|連擊|融合|連携|證據|信仰|協作|土之秘術|死靈術"
                 r"|已進化|未進化|有土之印|有護符|有從者|有守護"
-                r"|手牌中有", _trig_m.group(1)):
+                r"|手牌中有|爆能強化", _trig_m.group(1)):
             trigger = "unsupported"
 
         # Step22 choose-one：拆選項為同 choose_group 的多個 branch，

@@ -95,6 +95,9 @@ def guard_strength(total_steps=0) -> float:
     """空過防呆強度退火：<=2000步=1，>=10000步=0，線性遞減。"""
     try: t=float(total_steps or 0)
     except (TypeError,ValueError): t=0.0
+    # 線B20：NaN 原使兩比較皆 False 回傳 NaN，guard 遮罩/
+    # pi 封頂乘 NaN 全失效；非有限步數同 explore_rate 回 0 步。
+    if not math.isfinite(t): t=0.0
     if t<=GUARD_FULL_STEPS: return 1.0
     if t>=GUARD_OFF_STEPS: return 0.0
     return 1.0-(t-GUARD_FULL_STEPS)/(GUARD_OFF_STEPS-GUARD_FULL_STEPS)
@@ -123,7 +126,7 @@ def planned_train_steps(new_samples, batch_size=128) -> int:
     except (TypeError, ValueError): ns = 0.0
     if not math.isfinite(ns) or ns <= 0: return 0
     try: bs = int(batch_size)
-    except (TypeError, ValueError): bs = 128
+    except (TypeError, ValueError, OverflowError): bs = 128
     if bs <= 0: bs = 128
     return max(1, min(SANDBOX_MAX_TRAIN_STEPS,
         int(round(ns * SANDBOX_REPLAY_RATIO / bs))))
@@ -138,9 +141,18 @@ def awr_weights(advantages, beta=AWR_BETA, w_max=AWR_W_MAX):
     if a.size == 0:
         return a, 0.0
     a = np.where(np.isfinite(a), a, 0.0)
+    # 線B20：beta/w_max 壞值防呆（原 w_max=NaN 使權重全
+    # NaN、負值使權重全負 policy 反向學、beta 非數值崩潰、
+    # beta<=0 以 1e-6 計 exp overflow）。回退預設值。
+    try: beta = float(beta)
+    except (TypeError, ValueError): beta = AWR_BETA
+    if not math.isfinite(beta) or beta <= 0: beta = AWR_BETA
+    try: w_max = float(w_max)
+    except (TypeError, ValueError): w_max = AWR_W_MAX
+    if not math.isfinite(w_max) or w_max <= 0: w_max = AWR_W_MAX
     std = float(a.std())
     z = (a - float(a.mean())) / std if std > 1e-8 else a - float(a.mean())
-    w = np.clip(np.exp(z / max(1e-6, float(beta))), 0.0, float(w_max))
+    w = np.clip(np.exp(np.clip(z / beta, -50.0, 50.0)), 0.0, w_max)
     # 線F11 損失平衡：未正規化時 w.mean 隨 batch 組成浮動
     # 2.3~4.3（探測實測），policy 梯度尺度跟著浮動且壓過
     # value（0.5*Huber）約 8~16 倍，共用 trunk 幾乎只學
@@ -156,6 +168,7 @@ def entropy_coef(total_steps=0) -> float:
     """entropy bonus 係數退火 0.015→0.005（1 萬步）。"""
     try: t = max(0.0, float(total_steps or 0))
     except (TypeError, ValueError): t = 0.0
+    if not math.isfinite(t): t = 0.0  # 線B20：同 guard 壞步數回 0
     return 0.015 - 0.010 * min(1.0, t / 10000.0)
 
 def explore_rate(total_steps=0) -> float:
@@ -177,6 +190,10 @@ def training_health(metrics, value_ev=None) -> dict:
         if v is None: return
         try: v = float(v)
         except (TypeError, ValueError): return
+        # 線B20：NaN 比較恆 False，原健康檢查全放行（entropy/
+        # ESS NaN 亦 ok=True）；非有限值本身即警戒。
+        if not math.isfinite(v):
+            alerts.append(f"{label} 非有限值（{v}）"); return
         if lo is not None and v < lo: alerts.append(f"{label}={v} 低於警戒{lo}")
         if hi is not None and v > hi: alerts.append(f"{label}={v} 高於警戒{hi}")
     _chk("entropy", 0.20, 1.60, "entropy")
@@ -186,7 +203,10 @@ def training_health(metrics, value_ev=None) -> dict:
     _chk("awr_ess", 0.10, None, "AWR-ESS")
     if m.get("param_delta") is not None:
         try:
-            if float(m["param_delta"]) <= 0:
+            _pd = float(m["param_delta"])
+            if not math.isfinite(_pd):
+                alerts.append("param_delta 非有限值")
+            elif _pd <= 0:
                 alerts.append("param_delta=0 參數未變化")
         except (TypeError, ValueError): pass
     if m.get("fingerprint_before") and \
@@ -194,8 +214,11 @@ def training_health(metrics, value_ev=None) -> dict:
         alerts.append("權重指紋未變化")
     if value_ev is not None:
         try:
-            if float(value_ev) < 0.20:
-                alerts.append(f"value EV={float(value_ev):.3f} 低於警戒0.2")
+            _ev = float(value_ev)
+            if not math.isfinite(_ev):
+                alerts.append("value EV 非有限值")
+            elif _ev < 0.20:
+                alerts.append(f"value EV={_ev:.3f} 低於警戒0.2")
         except (TypeError, ValueError): pass
     return {"ok": not alerts, "alerts": alerts}
 
@@ -206,7 +229,9 @@ def weighted_sample_indices(weights, k, rng=None) -> list:
         except (TypeError, ValueError): v = 0.0
         return max(1e-9, v) if v == v and abs(v) != float("inf") else 1e-9
     w = [_w(x) for x in (weights or [])]
-    k = max(0, min(int(k or 0), len(w)))
+    try: k = int(k or 0)
+    except (TypeError, ValueError, OverflowError): k = 0
+    k = max(0, min(k, len(w)))
     if k == 0: return []
     r = rng or random
     keys = [(r.random() ** (1.0 / wi), i) for i, wi in enumerate(w)]
@@ -1071,8 +1096,27 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
     arrays, _meta = loaded
     _state = load_train_state(base_dir)
     _total = len(arrays["target"])
-    _cum = int(_meta.get("cumulative_added") or _total)
-    _last_cum = int(_state.get("last_cumulative_added") or 0)
+    # 線B20：狀態/累積計數壞值（字串/NaN/Inf，狀態檔損壞
+    # 或手改）原 int() 在 try 外崩潰整輪；安全解析回退。
+    def _safe_int(v, default=0):
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return default
+        return int(f) if math.isfinite(f) else default
+    _cum = _safe_int(_meta.get("cumulative_added"), _total) or _total
+    _last_cum = _safe_int(_state.get("last_cumulative_added"))
+    _total_steps0 = max(0, _safe_int(_state.get("total_steps")))
+    _state["total_steps"] = _total_steps0
+    batch_size = _safe_int(batch_size, 128)
+    if batch_size <= 0: batch_size = 128
+    seed = _safe_int(seed, 133)
+    if steps is not None:
+        try:
+            _sf = float(steps)
+            steps = max(1, int(_sf)) if math.isfinite(_sf) else None
+        except (TypeError, ValueError):
+            steps = None
     new_samples = _cum if _cum < _last_cum else _cum-_last_cum
     lr = sanitize_lr(lr)
     info.update({"lr": lr, "new_samples": int(new_samples),
