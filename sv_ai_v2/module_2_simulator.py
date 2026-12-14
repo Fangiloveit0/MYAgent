@@ -5013,9 +5013,14 @@ class SVHeadlessEnv:
 
                 if atype == "draw":
                     if target == "both_players":
-                        self._draw_cards(p, val)
+                        # Step182：自己抽到的登記 just_added_hand
+                        self._last_added_hand = \
+                            self._draw_cards(p, val)
                         self._draw_cards(opp, val)
                     elif target == "opp_leader":
+                        # Step182：只抽敵方時清登記，後續
+                        # just_added_hand 不誤作用於舊登記卡
+                        self._last_added_hand = []
                         self._draw_cards(opp, val)
                     else:
                         # Step158：自己抽到的卡登記
@@ -5029,7 +5034,9 @@ class SVHeadlessEnv:
                         self._last_added_hand = \
                             self._draw_cards(p, val)
                 elif atype == "draw_until":
-                    self._draw_cards(p, max(0, val - len(self.hands[p])))
+                    # Step182：抽到的卡登記 just_added_hand
+                    self._last_added_hand = self._draw_cards(
+                        p, max(0, val - len(self.hands[p])))
                 elif atype == "draw_then_summon_drawn":
                     # Step99E（11014120 播撒生命的異種）：抽 1 張；
                     # 若為精靈（class_id==1，可由 filter_class_id
@@ -5307,6 +5314,10 @@ class SVHeadlessEnv:
                         f.cannot_attack = True
                         f.vanish_at_own_turn_end = True
                 elif atype == "bounce_follower":
+                    # Step182：回自己手牌者登記 just_added_hand；
+                    # 回敵方手牌/滿手消失/離場消失皆不登記
+                    # （先清空，舊登記不殘留誤作用）。
+                    _bounced_own = []
                     for side, f in targets("chosen_opp_follower"):
                         if f not in self.boards[side]:
                             continue
@@ -5332,10 +5343,13 @@ class SVHeadlessEnv:
                                 1 - side, "opp_card_vanished",
                                 context_follower=f)
                         else:
-                            self.hands[side].append(
-                                self._stamp_skybound(
-                                    self._reset_cost_mods(
-                                        dict(f.card_data)), side))
+                            _back_card = self._stamp_skybound(
+                                self._reset_cost_mods(
+                                    dict(f.card_data)), side)
+                            self.hands[side].append(_back_card)
+                            if side == p:
+                                _bounced_own.append(_back_card)
+                    self._last_added_hand = _bounced_own
                 elif atype == "transform_follower":
                     for side, f in targets("chosen_opp_follower"):
                         if f not in self.boards[side]:
@@ -5382,6 +5396,9 @@ class SVHeadlessEnv:
                     # 損失最小）；無 filter 時同樣取最低費者。
                     # value=變身張數（預設 1；已變身者不再重選）。
                     _opp_deck = list(self.decks[opp])
+                    # Step182：變身成功者累積登記；無敵牌堆/
+                    # 無可變身手牌時清空，舊登記不殘留。
+                    _transformed = []
                     if _opp_deck:
                         _done_idx = set()
                         for _ in range(max(1, val)):
@@ -5408,7 +5425,8 @@ class SVHeadlessEnv:
                             # 變身後的手牌登記 _last_added_hand
                             # （與 copy_to_hand 同例，供同分支
                             # cost_reduce_hand just_added_hand 命中）
-                            self._last_added_hand = [_nc]
+                            _transformed.append(_nc)
+                    self._last_added_hand = _transformed
                 elif atype == "transform_self_in_hand":
                     # Step99B：手牌/出牌前變身（90073110 破滅α
                     # 的 hand_fusion、90071210/20 核的
@@ -5696,8 +5714,9 @@ class SVHeadlessEnv:
                     # 深淵），使同分支的 cost_reduce_hand
                     # target=just_added_hand 能命中複製卡；與
                     # add_to_hand / copy_opp_deck_to_hand 一致。
-                    if _copied:
-                        self._last_added_hand = _copied
+                    # Step182：複製失敗（滿手/池空）亦清空，
+                    # 後續 just_added_hand 不誤作用於舊登記卡
+                    self._last_added_hand = _copied
                 elif atype == "copy_from_destroyed":
                     # Step99A：已破壞池複製入手（10803110 遺忘的
                     # 純潔‧雅卡、10871130 器械操縱者‧吉爾克）。
@@ -5737,8 +5756,9 @@ class SVHeadlessEnv:
                             _nc.pop("_entered_field", None)
                             self.hands[p].append(_nc)
                             _copied.append(_nc)
-                    if _copied:
-                        self._last_added_hand = _copied
+                    # Step182：複製失敗（滿手/池空）亦清空，
+                    # 後續 just_added_hand 不誤作用於舊登記卡
+                    self._last_added_hand = _copied
                 elif atype == "summon_from_destroyed":
                     # Step99A：已破壞池召喚（10663210 崇高的天書、
                     # 10664110 崇高的憎惡‧坎蒂瑪、10903210 崩亂的
@@ -5804,6 +5824,11 @@ class SVHeadlessEnv:
                             self._record_follower_entered(
                                 p, new_f, via="同名召喚")
                 elif atype == "add_to_hand":
+                    # Step182：實際加入者全數登記 just_added_hand
+                    # （多張生成/墓地回收皆然；滿手或墓地空
+                    # 加入失敗時清空，舊登記不殘留誤作用，
+                    # 如組裝失敗滿手時授予誤落舊卡）。
+                    _added = []
                     for _ in range(max(1, val)):
                         if len(self.hands[p]) >= MAX_HAND:
                             break
@@ -5826,10 +5851,11 @@ class SVHeadlessEnv:
                                 chosen = pool[self.rng.randrange(
                                     len(pool))]
                                 self.graveyard_cards[p].remove(chosen)
-                                self.hands[p].append(
-                                    self._stamp_skybound(
-                                        self._reset_cost_mods(
-                                            dict(chosen)), p))
+                                _rec = self._stamp_skybound(
+                                    self._reset_cost_mods(
+                                        dict(chosen)), p)
+                                self.hands[p].append(_rec)
+                                _added.append(_rec)
                                 continue
                         _gen = self._generated_card(act, card)
                         if int(act.get("generated_cost", -1)) >= 0:
@@ -5848,13 +5874,18 @@ class SVHeadlessEnv:
                                     != "last_words"]}
                         _gen = self._stamp_skybound(_gen, p)
                         self.hands[p].append(_gen)
-                        self._last_added_hand = [_gen]
+                        _added.append(_gen)
+                    self._last_added_hand = _added
                 elif atype == "tutor":
                     # Step25B：依費用曲線/手牌需求評分選檢索目標
                     # （_tutor_score），取代牌頂第一張符合者；多張
                     # 檢索逐張重評（手牌曲線隨之更新）。同分取近
                     # 牌頂者（index 大），保留舊行為決勝。
                     ftype = act.get("filter_type", "")
+                    # Step182：檢索入手者登記 just_added_hand
+                    # （此前未登記，後續授予/減費誤落舊登記卡；
+                    # 無符合/滿手時清空）。
+                    _tutored = []
                     for _ in range(max(1, val)):
                         if len(self.hands[p]) >= MAX_HAND:
                             break
@@ -5867,9 +5898,12 @@ class SVHeadlessEnv:
                                 hit, hit_key = i, key
                         if hit is None:
                             break
-                        self.hands[p].append(self._stamp_skybound(
+                        _hit_card = self._stamp_skybound(
                             self._reset_cost_mods(
-                                self.decks[p].pop(hit)), p))
+                                self.decks[p].pop(hit)), p)
+                        self.hands[p].append(_hit_card)
+                        _tutored.append(_hit_card)
+                    self._last_added_hand = _tutored
                 elif atype == "gain_keyword" and kw:
                     if target:
                         got = targets("self")
@@ -6026,6 +6060,7 @@ class SVHeadlessEnv:
                     delta = -val if atype == "cost_increase_hand" \
                         else val
                     new_hand = []
+                    _replaced = {}
                     for c in self.hands[side]:
                         # Step158：身分比對（dict 相等會誤傷
                         # 手牌中同名同費的既有卡）。
@@ -6035,11 +6070,21 @@ class SVHeadlessEnv:
                             new_hand.append(c)
                             continue
                         if self._card_filter_ok(act, c):
+                            _old = c
                             c = dict(c)
                             for key in keys:
                                 c[key] = int(c.get(key, 0)) + delta
+                            _replaced[id(_old)] = c
                         new_hand.append(c)
                     self.hands[side] = new_hand
+                    # Step182：減費以 dict 複本替換手牌實例，
+                    # just_added_hand 登記同步換新身分，後續
+                    # 第二次 just_added 作用仍命中同一批卡。
+                    if _replaced and getattr(
+                            self, "_last_added_hand", None):
+                        self._last_added_hand = [
+                            _replaced.get(id(_x), _x)
+                            for _x in self._last_added_hand]
                 elif atype in ("cost_reduce_self", "set_cost_self"):
                     # Step87 手牌觸發時實際累積減費；fanfare 靜態
                     # 分支仍由 _effective_cost 讀取（trigger 區分，

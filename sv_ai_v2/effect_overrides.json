@@ -16723,7 +16723,7 @@
     "組裝失敗",
     "組み立て失敗"
    ],
-   "reading_notes": "[近似解除：Step101 重核]入場曲：將1張『改良型‧懸絲人偶』（衍生物從者 3/3，突進，90071120）加入手牌，並使其由必殺、守護中隨機獲得1個能力。寫法：fanfare 先 add_to_hand（sim 登記 _last_added_hand），再以 random_group=1、random_pick=1 的兩個 fanfare 分支各寫 gain_keyword_hand（keyword=bane / ward，target=just_added_hand），sim 依 random_group 機制無放回隨機抽 1 個執行。機制依據皆為既有寫法：random_group 前例 10604110、gain_keyword_hand + just_added_hand 前例 11013310；gain_random_keywords 僅能作用於場上從者（sim 3992 行），故不用。官方依據：official_cht/ja 11071310。角落：手牌滿致加入失敗時，授予可能落在 _last_added_hand 舊登記卡上（與 11013310 前例相同機制限制）。",
+   "reading_notes": "[近似解除：Step101 重核]入場曲：將1張『改良型‧懸絲人偶』（衍生物從者 3/3，突進，90071120）加入手牌，並使其由必殺、守護中隨機獲得1個能力。寫法：fanfare 先 add_to_hand（sim 登記 _last_added_hand），再以 random_group=1、random_pick=1 的兩個 fanfare 分支各寫 gain_keyword_hand（keyword=bane / ward，target=just_added_hand），sim 依 random_group 機制無放回隨機抽 1 個執行。機制依據皆為既有寫法：random_group 前例 10604110、gain_keyword_hand + just_added_hand 前例 11013310；gain_random_keywords 僅能作用於場上從者（sim 3992 行），故不用。官方依據：official_cht/ja 11071310。角落：手牌滿致加入失敗時不授予（Step182：add_to_hand 加入失敗清空 _last_added_hand，授予不落舊登記卡）。",
    "source": "Step101 重核（官方原文）"
   },
   {

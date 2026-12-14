@@ -239,3 +239,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step181
 分配傷害障壁只分 1 點（Nai 指正）：有障壁的敵方從者分配上限 1 點（障壁擋下），餘量往左分配其他從者，非全耗在障壁上。test_step179 障壁斷言同步。核心契約未變，setup_all 仍 PAUSED。
+
+## Step182
+just_added_hand 登記稽核（「加入手牌的卡片獲得/消費-」身分登記）：舊版多條加入手牌路徑登記不完整，後續 gain_keyword_hand/cost_reduce_hand target=just_added_hand 會誤作用或漏作用——add_to_hand 多張只登記最後一張、墓地回收不登記、滿手加入失敗不清舊登記（組裝失敗 11071310 滿手時授予誤落舊卡，覆寫筆記原載此角落）、tutor 檢索入手不登記、copy_to_hand/copy_from_destroyed 複製失敗不清、transform_hand_card 多張只登記最後一張且失敗不清、bounce 回自己手牌不登記、draw_until/雙方抽牌不登記、cost_reduce_hand 以 dict 複本替換手牌後登記身分失效致第二次 just_added 漏掉同一批卡。修：所有加入手牌路徑登記實際加入者全數、加入失敗清空（回敵方手牌/滿手消失亦清自己登記），減費替換同步更新登記身分；跨進化→超進化保留登記（羅弗拉德 Step153）不變。同步組裝失敗筆記角落說明。test_step182 11項 OK（修正前探測 5 情境皆重現）；全量 discover 2769項失敗18與 Step175 基準相同，合併 Step176-181 後回歸另跑。核心契約未變，setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。
