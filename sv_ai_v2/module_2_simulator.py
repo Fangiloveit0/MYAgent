@@ -4200,6 +4200,26 @@ class SVHeadlessEnv:
                 self._trigger_depth -= 1
         return amount
 
+    def _heal_leader(self, side, amount) -> int:
+        """Step169 統一主戰者回復並觸發 leader_healed。
+
+        「當自己的主戰者回復生命值時」涵蓋一切回復來源；
+        舊版只有 heal target=my_leader 與信仰分配分派，
+        heal opp/both、戰鬥吸血、舊版 effects heal 皆漏。
+        上限截斷、實際回復 >0 才分派該方 leader_healed；
+        回傳實際回復量。gain_max_hp 不走此路（是否屬回復
+        未查證，維持原行為）。
+        """
+        if amount <= 0:
+            return 0
+        before = self.hp[side]
+        self.hp[side] = min(self.max_hp_leader[side],
+                            before + amount)
+        healed = self.hp[side] - before
+        if healed > 0:
+            self._fire_board_triggers(side, "leader_healed")
+        return healed
+
     def _apply_evo_form(self, follower):
         """Step75：套用進化形態常駐關鍵字/靜態旗標
         （effects_v2.evo_keywords/evo_*，Step75 編譯器新增；
@@ -5073,20 +5093,15 @@ class SVHeadlessEnv:
                     self._cleanup_dead_followers(p)
                     self._cleanup_dead_followers(opp)
                 elif atype == "heal":
+                    # Step169：opp/both 回復亦分派該方
+                    # leader_healed（統一走 _heal_leader）
                     if target in ("", "my_leader"):
-                        _before = self.hp[p]
-                        self.hp[p] = min(self.max_hp_leader[p], self.hp[p] + val)
-                        if self.hp[p] > _before:
-                            self._fire_board_triggers(
-                                p, "leader_healed")
+                        self._heal_leader(p, val)
                     elif target == "opp_leader":
-                        self.hp[opp] = min(self.max_hp_leader[opp],
-                                           self.hp[opp] + val)
+                        self._heal_leader(opp, val)
                     elif target == "both_leaders":
-                        self.hp[p] = min(self.max_hp_leader[p],
-                                          self.hp[p] + val)
-                        self.hp[opp] = min(self.max_hp_leader[opp],
-                                           self.hp[opp] + val)
+                        self._heal_leader(p, val)
+                        self._heal_leader(opp, val)
                     else:
                         for _side, f in targets("chosen_my_follower"):
                             f.hp = min(f.max_hp, f.hp + val)
@@ -6199,12 +6214,7 @@ class SVHeadlessEnv:
                                 _f.card_data, trigger="self_buffed",
                                 owner=_side, self_follower=_f)
                     if _y > 0:
-                        _before = self.hp[p]
-                        self.hp[p] = min(self.max_hp_leader[p],
-                                         self.hp[p] + _y)
-                        if self.hp[p] > _before:
-                            self._fire_board_triggers(
-                                p, "leader_healed")
+                        self._heal_leader(p, _y)
                     if _z > 0:
                         self._damage_leader(opp, _z)
 
@@ -6632,7 +6642,7 @@ class SVHeadlessEnv:
         self._draw_cards(p, int(eff.get("draw", 0)))
         self._damage_leader(opp, int(eff.get("dmg_face", 0)))
         self._ensure_state()
-        self.hp[p] = min(self.max_hp_leader[p], self.hp[p] + eff.get("heal", 0))
+        self._heal_leader(p, int(eff.get("heal", 0) or 0))
         if eff.get("ramp", 0) and self.max_pp[p] < 10:
             self.max_pp[p] += 1
         dmg_f = eff.get("dmg_follower", 0)
@@ -7070,8 +7080,7 @@ class SVHeadlessEnv:
             elif tgt_idx == 0:
                 self._damage_leader(opp, attacker.atk)
                 if attacker.drain:
-                    self.hp[p] = min(self.max_hp_leader[p],
-                                     self.hp[p] + attacker.atk)
+                    self._heal_leader(p, attacker.atk)
             elif defender is None or defender.hp <= 0:
                 # Step23: strike/attacked 已擊殺 defender，不幽靈反擊，
                 # 補 strike_destroy；drain 依實際傷害（0）不回復。
@@ -7092,8 +7101,7 @@ class SVHeadlessEnv:
                 dealt = self._damage_follower(
                     opp, defender, attacker.atk)
                 if attacker.drain and dealt > 0:
-                    self.hp[p] = min(self.max_hp_leader[p],
-                                     self.hp[p] + dealt)
+                    self._heal_leader(p, dealt)
                 if not self._is_invincible(p, attacker):
                     self._damage_follower(p, attacker, defender.atk)
                     # Step111B：必殺不看實際傷害——0 傷（攻擊力 0
