@@ -953,6 +953,10 @@ class SVHeadlessEnv:
         # 與 graveyard_cards 墓地身分分開，捨棄/融合/燒牌
         # 進墓地者不在此池）
         "destroyed_followers",
+        # Step167：本局已被破壞的卡片池（從者+護符，
+        # copy/summon_from_destroyed 專用；捨棄/融合/燒牌/
+        # 已使用法術/放逐/消失/回手不入池）
+        "destroyed_cards",
         "evolve_count",
         # Step71：每方本場已進場卡名累計（離場仍保留）
         "entered_name_counts",
@@ -1034,6 +1038,7 @@ class SVHeadlessEnv:
         self.amulet_count = [0, 0]
         self.graveyard_cards = [[], []]
         self.destroyed_followers = [[], []]
+        self.destroyed_cards = [[], []]
         self.evolve_count = [0, 0]
         self.evolved_this_turn = [False, False]
         self.entered_name_counts = [{}, {}]
@@ -1214,6 +1219,8 @@ class SVHeadlessEnv:
             self, "graveyard_cards", [[], []])]
         env.destroyed_followers = [list(x) for x in getattr(
             self, "destroyed_followers", [[], []])]
+        env.destroyed_cards = [list(x) for x in getattr(
+            self, "destroyed_cards", [[], []])]
         env.evolve_count = list(getattr(self, "evolve_count", [0, 0]))
         env.evolved_this_turn = list(getattr(
             self, "evolved_this_turn", [False, False]))
@@ -1307,6 +1314,7 @@ class SVHeadlessEnv:
                 ("amulet_count", [0, 0]),
                 ("graveyard_cards", [[], []]),
                 ("destroyed_followers", [[], []]),
+                ("destroyed_cards", [[], []]),
                 ("evolve_count", [0, 0]),
                 ("evolved_this_turn", [False, False]),
                 ("entered_name_counts", [{}, {}]),
@@ -2114,15 +2122,34 @@ class SVHeadlessEnv:
                    for br in ((card or {}).get("effects_v2")
                               or {}).get("branches", []))
 
-    def _graveyard_pool(self, act, p) -> list:
-        """Step99A：自己已破壞池中符合 act 過濾的卡 dict 清單。
+    def _note_destroyed_card(self, side, card):
+        """Step167：登記「已被破壞的卡片」（從者/護符）。
 
+        只由真破壞漏斗呼叫（戰鬥/效果破壞清理、葬送、
+        護符破壞/倒數歸零）；捨棄、融合素材、燒牌、已使用
+        法術、放逐、消失、回手皆不登記。存複本並清費用
+        修正，原始消費以 card.cost 為準。
+        """
+        if not card:
+            return
+        self._ensure_state()
+        self.destroyed_cards[side].append(
+            self._reset_cost_mods(dict(card)))
+
+    def _graveyard_pool(self, act, p) -> list:
+        """Step99A/167：自己已破壞池中符合 act 過濾的卡清單。
+
+        池為 destroyed_cards（真破壞的從者+護符）；舊版誤用
+        graveyard_cards 墓地身分，捨棄/融合/燒牌/已使用法術
+        皆可被 copy/summon_from_destroyed 參照，與卡文
+        「已被破壞」不符（Step136 亡者召還已先修從者池，
+        本池補齊護符與複製/召喚路徑）。
         _card_filter_ok（類型/名稱/特徵/費用/職業/融合）+
         filter_last_words（有謝幕曲者）。回傳原 dict 參照
         （呼叫端複製後使用，不可原地修改）；破壞池為空回 []。
         """
         self._ensure_state()
-        pool = [c for c in self.graveyard_cards[p]
+        pool = [c for c in self.destroyed_cards[p]
                 if self._card_filter_ok(act, c)]
         if act.get("filter_last_words"):
             pool = [c for c in pool
@@ -2798,6 +2825,7 @@ class SVHeadlessEnv:
             # 費用修正，原始消費以 card_data.cost 為準。
             self.destroyed_followers[side].append(
                 self._reset_cost_mods(dict(f.card_data or {})))
+            self._note_destroyed_card(side, f.card_data)
             # Step99A：本回合被破壞的式神從者原始攻/血合計
             # （90034120 式神‧貴人進場 +X/+Y）。判定用 _trait_ok
             # （名稱含「式神」或 tribes 含 13）；攻/血取印刷值
@@ -3508,6 +3536,7 @@ class SVHeadlessEnv:
         self.amulet_count[side] = max(0, self.amulet_count[side] - 1)
         self.graveyard[side] += 1
         self.graveyard_cards[side].append(entity["card"])
+        self._note_destroyed_card(side, entity["card"])
         for _i, _c in enumerate(self.pending_act[side]):
             if _c is entity["card"]:
                 del self.pending_act[side][_i]
@@ -4788,6 +4817,7 @@ class SVHeadlessEnv:
                         self._ensure_state()
                         self.destroyed_followers[p].append(
                             self._reset_cost_mods(dict(buried)))
+                        self._note_destroyed_card(p, buried)
                         # Step144：葬送=召喚後破壞，謝幕曲觸發
                         self.execute_compiled_branches(
                             buried, trigger="last_words", owner=p)
@@ -6047,6 +6077,8 @@ class SVHeadlessEnv:
                             self.graveyard[side] += 1
                             self.graveyard_cards[side].append(
                                 entity["card"])
+                            self._note_destroyed_card(
+                                side, entity["card"])
                             if entity["card"] in \
                                     self.pending_act[side]:
                                 self.pending_act[side].remove(
@@ -6274,6 +6306,8 @@ class SVHeadlessEnv:
                                     self.graveyard[side] += 1
                                     self.graveyard_cards[
                                         side].append(entity["card"])
+                                    self._note_destroyed_card(
+                                        side, entity["card"])
                                     if entity["card"] in \
                                             self.pending_act[side]:
                                         self.pending_act[side].remove(
@@ -7287,6 +7321,7 @@ class SVHeadlessEnv:
                         0, self.amulet_count[a] - 1)
                     self.graveyard[a] += 1
                     self.graveyard_cards[a].append(entity["card"])
+                    self._note_destroyed_card(a, entity["card"])
                     if entity["card"] in self.pending_act[a]:
                         self.pending_act[a].remove(entity["card"])
                     if self._is_evidence_card(entity["card"]):
