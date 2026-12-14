@@ -2855,20 +2855,44 @@ def _extract_actions(segment: str, token_stat_map=None):
                 **_filter_cost_kwargs(m.group(0))))
     # 線D16：暫時奪取（直到回合結束）sim 無歸還機制，
     # 標 needs_llm 不靜默編永久奪取。
+    # 線C22：期間後綴「操控權，直到回合結束為止」與
+    # 「本回合中，奪取」原誤編永久奪取；一併抑制。
+    # （「操控權，直到…給予【疾馳】」期間屬授予不在此列：
+    # 後綴須緊接操控權且以為止/結束收尾。）
     if re.search(r"直到[^。；;]*回合結束[^。；;]*"
-                 r"(?:奪取|獲得)[^。；;]*操控權", seg):
+                 r"(?:奪取|獲得)[^。；;]*操控權", seg) or \
+            re.search(r"(?:奪取|獲得)[^。；;]*操控權，?"
+                      r"(?:直到|至)[^。；;]*回合結束(?:為止)?(?=[。；;]|$)",
+                      seg) or \
+            re.search(r"本回合中，?(?:奪取|獲得)[^。；;]*操控權",
+                      seg):
         needs_llm = True
-    elif m := re.search(r"(?:奪取|獲得)敵方全體" + _CF + r"從者的操控權", seg):
+    elif m := re.search(r"(?:奪取|獲得)(?:敵方全體的?|敵方所有|所有敵方"
+                        r"|全部敵方)" + _CF + r"從者的操控權"
+                        r"|(?:奪取|獲得)敵方" + _CF
+                        + r"從者全體的操控權", seg):
+        # 線C22：全體語序變體（敵方所有/所有敵方/全部敵方/
+        # 敵方從者全體）原無解析，同段有其他動作時靜默丟棄。
         acts.append(_act("steal_follower", target="all_opp_followers",
                          **_filter_cost_kwargs(m.group(0))))
-    elif m := re.search(r"隨機(?:奪取|獲得)" + _NUM + r"個" + _CF
-                        + r"敵方" + _CF + r"從者的操控權", seg):
+    elif m := re.search(r"(?:隨機(?:奪取|獲得)|(?:奪取|獲得)隨機)"
+                        + _NUM + r"個" + _CF + r"敵方" + _CF
+                        + r"從者的操控權", seg) or \
+            re.search(r"隨機(?:奪取|獲得)敵方的?" + _NUM + r"個" + _CF
+                      + r"從者的操控權", seg):
+        # 線C22：「奪取隨機N個」「隨機奪取敵方的N個」原無解析。
         acts.append(_act("steal_follower",
                          target="random_opp_follower",
                          target_count=_n(m.group(1)),
                          **_filter_cost_kwargs(m.group(0))))
     elif m := re.search(r"(?:奪取|獲得)" + _NUM + r"個" + _CF + r"敵方" + _CF
-                      + r"從者的操控權", seg):
+                      + r"從者的操控權", seg) or \
+            re.search(r"(?:奪取|獲得)敵方的?" + _NUM + r"個" + _CF
+                      + r"從者的操控權", seg) or \
+            re.search(r"(?:奪取|獲得)" + _CF + _NUM + r"個" + _CF
+                      + r"敵方" + _CF + r"從者的操控權", seg):
+        # 線C22：陣營前置「奪取敵方的N個」與費用前置
+        # 「奪取費用N以下的N個敵方」原無解析。
         acts.append(_act("steal_follower", target="chosen_opp_follower",
                          target_count=_n(m.group(1)),
                          **_filter_cost_kwargs(m.group(0))))
@@ -4347,7 +4371,11 @@ def _target_mode_of(raw_text: str) -> str:
         r"將1個" + cf + r"敵方" + cf + r"從者(?:返回手牌|放逐)",
         r"(?:使|將)1個" + cf + r"敵方" + cf + r"從者變身",
         r"(?:使|將)敵方的1個" + cf + r"從者變身",
-        r"(?:奪取|獲得)1個" + cf + r"敵方" + cf + r"從者",
+        r"(?:奪取|獲得)(?:\d+|一)個" + cf + r"敵方" + cf + r"從者",
+        # 線C22：陣營前置/費用前置奪取同屬指定目標
+        r"(?:奪取|獲得)敵方的?(?:\d+|一)個" + cf + r"從者",
+        r"(?:奪取|獲得)" + cf + r"(?:\d+|一)個" + cf + r"敵方" + cf
+        + r"從者",
         r"回復1個" + cf + r"敵方" + cf + r"從者",
         r"1個" + cf + r"敵方" + cf + r"從者獲得[+-]",
         r"放逐1個" + cf + r"敵方" + cf + r"從者",
