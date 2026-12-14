@@ -5,7 +5,7 @@ clone RNG 序列等價、Follower clone/write 直接存取與缺欄位
 fallback、_ensure_state 旗標、_metric 惰性化全表等價、
 _effective_cost 順序、_fanfare_target_filters 快取、
 format_train_progress episodes/sec、evaluator 緩衝重用、
-bench_train_stub。契約不變：ACTION_SIZE=160、GLOBAL_DIM=18、
+bench_train_stub。契約不變：ACTION_SIZE=165（Step202 策動編碼，Nai 採用）、GLOBAL_DIM=18、
 hand (9,16)、board (5,16)。
 執行：python3 tests/test_step28c.py（在 step28/ 目錄下）
 本環境無 torch/cv2，以 stub import（同既有測試模式）；
@@ -174,7 +174,7 @@ def make_env(hand0=None, board0=None, board1=None):
 class TestContract(unittest.TestCase):
     def test_contract_unchanged(self):
         self.assertEqual((ACTION_SIZE, GLOBAL_DIM, ITEM_DIM),
-                         (160, 18, 16))
+                         (165, 18, 16))
         self.assertEqual((MAX_HAND, MAX_BOARD), (9, 5))
         env = make_env(hand0=[card()],
                        board0=[Follower(card("b"))])

@@ -290,3 +290,6 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step200-202
 大批彙整：(200) 束刃的罪人/無果的證詞紋章補完（Nai 官方截圖）：束刃進化抽必殺復仇者、牌堆無重複得紋章（每回合首次使用從者使其進化）；無果模式一得倒數2紋章（回合開始回1血+神域的物證）。[近似] 14->12，test_step200 2項 OK。(201) 瑟霏融合付費段：2PP 融合扣2召喚實驗體、1PP 不召喚不扣；光紋指定（敵不可指定、己可）與指定捨棄僅自己手牌測試鎖住，test_step201 4項 OK。(202) 策動主動動作編碼（Nai 採用）：ACTION_SIZE 160->165，動作160-164 主動策動，移除回合開始自動策動近似；舊權重 policy head 不相容不可 resume（重訓 PAUSED 從零）。[近似] 其餘12筆逐筆稽核：指定手牌無動作槽本質不變，犧牲選牌啟發式改進（有效費用/打不出/同名重複優先、身材保護），test_approx_batch 4項、test_engage_action 6項 OK。setup_all 仍 PAUSED。
+
+## Step203
+大批（三線稽核；原 Step200 與並行 Step200-202/PR #191 撞號改號，瑟霏融合已由 Step201 合併不重複）：(1) 融合複合對象「創造物‧護符卡」補數字類型正規化（Step190 漏處，數字 type=2 素材原融不進）。(2) 必殺屬能力破壞，抗能力破壞者雙向皆不被必殺破壞（只吃戰鬥傷害）。(3) 已攻擊後失去雙重/三重攻擊或被沉默，攻擊權同步收回。(4) tutor distinct_name 實作（抽2種不抽同名）。(5) 手牌觸發 set_cost_self 不再改寫印刷費用，改 _set_cost 覆寫，used_costs 記原始消費、回手還原。(6) Step202 策動 acted_this_turn 漏 Follower __slots__/init/clone，回合切換崩潰（step28c bench 實跑重現）補齊；step28c 契約斷言同步 ACTION_SIZE=165。test_step203 14項 OK；相關回歸100項 OK（skipped1）。setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。
