@@ -358,6 +358,9 @@ def record_game(deck_ids_a, deck_ids_b, cards, policy,
         entered = list(getattr(env, "_entered_log", []) or [])
         if hasattr(env, "_entered_log"):
             env._entered_log = []
+        vanished = list(getattr(env, "_vanished_log", []) or [])
+        if hasattr(env, "_vanished_log"):
+            env._vanished_log = []
         replay["steps"].append({
             "index": len(replay["steps"]),
             "turn": _int(getattr(env, "turn", 1), 1),
@@ -369,18 +372,26 @@ def record_game(deck_ids_a, deck_ids_b, cards, policy,
             "label": label,
             "illegal": bool(illegal),
             "entered": entered,
+            "vanished": vanished,
             "events": [{
                 "kind": "entered",
                 "text": f"入場：{e.get('name')}"
                         f"（{e.get('via') or '進場'}）",
                 "card_name": e.get("name"),
-                "player": e.get("player")} for e in entered],
+                "player": e.get("player")} for e in entered] + [{
+                "kind": "overflow_vanished",
+                "text": f"滿場消失：{e.get('name')}"
+                        f"（{e.get('via') or '召喚'}，後入場）",
+                "card_name": e.get("name"),
+                "player": e.get("player")} for e in vanished],
             "snapshot": snapshot_env(env),
         })
         _collect_effects()
 
     if hasattr(env, "_entered_log"):
         env._entered_log = []
+    if hasattr(env, "_vanished_log"):
+        env._vanished_log = []
     steps = 0
     while not env.done and steps < int(max_steps):
         actor = _int(getattr(env, "active", 0))
@@ -720,6 +731,9 @@ def format_replay_step(replay, index=-1) -> str:
     for entry in step.get("entered") or []:
         lines.append(f"入場：{entry.get('name')}"
                      f"（{entry.get('via') or '進場'}）")
+    for entry in step.get("vanished") or []:
+        lines.append(f"滿場消失：{entry.get('name')}"
+                     f"（{entry.get('via') or '召喚'}，後入場）")
     lines.extend(_delta_lines(replay, before, snapshot))
     lines.extend(_snapshot_lines(replay, snapshot))
     if index == len(steps) - 1:
@@ -1188,6 +1202,13 @@ def animation_frames(replay, index=-1) -> list:
                     break
     board_side = [c for c in changes
                   if c["kind"] not in ("drawn", "added")]
+    for entry in step.get("vanished") or []:
+        board_side.append({
+            "player": entry.get("player"), "zone": "board",
+            "index": -1, "kind": "overflow_vanished",
+            "name": entry.get("name"),
+            "text": f"滿場消失：{entry.get('name')}"
+                    f"（{entry.get('via') or '召喚'}，後入場）"})
     drawn = [c for c in changes if c["kind"] == "drawn"]
     added = [c for c in changes if c["kind"] == "added"]
     if board_side:

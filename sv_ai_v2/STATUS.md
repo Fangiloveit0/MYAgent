@@ -209,3 +209,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step171
 亡者召還同名卡完整入場（Nai 指正：招出來的同名卡要入場，不能僅僅是身材出現在戰場）：稽核確認 reanimate 本就走 _record_follower_entered（self_entered/ally/opp entered/連携/手牌進場觸發、印刷身材與常駐關鍵字還原、進化/buff 不繼承；入場曲 fanfare 召喚不觸發為官方規則），實跑全流程驗證。新增 env._entered_log 進場紀錄（via 標示來源：亡者召還/已破壞池召喚/一般進場，clone 不繼承），回放每步 entered/events 記錄「入場：卡名（亡者召還）」，明細與動畫 change 橫幅同步標示。test_step171 3項 OK，回歸 step170/136/160 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step172
+複製自己召喚滿場溢出消失（Nai 問表裡偵探：場上已有 4 張＋偵探滿場，複製體直接消失、先入場保留後入場消失）：依官方用語集「場に出す」生成卡超出上限不進場、墓地不增。舊版複製滿場只是 break（結果同為不上場，但無消失紀錄，且 just_summoned 未清、後續授予可能誤作用於舊召喚體）。修：copy_follower 先清 _last_summoned、滿場逐張 _note_overflow_vanish 記錄（不觸發進場/謝幕曲、不計連携、不入墓地/已破壞池）；summon_follower/reanimate 溢出同記。回放每步 vanished/events 與明細/動畫橫幅標示「滿場消失：卡名（複製召喚，後入場）」。test_step172 3項 OK（滿場複製消失+自身吸血照常、有空位複製入場守護/自身疾馳、回放標示），回歸 step157/160/164/170/171 OK。核心契約未變，setup_all 仍 PAUSED。
