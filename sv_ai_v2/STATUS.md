@@ -134,3 +134,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step146
 信仰隨機分配修正：天晶的深淵 faith_random_split 由 stars-and-bars 組合均勻改官方 Q&A 每點獨立均勻分配至三項。
+
+## Step147
+融合機制稽核：融合素材不成為影子（官方影子規則：放逐/變身/融合不計墓地），兩條融合路徑（fuse action、出牌自動融合）移除 graveyard+1，身分保留供參照。

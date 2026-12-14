@@ -6160,8 +6160,9 @@ class SVHeadlessEnv:
                         if _back is not None:
                             self.hands[p].append(_back)
                         else:
+                            # Step147：融合素材不成為影子
+                            # （不計墓地數），身分保留供參照
                             self.graveyard_cards[p].append(_mat)
-                            self.graveyard[p] += 1
                     # Step74：只計實際消耗素材
                     self.fusion_count[p] += len(_fused)
                     self.fusion_cost_sum[p] += _fused_cost
@@ -6370,7 +6371,7 @@ class SVHeadlessEnv:
                         if _back is not None:
                             _backs.append((_orig_idx, _back))
                         else:
-                            self.graveyard[p] += 1
+                            # Step147：融合素材不成為影子
                             self.graveyard_cards[p].append(_mat)
                         _fused_mats.append(_mat)
                         card["fused_count"] = int(
