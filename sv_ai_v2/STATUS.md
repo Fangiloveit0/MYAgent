@@ -98,3 +98,6 @@ CR分差+沙盒重設+模型選擇（Nai要求，瘦身單人）：CR基礎±15�
 
 ## Step133
 被動策略根因：沙盒只存回饋樣本不更新權重（跑7小時參數不變）+結束回合logit偏置/機率分散argmax空過+pi自我蒸餾強化空過。修：沙盒每輪train_on_sandbox_buffer梯度更新20步log指紋/loss/參數變化；有可打/可攻遮罩結束回合、pi結束質量封頂0.05；進攻shaping血0.15場0.10、空過扣0.05；護符與從者共用5格回放同列。實跑test133 5項OK（偏置模型第5回合打10張分勝負）。Gemini flash諮詢採納懶惰均衡/機率分散分析（pro額度429）。待實機更新後重訓看log參數更新與回放節奏。
+
+## Step134
+採納Gemini hydrogen建議（已驗證）：沙盒訓練lr 1e-3→3e-4（AdamW+梯度裁切1.0沿用）、buffer新樣本累積達512才訓練（cumulative_added追蹤，截斷不誤判）、replay ratio=1.0（steps≈新樣本/128封頂64）；空過遮罩/pi封頂熱身退火（訓練步數<=2000全額、10000解除，pi封頂0.05→0.50，空過懲罰0.05保留，步數持久化data/sandbox_train_state.json）；shaping權重衰減（血差/場面5萬步降至20%，potential_shaping F=γΦ'-Φ）；log監控entropy/費用利用率/平均結束回合/有牌空過率/guard/訓練步數（對規則AI勝率無現成對照局明示不捏造）。實跑test_step134 4項OK（累積10/512未訓練、shaping 0.175→0.035），回歸55/132/133 OK。未推送。

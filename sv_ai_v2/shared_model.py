@@ -56,6 +56,43 @@ BUFFER_SCHEMA = 1
 # 上限樣本數：float16 存 (18+144+80+80+160) 維約 1KB/樣本，
 # 32768 約 32MB，整夜運行不會無界累積（Step62 原則）。
 BUFFER_MAX_SAMPLES = 32768
+# Step134 Gemini hydrogen 建議（已驗證採納）
+SANDBOX_LR = 3e-4
+SANDBOX_MIN_NEW_SAMPLES = 512  # buffer累積門檻，達標才訓練
+SANDBOX_REPLAY_RATIO = 1.0  # 每筆新樣本約被看1次
+SANDBOX_MAX_TRAIN_STEPS = 64
+GUARD_FULL_STEPS = 2000   # 空過遮罩/pi封頂全額熱身步數
+GUARD_OFF_STEPS = 10000   # 之後完全解除（空過懲罰保留）
+TRAIN_STATE_REL = os.path.join("data", "sandbox_train_state.json")
+
+def guard_strength(total_steps=0) -> float:
+    """空過防呆強度退火：<=2000步=1，>=10000步=0，線性遞減。"""
+    try: t=float(total_steps or 0)
+    except (TypeError,ValueError): t=0.0
+    if t<=GUARD_FULL_STEPS: return 1.0
+    if t>=GUARD_OFF_STEPS: return 0.0
+    return 1.0-(t-GUARD_FULL_STEPS)/(GUARD_OFF_STEPS-GUARD_FULL_STEPS)
+
+def load_train_state(base_dir=None) -> dict:
+    base=str(base_dir) if base_dir else _CONFIG_BASE_DIR
+    try:
+        with open(os.path.join(base,TRAIN_STATE_REL),encoding="utf-8") as f:
+            d=json.load(f); return d if isinstance(d,dict) else {}
+    except Exception: return {}
+
+def save_train_state(state, base_dir=None):
+    base=str(base_dir) if base_dir else _CONFIG_BASE_DIR
+    path=os.path.join(base,TRAIN_STATE_REL)
+    os.makedirs(os.path.dirname(path),exist_ok=True)
+    tmp=path+".tmp"
+    with open(tmp,"w",encoding="utf-8") as f: json.dump(state,f,ensure_ascii=False)
+    os.replace(tmp,path)
+
+def planned_train_steps(new_samples, batch_size=128) -> int:
+    """replay ratio控制：steps≈新樣本×ratio/batch，封頂防過擬合舊buffer。"""
+    if int(new_samples or 0)<=0: return 0
+    return max(1,min(SANDBOX_MAX_TRAIN_STEPS,
+        int(round(int(new_samples)*SANDBOX_REPLAY_RATIO/max(1,int(batch_size))))))
 # 每輪最多抽樣存入的樣本數（2100 局/輪全存會瞬間洗掉
 # buffer 且寫檔過大；抽樣保留跨輪多樣性）。
 DEFAULT_SAMPLES_PER_ROUND = 4096
@@ -219,24 +256,32 @@ def meaningful_actions(legal_mask):
             if mask[a] > 0 and (a < 117 or a >= 127)]
 
 
-def choose_model_action(logits, legal_mask) -> int:
-    """Step133 防空過：有可打/可攻時結束回合被遮罩，
-    避免結束回合 logit 偏置+機率分散使 argmax 永遠空過。"""
+def choose_model_action(logits, legal_mask, guard=1.0) -> int:
+    """Step133防空過+Step134熱身退火：guard=1有可打/可攻遮罩
+    結束回合；guard遞減後結束回合須以(1-guard)*5 logit邊際
+    勝過最佳有意義動作才可空過；guard=0完全解除。"""
     mask = np.asarray(legal_mask).reshape(-1)
     scores = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
     scores[mask <= 0] = -1e18
-    if meaningful_actions(mask):
-        scores[END_TURN_ACTION] = -1e18
+    acts = meaningful_actions(mask)
+    g = max(0.0, min(1.0, float(guard)))
+    if acts and mask[END_TURN_ACTION] > 0:
+        if g >= 1.0:
+            scores[END_TURN_ACTION] = -1e18
+        elif g > 0.0:
+            best = max(scores[a] for a in acts)
+            if scores[END_TURN_ACTION] < best + (1.0-g)*5.0:
+                scores[END_TURN_ACTION] = -1e18
     return int(np.argmax(scores)) if (mask > 0).any() else END_TURN_ACTION
 
 
-def training_pi(logits, legal_mask, temperature=1.0):
-    """pi 目標：有可打/可攻時結束回合質量封頂0.05，
-    其餘按比例分給合法動作，防自我蒸餾強化空過。"""
+def training_pi(logits, legal_mask, temperature=1.0, guard=1.0):
+    """pi目標：結束回合質量封頂隨guard退火0.05→0.50。"""
     pi = masked_policy_distribution(logits, legal_mask, temperature).astype(np.float64)
-    if meaningful_actions(legal_mask) and pi[END_TURN_ACTION] > 0.05:
-        excess = pi[END_TURN_ACTION] - 0.05
-        pi[END_TURN_ACTION] = 0.05
+    cap = 0.05 + (1.0-max(0.0,min(1.0,float(guard))))*0.45
+    if meaningful_actions(legal_mask) and pi[END_TURN_ACTION] > cap:
+        excess = pi[END_TURN_ACTION] - cap
+        pi[END_TURN_ACTION] = cap
         others = pi.copy(); others[END_TURN_ACTION] = 0
         if others.sum() > 0:
             pi += excess * others / others.sum()
@@ -252,11 +297,12 @@ def _board_value(env, player) -> float:
                      for f in board))
 
 
-def _state_shaping(env, player) -> float:
+def _state_shaping(env, player, total_steps=0) -> float:
     from reward_system import state_shaping
     return state_shaping(
         list(env.hp),
-        [_board_value(env, 0), _board_value(env, 1)], player)
+        [_board_value(env, 0), _board_value(env, 1)], player,
+        total_steps=total_steps)
 
 
 def _new_env(deck_ids_a, deck_ids_b, cards, a_is_first, seed):
@@ -277,7 +323,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                              collect_training=False,
                              record_flags=None,
                              max_steps=MAX_MODEL_GAME_STEPS,
-                             temperature=1.0) -> dict:
+                             temperature=1.0, base_dir=None) -> dict:
     """多局 lockstep 批次推論打完 matches（順序對齊回傳）。
 
     matches: [{deck_ids_a, deck_ids_b, a_is_first, seed,
@@ -301,8 +347,14 @@ def play_model_games_batched(matches, cards, db, evaluator,
     samples = []
     stats = {"evaluator_calls": 0, "states_evaluated": 0,
              "max_batch_size": 0}
+    _ts = load_train_state(base_dir)
+    total_steps = int(_ts.get("total_steps") or 0)
+    guard = guard_strength(total_steps)
+    metrics = {"entropy_sum":0.0,"entropy_n":0,"pp_util_sum":0.0,
+               "pp_util_n":0,"end_turns":[],"pass_with_play":0,
+               "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
-        return {"results": results, "samples": samples,
+        return {"results": results, "samples": samples, "metrics": {},
                 "avg_batch_size": 0.0, **stats}
 
     from reward_system import value_target
@@ -348,6 +400,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
             replay["final"] = (replay["steps"][-1]["snapshot"]
                                if replay["steps"]
                                else replay["initial"])
+        metrics["end_turns"].append(int(getattr(env,"turn",0) or 0))
         results[game["index"]] = (outcome, replay)
         if collect_training:
             for _t in game["traj"]:
@@ -386,8 +439,14 @@ def play_model_games_batched(matches, cards, db, evaluator,
             env = game["env"]
             actor = int(env.active)
             mask = np.asarray(env.get_legal_mask())
-            pi = training_pi(logits, mask, temperature=temperature)
-            action = choose_model_action(logits, mask)
+            pi = training_pi(logits, mask, temperature=temperature, guard=guard)
+            action = choose_model_action(logits, mask, guard=guard)
+            _p=np.asarray(pi,dtype=np.float64); _p=_p[_p>0]
+            metrics['entropy_sum']+=float(-(_p*np.log(_p)).sum()); metrics['entropy_n']+=1; metrics['decisions']+=1
+            if action==END_TURN_ACTION and meaningful_actions(mask): metrics['pass_with_play']+=1
+            if action==END_TURN_ACTION:
+                _mx=float((getattr(env,'max_pp',[0,0]) or [0,0])[actor] or 0); _cur=float((getattr(env,'cur_pp',[0,0]) or [0,0])[actor] or 0)
+                if _mx>0: metrics['pp_util_sum']+=max(0.0,min(1.0,1.0-_cur/_mx)); metrics['pp_util_n']+=1
             if collect_training:
                 from reward_system import PASS_PENALTY
                 _pen = PASS_PENALTY if (
@@ -395,7 +454,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     and meaningful_actions(mask)) else 0.0
                 game["traj"].append((
                     state_tuple, pi, actor,
-                    _state_shaping(env, actor), _pen))
+                    _state_shaping(env, actor, total_steps), _pen))
             replay = game["replay"]
             label = None
             if replay is not None:
@@ -435,7 +494,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
         active = survivors
     avg = (stats["states_evaluated"] / stats["evaluator_calls"]
            if stats["evaluator_calls"] else 0.0)
-    return {"results": results, "samples": samples,
+    mon = {"entropy": round(metrics["entropy_sum"]/metrics["entropy_n"],4) if metrics["entropy_n"] else None,
+           "pp_utilization": round(metrics["pp_util_sum"]/metrics["pp_util_n"],4) if metrics["pp_util_n"] else None,
+           "avg_end_turn": round(sum(metrics["end_turns"])/len(metrics["end_turns"]),2) if metrics["end_turns"] else None,
+           "pass_with_play_rate": round(metrics["pass_with_play"]/metrics["decisions"],4) if metrics["decisions"] else None,
+           "guard": guard, "total_steps": total_steps,
+           "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
+    return {"results": results, "samples": samples, "metrics": mon,
             "avg_batch_size": round(avg, 2), **stats}
 
 
@@ -536,6 +601,7 @@ def append_training_samples(samples, base_dir=None, path=None,
             arrays = {key: value[-cap:]
                       for key, value in arrays.items()}
         meta = {"schema": BUFFER_SCHEMA,
+                "cumulative_added": int((_old_meta.get("cumulative_added") or 0) if existing else 0)+len(samples),
                 "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "samples": int(len(arrays["target"])),
                 **dict(metadata or {})}
@@ -695,8 +761,8 @@ def sync_sandbox_after_training(base_dir=None, main_name=None,
 
 
 def train_on_sandbox_buffer(base_dir=None, weights_path=None,
-                            steps=20, batch_size=128, lr=1e-3,
-                            seed=133) -> dict:
+                            steps=None, batch_size=128, lr=SANDBOX_LR,
+                            seed=133, force=False) -> dict:
     """Step133 沙盒每輪真的更新權重（舊版只存buffer，
     沙盒跑再久參數不變）。回傳前後指紋/loss/參數變化。"""
     path = weights_path_for(base_dir, weights_path)
@@ -709,6 +775,21 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         info["error"] = "尚無沙盒訓練樣本"
         return info
     arrays, _meta = loaded
+    _state = load_train_state(base_dir)
+    _total = len(arrays["target"])
+    _cum = int(_meta.get("cumulative_added") or _total)
+    _last_cum = int(_state.get("last_cumulative_added") or 0)
+    new_samples = _cum if _cum < _last_cum else _cum-_last_cum
+    info.update({"lr": lr, "new_samples": int(new_samples),
+                 "total_steps": int(_state.get("total_steps") or 0),
+                 "guard": guard_strength(_state.get("total_steps") or 0)})
+    if not force and steps is None and new_samples < SANDBOX_MIN_NEW_SAMPLES:
+        info["error"] = f"buffer累積中（新樣本{new_samples}/{SANDBOX_MIN_NEW_SAMPLES}，達門檻再訓練）"
+        info["accumulating"] = True
+        return info
+    if steps is None:
+        steps = planned_train_steps(max(new_samples, SANDBOX_MIN_NEW_SAMPLES), batch_size)
+    info["planned_steps"] = int(steps)
     if len(arrays["target"]) < 8 or not os.path.exists(path):
         info["error"] = "樣本不足或尚無權重"
         return info
@@ -745,7 +826,13 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         tmp = path + ".tmp"
         torch.save(model.state_dict(), tmp)
         os.replace(tmp, path)
+        _state.update({"total_steps": int(_state.get("total_steps") or 0)+len(losses),
+                       "last_cumulative_added": int(_cum),
+                       "last_lr": lr, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        save_train_state(_state, base_dir)
         info.update({"ok": True, "steps": len(losses),
+                     "total_steps": _state["total_steps"],
+                     "guard": guard_strength(_state["total_steps"]),
                      "loss": round(sum(losses) / len(losses), 4),
                      "param_delta": round(delta, 6),
                      "fingerprint_after": weights_fingerprint(path)})
