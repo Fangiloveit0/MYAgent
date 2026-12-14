@@ -200,3 +200,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step168
 暫時沉默到期還原漏欄位稽核：silence(until_end_of_turn) 清除 ignore_ward/light_rune 並把 attack_count 歸 1，但 temp_silence_state 快照未存此三欄，到期還原後 ignore_ward/light_rune 永久遺失、double/triple_attack 旗標還原但 attack_count 仍 1（次回合實際只能攻擊 1 次）。修：快照補三欄，還原 attack_count 取快照與現值較大者（沉默期間新授予不被覆寫）；__init__ 沉默路徑補清 vanish_on_leave 與 silence() 一致。test_step168 7項 OK（修正前探測重現遺失），回歸 step156/166/167 共31項 OK；全量 discover 失敗17（11 FAIL+6 ERROR）與 Step167 基準相同。核心契約未變，setup_all PAUSED，Nai 無需操作。
+
+## Step169
+主戰者回復觸發漏分派稽核：「當自己的主戰者回復生命值時」（10961110 條規成員、10963110 立誓幹部、焦灰紋章）舊版只有 heal target=my_leader 與信仰分配分派 leader_healed，heal opp_leader/both_leaders、戰鬥吸血（打臉/打從者）、舊版 effects heal 回復了生命卻不觸發監視者。修：統一 _heal_leader(side, amount) 漏斗（上限截斷、實際回復>0 才分派該方 leader_healed、回傳實際回復量），上述路徑全改走此漏斗；滿血不觸發、障壁擋下吸血 dealt=0 不回復不觸發。gain_max_hp（上限與現值同增）是否屬「回復」未查證，維持原行為未改。test_step169 8項 OK（修正前5項失敗）；全量 discover 失敗17（11 FAIL+6 ERROR）與 Step168 基準相同，非本次引入。核心契約未變，setup_all PAUSED，Nai 無需操作。
