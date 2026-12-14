@@ -102,8 +102,8 @@ class TestNewMechanics(unittest.TestCase):
         self.assertEqual(env.hp[1], 17)
 
     def test_distribute_damage_kills_first(self):
-        # Step179：分配傷害由右到左、每隻最多其體質
-        # （右邊大 5/5 吃滿 3 傷，左邊小 1/1 無傷）
+        # Step179/180：分配傷害以自己視角由右到左
+        # （最右＝最早進場的小 1/1 吃 1 死亡，大 5/5 吃 2）
         env = _env()
         env.boards[1] = [Follower(_card("小", 1, 1)),
                          Follower(_card("大", 5, 5))]
@@ -113,9 +113,8 @@ class TestNewMechanics(unittest.TestCase):
                 "target": "all_opp_followers"}]}])
         env.execute_compiled_branches(card, "fanfare", owner=0)
         names = [f.name for f in env.boards[1]]
-        self.assertEqual(names, ["小", "大"])
-        self.assertEqual(env.boards[1][0].hp, 1)
-        self.assertEqual(env.boards[1][1].hp, 2)
+        self.assertEqual(names, ["大"])
+        self.assertEqual(env.boards[1][0].hp, 3)
 
     def test_hand_spellboost_cost_reduce_and_swap(self):
         env = _env()

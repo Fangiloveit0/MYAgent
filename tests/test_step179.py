@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Step179：分配傷害由敵方場上右到左、每隻最多其體質。
+"""Step179/180：分配傷害以自己視角看對手由右到左。
 
-場上左→右 [2血, 5血, 3血] 分配 6：最右 3 血吃滿 3、
-中間 5 血吃 3、左邊不受傷（非貪婪挑低血）。
+boards 清單為進場順序 [敵0 2血, 敵1 5血, 敵2 3血]，
+自己視角最右＝最早進場的敵0。分配 6：敵0 吃滿 2 死亡、
+敵1 吃 4 剩 1、敵2 不受傷（非貪婪挑低血）。
 含主戰者時從者分完餘量打臉；障壁消耗分配額。
 """
 import os, sys, types, unittest
@@ -41,11 +42,10 @@ def _dist(env, value, target="all_opp_followers"):
 
 class TestDistributeRightToLeft(unittest.TestCase):
     def test_right_to_left_max_hp(self):
-        env = _env([2, 5, 3])   # 左→右
+        env = _env([2, 5, 3])   # 進場順序，自己視角右→左
         _dist(env, 6)
-        # 最右3血吃滿死亡、中間5→2、左邊2血無傷
         self.assertEqual([(f.name, f.hp) for f in env.boards[1]],
-                         [("敵0", 2), ("敵1", 2)])
+                         [("敵1", 1), ("敵2", 3)])
         self.assertEqual(env.hp[1], 20)
 
     def test_leader_gets_remainder(self):
@@ -62,9 +62,9 @@ class TestDistributeRightToLeft(unittest.TestCase):
 
     def test_barrier_consumes_allocation(self):
         env = _env([5, 5])
-        env.boards[1][1].barrier = True   # 最右障壁
+        env.boards[1][0].barrier = True   # 自己視角最右障壁
         _dist(env, 5)
-        # 分配額全耗在最右障壁，左邊無傷
+        # 分配額全耗在最右障壁，其餘無傷
         self.assertEqual([f.hp for f in env.boards[1]], [5, 5])
 
 
