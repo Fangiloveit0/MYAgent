@@ -349,7 +349,7 @@ class TestMetricAndCost(unittest.TestCase):
              "condition_threshold": 1, "actions": []}]}
         c4 = card(cost=5, ctype="spell", v2=sb_v2)
         c4["spellboost_count"] = 2
-        self.assertEqual(env._effective_cost(c4), 3)
+        self.assertEqual(env._effective_cost(c4), 5)  # 門檻型增幅不減費
         c5 = card(cost=5, ctype="spell")
         c5["spellboost_count"] = 2
         self.assertEqual(env._effective_cost(c5), 5)

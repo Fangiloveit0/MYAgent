@@ -70,17 +70,6 @@ class TestNumericCardType(unittest.TestCase):
         self.assertEqual(env._metric("my_hand_amulet_count", 0), 2)
         self.assertEqual(env._metric("my_hand_spell", 0), 1)
 
-    def test_burial_rite_numeric_fodder(self):
-        env = _env()
-        env.hands[0] = [_card("素材", 1)]
-        _fire(env, [{"action_type": "draw", "value": 1}],
-              condition_type="burial_rite",
-              condition_threshold=1)
-        # 素材被葬送進墓地、抽 1 張
-        self.assertEqual(env.graveyard[0], 1)
-        self.assertEqual(len(env.hands[0]), 1)
-        self.assertNotEqual(env.hands[0][0]["name"], "素材")
-
     def test_buff_hand_and_deck_numeric(self):
         env = _env()
         env.hands[0] = [_card("手從", 1), _card("手法", 4)]

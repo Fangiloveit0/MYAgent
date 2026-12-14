@@ -88,7 +88,6 @@ ConditionType = Literal[
     "none",                 # 無條件直接觸發
     "combo",                # 精靈：連擊（本回合已使用卡片數 >= threshold）
     "earth_rite",           # 巫師：土之秘術（消耗場上土之印 >= threshold）
-    "burial_rite",          # 夢魘：葬送（破壞手牌中從者 >= threshold）
     "necromancy",           # 夢魘：死靈術（消耗墓地 >= threshold）
     "overflow",             # 龍族：覺醒狀態（PP最大值 >= 7）
     "super_evolved_state",  # 通用：處於超進化狀態分支
@@ -480,7 +479,7 @@ class CardCompiledSchema(BaseModel):
     )
     is_earth_sigil: bool = Field(default=False, description="此卡片本身是否具有「土之印」屬性")
     is_emblem: bool = Field(default=False, description="Step74：此卡片本身是否為紋章（主戰者常駐，不佔格）")
-    branches: list[ConditionalBranch] = Field(default_factory=list, description="所有效果與超進化/連擊/土印/葬送分支")
+    branches: list[ConditionalBranch] = Field(default_factory=list, description="所有效果與超進化/連擊/土印分支")
     # --- Step 22 常駐限制旗標（預設 False=舊行為）---
     untargetable: bool = Field(default=False, description="不能被指定為能力目標（mask 排除，隨機/全體不受影響）")
     immune_damage: bool = Field(default=False, description="不會受到傷害（近似：能力與戰鬥傷害皆免）")
@@ -528,7 +527,6 @@ SYSTEM_PROMPT = """你是一個《闇影詩章：凌越世界（Shadowverse: Wor
 1. 拆分主幹與分支：若卡片同時有「入場曲 抽1張牌」與「超進化時 給予敵方主戰者3點傷害」，請拆分為兩筆 ConditionalBranch（一筆 trigger=fanfare，一筆 trigger=super_evolve）。
 2. 連擊（Combo）：若原文出現「連擊_X」或「若本回合中已使用的卡片為X張以上」，設定 condition_type="combo", condition_threshold=X。
 3. 土之秘術：若原文出現「土之秘術_X」或「消耗X個土之印」，設定 condition_type="earth_rite", condition_threshold=X。
-4. 葬送：若原文出現「葬送」，設定 condition_type="burial_rite", condition_threshold=1。
 5. 超進化分支：
    - 若為「超進化時 ...」，設定 trigger="super_evolve", condition_type="none"。
    - 若為「入場曲 ...；若自己已超進化，則額外...」，前者為 condition_type="none"，後者為 trigger="fanfare", condition_type="super_evolved_state"。
@@ -1609,6 +1607,20 @@ def _extract_actions(segment: str, token_stat_map=None):
 
     # --- 檢索 / 加入手牌 ---
     tutored = False
+    # 延後清單4：卡文「抽出/抽取」算抽牌（counts_as_draw），
+    # 與「加入手牌/檢索」區分。
+    if m := re.search(r"(?:從(?:自己的)?牌組中?|由牌庫|從牌庫中?)?"
+                      r"(?:抽出|抽取)" + _NUM + r"張" + _CF
+                      + r"(" + _CLASS_PAT + r")?(從者|法術|護符)?"
+                      r"(?:卡片|卡)?", seg):
+        ftype = {"從者": "follower", "法術": "spell",
+                 "護符": "amulet"}.get(m.group(3) or "", "")
+        acts.append(_act(
+            "tutor", _n(m.group(1)), source="deck",
+            filter_type=ftype, counts_as_draw=True,
+            **_filter_cost_kwargs(m.group(0)),
+            **_class_filter_kwargs(m.group(2) or "")))
+        tutored = True
     if m := re.search(r"檢索" + _NUM + r"張" + _CF
                       + r"(" + _CLASS_PAT + r")?(從者|法術|護符)?(?:卡片)?", seg):
         # Step25B/26B：費用過濾（以下→max、以上→min、至→
@@ -2340,7 +2352,7 @@ _MECHANIC_COND_PATTERNS = [
     r"證據[_\s]*\d+", r"連携[_\s]*\d+", r"融合[_\s]*\d+",
     r"信仰[_\s]*\d+", r"協作[_\s]*\d+", r"爆能強化[_\s]*\d+",
     r"激奏[_\s]*\d+", r"結晶[_\s]*\d+", r"解放奧義", r"(?<!解放)奧義",
-    r"葬送", r"覺醒", r"魔力增幅\d+次以上",
+    r"覺醒", r"魔力增幅\d+次以上",
     r"若自己已超進化|處於超進化狀態|已超進化",
     r"本回合[^。]*已使用[^。]*?\d+張以上",
     r"本回合已進行連携|已進行連携",
@@ -2463,8 +2475,6 @@ def _segment_condition(segment: str):
         return "rally_this_turn", 1, "", ">="
     if m := re.search(r"融合[_\s]*(\d+)", segment):
         return "fusion", int(m.group(1)), "", ">="
-    if "葬送" in segment:
-        return "burial_rite", 1, "", ">="
     if "覺醒" in segment:
         return "overflow", 7, "", ">="
     # Step75：超進化狀態分流——自身/場上存在/主戰者歷史
@@ -2654,7 +2664,7 @@ def _split_segments(raw_text: str):
         r"([。；;])(?=(?:激奏|結晶|爆能強化|連擊|土之秘術|死靈術|證據"
         r"|連携|融合|信仰|協作)[_\s]*\d+\s*[：:]"
         r"|(?:激奏|結晶|爆能強化)\s*[：:]"  # Step74 無數字替代形態
-        r"|(?:解放奧義|奧義|葬送|覺醒)\s*[：:])",
+        r"|(?:解放奧義|奧義|覺醒)\s*[：:])",
         lambda m: m.group(1) + "\x00SEG\x00", raw_text)
     pattern = "(" + "|".join(re.escape(m) for m, _ in _TRIGGER_MARKERS) + ")"
     parts = re.split(pattern, raw_text)
@@ -2963,7 +2973,7 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                           "my_other_same_name_entered_count" else "")
         if cond_type != "none" and re.fullmatch(
                 r"[\s。；;，,、]*(?:連擊|土之秘術|死靈術|證據|連携|融合)[_\s]*\d+"
-                r"[\s。；;，,、]*|葬送|覺醒", segment.strip()):
+                r"[\s。；;，,、]*|覺醒", segment.strip()):
             pending_cond = (cond_type, cond_val, cond_metric, cond_op,
                             cond_card_name)
             continue

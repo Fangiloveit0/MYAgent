@@ -149,17 +149,6 @@ class TestReanimate(unittest.TestCase):
         self.assertEqual([f.name for f in env.boards[0]],
                          ["戰死者"])
 
-    def test_burial_enters_pool(self):
-        env = _env()
-        spell = _card("葬送亡招", ctype="spell", branches=[
-            _branch("fanfare", [_act("reanimate", 3, 1)],
-                    condition_type="burial_rite",
-                    condition_threshold=1)])
-        env.hands[0] = [spell, _card("素材", cost=3, atk=3, hp=3)]
-        env.step(0)
-        self.assertEqual([f.name for f in env.boards[0]], ["素材"])
-
-
 class TestEvidence(unittest.TestCase):
     def test_no_turn_accumulation(self):
         env = _env()

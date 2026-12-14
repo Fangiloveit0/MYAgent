@@ -341,17 +341,6 @@ class TestTargetsAndCounters(unittest.TestCase):
         self.assertEqual(env.hands[0][0]["name"], "回收目標")
         self.assertEqual(env.graveyard[0], 0)  # Step194 法術不計墓地，回收扣1
 
-    def test_burial_feeds_reanimate_pool(self):
-        env = _env()
-        spell = _card("葬送", ctype="spell", branches=[
-            _branch("fanfare", [_act("reanimate", 3, 1)],
-                    condition_type="burial_rite",
-                    condition_threshold=1)])
-        env.hands[0] = [spell, _card("素材", cost=3, atk=3, hp=3)]
-        env.step(0)
-        self.assertEqual(len(env.boards[0]), 1)
-        self.assertEqual(env.boards[0][0].name, "素材")
-
     def test_transform_to_storm_can_face(self):
         env = _env()
         env.boards[0] = [Follower(_card("原形", atk=1, hp=1))]
