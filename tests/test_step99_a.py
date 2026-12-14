@@ -220,7 +220,7 @@ class TestStep99ACopyFromDestroyed(unittest.TestCase):
         b = _card("從者乙", atk=3, hp=3, cost=3)
         s = _card("法術丙", cost=1, type="spell")
         env.graveyard_cards[0] = [a, b, s]
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 3
         env.execute_compiled_branches(
             self._copy_card(), "fanfare", owner=0)
@@ -234,7 +234,7 @@ class TestStep99ACopyFromDestroyed(unittest.TestCase):
     def test_empty_graveyard_noop(self):
         env = _env()
         env.graveyard_cards[0] = []
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 0
         env.execute_compiled_branches(
             self._copy_card(), "fanfare", owner=0)
@@ -245,7 +245,7 @@ class TestStep99ACopyFromDestroyed(unittest.TestCase):
         env = _env()
         env.graveyard_cards[0] = [
             _card("法術丙", cost=1, type="spell")]
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 1
         env.execute_compiled_branches(
             self._copy_card(), "fanfare", owner=0)
@@ -258,7 +258,7 @@ class TestStep99ACopyFromDestroyed(unittest.TestCase):
                     tribes=[14])
         plain = _card("普通從者", atk=2, hp=2, cost=2, tribes=[0])
         env.graveyard_cards[0] = [plain, art]
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 2
         env.execute_compiled_branches(
             self._copy_card(filter_trait="創造物"),
@@ -271,7 +271,7 @@ class TestStep99ACopyFromDestroyed(unittest.TestCase):
         env = _env()
         env.hands[0] = [_card(f"手牌{i}") for i in range(9)]
         env.graveyard_cards[0] = [_card("從者甲", cost=2)]
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 1
         env.execute_compiled_branches(
             self._copy_card(), "fanfare", owner=0)
@@ -283,7 +283,7 @@ class TestStep99ACopyFromDestroyed(unittest.TestCase):
         env.graveyard_cards[0] = [
             _card("從者甲", cost=2), _card("從者甲", cost=2),
             _card("從者乙", cost=3)]
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 3
         env.execute_compiled_branches(
             self._copy_card(value=2, distinct_name=True),
@@ -308,7 +308,7 @@ class TestStep99ASummonFromDestroyed(unittest.TestCase):
             _amulet("救贖的聖典", cost=2, last_words=True),
             _amulet("高費護符", cost=5, last_words=True),
             _amulet("無謝幕曲護符", cost=2, last_words=False)]
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 4
         env.execute_compiled_branches(
             self._summon_card(filter_type="amulet",
@@ -326,7 +326,7 @@ class TestStep99ASummonFromDestroyed(unittest.TestCase):
     def test_empty_graveyard_noop(self):
         env = _env()
         env.graveyard_cards[0] = []
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 0
         env.execute_compiled_branches(
             self._summon_card(filter_type="follower"),
@@ -338,7 +338,7 @@ class TestStep99ASummonFromDestroyed(unittest.TestCase):
         env = _env()
         env.graveyard_cards[0] = [
             _amulet("無謝幕曲護符", cost=2, last_words=False)]
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 1
         env.execute_compiled_branches(
             self._summon_card(filter_type="amulet",
@@ -354,7 +354,7 @@ class TestStep99ASummonFromDestroyed(unittest.TestCase):
             _amulet("天書的深淵", cost=1, last_words=True),
             _amulet("救贖的聖典", cost=2, last_words=True),
             _amulet("新約‧白之章", cost=1, last_words=True)]
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 3
         env.execute_compiled_branches(
             self._summon_card(value=2, distinct_name=True,
@@ -373,7 +373,7 @@ class TestStep99ASummonFromDestroyed(unittest.TestCase):
         env = _env()
         env.graveyard_cards[0] = [
             _amulet("天書的深淵", cost=1, last_words=True)]
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 1
         env.execute_compiled_branches(
             self._summon_card(filter_type="amulet",
@@ -402,7 +402,7 @@ class TestStep99ASummonFromDestroyed(unittest.TestCase):
             _card("從者丙", atk=2, hp=2, cost=4),
             _card("從者丁", atk=2, hp=2, cost=5),
             _card("從者甲", atk=2, hp=2, cost=2)]
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 5
         prison = _card("崩亂的監獄‧阿茲弗特", cost=8,
                        type="amulet",
@@ -425,7 +425,7 @@ class TestStep99ASummonFromDestroyed(unittest.TestCase):
                                   summon_sick=False)
                          for i in range(5)]
         env.graveyard_cards[0] = [_card("從者甲", cost=2)]
-        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step174 入過場已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 1
         env.execute_compiled_branches(
             self._summon_card(filter_type="follower"),

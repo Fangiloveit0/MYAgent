@@ -2158,7 +2158,7 @@ class SVHeadlessEnv:
         if not card:
             return
         self._ensure_state()
-        # Step174：入池即標記「入過場」（Nai 指正亡者召還
+        # Step175：入池即標記「入過場」（Nai 指正亡者召還
         # 招出者須入過場、不能僅僅是爆牌）。本函式只由真
         # 破壞漏斗呼叫，被破壞者必曾在戰場上（葬送為召喚
         # 後破壞）；燒牌/捨棄/融合/放逐/回手不經此處。
@@ -2179,7 +2179,7 @@ class SVHeadlessEnv:
         （呼叫端複製後使用，不可原地修改）；破壞池為空回 []。
         """
         self._ensure_state()
-        # Step174：只參照入過場後被破壞者（_entered_field
+        # Step175：只參照入過場後被破壞者（_entered_field
         # 標記）；無標記者（狀態匯入/舊紀錄混入的墓地身分）
         # 不具資格，避免僅爆牌/捨棄者被複製或召喚。
         pool = [c for c in self.destroyed_cards[p]
@@ -2202,7 +2202,7 @@ class SVHeadlessEnv:
         """
         self._ensure_state()
         tpl = self._reset_cost_mods(dict(chosen))
-        tpl.pop("_entered_field", None)  # Step174 複本重新進場
+        tpl.pop("_entered_field", None)  # Step175 複本重新進場
         if (chosen.get("type") or "") == "amulet":
             v2 = tpl.get("effects_v2") or {}
             # Step136：經 _enter_amulet_entity 登記，證據
@@ -2648,6 +2648,25 @@ class SVHeadlessEnv:
         else:
             self._sync_earth_sigils(side, force=True)
 
+    @staticmethod
+    def _normalized_card_type(card) -> str:
+        """Step174：卡片類型正規化（官方數字 1從者/2護符/
+        3倒數護符/4法術、字串、中文皆可）。滿場出牌守衛
+        與 step 出牌分流共用，避免數字類型繞過滿場限制
+        （滿場仍可拍站場卡、打出後本體消失）。"""
+        raw = (card or {}).get("type", "follower")
+        if isinstance(raw, (int, float)) and not isinstance(
+                raw, bool):
+            return {1: "follower", 2: "amulet", 3: "amulet",
+                    4: "spell"}.get(int(raw), "unknown")
+        text = str(raw or "").strip().lower()
+        return {
+            "follower": "follower", "從者": "follower",
+            "amulet": "amulet", "護符": "amulet",
+            "countdown_amulet": "amulet", "倒數護符": "amulet",
+            "spell": "spell", "法術": "spell",
+        }.get(text, text or "unknown")
+
     def get_legal_mask(self) -> np.ndarray:
         self._ensure_state()
         mask = np.zeros(ACTION_SIZE, dtype=np.float32)
@@ -2671,9 +2690,14 @@ class SVHeadlessEnv:
             if (_cost_preview if _cost_preview is not None
                     else self._effective_cost(card)) > _cur_pp:
                 continue
-            # Step 24: 護符同樣佔場上格，滿場不可打出（舊版僅
-            # 擋從者，護符會被建議打出後 step 失敗）。
-            if card.get("type") in ("follower", "amulet") \
+            # Step 24/174: 從者/護符同樣佔場上格，滿場完全
+            # 不可打出，必須先空出空間（法術/紋章不佔格可打；
+            # 證據/土之印護符與舊者合併消失騰格為例外）。
+            # 類型先正規化，數字類型（1/2/3）不得繞過。
+            _ctype = self._normalized_card_type(card)
+            if (_ctype in ("follower", "amulet")
+                    or (_ctype == "unknown"
+                        and int(card.get("hp", 0) or 0) > 0)) \
                     and _board_full \
                     and not self._is_emblem_card(card) \
                     and not (self._is_evidence_card(card)
@@ -2710,8 +2734,7 @@ class SVHeadlessEnv:
                     and self._follower_target_ok(constraints, f)]
                 for j in targetable:
                     mask[i * 13 + (offset + j)] = 1.0
-                if untargeted_alt or (not targetable and card.get(
-                        "type") in ("follower", "amulet")):
+                if untargeted_alt or (not targetable and _ctype in ("follower", "amulet")):
                     mask[i * 13 + 0] = 1.0
             elif tgt_mode in ("any_card", "opp_card", "my_card"):
                 # Step102A：戰場卡片指定（含護符）——合併實體索引：
@@ -2760,8 +2783,7 @@ class SVHeadlessEnv:
                         if _ok:
                             mask[i * 13 + (_offset + j)] = 1.0
                             _any_targetable = True
-                if untargeted_alt or (not _any_targetable and card.get(
-                        "type") in ("follower", "amulet")):
+                if untargeted_alt or (not _any_targetable and _ctype in ("follower", "amulet")):
                     mask[i * 13 + 0] = 1.0
             else:
                 # "none" 與未知/新版 target_mode 一律可無目標打出：
@@ -2865,7 +2887,7 @@ class SVHeadlessEnv:
             # 費用修正，原始消費以 card_data.cost 為準。
             _df_entry = self._reset_cost_mods(
                 dict(f.card_data or {}))
-            _df_entry["_entered_field"] = True  # Step174 入過場
+            _df_entry["_entered_field"] = True  # Step175 入過場
             self.destroyed_followers[side].append(_df_entry)
             self._note_destroyed_card(side, f.card_data)
             # Step99A：本回合被破壞的式神從者原始攻/血合計
@@ -4900,7 +4922,7 @@ class SVHeadlessEnv:
                         self._ensure_state()
                         _buried_entry = self._reset_cost_mods(
                             dict(buried))
-                        # Step174：葬送為召喚到戰場後破壞，
+                        # Step175：葬送為召喚到戰場後破壞，
                         # 屬入過場者，具亡者召還資格；同名
                         # 進場歷史亦登記（不觸發進場類能力，
                         # 官方葬送不觸發入場曲，進場監視
@@ -6089,7 +6111,7 @@ class SVHeadlessEnv:
                             self._note_overflow_vanish(
                                 p, "亡者召還同名卡", "亡者召還")
                             break
-                        # Step174：只拉入過場後被破壞者；
+                        # Step175：只拉入過場後被破壞者；
                         # 僅爆牌（燒牌/捨棄/融合素材）或
                         # 未入場紀錄混入池中者不具資格。
                         pool = [c for c in
@@ -6840,7 +6862,7 @@ class SVHeadlessEnv:
                     else int(card.get("cost", 0) or 0))
             except (TypeError, ValueError):
                 pass
-            c_type = card.get("type", "follower")
+            c_type = self._normalized_card_type(card)
             # Step87 融合近似：打出融合卡時若手牌有素材，
             # 自動融合（消耗素材、fused_count+、觸發
             # hand_fusion/fusion_performed/amulet_fusion）。
