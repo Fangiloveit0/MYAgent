@@ -293,7 +293,11 @@ def apply_dirichlet_noise(priors, alpha: float = DIRICHLET_ALPHA,
         epsilon = float(epsilon)
     except (TypeError, ValueError):
         return p
-    if alpha <= 0 or epsilon <= 0 or p.size == 0:
+    # 線C14：alpha 非有限（NaN/Inf）dirichlet 會產出全 NaN
+    # 先驗污染整棵樹；epsilon NaN 同樣停用噪聲（Inf 夾 1
+    # 維持既有 >1 夾限語意）。
+    if not math.isfinite(alpha) or math.isnan(epsilon) \
+            or alpha <= 0 or epsilon <= 0 or p.size == 0:
         return p
     epsilon = min(1.0, epsilon)
     source = rng if rng is not None else np.random
@@ -360,9 +364,22 @@ def unvisited_q(parent_q: float,
     （Step37 視角契約，換算在 _DeterminizedTree 選擇迴圈）。
     結果夾至 [-1, 1]：未知動作不應比必敗（-1）更差。
     """
-    return float(max(-1.0, min(1.0,
-                               float(parent_q)
-                               - float(fpu_reduction))))
+    # 線C14：NaN 父 Q/reduction 原經 min/max 夾成 1.0，
+    # 未訪問動作恆最佳、搜尋退化廣度優先；NaN 父 Q 以 0、
+    # NaN reduction 以預設值計。
+    try:
+        parent_q = float(parent_q)
+    except (TypeError, ValueError):
+        parent_q = 0.0
+    if math.isnan(parent_q):
+        parent_q = 0.0
+    try:
+        fpu_reduction = float(fpu_reduction)
+    except (TypeError, ValueError):
+        fpu_reduction = FPU_REDUCTION
+    if math.isnan(fpu_reduction):
+        fpu_reduction = FPU_REDUCTION
+    return float(max(-1.0, min(1.0, parent_q - fpu_reduction)))
 
 
 def gradient_updates_for_episode(
@@ -437,25 +454,43 @@ def evaluate_states_batch(forward, states: list, buffers: list = None) -> tuple:
         return (np.zeros((0, ACTION_SIZE), dtype=np.float32),
                 np.zeros((0,), dtype=np.float32))
     batch = len(states)
-    # 模型線E2：各狀態形狀須一致，否則 buffer 賦值
-    # broadcasting 會靜默填錯（如 (1,24) 擴成 (9,24)）。
-    _shapes = [tuple(np.asarray(part).shape for part in state)
-               if len(state) == 4 else None for state in states]
-    if any(sh is None or sh != _shapes[0] for sh in _shapes):
-        raise ValueError(f"批次狀態形狀不一致：{_shapes}")
-    if buffers is not None and len(buffers) == 4 and all(
-            buffers[i] is not None
-            and buffers[i].shape == (batch,) + states[0][i].shape
+    # 線C15：先正規化為 float32 ndarray（list/int64 原在
+    # buffer 重用第二輪 .shape 崩潰、torch Linear dtype
+    # 不符崩潰），並驗正規形狀——舊 GLOBAL18/ITEM16
+    # 狀態原被放行進 forward 才以晦澀錯誤崩潰。
+    _want = ((GLOBAL_DIM,), (9, ITEM_DIM),
+             (5, ITEM_DIM), (5, ITEM_DIM))
+    try:
+        norm = [tuple(np.asarray(part, dtype=np.float32)
+                      for part in state) for state in states]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"批次狀態無法正規化：{exc}") from exc
+    _shapes = [tuple(part.shape for part in state)
+               if len(state) == 4 else None for state in norm]
+    if any(sh != _want for sh in _shapes):
+        raise ValueError(
+            f"批次狀態形狀不一致：須為 {_want}，收到 {_shapes}")
+    _reuse = isinstance(buffers, list) and len(buffers) == 4
+    if _reuse and all(
+            isinstance(buffers[i], np.ndarray)
+            and buffers[i].dtype == np.float32
+            and buffers[i].shape == (batch,) + _want[i]
             for i in range(4)):
         for i in range(4):
-            for j, state in enumerate(states):
+            for j, state in enumerate(norm):
                 buffers[i][j] = state[i]
         stacked = tuple(buffers)
     else:
-        stacked = tuple(np.stack([s[i] for s in states])
+        stacked = tuple(np.stack([st[i] for st in norm])
                         for i in range(4))
-        if buffers is not None:
+        if _reuse:
             buffers[:] = list(stacked)
+    # 非有限特徵（encode 異常）清 0 不污染整批推論；
+    # stacked 為堆疊複本/buffer，in-place 不動呼叫端陣列。
+    for arr in stacked:
+        if not np.isfinite(arr).all():
+            np.nan_to_num(arr, copy=False, nan=0.0,
+                          posinf=0.0, neginf=0.0)
     logits, values = forward(stacked)
     logits = _to_numpy(logits)
     values = _to_numpy(values).reshape(-1)
@@ -467,6 +502,16 @@ def evaluate_states_batch(forward, states: list, buffers: list = None) -> tuple:
             "批次推論回傳 shape "
             f"logits{logits.shape}/values{values.shape} != "
             f"({batch}, {ACTION_SIZE})/({batch},)")
+    # 線C15：模型輸出非有限原直接回傳，MCTS 先驗/value
+    # 全 NaN（apply_leaf 另有防護，沙盒/評估路徑無）；
+    # logits NaN/-Inf 視極低、+Inf 視極高，value
+    # NaN->0 並夾 tanh 值域 [-1,1]。
+    logits = np.nan_to_num(
+        logits.astype(np.float64, copy=False),
+        nan=-1e9, posinf=1e9, neginf=-1e9)
+    values = np.clip(np.nan_to_num(
+        values.astype(np.float64, copy=False),
+        nan=0.0, posinf=1.0, neginf=-1.0), -1.0, 1.0)
     return (logits.astype(np.float32, copy=False),
             values.astype(np.float32, copy=False))
 
@@ -511,10 +556,24 @@ class _DeterminizedTree:
         # Dirichlet 噪聲預設關（alpha=epsilon=0），僅訓練
         # 路徑傳入開啟，live 行為與隨機流不變。
         self.db = db
-        self.sims = sims
-        self.fpu_reduction = float(fpu_reduction)
-        self.dirichlet_alpha = float(dirichlet_alpha)
-        self.dirichlet_epsilon = float(dirichlet_epsilon)
+        # 線C14：sims 非有限/非數值原使 done 永假且 pi 全零
+        # （NaN）或直接崩潰（None/Inf）；回退預設 30、至少 1
+        # （sims=1 展開根節點，pi 回退先驗見 result）。
+        try:
+            self.sims = max(1, int(sims))
+        except (TypeError, ValueError, OverflowError):
+            self.sims = 30
+        def _finite_or(value, default):
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                return default
+            return default if math.isnan(value) else value
+        self.fpu_reduction = _finite_or(
+            fpu_reduction, FPU_REDUCTION)
+        self.dirichlet_alpha = _finite_or(dirichlet_alpha, 0.0)
+        self.dirichlet_epsilon = _finite_or(
+            dirichlet_epsilon, 0.0)
         self._rng = rng
         self.base_sim = root_env.clone()
         opp = 1 - self.base_sim.active
@@ -589,13 +648,47 @@ class _DeterminizedTree:
         return None
 
     def apply_leaf(self, logits, value: float):
+        if self._pending is None:
+            raise RuntimeError(
+                "apply_leaf 無待評估葉節點（未 request 或重複 apply）")
         sim, node, path, legal = self._pending
         self._pending = None
+        # 線C14：value 非有限原直接回傳污染 value_sum/Q/root
+        # value（NaN 搜尋全程比較失效、Inf Q 無界）；NaN 以 0、
+        # 其餘夾 [-1, 1]（value 尺度契約）。
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            value = 0.0
+        if math.isnan(value):
+            value = 0.0
+        value = max(-1.0, min(1.0, value))
         if len(legal):
-            legal_logits = np.asarray(logits, dtype=np.float64)[legal]
-            shifted = legal_logits - legal_logits.max()
-            probs = np.exp(shifted)
-            probs /= (probs.sum() + 1e-8)
+            logits_arr = np.asarray(logits, dtype=np.float64)
+            if logits_arr.ndim != 1 or len(logits_arr) <= int(
+                    legal.max()):
+                raise ValueError(
+                    "MCTS 擴展 logits 維度不足："
+                    f"shape{logits_arr.shape}，合法動作最大索引 "
+                    f"{int(legal.max())}（ACTION_SIZE={ACTION_SIZE}）")
+            legal_logits = logits_arr[legal]
+            # 線C14：非有限 logits 原 softmax 全 NaN 先驗，
+            # PUCT 分數 NaN 使選擇恆取第一子節點。+Inf 動作
+            # 均分質量、NaN/-Inf 質量 0、全非有限退均勻。
+            pos_inf = np.isposinf(legal_logits)
+            finite = np.isfinite(legal_logits)
+            if pos_inf.any():
+                probs = pos_inf.astype(np.float64)
+                probs /= probs.sum()
+            elif finite.any():
+                shifted = np.where(
+                    finite,
+                    legal_logits - legal_logits[finite].max(),
+                    -np.inf)
+                probs = np.exp(shifted)
+                probs /= probs.sum()
+            else:
+                probs = np.full(len(legal), 1.0 / len(legal))
             if node is self.root:
                 # Step41A：僅根節點展開時混 Dirichlet 噪聲
                 # （訓練專用，預設 alpha=epsilon=0 時
@@ -604,11 +697,20 @@ class _DeterminizedTree:
                 probs = apply_dirichlet_noise(
                     probs, self.dirichlet_alpha,
                     self.dirichlet_epsilon, rng=self._rng)
+            # 線C14：擴展不變量——先驗有限、非負、總和 1
+            # （噪聲 rng 異常回傳亦不污染子節點）。
+            probs = np.asarray(probs, dtype=np.float64)
+            probs = np.where(np.isfinite(probs),
+                             np.maximum(probs, 0.0), 0.0)
+            if probs.sum() <= 0:
+                probs = np.full(len(legal), 1.0 / len(legal))
+            else:
+                probs = probs / probs.sum()
             for a, prob in zip(legal, probs):
                 node.children[int(a)] = MCTSNode(float(prob))
         if self.sims_done == 0:
-            self.root_val = float(value)
-        self._backprop(path, float(value), sim.active)
+            self.root_val = value
+        self._backprop(path, value, sim.active)
         self.sims_done += 1
 
     @staticmethod
@@ -633,6 +735,16 @@ class _DeterminizedTree:
         # 取代「第一次葉評估」單點值——單點 value 飽和至 -1
         # 時勝率直接顯示 0.0%，與搜尋整體評估脫節。
         total_visits = sum(c.visits for c in self.root.children.values())
+        if total_visits == 0 and self.root.children:
+            # 線C14：sims=1 只展開根節點、子節點未訪問，
+            # pi 原全零（argmax 可能選非法動作、訓練目標
+            # 無效）；回退根先驗分布。
+            for a, c in self.root.children.items():
+                pi[a] = max(0.0, c.prior) \
+                    if math.isfinite(c.prior) else 0.0
+            if pi.sum() <= 0:
+                for a in self.root.children:
+                    pi[a] = 1.0
         if total_visits > 0:
             root_val = sum(c.value_sum
                            for c in self.root.children.values()

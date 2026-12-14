@@ -341,3 +341,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step223
 流水線八線彙整（牌效+模型）：隨機護符、必指、metric、分配吸血必殺、value0、敵破壞監視、入場幽靈、增益duration、治療/傷害compile、召喚0、消失統一、資源side、死靈術、buffer抽樣、進化監視、奧義、AWR正規化、突進打臉、沉默、回合快照、PP side、choose、爆能、紋章、策動成本、增幅逐次。106項 OK。
+
+## Step224
+流水線彙整：手牌快照、連擊threshold、compile召喚/檢索/破壞/費用/消失/條件/關鍵字/觸發、奪取、關鍵字攻擊權、獎勵防護、增益compile、障壁、倒數、MCTS防護、推論防護。81項 OK。D18/E16衝突留pending。

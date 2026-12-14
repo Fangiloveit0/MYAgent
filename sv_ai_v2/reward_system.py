@@ -62,6 +62,14 @@ def _clamp(value, lo=-1.0, hi=1.0) -> float:
     return max(lo, min(hi, v))
 
 
+def _finite(value, default=0.0) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
 def outcome_reward(winner, player) -> float:
     """勝負獎勵（純函式）：勝 +1、敗 -1、和 0。
 
@@ -89,7 +97,9 @@ def hp_shaping(hp, player, scale=1.0) -> float:
         diff = float(hp[player]) - float(hp[1 - player])
     except (TypeError, ValueError, IndexError, KeyError):
         return 0.0
-    return HP_SHAPING_WEIGHT * float(scale) * _clamp(diff / 20.0)
+    return (HP_SHAPING_WEIGHT
+            * _clamp(_finite(scale, 1.0), 0.0, 1.0)
+            * _clamp(diff / 20.0))
 
 
 def board_shaping(board_values, player, scale=1.0) -> float:
@@ -99,7 +109,9 @@ def board_shaping(board_values, player, scale=1.0) -> float:
                 - float(board_values[1 - player]))
     except (TypeError, ValueError, IndexError, KeyError):
         return 0.0
-    return BOARD_SHAPING_WEIGHT * float(scale) * _clamp(diff / 20.0)
+    return (BOARD_SHAPING_WEIGHT
+            * _clamp(_finite(scale, 1.0), 0.0, 1.0)
+            * _clamp(diff / 20.0))
 
 
 def state_shaping(hp, board_values, player, total_steps=0) -> float:
@@ -111,7 +123,10 @@ def state_shaping(hp, board_values, player, total_steps=0) -> float:
 
 def potential_shaping(prev_potential, next_potential, gamma=0.99) -> float:
     """Potential-based shaping F=γΦ(s')-Φ(s)，不改最優策略。"""
-    return float(gamma)*float(next_potential)-float(prev_potential)
+    return _clamp(_finite(gamma, 0.99)
+                  * _finite(next_potential)
+                  - _finite(prev_potential),
+                  -STATE_SHAPING_CAP, STATE_SHAPING_CAP)
 
 
 def turn_efficiency(winner, player, turn,
@@ -128,8 +143,9 @@ def turn_efficiency(winner, player, turn,
         cap = float(EFFICIENCY_HORIZON)
     except (TypeError, ValueError):
         return 0.0
-    if cap <= 0 or math.isnan(t):
+    if cap <= 0 or not math.isfinite(t):
         return 0.0
+    t = max(0.0, t)
     remaining = _clamp(1.0 - t / cap, 0.0, 1.0)
     if winner not in (0, 1):  # 和局拖越久額外扣越多（雙方）
         return -0.05 * _clamp(t / float(MAX_TURNS), 0.0, 1.0)
@@ -179,7 +195,7 @@ def value_target(winner, player, shaping, turn, pass_penalty=0.0) -> float:
            + _clamp(shaping, -STATE_SHAPING_CAP,
                     STATE_SHAPING_CAP)
            + turn_efficiency(winner, player, turn)
-           - max(0.0, float(pass_penalty or 0.0)))
+           - _clamp(_finite(pass_penalty), 0.0, PASS_PENALTY))
     return _clamp(raw)
 
 
@@ -213,8 +229,8 @@ def _update_side(stats_side, breakdown):
     stats_side[key] += 1
     for field in ("outcome", "hp_shaping", "board_shaping",
                   "efficiency", "raw", "target"):
-        stats_side[f"{field}_sum"] += float(
-            breakdown.get(field) or 0.0)
+        stats_side[f"{field}_sum"] += _finite(
+            breakdown.get(field))
 
 
 def update_reward_stats(stats, result) -> dict:
@@ -244,8 +260,11 @@ def update_reward_stats(stats, result) -> dict:
     turn = result.get("turn")
     if turn is not None:
         try:
-            stats["_turn_sum"] = stats.get("_turn_sum", 0.0) \
-                + float(turn)
+            _t = _finite(turn, -1.0)
+            if _t < 0:
+                raise ValueError
+            stats["_turn_sum"] = _finite(
+                stats.get("_turn_sum")) + _t
             stats["avg_turn"] = round(
                 stats["_turn_sum"] / stats["games"], 2)
         except (TypeError, ValueError):

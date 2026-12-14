@@ -243,10 +243,17 @@ def model_batch_size_for_workers(workers_effective,
     併發局數放大才吃得到 GPU 批次效益。
     """
     if batch_size is not None:
-        return max(1, min(MAX_MODEL_BATCH_SIZE, int(batch_size)))
+        try:
+            _bs = float(batch_size)
+        except (TypeError, ValueError):
+            _bs = float("nan")
+        if _bs == _bs and abs(_bs) != float("inf"):
+            return max(1, min(MAX_MODEL_BATCH_SIZE, int(_bs)))
+        # 線C15：壞 batch_size（設定檔字串/NaN/Inf）原
+        # int() 崩潰，改落回 workers 映射不中斷訓練。
     try:
-        workers = int(workers_effective)
-    except (TypeError, ValueError):
+        workers = int(float(workers_effective))
+    except (TypeError, ValueError, OverflowError):
         workers = 8
     return max(8, min(DEFAULT_MODEL_BATCH_SIZE, workers * 8))
 
@@ -479,6 +486,14 @@ def _new_env(deck_ids_a, deck_ids_b, cards, a_is_first, seed):
         random.setstate(state)
 
 
+def _finite_sample_weight(value) -> float:
+    try:
+        w = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return w if w == w and abs(w) != float("inf") and w > 0 else 1.0
+
+
 def play_model_games_batched(matches, cards, db, evaluator,
                              batch_size=DEFAULT_MODEL_BATCH_SIZE,
                              collect_training=False,
@@ -501,8 +516,22 @@ def play_model_games_batched(matches, cards, db, evaluator,
           max_batch_size}。
     """
     matches = list(matches or [])
-    batch_size = max(1, min(MAX_MODEL_BATCH_SIZE,
-                            int(batch_size or 1)))
+    # 線C15：壞 batch_size/max_steps（NaN/Inf/字串/None）
+    # 原 int() 崩潰整輪沙盒，改回退預設值。
+    try:
+        _bs = float(batch_size)
+    except (TypeError, ValueError):
+        _bs = float("nan")
+    batch_size = (max(1, min(MAX_MODEL_BATCH_SIZE, int(_bs)))
+                  if _bs == _bs and abs(_bs) != float("inf")
+                  else DEFAULT_MODEL_BATCH_SIZE)
+    try:
+        _ms = float(max_steps)
+    except (TypeError, ValueError):
+        _ms = float("nan")
+    max_steps = (int(_ms) if _ms == _ms
+                 and abs(_ms) != float("inf")
+                 else MAX_MODEL_GAME_STEPS)
     flags = list(record_flags or [False] * len(matches))
     results = [None] * len(matches)
     samples = []
@@ -533,7 +562,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 "a_player": 0 if match["a_is_first"] else 1,
                 "steps": 0, "traj": [], "replay": None,
                 "rng": random.Random(int(match["seed"]) ^ 0x5EED),
-                "sample_weight": float(match.get("sample_weight") or 1.0)}
+                # 線C15：NaN/Inf/負 sample_weight 原入
+                # sample_weights 污染加權抽樣，改回退 1.0。
+                "sample_weight": _finite_sample_weight(
+                    match.get("sample_weight"))}
         if index < len(flags) and flags[index]:
             from sandbox_replay import snapshot_env
             names = list(match.get("player_names")
@@ -601,11 +633,14 @@ def play_model_games_batched(matches, cards, db, evaluator,
         logits_batch = np.asarray(logits_batch, dtype=np.float64)
         # 模型線E2：批次列數/動作維度不符時 zip 會靜默
         # 丟局（results 留 None、樣本遺失），明示報錯。
-        if logits_batch.shape != (len(active), _ACTION_SIZE):
+        # 線C15：values 列數原未驗（錯位被忽略），同驗。
+        _values = np.asarray(_values, dtype=np.float64).reshape(-1)
+        if logits_batch.shape != (len(active), _ACTION_SIZE) \
+                or _values.shape != (len(active),):
             raise ValueError(
-                "批次推論 logits shape "
-                f"{logits_batch.shape} != "
-                f"({len(active)}, {_ACTION_SIZE})")
+                "批次推論 logits/values shape "
+                f"{logits_batch.shape}/{_values.shape} != "
+                f"({len(active)}, {_ACTION_SIZE})/({len(active)},)")
         stats["evaluator_calls"] += 1
         stats["states_evaluated"] += len(active)
         stats["max_batch_size"] = max(stats["max_batch_size"],
