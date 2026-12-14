@@ -1357,7 +1357,8 @@ _KNOWN_METRICS = frozenset({
     "rally_count", "rally_this_turn", "drawn_this_turn", "fusion_count",
     "fusion_cost_sum", "self_fusion_cost_sum", "self_fusion_kind_count", "destroyed_shikigami_atk_sum_turn",
     "destroyed_shikigami_hp_sum_turn", "max_pp", "turn", "opp_ward",
-    "my_ward", "my_other_same_name_entered_count", "my_other_board", "my_amulet_count",
+    "my_ward", "my_light_rune", "opp_light_rune",
+    "my_other_same_name_entered_count", "my_other_board", "my_amulet_count",
     "amulet_count", "opp_amulet_count", "faith_count", "skybound_count",
     "my_hand_spell", "my_hand_follower", "my_hand_amulet_count", "my_deck",
     "opp_deck", "my_hand_neutral_count", "deck_no_duplicates", "self_evolved",
@@ -1947,6 +1948,15 @@ class SVHeadlessEnv:
         if name == "my_ward":
             return sum(1 for f in self.boards[p]
                        if f.ward and f.hp > 0)
+        if name == "opp_light_rune":
+            # 線E24：光紋條件計數（比照 my/opp_ward）
+            return sum(1 for f in self.boards[opp]
+                       if getattr(f, "light_rune", False)
+                       and f.hp > 0)
+        if name == "my_light_rune":
+            return sum(1 for f in self.boards[p]
+                       if getattr(f, "light_rune", False)
+                       and f.hp > 0)
         if name == "my_other_same_name_entered_count":
             # Step71：本場自己已進場的其他同名卡累計。進場時
             # 先記錄自身再判定，故已記錄且同名者扣回 1；
@@ -5654,11 +5664,13 @@ class SVHeadlessEnv:
         v2 = (follower.card_data or {}).get("effects_v2") or {}
         for kw in v2.get("evo_keywords") or []:
             follower.apply_keyword(kw)
+        # 線E24：evo_light_rune 原不在清單，進化形態光紋
+        # （compile 已產出 evo_light_rune）永不套用。
         for flag in ("untargetable", "immune_damage",
                      "cannot_attack", "double_attack",
                      "cannot_be_attacked",
                      "cannot_be_destroyed_by_effects",
-                     "must_be_targeted"):
+                     "must_be_targeted", "light_rune"):
             if v2.get("evo_" + flag):
                 # Step199：走 apply_keyword 常駐登記——原 setattr
                 # 不拉 attack_count（雙重攻擊打不出第二下），且
