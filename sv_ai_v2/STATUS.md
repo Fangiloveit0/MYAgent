@@ -368,3 +368,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step232
 流水線彙整：奪取compile、障壁。9項 OK。
+
+## Step233
+流水線彙整：增益compile、費用compile、評估。16項 OK。

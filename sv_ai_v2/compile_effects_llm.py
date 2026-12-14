@@ -958,7 +958,17 @@ def _filter_cost_kwargs(text: str) -> dict:
         # 使所有目標被 mask 全擋。
         lo, hi = sorted((int(m.group(1)), int(m.group(2))))
         return {"filter_cost_min": lo, "filter_cost_max": hi}
-    if m := re.search(_CP + r"(?:為)?(\d+)(以下|以上)", text):
+    # 線G24：未滿/不滿/小於（<N）、超過/大於（>N）、
+    # N或以下/或以上原靜默丟棄過濾（檢索誤抽全費用）。
+    if m := re.search(_CP + r"(?:為)?(?:未滿|不滿|小於)(\d+)", text):
+        return {"filter_cost_max": int(m.group(1)) - 1}
+    if m := re.search(_CP + r"(?:為)?(?:超過|大於)(\d+)", text):
+        return {"filter_cost_min": int(m.group(1)) + 1}
+    if m := re.search(_CP + r"(?:為)?(\d+)(未滿|不滿|超過)", text):
+        return ({"filter_cost_max": int(m.group(1)) - 1}
+                if m.group(2) != "超過"
+                else {"filter_cost_min": int(m.group(1)) + 1})
+    if m := re.search(_CP + r"(?:為)?(\d+)(?:或)?(以下|以上)", text):
         key = "filter_cost_max" if m.group(2) == "以下" \
             else "filter_cost_min"
         return {key: int(m.group(1))}
@@ -1101,7 +1111,9 @@ def _extract_actions(segment: str, token_stat_map=None):
         duration = ""
     # Step26B：目標費用過濾片語（費用為N以下/以上/至M/的），
     # 插入各指定/隨機/全體句式；_filter_cost_kwargs 解析。
-    _CF = r"(?:(?:原始消費|原始費用|費用)(?:為)?\d+(?:以下|以上|至\d+|到\d+)?的)?"
+    _CF = (r"(?:(?:原始消費|原始費用|費用)(?:為)?"
+           r"(?:(?:未滿|不滿|小於|超過|大於)\d+"
+           r"|\d+(?:或)?(?:以下|以上|未滿|不滿|超過|至\d+|到\d+)?)的)?")
 
     # --- 變量數值（先處理，避免常數句式誤吃 X）---
     var_src, var_mult = "", 1
@@ -1919,17 +1931,21 @@ def _extract_actions(segment: str, token_stat_map=None):
                          int(m.group(1)), int(m.group(2)),
                          duration=duration))
         buff_found = True
-    elif m := re.search(r"(?:自己|自己的)?手牌中(?:的)?(?:自己的|我方)?從者卡"
+    elif m := re.search(r"(敵方|自己|自己的)?手牌中?(?:的)?(?:全部|所有)?"
+                        r"(?:自己的|我方)?從者卡"
                         r"[^。；;]*?([+-]\d+)/([+-]?\d+)", seg):
+        # 線A26：全部/所有前置原誤歸場上全體；敵方手牌原誤加自己
         acts.append(_act("buff_hand_follower",
-                         int(m.group(1)), int(m.group(2)),
-                         duration=duration))
+                         int(m.group(2)), int(m.group(3)),
+                         duration=duration,
+                         side="opp" if m.group(1) == "敵方" else ""))
         buff_found = True
-    if m := re.search(r"(?:自己|自己的)?牌庫中(?:的)?從者卡"
+    if m := re.search(r"(敵方|自己|自己的)?牌庫中?(?:的)?(?:全部|所有)?從者卡"
                       r"[^。；;]*?([+-]\d+)/([+-]?\d+)", seg):
         acts.append(_act("buff_deck_followers",
-                         int(m.group(1)), int(m.group(2)),
-                         duration=duration))
+                         int(m.group(2)), int(m.group(3)),
+                         duration=duration,
+                         side="opp" if m.group(1) == "敵方" else ""))
         buff_found = True
     # 線F19：手牌/牌庫單軸增益（原誤歸 buff_self/未解析）
     if m := re.search(r"(?:自己|自己的)?手牌中(?:的)?(?:1張|指定1張)"
@@ -1940,35 +1956,45 @@ def _extract_actions(segment: str, token_stat_map=None):
                          _v if m.group(1) == "生命值" else 0,
                          duration=duration))
         buff_found = True
-    elif m := re.search(r"(?:自己|自己的)?手牌中(?:的)?(?:自己的|我方)?從者卡"
+    elif m := re.search(r"(敵方|自己|自己的)?手牌中?(?:的)?(?:全部|所有)?"
+                        r"(?:自己的|我方)?從者卡"
                         r"[^。；;]*?(攻擊力|生命值)([+-]\d+)", seg):
-        _v = int(m.group(2))
+        _v = int(m.group(3))
         acts.append(_act("buff_hand_follower",
-                         _v if m.group(1) == "攻擊力" else 0,
-                         _v if m.group(1) == "生命值" else 0,
-                         duration=duration))
+                         _v if m.group(2) == "攻擊力" else 0,
+                         _v if m.group(2) == "生命值" else 0,
+                         duration=duration,
+                         side="opp" if m.group(1) == "敵方" else ""))
         buff_found = True
-    if m := re.search(r"(?:自己|自己的)?牌庫中(?:的)?從者卡"
+    if m := re.search(r"(敵方|自己|自己的)?牌庫中?(?:的)?(?:全部|所有)?從者卡"
                       r"[^。；;]*?(攻擊力|生命值)([+-]\d+)", seg):
-        _v = int(m.group(2))
+        _v = int(m.group(3))
         acts.append(_act("buff_deck_followers",
-                         _v if m.group(1) == "攻擊力" else 0,
-                         _v if m.group(1) == "生命值" else 0,
-                         duration=duration))
+                         _v if m.group(2) == "攻擊力" else 0,
+                         _v if m.group(2) == "生命值" else 0,
+                         duration=duration,
+                         side="opp" if m.group(1) == "敵方" else ""))
         buff_found = True
     for m in re.finditer(
             r"(?:自己全體從者|自己的全體從者|所有自己的從者|"
             r"自己的從者全體|我方全體從者|我方從者全體|"
-            r"全部自己的從者|全部我方從者)"
+            r"全部自己的從者|全部我方從者|自己的全部從者|"
+            r"自己的所有從者|我方全部從者|我方所有從者|"
+            r"所有我方從者|自己的" + _CLASS_PAT + r"從者全體|"
+            r"自己的全體" + _CLASS_PAT + r"從者)"
             r"[^。；;]*?\+(\d+)/\+(\d+)", seg):
+        # 線A26：自己的全部/我方全部原誤歸雙方全體；職業限定
+        # 全體原誤歸自身，帶 filter_class_id
         acts.append(_act("buff_all_ally", m.group(1), m.group(2),
-                         target="all_my_followers", duration=duration))
+                         target="all_my_followers", duration=duration,
+                         **_class_filter_kwargs(m.group(0))))
         buff_found = True
     # Step34A：全體敵方/全體/其他我方/我方全體減益（原誤歸
     # buff_self 或 chosen ally，或未解析）
     for pat, tgt in (
             (r"(?:敵方全體從者|所有敵方從者|給予敵方全體從者|"
-             r"敵方從者全體|全部敵方從者)"
+             r"敵方從者全體|全部敵方從者|敵方全部從者|"
+             r"敵方的全體從者|敵方所有從者|所有敵方的從者)"
              r"[^。；;]*?([+-]\d+)/([+-]?\d+)", "all_opp_followers"),
             (r"(?:自己的其他" + _CLASS_PAT + r"?從者(?:全體)?"
              r"|其他自己的" + _CLASS_PAT + r"?從者"
@@ -1980,7 +2006,7 @@ def _extract_actions(segment: str, token_stat_map=None):
              r"[^。；;]*?([+-]\d+)/([+-]?\d+)", "all_other_my_followers"),
             (r"(?:其他所有從者|其他全體從者|所有其他從者)"
              r"[^。；;]*?([+-]\d+)/([+-]?\d+)", "all_other_followers"),
-            (r"(?:(?<!敵方)(?<!自己的)(?<!其他)所有從者|(?<!敵方)(?<!自己的)(?<!其他)(?<!我方)(?<!自己)全體從者|雙方全體從者|全部(?!自己|敵方|我方)從者)"
+            (r"(?:(?<!敵方)(?<!自己的)(?<!其他)所有從者|(?<!敵方)(?<!自己的)(?<!其他)(?<!我方)(?<!自己)全體從者|雙方全體從者|雙方從者全體|雙方全部從者|雙方所有從者|(?<!自己的)(?<!我方)(?<!敵方)(?<!的)全部(?!自己|敵方|我方)從者)"
              r"[^。；;]*?([+-]\d+)/([+-]?\d+)", "all_followers"),
             (r"(?:自己的全體從者|自己全體從者|我方全體從者)"
              r"[^。；;，,並]*?-(\d+)/(-?)(\d+)", "all_my_followers")):
@@ -2058,12 +2084,14 @@ def _extract_actions(segment: str, token_stat_map=None):
                          target="all_my_followers", duration=duration))
         buff_found = True
     for m in re.finditer(
-            r"(?:(?<!隨機)1個" + _CF + r"自己的" + _CF + r"從者|自己的1個" + _CF
-            + r"從者|指定1個" + _CF + r"自己的" + _CF + r"從者|其(?!他)|該從者)"
+            r"(?:(?<!隨機)1個" + _CF + r"自己的" + _CF + _CLASS_PAT + r"?從者|自己的1個" + _CF
+            + _CLASS_PAT + r"?從者|指定1個" + _CF + r"自己的" + _CF + _CLASS_PAT + r"?從者|其(?!他)|該從者)"
             r"[^。；;]*?\+(\d+)/\+(\d+)", seg):
+        # 線A26：職業限定指定原誤歸自身
         acts.append(_act("buff_ally", m.group(1), m.group(2),
                          target="chosen_my_follower", duration=duration,
-                         **_filter_cost_kwargs(m.group(0))))
+                         **_filter_cost_kwargs(m.group(0)),
+                         **_class_filter_kwargs(m.group(0))))
         buff_found = True
     for m in re.finditer(r"(?:給予|使)(?:1個|指定1個)" + _CF + r"從者"
                          r"[^。；;]*?([+-]\d+)/([+-]?\d+)", seg):
@@ -2115,21 +2143,22 @@ def _extract_actions(segment: str, token_stat_map=None):
                          target="chosen_my_follower", duration=duration,
                          **_filter_cost_kwargs(m.group(0))))
         buff_found = True
-    if not buff_found:
-        for m in re.finditer(r"(?:自身|此從者|這張卡|自己)[^。；;]*?\+(\d+)/\+(\d+)", seg):
+    if True:
+        # 線A26：自身增益與指定/全體增益並列時原被 buff_found
+        # 擋下遺失；自己(?!的) 避免吃到自己的從者
+        for m in re.finditer(r"(?:自身|此從者|這張卡|自己(?!的|手牌|牌庫|戰場|場上))[^。；;，,]*?\+(\d+)/\+(\d+)", seg):
             acts.append(_act("buff_self", m.group(1), m.group(2),
                              target="self", duration=duration))
             buff_found = True
-        # 線F19：自身減益（原未解析且不標 needs_llm）
-        if not buff_found:
-            for m in re.finditer(
-                    r"(?:自身|此從者|這張卡)[^。；;]*?-(\d+)/(-?)(\d+)",
-                    seg):
-                acts.append(_act(
-                    "buff_self", -int(m.group(1)),
-                    -int(m.group(3)) if m.group(2) else int(m.group(3)),
-                    target="self", duration=duration))
-                buff_found = True
+        # 線F19/A26：自身減益（並列其他增益時亦不遺失）
+        for m in re.finditer(
+                r"(?:自身|此從者|這張卡)[^。；;，,]*?-(\d+)/(-?)(\d+)",
+                seg):
+            acts.append(_act(
+                "buff_self", -int(m.group(1)),
+                -int(m.group(3)) if m.group(2) else int(m.group(3)),
+                target="self", duration=duration))
+            buff_found = True
     if not buff_found and (m := re.search(r"獲得\+(\d+)/\+(\d+)", seg)):
         acts.append(_act("buff_self", m.group(1), m.group(2), target="self",
                          duration=duration))
@@ -2141,25 +2170,34 @@ def _extract_actions(segment: str, token_stat_map=None):
         # 攻擊力與生命值+X 原未解析或誤歸。
         _ALLMY = (r"(?:自己全體從者|自己的全體從者|我方全體從者|"
                   r"自己的從者全體|我方從者全體|全部自己的從者|"
-                  r"全部我方從者)")
+                  r"全部我方從者|所有自己的從者|所有我方從者|"
+                  r"自己的全部從者|自己的所有從者|我方全部從者|"
+                  r"我方所有從者|自己的" + _CLASS_PAT + r"從者全體)")
         _ALLOPP = (r"(?:敵方全體從者|所有敵方從者|敵方從者全體|"
-                   r"全部敵方從者)")
-        _CHMY = (r"(?<!隨機)(?:1個自己的從者|指定1個自己的從者|"
-                 r"1個我方從者|自己的1個從者)")
+                   r"全部敵方從者|敵方全部從者|敵方的全體從者|"
+                   r"敵方所有從者)")
+        _CHMY = (r"(?<!隨機)(?:1個自己的" + _CLASS_PAT + r"?從者|"
+                 r"指定1個自己的" + _CLASS_PAT + r"?從者|"
+                 r"1個我方從者|自己的1個" + _CLASS_PAT + r"?從者)")
         _entries = []
         for m in re.finditer(
                 r"(?<!隨機)(?:指定)?([2-9])個(自己的|我方|敵方)?從者"
-                r"[^。；;]*?(攻擊力|生命值)([+-]\d+)", seg):
+                r"[^。；;]*?(攻擊力|生命值)([+-]\d+)"
+                r"(?:、(攻擊力|生命值)([+-]\d+))?", seg):
+            # 線A26：多指定雙軸單寫原丟第二軸
             _side = m.group(2)
             _v = int(m.group(4))
+            _v2 = int(m.group(6)) if m.group(6) else 0
             _entries.append((
                 "buff_ally" if _side in ("自己的", "我方")
                 else "buff_follower",
                 "chosen_my_follower" if _side in ("自己的", "我方")
                 else "chosen_opp_follower" if _side == "敵方"
                 else "chosen_any_follower",
-                _v if m.group(3) == "攻擊力" else 0,
-                _v if m.group(3) == "生命值" else 0,
+                (_v if m.group(3) == "攻擊力" else 0)
+                + (_v2 if m.group(5) == "攻擊力" else 0),
+                (_v if m.group(3) == "生命值" else 0)
+                + (_v2 if m.group(5) == "生命值" else 0),
                 m.start(), m.end(), int(m.group(1))))
         single = [
             (_ALLMY + r"[^。；;]*?攻擊力與生命值\+(\d+)",
@@ -2202,10 +2240,17 @@ def _extract_actions(segment: str, token_stat_map=None):
              "buff_follower", "all_opp_followers", 1, 0),
             (_ALLOPP + r"[^。；;]*?(?<!與)生命值([+-]\d+)",
              "buff_follower", "all_opp_followers", 0, 1),
-            (r"(?:(?<!的)所有從者|(?<!的)全體從者|全部(?!自己|敵方|我方)從者)"
+            # 線A26：敵方/自己全體單軸原另生 all_followers 重複
+            (r"(?:雙方全體從者|雙方從者全體|雙方全部從者|"
+             r"(?<!敵方)(?<!自己的)(?<!我方)(?<!其他)(?<!的)所有從者|"
+             r"(?<!敵方)(?<!自己的)(?<!我方)(?<!其他)(?<!的)全體從者|"
+             r"(?<!自己的)(?<!我方)(?<!敵方)(?<!的)全部(?!自己|敵方|我方)從者)"
              r"[^。；;]*?攻擊力([+-]\d+)",
              "buff_follower", "all_followers", 1, 0),
-            (r"(?:(?<!的)所有從者|(?<!的)全體從者|全部(?!自己|敵方|我方)從者)"
+            (r"(?:雙方全體從者|雙方從者全體|雙方全部從者|"
+             r"(?<!敵方)(?<!自己的)(?<!我方)(?<!其他)(?<!的)所有從者|"
+             r"(?<!敵方)(?<!自己的)(?<!我方)(?<!其他)(?<!的)全體從者|"
+             r"(?<!自己的)(?<!我方)(?<!敵方)(?<!的)全部(?!自己|敵方|我方)從者)"
              r"[^。；;]*?(?<!與)生命值([+-]\d+)",
              "buff_follower", "all_followers", 0, 1),
             (r"(?:自己的其他從者全體|其他自己的從者全體|"
@@ -2236,7 +2281,8 @@ def _extract_actions(segment: str, token_stat_map=None):
             else:
                 _merged.append(_e)
         for atype, tgt, _atk, _hp, _st, _en, _cnt in _merged:
-            _kw = {"target": tgt, "duration": duration}
+            _kw = {"target": tgt, "duration": duration,
+                   **_class_filter_kwargs(seg[_st:_en])}
             if _cnt:
                 _kw["target_count"] = _cnt
             acts.append(_act(atype, _atk, _hp, **_kw))
@@ -2479,8 +2525,9 @@ def _extract_actions(segment: str, token_stat_map=None):
     # 與「加入手牌/檢索」區分。
     # 線B15：限定詞 blob（不同名稱/費用/具有【】/攻防/職業
     # 可交錯）統一捕捉後解析。
-    _QUAL = (r"((?:不同名稱的|(?:原始消費|原始費用|費用)(?:為)?\d+"
-             r"(?:以下|以上|至\d+|到\d+)?的?"
+    _QUAL = (r"((?:不同名稱的|(?:原始消費|原始費用|費用)(?:為)?"
+             r"(?:(?:未滿|不滿|小於|超過|大於)\d+"
+             r"|\d+(?:或)?(?:以下|以上|未滿|不滿|超過|至\d+|到\d+)?)的?"
              r"|(?:具有|擁有)【?[^】的]+】?的"
              r"|(?:攻擊力|生命值)(?:為)?\d+(?:以下|以上)的?"
              + r"|" + _CLASS_PAT + r")*)")
@@ -2905,61 +2952,102 @@ def _extract_actions(segment: str, token_stat_map=None):
     cost_duration = _cost_duration_of(seg)
     _FT = {"法術": "spell", "從者": "follower",
            "護符": "amulet", "卡片": ""}
-    if m := re.search(r"(敵方|自己|我方)?的?手牌中?的?所有" + _CF
-                      + r"(法術|從者|護符|卡片)卡?的?費用(?:-|減少)"
-                      + _NUM, seg) or \
-            re.search(r"自己的手牌[^。；;]*?" + _CF
-                      + r"(法術|從者)的費用(?:-|減少)" + _NUM, seg) or \
-            re.search(r"手牌中" + _CF + r"(法術|從者|護符|卡片)卡?的?費用"
-                      r"(?:-|減少)" + _NUM, seg) or \
-            re.search(r"手牌中" + _CF + r"的?卡片的?費用(?:-|減少)"
-                      + _NUM, seg):
-        _side = m.group(1) if m.re.pattern.startswith("(敵方") else None
-        _type = m.group(2) if _side is not None or \
-            m.re.pattern.startswith("(敵方") else m.group(1)
-        _val = m.group(3) if m.re.pattern.startswith("(敵方") \
-            else m.group(2)
-        # 上方四式群組數不同：第一式 (陣營,類型,值)，
-        # 其餘 (類型,值) 或僅 (值)（卡片式）
-        if len(m.groups()) == 1:
-            _type, _val = "卡片", m.group(1)
-        acts.append(_act(
-            "cost_reduce_hand", _n(_val),
-            filter_type=_FT.get(_type or "", ""),
-            duration=cost_duration,
-            **({"target": "opp_leader"} if _side == "敵方" else {}),
-            **_filter_cost_kwargs(m.group(0))))
-    if m := re.search(r"(敵方|自己|我方)?的?手牌中(?:隨機)?1張" + _CF
-                      + r"(法術|從者|護符)?(?:卡片|卡)?的?費用"
-                      r"(?:-|減少|\+)" + _NUM, seg):
-        # Step72：單張手牌減費，secondary_value=1 供 sim 只改 1 張
-        # （target_count=1 為預設值會被 _act 省略，無法區分全手牌）
-        # 線D17：單張費用+N 同軌道（sim cost_increase_hand
-        # secondary 上限同減費），原 needs_llm。
-        _inc = "+" in m.group(0).rsplit("費用", 1)[-1]
-        acts.append(_act(
-            "cost_increase_hand" if _inc else "cost_reduce_hand",
-            _n(m.group(3)), 1,
-            filter_type=_FT.get(m.group(2) or "", ""),
-            target_count=1, duration=cost_duration,
-            **({"target": "opp_leader"} if m.group(1) == "敵方"
-               else {}),
-            **_filter_cost_kwargs(m.group(0))))
-    if m := re.search(r"(敵方|自己|我方)?的?手牌中?的?所有" + _CF
-                      + r"(法術|從者|護符|卡片)卡?的?費用\+" + _NUM,
+    # 線G24：費用動詞降低/下降/增加/上升/提高原無解析
+    # （同段有抽牌時靜默丟棄）；雙方手牌原只作用自己；
+    # 隨機/指定 N 張（非 1）原丟棄；職業過濾（中立/龍族
+    # 等）原 needs_llm；同段第二筆全手牌修正原被 search
+    # 吃掉。統一 finditer 逐筆，雙方拆自己+敵方兩筆
+    # （sim cost_*_hand 只認單邊 target）。
+    _DEC = r"(?:-|減少|降低|下降)"
+    _INC = r"(?:\+|增加|上升|提高)"
+    _CLS = "(?:" + "|".join(_CLASS_ZH) + ")"
+    _cost_seen = []
+    def _emit_hand_cost(atype, val, side, ftype, text, limit=0):
+        _kw = dict(filter_type=_FT.get(ftype or "", ""),
+                   duration=cost_duration,
+                   **_filter_cost_kwargs(text),
+                   **_class_filter_kwargs(text))
+        _sides = ("my_leader", "opp_leader") if side == "雙方" \
+            else (("opp_leader",) if side == "敵方"
+                  else ("my_leader",))
+        for _sd in _sides:
+            acts.append(_act(
+                atype, val, limit,
+                **({"target_count": limit} if limit else {}),
+                **({"target": _sd}
+                   if atype == "cost_increase_hand"
+                   or _sd == "opp_leader" else {}),
+                **_kw))
+    for m in re.finditer(
+            r"(雙方|敵方|自己|我方)?的?手牌中?的?(?:所有|全部)"
+            + _CF + r"(?:" + _CLS + r")?"
+            + r"(法術|從者|護符|卡片)卡?的?費用"
+            + r"(" + _DEC + r"|" + _INC + r")" + _NUM, seg):
+        _cost_seen.append(m.span())
+        _emit_hand_cost(
+            "cost_increase_hand"
+            if re.fullmatch(_INC, m.group(3))
+            else "cost_reduce_hand",
+            _n(m.group(4)), m.group(1), m.group(2), m.group(0))
+    if not _cost_seen:
+        # 無「所有」舊式：自己的手牌…法術的費用/手牌中卡片
+        # 的費用/自己手牌的卡片費用（全手牌語意）
+        if m := re.search(r"自己的手牌[^。；;]*?" + _CF
+                          + r"(法術|從者)的費用" + _DEC + _NUM,
+                          seg) or \
+                re.search(r"(敵方|自己|我方)?的?手牌中?" + _CF
+                          + r"(?:的)?(法術|從者|護符|卡片)卡?的?費用"
+                          + _DEC + _NUM, seg):
+            if len(m.groups()) == 3:
+                _emit_hand_cost("cost_reduce_hand", _n(m.group(3)),
+                                m.group(1), m.group(2), m.group(0))
+            else:
+                _emit_hand_cost("cost_reduce_hand", _n(m.group(2)),
+                                None, m.group(1), m.group(0))
+    if not _cost_seen:
+        if m := re.search(r"(敵方|自己|我方)?的?手牌中?" + _CF
+                          + r"(?:的)?(法術|從者|護符|卡片)卡?的?費用"
+                          + _INC + _NUM, seg):
+            _emit_hand_cost("cost_increase_hand", _n(m.group(3)),
+                            m.group(1), m.group(2), m.group(0))
+    # N 張（隨機/指定）手牌費用修正：secondary=N 上限
+    for m in re.finditer(
+            r"(雙方|敵方|自己|我方)?的?手牌中(?:隨機)?" + _NUM
+            + r"張(?:隨機)?" + _CF
+            + r"(法術|從者|護符)?(?:卡片|卡)?的?費用"
+            + r"(" + _DEC + r"|" + _INC + r")" + _NUM, seg):
+        if any(m.start() < b and a < m.end()
+               for a, b in _cost_seen):
+            continue
+        _emit_hand_cost(
+            "cost_increase_hand"
+            if re.fullmatch(_INC, m.group(4))
+            else "cost_reduce_hand",
+            _n(m.group(5)), m.group(1), m.group(3), m.group(0),
+            limit=_n(m.group(2)))
+    # 指定手牌中 N 張卡片，使其費用±N
+    if m := re.search(r"指定(?:自己|我方|敵方)?的?手牌中" + _NUM
+                      + r"張" + _CF
+                      + r"(法術|從者|護符)?(?:卡片|卡)?，?使其費用"
+                      + r"(" + _DEC + r"|" + _INC + r")" + _NUM,
                       seg):
-        # Step72：手牌費用+N（敵方干擾/自身代價）
+        _emit_hand_cost(
+            "cost_increase_hand"
+            if re.fullmatch(_INC, m.group(3))
+            else "cost_reduce_hand",
+            _n(m.group(4)),
+            "敵方" if "敵方" in m.group(0) else None,
+            m.group(2), m.group(0), limit=_n(m.group(1)))
+    # 自身費用修正：此卡/此從者/自身 ±N（+N 以負減費承載，
+    # sim 靜態 cost-=value、手牌觸發累積皆支援負值）
+    for m in re.finditer(
+            r"(?:此卡|這張卡片?|此從者|自身)(?:的)?費用"
+            + r"(" + _DEC + r"|" + _INC + r")" + _NUM, seg):
         acts.append(_act(
-            "cost_increase_hand", _n(m.group(3)),
-            filter_type=_FT.get(m.group(2) or "", ""),
-            target="opp_leader" if m.group(1) == "敵方"
-            else "my_leader",
-            duration=cost_duration,
-            **_filter_cost_kwargs(m.group(0))))
-    if m := re.search(r"(?:此卡|這張卡片?)(?:的)?費用(?:減少|-)"
-                      + _NUM, seg):
-        acts.append(_act("cost_reduce_self", _n(m.group(1)),
-                         duration=cost_duration))
+            "cost_reduce_self",
+            -_n(m.group(2)) if re.fullmatch(_INC, m.group(1))
+            else _n(m.group(2)),
+            duration=cost_duration))
     if m := re.search(r"(?:此卡|這張卡片?)(?:的)?費用變為" + _NUM, seg):
         acts.append(_act("set_cost_self", _n(m.group(1)),
                          duration=cost_duration))
