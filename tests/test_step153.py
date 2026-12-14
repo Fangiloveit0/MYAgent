@@ -139,14 +139,14 @@ class Step153Test(unittest.TestCase):
             owner=0)
         self.assertEqual(env.hp[0], 17)
 
-    def test_approx_count_33(self):
+    def test_approx_count_31(self):
         path = os.path.join(os.path.dirname(__file__), "..",
                             "sv_ai_v2", "effect_overrides.json")
         with open(path, encoding="utf-8") as fh:
             ov = json.load(fh)["overrides"]
         n = sum(1 for e in ov
                 if "[近似]" in (e.get("reading_notes") or ""))
-        self.assertEqual(n, 33)  # Step153 再清 3 筆
+        self.assertEqual(n, 31)  # Step154 再清 2 筆
         for name in ("陶醉的研究者", "佇天《倒吊人》‧羅弗拉德",
                      "優雅的照護者"):
             self.assertNotIn("[近似]",
