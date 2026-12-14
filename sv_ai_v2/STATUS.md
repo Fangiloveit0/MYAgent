@@ -248,3 +248,6 @@ just_added_hand 登記稽核（「加入手牌的卡片獲得/消費-」身分�
 
 ## Step184
 進化/超進化觸發區分（Nai 確認）：【進化時】括號須使用進化點，普通進化與超進化皆算（超進化同時觸發【進化時】+【超進化時】）；無括號「進化時」監視包含自動進化（兔子）與超進化。修：超進化（點數與效果自動）補分派 hand_ally_evolved（此前只分派 hand_ally_super_evolved，嫣花獻禮類手牌進化減費超進化不觸發）；自動進化不觸發括號分支維持。兔子無手牌可消失照樣進化實跑驗證。test_step184 3項 OK，回歸 step141/151/170 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step185
+並行批次碰撞修復：自動批次 Step184（PR #173，once_per_turn 每從者實例獨立、僅自己回合）與手動 Step184（PR #174，進化觸發區分）同號並行，後合併的快照推送覆蓋了前者的 module_2_simulator 修改、test_step184.py 與 STATUS 紀要。本步還原 once_per_turn 修正（測試改名 test_step184_once 5項），與進化觸發 3項合計 8項 OK。核心契約未變，setup_all 仍 PAUSED。
