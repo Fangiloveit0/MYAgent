@@ -260,3 +260,6 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step188
 變身身分確認（Nai：變身就是變成指定同名卡，效果照同名卡觸發）：怨靈（離場消失）被變身後舊消失特性不保留，變身本身不算消失/破壞（不進墓地），之後破壞照新卡結算進墓地。現行 transform_follower 整體換新實例本就如此，補 test_step188 鎖住，含 step156 回歸共 8項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step189
+「離場消失」定義修正（Nai：離場是指怨靈血量歸 0 時就消失）：vanish_on_leave 只在 hp<=0 清理時消失（不進墓地/已破壞池、不觸發謝幕曲）；返回手牌不再消失、照常回手（滿手消失規則不變）。test_step156 回手斷言同步，含 step188/165 共 12項 OK。核心契約未變，setup_all 仍 PAUSED。
