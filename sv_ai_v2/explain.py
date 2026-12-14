@@ -16,14 +16,21 @@ Step 32：勝率校準顯示——calibrated=True（calibration.py
 標記（含 <1%/>99% 極端值，校準後極端機率為實測映射
 結果）；未傳 calibrated 時行為與 Step 25C 完全相同。
 """
+import math
+
+
+def _finite(v, default=None):
+    try:
+        f=float(v)
+    except (TypeError,ValueError,OverflowError):
+        return default
+    return f if math.isfinite(f) else default
 
 
 def value_to_win_prob(value: float) -> float:
     """value [-1,1] -> 勝率 % [0,100]（夾值防異常輸入）。"""
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        v = 0.0
+    # 線F21：NaN 原經 max/min 變 +1，勝率誤顯示 100%。
+    v = _finite(value, 0.0)
     v = max(-1.0, min(1.0, v))
     return round((v + 1.0) * 50.0, 1)
 
@@ -39,18 +46,18 @@ def is_value_saturated(value: float) -> bool:
     value 為 [-1,1] 尺度；超出此範圍的異常輸入同樣視為飽和，
     不把異常值呈現為確定勝率。
     """
-    try:
-        return abs(float(value)) >= VALUE_SATURATED_THRESHOLD
-    except (TypeError, ValueError):
-        return False
+    v = _finite(value)
+    return v is not None and abs(v) >= VALUE_SATURATED_THRESHOLD
 
 
 def _pos_int(v):
     """正整數才回傳，否則 None（損壞校準 metadata 守衛）。"""
-    try:
-        n = int(v)
-    except (TypeError, ValueError):
+    if isinstance(v, bool):
         return None
+    f = _finite(v)
+    if f is None or f != int(f):
+        return None
+    n = int(f)
     return n if n > 0 else None
 
 
@@ -71,10 +78,8 @@ def format_win_prob(win_prob: float, uncalibrated: bool = False,
     uncalibrated 同時為 True 時以 calibrated 為準（呼叫端
     brain 套用校準後即清除未校準旗標，見 module_4_brain）。
     """
-    try:
-        prob = float(win_prob)
-    except (TypeError, ValueError):
-        prob = 50.0
+    # 線F21：NaN 原顯示 >99%（未校準），非有限退回 50%。
+    prob = _finite(win_prob, 50.0)
     prob = max(0.0, min(100.0, prob))
     extreme = prob < 1.0 or prob > 99.0
     if prob < 1.0:
@@ -161,8 +166,9 @@ def format_reason(tags: list, win_prob: float,
     if tags:
         parts.append("·".join(tags))
     prob = (f"勝率{format_win_prob(win_prob, uncalibrated, calibrated, calibration_n, calibration_games)}")
-    if win_prob_delta is not None and abs(win_prob_delta) >= 0.05:
-        prob += f"({win_prob_delta:+.1f})"
+    delta = _finite(win_prob_delta)
+    if delta is not None and abs(delta) >= 0.05:
+        prob += f"({delta:+.1f})"
     parts.append(prob)
     return " ".join(parts)
 
@@ -175,10 +181,11 @@ def annotate_action(info: dict, env_before, action: int, env_after,
                     calibration_games: int = None) -> dict:
     """把 tags/win_prob/reason 寫入 describe_action 的 info dict。"""
     tags = tag_action(env_before, action, env_after)
-    delta = (round(win_prob - prev_win_prob, 1)
-             if prev_win_prob is not None else None)
+    _wp = _finite(win_prob, 50.0)
+    _prev = _finite(prev_win_prob)
+    delta = (round(_wp - _prev, 1) if _prev is not None else None)
     info["tags"] = tags
-    info["win_prob"] = round(float(win_prob), 1)
+    info["win_prob"] = round(max(0.0, min(100.0, _wp)), 1)
     info["win_prob_display"] = format_win_prob(
         win_prob, uncalibrated, calibrated, calibration_n,
         calibration_games)

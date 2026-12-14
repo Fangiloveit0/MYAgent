@@ -374,3 +374,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step234
 流水線彙整：觸發compile、條件compile。9項 OK。
+
+## Step235
+流水線彙整：即時建議、選擇compile、進化compile。18項 OK。
