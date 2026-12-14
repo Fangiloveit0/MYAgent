@@ -5105,10 +5105,18 @@ class SVHeadlessEnv:
                         if f not in self.boards[side]:
                             continue
                         self.boards[side].remove(f)
-                        # Step156：離場消失者返回手牌時改消失
-                        if getattr(f, "vanish_on_leave", False) \
+                        # Step156：離場消失者返回手牌時改消失。
+                        # Step165：手牌已滿（9 張）時返回手牌者
+                        # 亦消失（官方手牌上限規則），不進墓地、
+                        # 不計影子、不留身分供已破壞池複製——
+                        # 舊版塞 graveyard 與其他加入手牌路徑
+                        # （add_to_hand/copy/tutor 滿手直接不加入）
+                        # 不一致，且回手不是破壞。消失依 banish
+                        # 路徑登記快照並分派雙方消失觸發。
+                        if (getattr(f, "vanish_on_leave", False)
                                 and not getattr(
-                                    f, "silenced", False):
+                                    f, "silenced", False)) \
+                                or len(self.hands[side]) >= MAX_HAND:
                             self._last_vanished_opp_follower = \
                                 self._snapshot_vanished(f)
                             self._fire_board_triggers(
@@ -5117,15 +5125,11 @@ class SVHeadlessEnv:
                             self._fire_board_triggers(
                                 1 - side, "opp_card_vanished",
                                 context_follower=f)
-                        elif len(self.hands[side]) < MAX_HAND:
+                        else:
                             self.hands[side].append(
                                 self._stamp_skybound(
                                     self._reset_cost_mods(
                                         dict(f.card_data)), side))
-                        else:
-                            self.graveyard[side] += 1  # 手牌滿近似進墓地
-                            self.graveyard_cards[side].append(
-                                f.card_data)
                 elif atype == "transform_follower":
                     for side, f in targets("chosen_opp_follower"):
                         if f not in self.boards[side]:

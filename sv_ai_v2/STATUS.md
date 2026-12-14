@@ -188,3 +188,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step164
 複製新實例狀態稽核：copy_follower 舊版 clone() 連 attacks_used/attacked_this_turn 一併繼承（雙重攻擊疾馳原體攻擊 2 次後複製，複製體只剩 1 次攻擊），且複製體攻擊權只看卡面 keywords，授予突進/疾馳（temp_keywords/temp_keywords_opp_end）與進化形態 evo_keywords 不跟隨、常駐授予疾馳亦遺失。修：複製時重置 attacks_used/attacked_this_turn，攻擊權判定納入 temp 授予與已進化者 evo_keywords，原體本回合進場仍可打臉推定常駐疾馳；env clone（MCTS）完整複製不動。另更正 90073110 過時筆記（Step111D 已修 Ω 10 費預判，殘留為自動融合無不融合選項），[近似] 維持 14。test_step164 6項 OK（修正前 4 項失敗），回歸 step71/72a/99_a/156/159/161/163 共109項 OK；全量 discover 失敗17（11 FAIL+6 ERROR，step3/49a/54/62/72b/91/99_b/111_e/112_b）與 HEAD 基準相同（72b/91/99_b/111_e 已 stash 複跑確認）。核心契約未變，setup_all 仍 PAUSED。
+
+## Step165
+回手手牌滿去向稽核：bounce_follower 手牌已滿（9 張）時舊版把卡塞進 graveyard+graveyard_cards，污染死靈術影子計數與 copy_from_destroyed 已破壞池（回手不是破壞），且與其他加入手牌路徑（add_to_hand/copy/tutor 滿手直接不加入）不一致。官方手牌上限規則：返回手牌時手牌已滿者消失。修：滿手回手改消失，不進墓地/身分池，依 banish 路徑登記 _last_vanished_opp_follower 並分派 ally/opp_card_vanished（與 Step156 vanish_on_leave 同路徑合併判定）；全體回手部分有格時先回手填滿、其餘消失。test_step165 4項 OK（修正前3項失敗），回歸 step22/72a/86/87/136/137/139/144/148-159/161-164 共200項 OK。核心契約未變，setup_all 仍 PAUSED。
