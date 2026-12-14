@@ -860,7 +860,7 @@ class SVHeadlessEnv:
         "rng", "max_hp_leader", "evidence_count", "rally_count",
         "fusion_count", "fusion_cost_sum", "pending_act", "_trigger_depth",
         # Step23 Gemini 修正欄位（Step25E 自 step23 移植）
-        "pp_lock_next", "rally_this_turn",
+        "pp_lock_next", "rally_this_turn", "drawn_this_turn",
         # Step70 信仰/護符計數/墓地身分/進化次數
         "faith_count", "amulet_count", "graveyard_cards",
         # Step136：本局已被破壞的從者池（亡者召還專用；
@@ -938,6 +938,7 @@ class SVHeadlessEnv:
         self.evidence_count = [0, 0]
         self.rally_count = [0, 0]
         self.rally_this_turn = [0, 0]
+        self.drawn_this_turn = [0, 0]  # Step145 貪婪
         self.fusion_count = [0, 0]
         # Step91：融合素材消費合計（90072110 進攻的創造物變身條件）
         self.fusion_cost_sum = [0, 0]
@@ -1111,6 +1112,7 @@ class SVHeadlessEnv:
         env._trigger_depth = getattr(self, "_trigger_depth", 0)
         env.pp_lock_next = list(getattr(self, "pp_lock_next", [0, 0]))
         env.rally_this_turn = list(getattr(self, "rally_this_turn", [0, 0]))
+        env.drawn_this_turn = list(getattr(self, "drawn_this_turn", [0, 0]))
         env.faith_count = list(getattr(self, "faith_count", [0, 0]))
         env.amulet_count = list(getattr(self, "amulet_count", [0, 0]))
         env.graveyard_cards = [list(x) for x in getattr(
@@ -1199,6 +1201,7 @@ class SVHeadlessEnv:
                 ("evidence_count", [0, 0]),
                 ("rally_count", [0, 0]),
                 ("rally_this_turn", [0, 0]),
+                ("drawn_this_turn", [0, 0]),
                 ("fusion_count", [0, 0]),
                 # Step91：融合素材消費合計（見 fusion_count）
                 ("fusion_cost_sum", [0, 0]),
@@ -1287,6 +1290,8 @@ class SVHeadlessEnv:
             return int(self.rally_count[p])
         if name == "rally_this_turn":
             return int(getattr(self, "rally_this_turn", [0, 0])[p])
+        if name == "drawn_this_turn":
+            return int(getattr(self, "drawn_this_turn", [0, 0])[p])
         if name == "fusion_count":
             return int(self.fusion_count[p])
         # Step91：融合消費合計（本局）與此卡融合消費合計
@@ -1582,6 +1587,9 @@ class SVHeadlessEnv:
             return self.graveyard[p] >= thresh
         if ctype == "burial_rite":
             return any(c.get("type") == "follower" for c in self.hands[p])
+        if ctype == "avarice":
+            # Step145 貪婪：本回合已抽2張以上
+            return getattr(self, "drawn_this_turn", [0, 0])[p] >= max(2, thresh)
         if ctype == "rally_this_turn":
             return getattr(self, "rally_this_turn", [0, 0])[p] >= max(1, thresh)
         if ctype in ("evidence", "rally", "fusion"):
@@ -3418,6 +3426,7 @@ class SVHeadlessEnv:
                     self._reset_cost_mods(self.decks[player].pop()),
                     player)
                 self.hands[player].append(_nc)
+                self.drawn_this_turn[player] += 1
                 drawn.append(_nc)
                 self._last_drawn.append(_nc)
                 # Step70 抽牌時觸發（深度守衛防連鎖）
@@ -4542,11 +4551,10 @@ class SVHeadlessEnv:
                     self._fire_hand_triggers(p, "hand_earth_rite")
                 elif ctype == "necromancy":
                     self.graveyard[p] -= thresh
-                    # Step72B：消耗墓地須同步移除身分（墓地
-                    # 回收類效果用）；Step136 亡者召還池是
-                    # 「已被破壞」歷史，死靈術消耗墓地數不
-                    # 抹除破壞紀錄，故不動 destroyed_followers。
-                    del self.graveyard_cards[p][:thresh]
+                    # Step144：死靈術消耗的是墓地「影子」計數，
+                    # 墓地中的卡片身分不消失（亡者召還/複製
+                    # 類效果仍可參照）；舊版刪除最舊身分錯誤。
+                    # destroyed_followers 歷史亦不動。
                 else:
                     fodder = [i for i, c in enumerate(self.hands[p])
                               if c.get("type") == "follower"]
@@ -4560,6 +4568,9 @@ class SVHeadlessEnv:
                         self._ensure_state()
                         self.destroyed_followers[p].append(
                             self._reset_cost_mods(dict(buried)))
+                        # Step144：葬送=召喚後破壞，謝幕曲觸發
+                        self.execute_compiled_branches(
+                            buried, trigger="last_words", owner=p)
             elif not self._condition_met(
                     br, p, card, self_follower=self_follower,
                     strike_vs_follower=_strike_vs_follower):
@@ -6742,6 +6753,7 @@ class SVHeadlessEnv:
             self.combo_count[p] = 0
             self._ensure_state()
             self.rally_this_turn[p] = 0
+            self.drawn_this_turn[p] = 0
             # Step87 上回合攻擊主戰者歷史 + 本回合事件重置
             self.prev_attacked_leader[p] = bool(
                 self.attacked_leader_this_turn[p])

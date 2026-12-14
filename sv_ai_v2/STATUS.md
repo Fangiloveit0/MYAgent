@@ -128,3 +128,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step143
 回放留換展示做完整（Nai 指示）：mulligan_detail 明細改帶費用（「2費·卡名」）；_mulligan_lines 分列雙方（先攻/後攻）起手4張、✓保留、✗換掉＋換入；replay_board_view 新增 mulligan_rows 結構化列，control_panel 開局頁逐列展示（boardMulligan），舊回放仍明示尚無明細。實跑 test_step138 4項 OK、control_panel py_compile OK（UI 實機待 Nai 本機確認）。
+
+## Step144/145
+機制批次稽核：(144) 死靈術消耗墓地影子計數但不刪墓地卡身分（舊版刪最舊身分，亡招/複製參照錯誤）；葬送補謝幕曲觸發（召喚後破壞）。連擊含本卡經查證正確不改。(145) 新增 drawn_this_turn 狀態/metric 與 avarice（貪婪：本回合抽2+）條件，compile schema 同步。實跑 test_step144/145 OK。
