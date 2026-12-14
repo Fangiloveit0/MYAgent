@@ -146,3 +146,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step150
 手牌增益指定張數修正＋過時 [近似] 清除：buff_hand_follower 此前忽略 target_count，運載翼龍進化時「指定手牌 1 張從者 +2/+2」變全手牌從者一併增益；改 target_count>0 時只增益 N 張（啟發式選攻血合計最高、次高印刷費用，同 buff_hand_follower_single），無 target_count 維持全體。實跑驗證 Step111E 已補 token_stats 的腐臭的殭屍（3費2/2）/無心虐殺者‧菲亞（2費1/1必殺）召喚複本費用正確、Step137 後 my_amulet_count 計護符實體張數（月影指環條件正確），清除 4 筆過時 [近似]（52→48），同步 test_step111_e 計數期望（原 60 已過時）。實跑 test_step150 7項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step151
+嫣花獻禮手牌進化減費補寫＋過時 [近似] 清除 10 筆（48→38）：10612310 嫣花獻禮（5費法術，於手牌中自己從者進化時消費-1、抽2）此前缺手牌進化觸發只寫抽2，Step141 已有 hand_ally_evolved，本步補分支（官方原文大輪への献上核對）。實跑驗證後清除過時標記：召喚複本 token effects（純真的報童謝幕曲召喚物證/好奇的探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E token_stats 已補，涉及淘氣/安穩/諾萊芬/鳥獸的陳述/心契的犬伴/彈哭的轉變 6 筆；獸言偵探探鼠段同步，犬伴進化效果仍近似保留）、my_board_original_cost_ge6_count 計護符實體（Step139，刻骨之約/艾路拉戴 2 筆）、信仰隨機分配每點獨立均勻（Step146，天晶的深淵 1 筆）。實跑 test_step151 5項 OK，回歸 step150/141/139/149/148/87 共36項 OK（step111_e turn_cap 失敗為既有，approx 計數同步 38）。核心契約未變，setup_all 仍 PAUSED。未知：超進化是否觸發「進化したとき」監視型效果（ally_evolved/hand_ally_evolved 目前超進化不分派）證據不足未改，待實機/官方 Q&A 確認。
