@@ -37,6 +37,7 @@
 hand (9,24)、board (5,24)（Step214-215）。
 """
 import hashlib
+import math
 import json
 import os
 import random
@@ -49,6 +50,7 @@ try:
     from config import ACTION_SIZE as _ACTION_SIZE
 except Exception:
     _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    _ACTION_SIZE = 246
 
 POLICY_MODES = ("model", "heuristic")
 DEFAULT_POLICY_MODE = "model"
@@ -59,6 +61,24 @@ BUFFER_SCHEMA = 2  # Step215
 BUFFER_MAX_SAMPLES = 32768
 # Step134 Gemini hydrogen 建議（已驗證採納）
 SANDBOX_LR = 3e-4
+# 模型線B2：lr/裁剪/損失權重單一來源。MAX_LR 為防呆上限
+# （誤填 0.3/3 等數量級錯誤不至一步毀權重），正常調參
+# 遠低於此。VALUE_LOSS_WEIGHT 與主訓練 MSE 權重 1.0 不同：
+# 沙盒 value 用 Huber 且只作校準，0.5 為既有值不更動。
+MAX_LR = 1e-2
+GRAD_CLIP_NORM = 1.0
+VALUE_LOSS_WEIGHT = 0.5
+
+
+def sanitize_lr(lr, default=SANDBOX_LR) -> float:
+    """lr 防呆：非有限/<=0/非數值回預設，過大夾 MAX_LR。"""
+    try:
+        value = float(lr)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(value) or value <= 0:
+        return float(default)
+    return min(value, MAX_LR)
 SANDBOX_MIN_NEW_SAMPLES = 512  # buffer累積門檻，達標才訓練
 SANDBOX_REPLAY_RATIO = 1.0  # 每筆新樣本約被看1次
 SANDBOX_MAX_TRAIN_STEPS = 64
@@ -162,7 +182,11 @@ def training_health(metrics, value_ev=None) -> dict:
 
 def weighted_sample_indices(weights, k, rng=None) -> list:
     """PFSP 加權不放回抽樣索引（Efraimidis-Spirakis key=u^(1/w)）。"""
-    w = [max(1e-9, float(x or 0.0)) for x in (weights or [])]
+    def _w(x):
+        try: v = float(x or 0.0)
+        except (TypeError, ValueError): v = 0.0
+        return max(1e-9, v) if v == v and abs(v) != float("inf") else 1e-9
+    w = [_w(x) for x in (weights or [])]
     k = max(0, min(int(k or 0), len(w)))
     if k == 0: return []
     r = rng or random
@@ -302,6 +326,7 @@ def masked_policy_distribution(logits, legal_mask,
                                temperature=1.0) -> np.ndarray:
     """logits 遮罩合法動作後 softmax（pi 訓練目標分布）。"""
     scores = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
+    scores = np.where(np.isfinite(scores), scores, 0.0)
     mask = np.asarray(legal_mask).reshape(-1)
     if scores.shape[0] != mask.shape[0]:
         raise ValueError("logits 與 legal mask 長度不一致")
@@ -311,7 +336,15 @@ def masked_policy_distribution(logits, legal_mask,
         if pi.shape[0] > END_TURN_ACTION:
             pi[END_TURN_ACTION] = 1.0
         return pi.astype(np.float32)
-    temp = max(1e-6, float(temperature or 1.0))
+    # 模型A2：temperature=0 為貪婪極限（原 `or 1.0`
+    # 誤變回 T=1）；None/NaN 退回 1，負值夾至貪婪。
+    try:
+        _t = float(temperature)
+    except (TypeError, ValueError):
+        _t = 1.0
+    if not np.isfinite(_t):
+        _t = 1.0
+    temp = max(1e-6, _t)
     scores = scores / temp
     scores[~legal] = -1e18
     scores -= scores[legal].max()
@@ -340,6 +373,7 @@ def choose_model_action(logits, legal_mask, guard=1.0) -> int:
     勝過最佳有意義動作才可空過；guard=0完全解除。"""
     mask = np.asarray(legal_mask).reshape(-1)
     scores = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
+    scores = np.where(np.isfinite(scores), scores, 0.0)
     scores[mask <= 0] = -1e18
     acts = meaningful_actions(mask)
     g = max(0.0, min(1.0, float(guard)))
@@ -358,11 +392,19 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
     T=0.5 masked softmax 採樣；guard 遮罩結束回合同
     choose_model_action，探索不重蹈空過。rng 可注入重現。"""
     r = rng or random
-    rate = explore_rate(total_steps) if explore is None else float(explore)
+    try:
+        rate = (explore_rate(total_steps) if explore is None
+                else float(explore))
+    except (TypeError, ValueError):
+        rate = explore_rate(total_steps)
+    if not np.isfinite(rate):
+        rate = explore_rate(total_steps)
+    rate = max(0.0, min(1.0, rate))
     if rate <= 0 or r.random() >= rate:
         return choose_model_action(logits, legal_mask, guard=guard)
     mask = np.asarray(legal_mask).reshape(-1)
     scores = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
+    scores = np.where(np.isfinite(scores), scores, 0.0)
     acts = meaningful_actions(mask)
     g = max(0.0, min(1.0, float(guard)))
     if acts and mask[END_TURN_ACTION] > 0 and g > 0.0:
@@ -507,7 +549,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                else replay["initial"])
         metrics["end_turns"].append(int(getattr(env,"turn",0) or 0))
         results[game["index"]] = (outcome, replay)
-        if collect_training:
+        # 模型A2：步數上限截斷局無勝負，樣本不入訓練
+        # （原以和局 target 污染 value）。
+        if collect_training and env.done \
+                and env.winner in (0, 1):
             for _t in game["traj"]:
                 state_tuple, pi, player, shaping = _t[:4]
                 _pen = _t[4] if len(_t) > 4 else 0.0
@@ -536,6 +581,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
                   for game in active]
         logits_batch, _values = evaluator(states)
         logits_batch = np.asarray(logits_batch, dtype=np.float64)
+        # 模型線E2：批次列數/動作維度不符時 zip 會靜默
+        # 丟局（results 留 None、樣本遺失），明示報錯。
+        if logits_batch.shape != (len(active), _ACTION_SIZE):
+            raise ValueError(
+                "批次推論 logits shape "
+                f"{logits_batch.shape} != "
+                f"({len(active)}, {_ACTION_SIZE})")
         stats["evaluator_calls"] += 1
         stats["states_evaluated"] += len(active)
         stats["max_batch_size"] = max(stats["max_batch_size"],
@@ -660,7 +712,14 @@ def _validate_arrays(arrays) -> bool:
             and arrays["my_b"].shape == (n,) + _STATE_SHAPES[2]
             and arrays["opp_b"].shape == (n,) + _STATE_SHAPES[3]
             and arrays["pi"].shape[0] == n
-            and arrays["pi"].shape[1] == _ACTION_SIZE)
+            and arrays["pi"].shape[1] == _ACTION_SIZE
+            # 模型D2：NaN/Inf 樣本不得入 buffer（原只驗形狀，
+            # NaN pi/target 訓練時才爆 loss 中止整輪）
+            and all(np.isfinite(arrays[k].astype(np.float32)).all()
+                    for k in arrays)
+            and bool((arrays["pi"].astype(np.float32) >= 0).all())
+            and bool((arrays["pi"].astype(np.float32).sum(axis=1)
+                      > 0).all()))
     except Exception:
         return False
 
@@ -898,6 +957,7 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
     _cum = int(_meta.get("cumulative_added") or _total)
     _last_cum = int(_state.get("last_cumulative_added") or 0)
     new_samples = _cum if _cum < _last_cum else _cum-_last_cum
+    lr = sanitize_lr(lr)
     info.update({"lr": lr, "new_samples": int(new_samples),
                  "total_steps": int(_state.get("total_steps") or 0),
                  "guard": guard_strength(_state.get("total_steps") or 0)})
@@ -952,7 +1012,7 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             entropy = -(logp.exp() * logp).sum(-1).mean()
             _value_loss = F.huber_loss(v, z, delta=1.0)
             loss = (policy_loss - ent_c * entropy
-                    + 0.5 * _value_loss)
+                    + VALUE_LOSS_WEIGHT * _value_loss)
             _pl.append(float(policy_loss.detach()))
             _vl.append(float(_value_loss.detach()))
             _ent.append(float(entropy.detach()))
@@ -960,7 +1020,11 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                 info["error"] = "loss 非有限值（NaN/Inf），中止不寫入權重"
                 return info
             opt.zero_grad(); loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            _gnorm = torch.nn.utils.clip_grad_norm_(
+                model.parameters(), GRAD_CLIP_NORM)
+            if not math.isfinite(float(_gnorm)):
+                info["error"] = "梯度範數非有限值（NaN/Inf），中止不寫入權重"
+                return info
             opt.step(); losses.append(float(loss.detach()))
         delta = float(sum(
             (p.detach() - b).pow(2).sum().item()

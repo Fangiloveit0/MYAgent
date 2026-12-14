@@ -126,7 +126,7 @@ class _StubBelief:
 def make_stub_evaluator():
     """確定性偽 evaluator：logits 由狀態內容導出，成本近乎零。
 
-    與真實 evaluator 同介面：states -> (logits (B,160), values (B,))。
+    與真實 evaluator 同介面：states -> (logits (B,246), values (B,))。
     用狀態總和播種 sin 產生分散 logits，使樹選擇/展開路徑
     與真實推論相近（合法動作皆有正 prior）。
     """

@@ -95,8 +95,13 @@ def holdout_opponent_indices(opponent_count, fraction=(
         frac = float(fraction)
     except (TypeError, ValueError):
         frac = DEFAULT_VALIDATION_FRACTION
-    if math.isnan(frac) or frac <= 0:
+    if not math.isfinite(frac):
+        frac = DEFAULT_VALIDATION_FRACTION
+    if frac <= 0:
         return []
+    # 模型C2：保留集不得占多數（原 fraction>=1 留下
+    # 僅 1 套訓練對手、inf 直接崩潰）。
+    frac = min(frac, 0.5)
     holdout_n = max(1, min(count - 1, round(count * frac)))
     stride = count / holdout_n
     start = int(offset or 0) % count
@@ -150,7 +155,7 @@ class EarlyStopper:
             value = float(winrate)
         except (TypeError, ValueError):
             return self.update(episode, None)
-        if math.isnan(value):
+        if not math.isfinite(value):
             return self.update(episode, None)
         value = max(0.0, min(1.0, value))
         ep = int(episode or 0)
@@ -238,7 +243,14 @@ def summarize_validation(records) -> dict:
             and (seat_rate >= DEGENERATE_SEAT_WIN_RATE
                  or seat_rate <= 1 - DEGENERATE_SEAT_WIN_RATE))))
     def _avg(key):
-        vals = [float(r[key]) for r in rows if r.get(key) is not None]
+        vals = []
+        for r in rows:
+            try:
+                v = float(r.get(key))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(v):
+                vals.append(v)
         return round(sum(vals) / len(vals), 2) if vals else None
     return {
         "games": games, "wins": wins, "losses": losses,
@@ -289,7 +301,13 @@ def opponent_diversity(game_counts) -> dict:
         counts = list(game_counts.values())
     else:
         counts = list(game_counts or [])
-    counts = [max(0, int(c or 0)) for c in counts]
+    def _count(c):
+        try:
+            v = float(c or 0)
+        except (TypeError, ValueError):
+            return 0
+        return max(0, int(v)) if math.isfinite(v) else 0
+    counts = [_count(c) for c in counts]
     total = sum(counts)
     distinct = sum(1 for c in counts if c > 0)
     if not total:

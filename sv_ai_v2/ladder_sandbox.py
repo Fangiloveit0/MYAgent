@@ -1650,9 +1650,13 @@ def run_round(state, db, meta_pool=None,
                 training_samples_collected_total += len(
                     _block_samples)
                 training_samples_all.extend(_block_samples)
-                training_sample_weights_all.extend(
-                    played_batch.get("sample_weights")
-                    or [1.0] * len(_block_samples))
+                _bw = list(played_batch.get("sample_weights")
+                           or [])
+                # 模型D2：權重與樣本等長對齊（不足補1、多餘截斷，
+                # 原錯位使 PFSP 權重套到別的樣本）
+                _bw = (_bw + [1.0] * len(_block_samples)
+                       )[:len(_block_samples)]
+                training_sample_weights_all.extend(_bw)
                 # 記憶體封頂：2100 局/輪全樣本可達十餘萬筆，
                 # 超過抽樣上限兩倍即中途抽樣保留上限筆數
                 _sample_cap = max(
@@ -1861,6 +1865,14 @@ def run_round(state, db, meta_pool=None,
                 _tr = train_on_sandbox_buffer(base_dir=base_dir, weights_path=weights_path)
                 log("[天梯沙盒] 模型參數更新：" + (f"{_tr['steps']}步 loss={_tr['loss']} policy={_tr.get('policy_loss')} value={_tr.get('value_loss')} entropy={_tr.get('train_entropy')} AWR-ESS={_tr.get('awr_ess')} valueEV={_tr.get('value_ev')} 變化={_tr['param_delta']} 指紋{_tr['fingerprint_before']}→{_tr['fingerprint_after']}" if _tr.get("ok") else f"未更新 {_tr.get('error')}"))
                 if _tr.get("ok"):
+                    # 模型D2：訓練已更新權重，state/summary 指紋
+                    # 須同步新指紋（原留舊指紋，sync 誤判未變
+                    # 不壓縮 CR、回報指紋與實際權重不符）
+                    if shared_info is not None and _tr.get(
+                            "fingerprint_after"):
+                        shared_info = {**shared_info,
+                                       "fingerprint": _tr[
+                                           "fingerprint_after"]}
                     from shared_model import training_health as _th2
                     _h2 = _th2(_tr, value_ev=_tr.get("value_ev"))
                     if not _h2["ok"]:

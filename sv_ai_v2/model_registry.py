@@ -80,7 +80,18 @@ def backup_model_file(src, base_dir=None, now=None,
         dst = os.path.join(backup_dir(base_dir),
                            f"{prefix}_{stamp}_{seq}.pt")
         seq += 1
-    shutil.copy2(src, dst)
+    # 模型線H2：tmp 複製後原子改名，中斷不留半份備份
+    # 被清單當完整權重選用。
+    tmp = dst + ".tmp"
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
     return dst
 
 

@@ -287,6 +287,8 @@ def load_state(base_dir=None) -> dict:
     except (OSError, ValueError):
         return default_state()
     state = default_state()
+    if not isinstance(data, dict):
+        return state
     if isinstance(data, dict):
         for key in state:
             if key in data:
@@ -390,9 +392,14 @@ def record_matches(state, per_opponent) -> dict:
     opponents = state.setdefault("opponents", {})
     for name, stat in (per_opponent or {}).items():
         stat = stat or {}
-        wins = int(stat.get("wins") or 0)
-        draws = int(stat.get("draws") or 0)
-        losses = int(stat.get("losses") or 0)
+        # 模型D2：負局數夾 0（原 wins=-2/losses=3 記 1 局
+        # 卻 model_games+3、wins-2，CR 與統計不一致）
+        def _cnt(v):
+            try: return max(0, int(v or 0))
+            except (TypeError, ValueError): return 0
+        wins = _cnt(stat.get("wins"))
+        draws = _cnt(stat.get("draws"))
+        losses = _cnt(stat.get("losses"))
         if wins + draws + losses <= 0:
             continue
         entry = opponents.setdefault(

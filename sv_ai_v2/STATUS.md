@@ -335,3 +335,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step220-221
 連擊靜態減費含本卡（Nai，緋岸橙醉手牌結束觸發不含）；模型四線：buffer新形狀驗證、搜尋納入策動/融合、AWR健康警戒、舊權重拒載。test_step220+model_a-d 共13項 OK。setup_all 仍 PAUSED，Nai指示開始訓練準備。
+
+## Step222
+模型八線：探索/截斷樣本、lr/NaN防護、評估配對、buffer驗證/指紋、平行完整性、Alt+S預算、PFSP NaN、reset封存舊狀態。33項 OK。setup_all PAUSED。

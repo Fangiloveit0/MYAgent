@@ -83,7 +83,12 @@ def make_greedy_policy(evaluator, db):
         mask = env.get_legal_mask()
         logits, _ = evaluator([env.encode_structured_state(db)])
         scores = np.asarray(logits[0], dtype=np.float64).copy()
-        scores[mask <= 0] = -1e18
+        if scores.shape != (ACTION_SIZE,):
+            raise ValueError(
+                f"evaluator logits 維度 {scores.shape} != "
+                f"({ACTION_SIZE},)，舊 head 權重不可用於評估")
+        scores[~np.isfinite(scores)] = -1e18
+        scores[np.asarray(mask) <= 0] = -1e18
         return int(np.argmax(scores))
 
     return policy
@@ -106,7 +111,12 @@ def make_sampled_policy(evaluator, db, temperature: float = 0.7,
         mask = env.get_legal_mask()
         logits, _ = evaluator([env.encode_structured_state(db)])
         scores = np.asarray(logits[0], dtype=np.float64).copy()
-        legal = np.flatnonzero(mask > 0)
+        if scores.shape != (ACTION_SIZE,):
+            raise ValueError(
+                f"evaluator logits 維度 {scores.shape} != "
+                f"({ACTION_SIZE},)，舊 head 權重不可用於評估")
+        scores[~np.isfinite(scores)] = -1e18
+        legal = np.flatnonzero(np.asarray(mask) > 0)
         if len(legal) == 0:
             return 158
         if temperature is None or float(temperature) <= 0:
@@ -157,12 +167,16 @@ def evaluate_policies(decks: list, policy_a, policy_b,
             int(pair_offset) + g, len(decks),
             user_index=user_deck_index,
             enabled=curriculum_enabled, weight=user_deck_weight)
+        # 模型C2：pair_offset 同時延續先後手與舊版輪替，
+        # 加跑不重演第一階段配對/座位（第一階段奇數局時
+        # 原座位重啟使 policy_a 多拿先手）。
+        seq = int(pair_offset) + g
         if pair is not None:
             i0, i1 = pair
         else:
-            i0 = g % len(decks)
-            i1 = (g + 1) % len(decks) if len(decks) > 1 else i0
-        a_is_first = (g % 2 == 0)
+            i0 = seq % len(decks)
+            i1 = (seq + 1) % len(decks) if len(decks) > 1 else i0
+        a_is_first = (seq % 2 == 0)
         deck_first, deck_second = (decks[i0], decks[i1]) if a_is_first \
             else (decks[i1], decks[i0])
         # SVHeadlessEnv 以全域 random 洗牌；以 seed 固定評估可重現
@@ -208,9 +222,16 @@ def _eval_games_winrate(vs_old):
     if not vs_old or vs_old.get("winrate") is None:
         return 0, None
     try:
-        return int(vs_old.get("games", 0)), float(vs_old["winrate"])
-    except (TypeError, ValueError):
+        games = int(vs_old.get("games", 0))
+        winrate = float(vs_old["winrate"])
+    except (TypeError, ValueError, OverflowError):
         return 0, None
+    # 模型C2：NaN/inf/超範圍勝率不可判 pass（原 NaN
+    # 比較全 False 落入 pass，退步檢定形同虛設）。
+    if games < 0 or not math.isfinite(winrate) \
+            or not 0.0 <= winrate <= 1.0:
+        return 0, None
+    return games, winrate
 
 
 def needs_regression_extension(vs_old: dict | None) -> bool:
@@ -318,15 +339,20 @@ def merge_eval_results(*results) -> dict:
     """
     wins = losses = draws = 0
     a_actions = a_end_turns = a_illegal = 0
+    def _count(res, key):
+        try:
+            return max(0, int(res.get(key, 0) or 0))
+        except (TypeError, ValueError, OverflowError):
+            return 0
     for res in results:
         if not res:
             continue
-        wins += int(res.get("wins", 0) or 0)
-        losses += int(res.get("losses", 0) or 0)
-        draws += int(res.get("draws", 0) or 0)
-        a_actions += int(res.get("a_actions", 0) or 0)
-        a_end_turns += int(res.get("a_end_turns", 0) or 0)
-        a_illegal += int(res.get("a_illegal", 0) or 0)
+        wins += _count(res, "wins")
+        losses += _count(res, "losses")
+        draws += _count(res, "draws")
+        a_actions += _count(res, "a_actions")
+        a_end_turns += _count(res, "a_end_turns")
+        a_illegal += _count(res, "a_illegal")
     total = wins + losses + draws
     return {"games": total, "wins": wins, "losses": losses,
             "draws": draws,
