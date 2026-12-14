@@ -425,6 +425,35 @@ class Follower:
                     self, "lost_keywords", [])):
             self.can_face = True
 
+    def _innate_attack_count(self, exclude: str = "") -> int:
+        """線E17：常駐攻擊次數 baseline（E16 呼叫端已入
+        main 但方法漏合併，移除/到期雙重攻擊直接崩潰）。
+        卡面 attack_count 與常駐 double/triple 關鍵字取
+        最大；exclude 為正被移除者不計；已失去/沉默不計
+        關鍵字（attack_count 欄位本身即常駐表示保留）。"""
+        card = getattr(self, "card_data", None) or {}
+        v2 = card.get("effects_v2") or {}
+        try:
+            base = int(v2.get("attack_count",
+                              card.get("attack_count", 1)) or 1)
+        except (TypeError, ValueError):
+            base = 1
+        if not getattr(self, "silenced", False):
+            kw = set(card.get("keywords") or []) | set(
+                v2.get("keywords") or [])
+            kw -= set(getattr(self, "lost_keywords", []) or [])
+            if "double_attack" in kw and exclude != "double_attack":
+                base = max(base, 2)
+            if "triple_attack" in kw and exclude != "triple_attack":
+                base = max(base, 3)
+            # 進化形態常駐授予登記
+            perm = set(getattr(self, "perm_keywords", []) or [])
+            if "double_attack" in perm and exclude != "double_attack":
+                base = max(base, 2)
+            if "triple_attack" in perm and exclude != "triple_attack":
+                base = max(base, 3)
+        return max(1, base)
+
     def apply_keyword(self, kw: str, duration: str = ""):
         # Step166：無 duration＝常駐授予，登記 perm_keywords
         # 供暫時授予到期判定（見 remove_temp_effects）。
@@ -3599,14 +3628,64 @@ class SVHeadlessEnv:
         if info is None:
             return False
         cost, repeatable, ev_cost = info
+        # 線H17：合法判定只計實際可執行分支。原 evolved_only
+        # 未進化/unevolved_only 已進化/once_per_turn 已用/
+        # sequence 未輪到/partial 代價抑制分支仍進 mask，
+        # step 空轉不扣費不效果，搜尋可無限重選。
+        _all_act = [(i, br) for i, br in enumerate(
+            (card.get("effects_v2") or {}).get("branches", []))
+            if br.get("trigger") == "act"]
+        _evolved = bool(kind == "follower"
+                        and getattr(obj, "evolved", False))
+        _has_evo_only = any(br.get("evolved_only")
+                            for _i, br in _all_act)
+        _seq_max = max((int(br.get("sequence_index", 0) or 0)
+                        for _i, br in _all_act), default=0)
+        def _executable(_i, br):
+            if br.get("evolved_only") and not _evolved:
+                return False
+            if _evolved and _has_evo_only and \
+                    not br.get("evolved_only"):
+                return False
+            if br.get("unevolved_only") and _evolved:
+                return False
+            _seq = int(br.get("sequence_index", 0) or 0)
+            if _seq > 0:
+                _cur = getattr(self, "_seq_state", {}).get(
+                    (side, self._card_instance_key(card),
+                     "act"), 1)
+                if _seq_max > 0 and _cur > _seq_max:
+                    _cur = 1
+                if _cur != _seq:
+                    return False
+            if br.get("once_per_turn"):
+                if kind == "follower":
+                    if ("act", _seq, _i) in getattr(
+                            obj, "once_used_branches", set()):
+                        return False
+                elif (side, self._card_instance_key(card),
+                      "act", _seq, _i) in getattr(
+                        self, "once_per_turn_used", set()):
+                    return False
+            if br.get("partial"):
+                _cost_acts = {"discard_hand",
+                              "shuffle_hand_to_deck",
+                              "swap_hands", "fuse",
+                              "cost_increase_hand"}
+                if int(br.get("choose_group", 0) or 0) > 0 or \
+                        any(a.get("action_type") in _cost_acts
+                            for a in br.get("actions", [])):
+                    return False
+            return True
+        _exec_act = [br for _i, br in _all_act
+                     if _executable(_i, br)]
+        if not _exec_act:
+            return False
         # 線H12：choose/條件分支只執行其一，合法費用以
         # 條件滿足分支的最低 act_cost 為準（原 max 使
         # 1費選項在1PP時被mask擋下、執行卻只扣1）。
-        _met = [br for br in
-                (card.get("effects_v2") or {}).get(
-                    "branches", [])
-                if br.get("trigger") == "act"
-                and self._condition_met(
+        _met = [br for br in _exec_act
+                if self._condition_met(
                     br, side, card,
                     self_follower=obj
                     if kind == "follower" else None)]
@@ -3646,10 +3725,7 @@ class SVHeadlessEnv:
                 return False
         # Step209：策動分支條件未滿足者不進合法 mask
         # （原 step 回 True 空轉、可無限重複選）
-        _branches = [br for br in
-                     (card.get("effects_v2") or {}).get(
-                         "branches", [])
-                     if br.get("trigger") == "act"]
+        _branches = _exec_act
         if _branches and not any(
                 self._condition_met(
                     br, side, card,
@@ -6345,11 +6421,22 @@ class SVHeadlessEnv:
             fuse_acts = [a for a in br.get("actions", [])
                          if a.get("action_type") == "fuse"]
             if fuse_acts:
-                need = sum(int(a.get("value", 1))
-                           for a in fuse_acts)
-                have = sum(1 for c in self.hands[p]
-                           if self._normalized_card_type(c) == "follower")
-                if have < need:
+                # 線A20：素材類型依 filter_type（無欄位維持
+                # 舊制只計從者）；卡片=不限類型。
+                _pool = list(self.hands[p])
+                _ok = True
+                for _fa in fuse_acts:
+                    _ft = _fa.get("filter_type") or "follower"
+                    _need = int(_fa.get("value", 1))
+                    _idx = [i for i, c in enumerate(_pool)
+                            if _ft == "card" or
+                            self._normalized_card_type(c) == _ft]
+                    if len(_idx) < _need:
+                        _ok = False
+                        break
+                    for i in sorted(_idx[:_need], reverse=True):
+                        _pool.pop(i)
+                if not _ok:
                     continue
             if ctype in ("earth_rite", "necromancy"):
                 if not self._condition_met(
@@ -8732,9 +8819,12 @@ class SVHeadlessEnv:
 
                     # 線C7：融合素材不得為執行中卡片自身
                     # （hand_fusion 內 fuse 原可把自己融掉）
+                    _ft = act.get("filter_type") or "follower"
                     fodder = [i for i, c in enumerate(self.hands[p])
                               if c is not card
-                              and self._normalized_card_type(c) == "follower"]
+                              and (_ft == "card"
+                                   or self._normalized_card_type(c)
+                                   == _ft)]
                     fodder.sort(key=lambda i: self._effective_cost(self.hands[p][i]))
                     _fused = fodder[:val]
                     # Step91：融合消費合計（90072110 變身條件；

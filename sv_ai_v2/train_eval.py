@@ -88,6 +88,9 @@ def make_greedy_policy(evaluator, db):
                 f"evaluator logits 維度 {scores.shape} != "
                 f"({ACTION_SIZE},)，舊 head 權重不可用於評估")
         scores[~np.isfinite(scores)] = -1e18
+        # 線F18：無合法動作回結束回合（原 argmax 回 0 非法動作）。
+        if not np.any(np.asarray(mask) > 0):
+            return 158
         scores[np.asarray(mask) <= 0] = -1e18
         return int(np.argmax(scores))
 
@@ -119,9 +122,14 @@ def make_sampled_policy(evaluator, db, temperature: float = 0.7,
         legal = np.flatnonzero(np.asarray(mask) > 0)
         if len(legal) == 0:
             return 158
-        if temperature is None or float(temperature) <= 0:
+        # 線F18：NaN 溫度原使 weights 非有限崩潰；非有限/<=0 退貪婪。
+        try:
+            _temp = float(temperature)
+        except (TypeError, ValueError):
+            _temp = 0.0
+        if temperature is None or not math.isfinite(_temp) or _temp <= 0:
             return int(legal[int(np.argmax(scores[legal]))])
-        scaled = scores[legal] / float(temperature)
+        scaled = scores[legal] / _temp
         scaled = scaled - scaled.max()
         probs = np.exp(scaled)
         probs /= probs.sum()
@@ -154,6 +162,17 @@ def evaluate_policies(decks: list, policy_a, policy_b,
     （i0=g%n, i1=(g+1)%n）。配對 (i0, i1) 為
     (policy_a 牌組, policy_b 牌組)，先後手逐局交替。
     """
+    # 線F18：games/max_steps 非整數/非有限原崩潰或全和局污染。
+    try:
+        games = int(games)
+    except (TypeError, ValueError, OverflowError):
+        games = 0
+    try:
+        max_steps = int(max_steps)
+    except (TypeError, ValueError, OverflowError):
+        max_steps = MAX_EVAL_STEPS
+    if max_steps <= 0:
+        max_steps = MAX_EVAL_STEPS
     if not decks or games <= 0:
         return {"games": 0, "wins": 0, "losses": 0, "draws": 0,
                 "winrate": None, "a_actions": 0, "a_end_turns": 0,
@@ -306,9 +325,24 @@ def regression_test_operating_characteristics(
     （期望總評估局數）。預設參數即現行門檻
     30 局 45% -> 累計 120 局 43%，數字見檔頭表。
     """
-    p = min(1.0, max(0.0, float(true_winrate)))
-    stage1_games = max(1, int(stage1_games))
-    final_games = max(stage1_games, int(final_games))
+    # 線F18：NaN/inf 參數原靜默給出錯誤校準數字。
+    def _prob(x, default):
+        try:
+            v = float(x)
+        except (TypeError, ValueError):
+            return default
+        return min(1.0, max(0.0, v)) if math.isfinite(v) else default
+    p = _prob(true_winrate, 0.5)
+    stage1_winrate = _prob(stage1_winrate, REGRESSION_WINRATE)
+    final_winrate = _prob(final_winrate, REGRESSION_FINAL_WINRATE)
+    try:
+        stage1_games = max(1, int(stage1_games))
+    except (TypeError, ValueError, OverflowError):
+        stage1_games = REGRESSION_STAGE1_GAMES
+    try:
+        final_games = max(stage1_games, int(final_games))
+    except (TypeError, ValueError, OverflowError):
+        final_games = max(stage1_games, REGRESSION_FINAL_GAMES)
     # 第一階段加跑：勝場 k 滿足 k/stage1 < stage1_winrate
     k1_max = max([k for k in range(stage1_games + 1)
                   if k / stage1_games < stage1_winrate],
@@ -376,10 +410,19 @@ def append_train_eval(record: dict, path: str = None) -> str:
 def format_eval_summary(vs_old: dict | None, vs_random: dict | None,
                         regression: bool) -> str:
     def _fmt(label, res):
-        if not res or not res.get("games"):
+        # 線F18：winrate None/缺欄位原崩潰，明示未評估。
+        if not res or not res.get("games") \
+                or res.get("winrate") is None:
             return f"{label}: 未評估"
-        return (f"{label}: {res['wins']}勝{res['losses']}敗"
-                f"{res['draws']}和 勝率{res['winrate'] * 100:.1f}%"
+        try:
+            wr = float(res["winrate"])
+        except (TypeError, ValueError):
+            return f"{label}: 未評估"
+        if not math.isfinite(wr):
+            return f"{label}: 未評估"
+        return (f"{label}: {res.get('wins', 0)}勝"
+                f"{res.get('losses', 0)}敗"
+                f"{res.get('draws', 0)}和 勝率{wr * 100:.1f}%"
                 f"（{res['games']}局）")
     lines = [_fmt("新 vs 舊", vs_old), _fmt("新 vs 隨機", vs_random)]
     if regression:
