@@ -176,3 +176,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step160
 回放選取已匯入牌組配相近段位＋場面/抽牌凸顯動畫（Nai 指示）：(1) 回放區新增已匯入牌組下拉（data/decks/ 使用者匯入 40 張，尚無明示先匯入）＋「用此牌組配對相近段位推演」；run_showcase_game(selected_deck=) 以選取牌組指紋查沙盒 CR（有紀錄用其 CR、無紀錄明示段位未知以全體中位 CR），similar_cr_candidates 窗寬 ±100 起、候選不足逐步放寬、排除同指紋，隨機挑相近段位對手推演一局供回放（不改 CR/名單，match 資訊入摘要與回放 meta）。(2) sandbox_replay.board_changes 純函式比對前後快照：從者/護符進場・離場・攻防關鍵字/倒數變化、手牌新增（牌庫減少量內=抽牌、其餘=效果加入手牌，不誤標）；animation_frames 新增 change（場面變化橫幅＋進場/變化格橘框凸顯）與 draw（抽牌橫幅＋新手牌藍底金框）影格，無變化維持既有影格序列；control_panel 新增 followerCardChanged/amuletCardChanged/handCardDrawn QSS 與 _anim_zone_style 套用（護符列改帶索引）。test_step160 9項 OK；回歸 step76/61/138/119/114_d 共61項 OK（step62 2項失敗與 Step159 基準相同）。核心契約未變，setup_all 仍 PAUSED。UI 實機視覺待 Nai 本機一鍵更新確認。
+
+## Step162
+回放卡牌標體質（Nai 指示）：場上從者與手牌從者卡面明示 ⚔攻 ♥血（受傷顯示現血/上限），開局留換明細從者帶體質。修兩處根因：sim 生成卡 type 為字串（follower/amulet/spell）時快照 _int 歸 0、手牌不標體質，新增 _card_type_id 正規化；_TYPE_LABELS 舊版 {2:法術,3:護符} 與官方 1從者/2護符/3倒數護符/4法術不符（護符誤標法術、法術無標），已更正。view model 新增 stats_text。test_step162 3項 OK，回歸 step138/160/76/61 OK；step62 卡面文字斷言同步新格式。核心契約未變，setup_all 仍 PAUSED。

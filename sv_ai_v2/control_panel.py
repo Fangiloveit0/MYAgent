@@ -6631,8 +6631,9 @@ class ControlPanel(QWidget):
         hp = follower.get("hp")
         if follower.get("damaged"):
             hp = f"{hp}/{follower.get('max_hp')}"
+        # Step162：場上從者明示體質 ⚔攻 ♥血（受傷顯示現血/上限）
         text = (f"{follower.get('short_name')}\n"
-                f"{follower.get('atk')}/{hp}")
+                f"⚔{follower.get('atk')} ♥{hp}")
         if follower.get("keywords"):
             text += " " + "・".join(follower["keywords"])
         return text
@@ -6640,8 +6641,13 @@ class ControlPanel(QWidget):
     @staticmethod
     def _hand_card_text(card) -> str:
         text = f"{card.get('cost')}費 {card.get('short_name')}"
-        if card.get("type_label") == "從者":
-            text += f"\n{card.get('atk')}/{card.get('hp')}"
+        # Step162：從者手牌必標體質（攻/血）；stats_text 缺席
+        # 時以 atk/hp 欄位補（舊 view model 相容）
+        stats = card.get("stats_text") or (
+            f"{card.get('atk')}/{card.get('hp')}"
+            if card.get("type_label") == "從者" else "")
+        if stats:
+            text += f"\n⚔{stats.split('/')[0]} ♥{stats.split('/')[1]}"
         elif card.get("type_label"):
             text += f"\n{card['type_label']}"
         return text

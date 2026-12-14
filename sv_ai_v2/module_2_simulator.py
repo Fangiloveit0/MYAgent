@@ -1077,8 +1077,13 @@ class SVHeadlessEnv:
         deck = self.decks[side]
         # Step143：明細帶費用，回放展示可直接讀曲線
         def _label(c):
-            return (f"{int(c.get('cost', 0) or 0)}費·"
-                    f"{c.get('name') or ''}")
+            # Step162：從者明細帶體質 ⚔攻 ♥血
+            label = (f"{int(c.get('cost', 0) or 0)}費·"
+                     f"{c.get('name') or ''}")
+            if c.get("type") in (1, "follower"):
+                label += (f" ⚔{int(c.get('atk', 0) or 0)}"
+                          f" ♥{int(c.get('hp', 0) or 0)}")
+            return label
         _initial = [_label(c) for c in hand]
         replace = mulligan_replace_indices(
             hand, hand + deck, is_second=(side == 1))

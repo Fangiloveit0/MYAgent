@@ -101,6 +101,22 @@ def _int(value, default=0) -> int:
         return default
 
 
+_TYPE_NAME_TO_ID = {"follower": 1, "amulet": 2,
+                    "countdown_amulet": 3, "spell": 4}
+
+
+def _card_type_id(card) -> int:
+    """卡片類型正規化：官方 1從者/2護符/3倒數護符/4法術。
+
+    sim 生成卡 type 為字串（follower/amulet/spell），卡池
+    為數字；舊快照字串型 _int 歸 0 導致手牌不標體質。
+    """
+    raw = (card or {}).get("type")
+    if isinstance(raw, str):
+        return _TYPE_NAME_TO_ID.get(raw.strip().lower(), 0)
+    return _int(raw)
+
+
 def snapshot_hand_card(card) -> dict:
     card = card or {}
     return {"card_id": str(card.get("id") or ""),
@@ -108,7 +124,7 @@ def snapshot_hand_card(card) -> dict:
             "cost": _int(card.get("cost")),
             "atk": _int(card.get("atk")),
             "hp": _int(card.get("hp")),
-            "type": _int(card.get("type"))}
+            "type": _card_type_id(card)}
 
 
 def snapshot_follower(follower) -> dict:
@@ -715,7 +731,8 @@ def format_replay_list(replays) -> str:
 # ------------------------------------------------------------------
 
 BOARD_SLOTS = 5  # 場上從者上限（同 board (5,16) 契約）
-_TYPE_LABELS = {1: "從者", 2: "法術", 3: "護符"}
+# 官方 type：1從者/2護符/3倒數護符/4法術（舊版 2/3 標反）
+_TYPE_LABELS = {1: "從者", 2: "護符", 3: "護符", 4: "法術"}
 
 
 def _pips(current, maximum, full="●", empty="○") -> str:
@@ -744,7 +761,12 @@ def _player_view(replay, snapshot, player) -> dict:
             "short_name": _truncate(card.get("name") or "未知卡", 9),
             "cost": cost,
             "atk": _int(card.get("atk")), "hp": _int(card.get("hp")),
-            "type_label": _TYPE_LABELS.get(_int(card.get("type")), ""),
+            "type_label": _TYPE_LABELS.get(
+                _card_type_id(card), ""),
+            # Step162：從者手牌明示體質（攻/血），法術/護符空
+            "stats_text": (
+                f"{_int(card.get('atk'))}/{_int(card.get('hp'))}"
+                if _card_type_id(card) == 1 else ""),
             # 行動中且費用付得起才亮框（仿遊戲可打出手牌提示）
             "playable": bool(active and cost <= cur_pp),
         })
@@ -759,6 +781,7 @@ def _player_view(replay, snapshot, player) -> dict:
             "max_hp": max_hp,
             "damaged": bool(max_hp and hp < max_hp),
             "keywords": list(follower.get("keywords") or []),
+            "stats_text": f"{_int(follower.get('atk'))}/{hp}",
             "can_attack": bool(follower.get("can_attack")),
             "can_face": bool(follower.get("can_face")),
         })
