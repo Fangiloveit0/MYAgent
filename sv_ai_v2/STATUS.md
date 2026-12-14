@@ -176,3 +176,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step160
 回放選取已匯入牌組配相近段位＋場面/抽牌凸顯動畫（Nai 指示）：(1) 回放區新增已匯入牌組下拉（data/decks/ 使用者匯入 40 張，尚無明示先匯入）＋「用此牌組配對相近段位推演」；run_showcase_game(selected_deck=) 以選取牌組指紋查沙盒 CR（有紀錄用其 CR、無紀錄明示段位未知以全體中位 CR），similar_cr_candidates 窗寬 ±100 起、候選不足逐步放寬、排除同指紋，隨機挑相近段位對手推演一局供回放（不改 CR/名單，match 資訊入摘要與回放 meta）。(2) sandbox_replay.board_changes 純函式比對前後快照：從者/護符進場・離場・攻防關鍵字/倒數變化、手牌新增（牌庫減少量內=抽牌、其餘=效果加入手牌，不誤標）；animation_frames 新增 change（場面變化橫幅＋進場/變化格橘框凸顯）與 draw（抽牌橫幅＋新手牌藍底金框）影格，無變化維持既有影格序列；control_panel 新增 followerCardChanged/amuletCardChanged/handCardDrawn QSS 與 _anim_zone_style 套用（護符列改帶索引）。test_step160 9項 OK；回歸 step76/61/138/119/114_d 共61項 OK（step62 2項失敗與 Step159 基準相同）。核心契約未變，setup_all 仍 PAUSED。UI 實機視覺待 Nai 本機一鍵更新確認。
+
+## Step161
+指定捨棄 vs 隨機捨棄區分：覆寫層 discard_hand 卡文皆「指定捨棄」（玩家選擇，佇天全部捨棄除外），舊 sim 無 filter 時 rng 隨機選牌、誤捨關鍵低費卡，有 filter 才捨費用最高者。新增 action 欄位 random_choice（compile schema＋validator 白名單同步），編譯器僅卡文明示「隨機捨棄」（含敵方/雙方隨機）才標記；sim 指定捨棄以玩家選擇啟發式捨費用最高（最卡手）者、同費用 rng，random_choice 才 rng 選牌。同步 5 筆 [近似] 筆記（隨機→啟發式），[近似] 維持 15（啟發式仍非玩家自選）。test_step161 5項 OK（20 seed 指定皆捨最高費、隨機 rng 分散、編譯標記、果斷的龍人覆寫實跑）；回歸 step72a/86/87/136/144/148/159 共89項 OK（step72b 3項失敗與舊 worktree 基準相同，非本次引入）。核心契約未變，setup_all 仍 PAUSED。
