@@ -91,7 +91,7 @@ class TestReanimate(unittest.TestCase):
         # Nai 例：亡招2、無2費被破壞者、只有1費 -> 拉1費同名。
         env = _env()
         env.destroyed_followers[0] = [
-            _card("一費亡者", cost=1, atk=1, hp=1)]
+            _card("一費亡者", cost=1, atk=1, hp=1, _entered_field=True)]
         _reanimate(env, 2)
         self.assertEqual([f.name for f in env.boards[0]],
                          ["一費亡者"])
@@ -99,9 +99,9 @@ class TestReanimate(unittest.TestCase):
     def test_highest_tier_only(self):
         env = _env()
         env.destroyed_followers[0] = [
-            _card("一費亡者", cost=1, atk=1, hp=1),
-            _card("二費亡者", cost=2, atk=2, hp=2),
-            _card("三費亡者", cost=3, atk=3, hp=3)]
+            _card("一費亡者", cost=1, atk=1, hp=1, _entered_field=True),
+            _card("二費亡者", cost=2, atk=2, hp=2, _entered_field=True),
+            _card("三費亡者", cost=3, atk=3, hp=3, _entered_field=True)]
         _reanimate(env, 2)
         self.assertEqual([f.name for f in env.boards[0]],
                          ["二費亡者"])
@@ -109,7 +109,7 @@ class TestReanimate(unittest.TestCase):
     def test_copy_does_not_consume_record_or_graveyard(self):
         env = _env()
         env.destroyed_followers[0] = [
-            _card("二費亡者", cost=2, atk=2, hp=2)]
+            _card("二費亡者", cost=2, atk=2, hp=2, _entered_field=True)]
         env.graveyard[0] = 1
         env.graveyard_cards[0] = list(env.destroyed_followers[0])
         _reanimate(env, 2, times=2)

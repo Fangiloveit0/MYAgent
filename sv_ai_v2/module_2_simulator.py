@@ -2158,8 +2158,13 @@ class SVHeadlessEnv:
         if not card:
             return
         self._ensure_state()
-        self.destroyed_cards[side].append(
-            self._reset_cost_mods(dict(card)))
+        # Step174：入池即標記「入過場」（Nai 指正亡者召還
+        # 招出者須入過場、不能僅僅是爆牌）。本函式只由真
+        # 破壞漏斗呼叫，被破壞者必曾在戰場上（葬送為召喚
+        # 後破壞）；燒牌/捨棄/融合/放逐/回手不經此處。
+        _entry = self._reset_cost_mods(dict(card))
+        _entry["_entered_field"] = True
+        self.destroyed_cards[side].append(_entry)
 
     def _graveyard_pool(self, act, p) -> list:
         """Step99A/167：自己已破壞池中符合 act 過濾的卡清單。
@@ -2174,8 +2179,12 @@ class SVHeadlessEnv:
         （呼叫端複製後使用，不可原地修改）；破壞池為空回 []。
         """
         self._ensure_state()
+        # Step174：只參照入過場後被破壞者（_entered_field
+        # 標記）；無標記者（狀態匯入/舊紀錄混入的墓地身分）
+        # 不具資格，避免僅爆牌/捨棄者被複製或召喚。
         pool = [c for c in self.destroyed_cards[p]
-                if self._card_filter_ok(act, c)]
+                if c.get("_entered_field")
+                and self._card_filter_ok(act, c)]
         if act.get("filter_last_words"):
             pool = [c for c in pool
                     if self._card_has_last_words(c)]
@@ -2193,6 +2202,7 @@ class SVHeadlessEnv:
         """
         self._ensure_state()
         tpl = self._reset_cost_mods(dict(chosen))
+        tpl.pop("_entered_field", None)  # Step174 複本重新進場
         if (chosen.get("type") or "") == "amulet":
             v2 = tpl.get("effects_v2") or {}
             # Step136：經 _enter_amulet_entity 登記，證據
@@ -2853,8 +2863,10 @@ class SVHeadlessEnv:
             # 皆 hp<=0 後經此清理）；捨棄、融合素材、燒牌、
             # 放逐、返回手牌不經此處，不入池。存複本並清
             # 費用修正，原始消費以 card_data.cost 為準。
-            self.destroyed_followers[side].append(
-                self._reset_cost_mods(dict(f.card_data or {})))
+            _df_entry = self._reset_cost_mods(
+                dict(f.card_data or {}))
+            _df_entry["_entered_field"] = True  # Step174 入過場
+            self.destroyed_followers[side].append(_df_entry)
             self._note_destroyed_card(side, f.card_data)
             # Step99A：本回合被破壞的式神從者原始攻/血合計
             # （90034120 式神‧貴人進場 +X/+Y）。判定用 _trait_ok
@@ -4886,8 +4898,21 @@ class SVHeadlessEnv:
                         # Step136：葬送是召喚後破壞，該從者
                         # 屬已被破壞者，進亡者召還池。
                         self._ensure_state()
+                        _buried_entry = self._reset_cost_mods(
+                            dict(buried))
+                        # Step174：葬送為召喚到戰場後破壞，
+                        # 屬入過場者，具亡者召還資格；同名
+                        # 進場歷史亦登記（不觸發進場類能力，
+                        # 官方葬送不觸發入場曲，進場監視
+                        # 觸發與否未查證、維持不分派）。
+                        _buried_entry["_entered_field"] = True
                         self.destroyed_followers[p].append(
-                            self._reset_cost_mods(dict(buried)))
+                            _buried_entry)
+                        _counts = self.entered_name_counts[p]
+                        _bname = buried.get("name")
+                        if _bname:
+                            _counts[_bname] = int(
+                                _counts.get(_bname, 0)) + 1
                         self._note_destroyed_card(p, buried)
                         # Step144：葬送=召喚後破壞，謝幕曲觸發
                         self.execute_compiled_branches(
@@ -5680,6 +5705,7 @@ class SVHeadlessEnv:
                             _nc = self._stamp_skybound(
                                 self._reset_cost_mods(
                                     dict(_chosen)), p)
+                            _nc.pop("_entered_field", None)
                             self.hands[p].append(_nc)
                             _copied.append(_nc)
                     if _copied:
@@ -6063,9 +6089,13 @@ class SVHeadlessEnv:
                             self._note_overflow_vanish(
                                 p, "亡者召還同名卡", "亡者召還")
                             break
+                        # Step174：只拉入過場後被破壞者；
+                        # 僅爆牌（燒牌/捨棄/融合素材）或
+                        # 未入場紀錄混入池中者不具資格。
                         pool = [c for c in
                                 self.destroyed_followers[p]
-                                if int(c.get("cost", 0) or 0)
+                                if c.get("_entered_field")
+                                and int(c.get("cost", 0) or 0)
                                 <= val]
                         if not pool:
                             break
@@ -6077,6 +6107,7 @@ class SVHeadlessEnv:
                         chosen = pool[self.rng.randrange(
                             len(pool))]
                         tpl = self._reset_cost_mods(dict(chosen))
+                        tpl.pop("_entered_field", None)
                         tpl["type"] = "follower"
                         new_f = Follower(tpl, summon_sick=True)
                         self.boards[p].append(new_f)

@@ -286,8 +286,8 @@ class TestCompilerStep70(unittest.TestCase):
         # Step136：亡者召還池為已被破壞從者（destroyed_
         # followers），非墓地清單。
         env2.destroyed_followers[0] = [
-            _card("g1", "二費亡者", cost=2, atk=2, hp=2),
-            _card("g2", "四費亡者", cost=4, atk=4, hp=4)]
+            _card("g1", "二費亡者", cost=2, atk=2, hp=2, _entered_field=True),
+            _card("g2", "四費亡者", cost=4, atk=4, hp=4, _entered_field=True)]
         env2.step(0)
         names = [f.name for f in env2.boards[0]]
         self.assertIn("四費亡者", names)
