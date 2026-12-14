@@ -32,7 +32,7 @@ AMULET_SUMMON_MAP = {
                  "actions": [{"action_type": "dmg_face",
                               "target": "opp_leader", "value": 2}]}]}},
     "新約‧黑之章": {
-        "countdown": 1,
+        "countdown": 1, "cost": 3,
         "effects_v2": {
             "target_mode": "none", "keywords": [], "branches": [
                 {"trigger": "last_words", "condition_type": "none",
@@ -44,7 +44,7 @@ AMULET_SUMMON_MAP = {
                       "secondary_value": 1, "side": "my",
                       "token_name": "新約‧白之章", "value": 0}]}]}},
     "新約‧白之章": {
-        "countdown": 1,
+        "countdown": 1, "cost": 3,
         "effects_v2": {
             "target_mode": "none", "keywords": [], "branches": [
                 {"trigger": "last_words", "condition_type": "none",
@@ -1412,6 +1412,17 @@ class SVHeadlessEnv:
         if name == "self_super_evolved":
             return int(bool(self_follower is not None and getattr(
                 self_follower, "super_evolved", False)))
+        if name == "evolve_unlocked":
+            # Step149：進化解禁回合依先後攻不同（先攻T5/後攻
+            # T4，Step75 官方規則）；單一 turn 門檻無法表達，
+            # 供「已進化解禁的回合」類條件使用。
+            return int((p == 0 and self.turn >= 5)
+                       or (p == 1 and self.turn >= 4))
+        if name == "super_evolve_unlocked":
+            # Step149：超進化解禁先攻T7/後攻T6（沖田總司
+            # 入場曲原以 turn>=6 近似，先攻T6 提早一回合誤觸）。
+            return int((p == 0 and self.turn >= 7)
+                       or (p == 1 and self.turn >= 6))
         if name == "my_super_evolved_on_board":
             return sum(1 for f in self.boards[p]
                        if getattr(f, "super_evolved", False))
@@ -5083,6 +5094,10 @@ class SVHeadlessEnv:
                         if _am is not None:
                             amulet_card["effects_v2"] = copy.deepcopy(
                                 _am["effects_v2"])
+                            # Step149：具名護符官方費用（黑/白之章
+                            # 3費，原預設1費誤計原始消費條件）
+                            if _am.get("cost") is not None:
+                                amulet_card["cost"] = int(_am["cost"])
                         # Step136：經 _enter_amulet_entity 登記；
                         # 神域的物證進場使舊證據護符合併消失、
                         # 證據數合計（+1），不再自由計數 +1；

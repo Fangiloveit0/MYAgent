@@ -166,6 +166,7 @@ ValueSource = Literal[
     # （10971110 Highlander 條件；亦可作 condition_metric）---
     "my_hand_amulet_count", "deck_no_duplicates",
     "my_hand_neutral_count",  # Step140
+    "evolve_unlocked", "super_evolve_unlocked",  # Step149
     # --- Step87 新增 ---
     "spellboost_count", "self_atk", "self_hp", "self_cost",
     "artifact_kinds_entered", "prev_turn_attacked_leader",
