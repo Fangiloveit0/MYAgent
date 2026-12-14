@@ -1507,15 +1507,15 @@ class SVHeadlessEnv:
             return current
         if name == "my_hand_spell":
             return sum(1 for c in self.hands[p]
-                       if c.get("type") == "spell")
+                       if self._normalized_card_type(c) == "spell")
         if name == "my_hand_follower":
             return sum(1 for c in self.hands[p]
-                       if c.get("type") == "follower")
+                       if self._normalized_card_type(c) == "follower")
         if name == "my_hand_amulet_count":
             # Step111E：10761120 官方「自己手牌中的護符卡張數」。
             # 注意與 my_amulet_count 區分：後者計戰場護符＋土之印。
             return sum(1 for c in self.hands[p]
-                       if c.get("type") == "amulet")
+                       if self._normalized_card_type(c) == "amulet")
         if name == "my_deck":
             return len(self.decks[p])
         if name == "opp_deck":
@@ -1751,7 +1751,8 @@ class SVHeadlessEnv:
         if ctype == "necromancy":
             return self.graveyard[p] >= thresh
         if ctype == "burial_rite":
-            return any(c.get("type") == "follower" for c in self.hands[p])
+            return any(self._normalized_card_type(c) == "follower"
+                       for c in self.hands[p])
         if ctype == "avarice":
             # Step145 貪婪：本回合已抽2張以上
             return getattr(self, "drawn_this_turn", [0, 0])[p] >= max(2, thresh)
@@ -2087,7 +2088,7 @@ class SVHeadlessEnv:
         if target == "卡片":
             return True
         if target == "護符卡":
-            return cand.get("type") == "amulet" \
+            return cls._normalized_card_type(cand) == "amulet" \
                 or cls._trait_ok(cand, "證據")
         parts = target.split("‧")
         type_map = {"護符卡": "amulet", "從者卡": "follower",
@@ -2220,7 +2221,7 @@ class SVHeadlessEnv:
         self._ensure_state()
         tpl = self._reset_cost_mods(dict(chosen))
         tpl.pop("_entered_field", None)  # Step175 複本重新進場
-        if (chosen.get("type") or "") == "amulet":
+        if self._normalized_card_type(chosen) == "amulet":
             v2 = tpl.get("effects_v2") or {}
             # Step136：經 _enter_amulet_entity 登記，證據
             # 護符複本進場同樣合併消失舊證據護符。
@@ -4020,7 +4021,7 @@ class SVHeadlessEnv:
         cost = int(card.get("cost", 0))
         score = -0.28 * cost
         kw = card.get("keywords", []) or []
-        if card.get("type") == "follower":
+        if self._normalized_card_type(card) == "follower":
             score += 0.55 * int(card.get("atk", 0)) \
                 + 0.45 * int(card.get("hp", 0))
             score += {"storm": 0.7, "rush": 0.35, "ward": 0.6,
@@ -4930,7 +4931,7 @@ class SVHeadlessEnv:
                 if ctype == "burial_rite":
                     need += max(1, thresh)
                 have = sum(1 for c in self.hands[p]
-                           if c.get("type") == "follower")
+                           if self._normalized_card_type(c) == "follower")
                 if have < need:
                     continue
             if ctype in ("earth_rite", "necromancy", "burial_rite"):
@@ -4949,7 +4950,7 @@ class SVHeadlessEnv:
                     # destroyed_followers 歷史亦不動。
                 else:
                     fodder = [i for i, c in enumerate(self.hands[p])
-                              if c.get("type") == "follower"]
+                              if self._normalized_card_type(c) == "follower"]
                     fodder.sort(key=lambda i: self._effective_cost(self.hands[p][i]))
                     for idx in sorted(fodder[:max(1, thresh)], reverse=True):
                         buried = self.hands[p].pop(idx)
@@ -5881,8 +5882,10 @@ class SVHeadlessEnv:
                             pool = [c for c in
                                     self.graveyard_cards[p]
                                     if (not act.get("filter_type")
-                                        or c.get("type") == act.get(
-                                            "filter_type"))
+                                        or self._normalized_card_type(c)
+                                        == self._normalized_card_type(
+                                            {"type": act.get(
+                                                "filter_type")}))
                                     and (not act.get("token_name")
                                          or c.get("name") == act.get(
                                              "token_name"))]
@@ -6647,7 +6650,7 @@ class SVHeadlessEnv:
                     # （同 buff_hand_follower_single）；無
                     # target_count 維持全體增益。
                     _pool = [c for c in self.hands[p]
-                             if c.get("type") == "follower"
+                             if self._normalized_card_type(c) == "follower"
                              and self._card_filter_ok(act, c)]
                     _tc = int(act.get("target_count", 0) or 0)
                     if 0 < _tc < len(_pool):
@@ -6672,7 +6675,7 @@ class SVHeadlessEnv:
                     # max atk+hp）。無符合手牌從者時不發動。
                     # filter（_card_filter_ok）照常過濾。
                     _pool = [c for c in self.hands[p]
-                             if c.get("type") == "follower"
+                             if self._normalized_card_type(c) == "follower"
                              and self._card_filter_ok(act, c)]
                     if _pool:
                         _best = max(
@@ -6787,7 +6790,7 @@ class SVHeadlessEnv:
                 elif atype == "buff_deck_followers":
                     new_deck = []
                     for c in self.decks[p]:
-                        if c.get("type") == "follower":
+                        if self._normalized_card_type(c) == "follower":
                             c = dict(c)
                             c["atk"] = max(0, int(
                                 c.get("atk", 0) or 0) + val)
@@ -6799,7 +6802,7 @@ class SVHeadlessEnv:
                 elif atype == "fuse":
 
                     fodder = [i for i, c in enumerate(self.hands[p])
-                              if c.get("type") == "follower"]
+                              if self._normalized_card_type(c) == "follower"]
                     fodder.sort(key=lambda i: self._effective_cost(self.hands[p][i]))
                     _fused = fodder[:val]
                     # Step91：融合消費合計（90072110 變身條件；
@@ -7024,7 +7027,7 @@ class SVHeadlessEnv:
                         _mat = self.hands[p].pop(_mat_idx)
                         # 素材是否為護符：變身後類型會變（核變身為
                         # 從者），amulet_fusion 判定須用變身前身分。
-                        if _mat.get("type") == "amulet" \
+                        if self._normalized_card_type(_mat) == "amulet" \
                                 or self._trait_ok(_mat, "證據"):
                             _any_amulet = True
                         # Step99B：素材自身效果（90071210/20 核）：

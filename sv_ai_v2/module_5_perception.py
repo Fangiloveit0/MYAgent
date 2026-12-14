@@ -954,7 +954,7 @@ class MatchLifecycleTracker:
         # 進場 +1、召喚神域的物證 +1、gain_evidence 增減、
         # 證據護符消失歸零。不再以回合數推導。
         delta = effects["gain_evidence"]
-        if card.get("type") == "amulet" and (
+        if card.get("type") in ("amulet", 2, 3) and (  # Step188
                 21 in set(card.get("tribes") or [])
                 or card.get("name") in (
                     "神域的物證", "理想鄉‧尼坎赫亞")):
