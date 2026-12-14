@@ -1,6 +1,15 @@
 import os
 import sys
 
+# Step244: Windows cp950 console cannot encode some CJK chars in
+# sandbox summary (e.g. U+5B9F) and crashed after a full round.
+# Force UTF-8 output with replacement so prints never crash.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 # Step 29C：啟動工作目錄校正，必須在 import 本地模組之前。
 # 從任意目錄執行 python C:\...\sv_ai_v2\main.py --mode live 時，
 # sys.path[0] 雖已是腳本目錄（本地模組 import 不受影響），但
