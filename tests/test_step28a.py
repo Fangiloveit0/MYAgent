@@ -213,10 +213,10 @@ class TestRejectedEvidence(unittest.TestCase):
                 return np.zeros(16, dtype=np.float32)
 
         g, hand, my_b, opp_b = env.encode_structured_state(DB())
-        self.assertEqual(g.shape, (18,))
-        self.assertEqual(hand.shape, (9, 16))
-        self.assertEqual(my_b.shape, (5, 16))
-        self.assertEqual(opp_b.shape, (5, 16))
+        self.assertEqual(g.shape, (32,))
+        self.assertEqual(hand.shape, (9, 24))
+        self.assertEqual(my_b.shape, (5, 24))
+        self.assertEqual(opp_b.shape, (5, 24))
 
 
 if __name__ == "__main__":

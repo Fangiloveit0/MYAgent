@@ -490,7 +490,7 @@ class TestDynamicBoardBoxes(unittest.TestCase):
 class TestContractsUnchanged(unittest.TestCase):
     def test_constants(self):
         self.assertEqual(config.ACTION_SIZE, 160)
-        self.assertEqual(config.GLOBAL_DIM, 18)
+        self.assertEqual(config.GLOBAL_DIM, 32)
         self.assertEqual(config.MAX_HAND, 9)
         self.assertEqual(config.MAX_BOARD, 5)
 

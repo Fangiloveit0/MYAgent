@@ -112,7 +112,7 @@ class TestFastRNG(unittest.TestCase):
     def test_contract_shapes(self):
         from module_2_simulator import SVHeadlessEnv
         self.assertEqual((ACTION_SIZE, GLOBAL_DIM, ITEM_DIM),
-                         (160, 18, 16))
+                         (246, 32, 24))
         card = {"id": "1", "name": "x", "cost": 1, "atk": 1,
                 "hp": 1, "type": "follower", "keywords": [],
                 "effects": {}}
@@ -124,10 +124,10 @@ class TestFastRNG(unittest.TestCase):
                 import numpy as np
                 return np.zeros(16, dtype=np.float32)
         g, hand, my_b, opp_b = env.encode_structured_state(FakeDB())
-        self.assertEqual(g.shape, (18,))
-        self.assertEqual(hand.shape, (9, 16))
-        self.assertEqual(my_b.shape, (5, 16))
-        self.assertEqual(opp_b.shape, (5, 16))
+        self.assertEqual(g.shape, (32,))
+        self.assertEqual(hand.shape, (9, 24))
+        self.assertEqual(my_b.shape, (5, 24))
+        self.assertEqual(opp_b.shape, (5, 24))
         self.assertEqual(env.get_legal_mask().shape, (160,))
 
 

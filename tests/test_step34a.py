@@ -199,7 +199,7 @@ class TestNewPatterns(unittest.TestCase):
         self.assertEqual((e.ep[0], e.sep[0]), (2, 2))
 
     def test_contract_unchanged(self):
-        self.assertEqual((ACTION_SIZE, GLOBAL_DIM, ITEM_DIM), (160, 18, 16))
+        self.assertEqual((ACTION_SIZE, GLOBAL_DIM, ITEM_DIM), (246, 32, 24))
         self.assertEqual((MAX_HAND, MAX_BOARD), (9, 5))
 
 

@@ -70,17 +70,17 @@ def acts(comp):
 
 class TestContractAndCompat(unittest.TestCase):
     def test_contract_unchanged(self):
-        self.assertEqual((ACTION_SIZE, GLOBAL_DIM, ITEM_DIM), (160, 18, 16))
+        self.assertEqual((ACTION_SIZE, GLOBAL_DIM, ITEM_DIM), (246, 32, 24))
         self.assertEqual((MAX_HAND, MAX_BOARD), (9, 5))
         e = make_env()
         e.hands[0] = [card("a")]
         db = types.SimpleNamespace(
             card_to_feature_vector=lambda c: np.zeros(ITEM_DIM, dtype=np.float32))
         g, hand, my, opp = e.encode_structured_state(db)
-        self.assertEqual(g.shape, (18,))
-        self.assertEqual(hand.shape, (9, 16))
-        self.assertEqual(my.shape, (5, 16))
-        self.assertEqual(opp.shape, (5, 16))
+        self.assertEqual(g.shape, (32,))
+        self.assertEqual(hand.shape, (9, 24))
+        self.assertEqual(my.shape, (5, 24))
+        self.assertEqual(opp.shape, (5, 24))
 
     def test_old_format_action_strict_noop(self):
         e = make_env()

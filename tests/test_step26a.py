@@ -81,7 +81,7 @@ def acts(comp):
 
 class TestBoardEncoding(unittest.TestCase):
     def test_contract_and_shapes(self):
-        self.assertEqual((ACTION_SIZE, GLOBAL_DIM, ITEM_DIM), (160, 18, 16))
+        self.assertEqual((ACTION_SIZE, GLOBAL_DIM, ITEM_DIM), (246, 32, 24))
         self.assertEqual((MAX_HAND, MAX_BOARD), (9, 5))
         e = make_env()
         db = CardDatabase.__new__(CardDatabase)
@@ -90,7 +90,7 @@ class TestBoardEncoding(unittest.TestCase):
         e.boards[0] = [Follower(card("f"))]
         g, hand, my_b, opp_b = e.encode_structured_state(db)
         self.assertEqual((g.shape, hand.shape, my_b.shape, opp_b.shape),
-                         ((18,), (9, 16), (5, 16), (5, 16)))
+                         ((32,), (9, 24), (5, 24), (5, 24)))
         self.assertTrue(np.all(opp_b == 0))  # 空位全零（mask 語意）
 
     def test_board_channels(self):

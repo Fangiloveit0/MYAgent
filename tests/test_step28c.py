@@ -179,10 +179,10 @@ class TestContract(unittest.TestCase):
         env = make_env(hand0=[card()],
                        board0=[Follower(card("b"))])
         g, hand, my, opp = env.encode_structured_state(synthetic_db())
-        self.assertEqual(g.shape, (18,))
-        self.assertEqual(hand.shape, (9, 16))
-        self.assertEqual(my.shape, (5, 16))
-        self.assertEqual(opp.shape, (5, 16))
+        self.assertEqual(g.shape, (32,))
+        self.assertEqual(hand.shape, (9, 24))
+        self.assertEqual(my.shape, (5, 24))
+        self.assertEqual(opp.shape, (5, 24))
 
 
 class TestEncodeCache(unittest.TestCase):
@@ -423,9 +423,9 @@ class TestTrainProgressAndBuffers(unittest.TestCase):
     def test_evaluate_buffer_reuse_equivalence(self):
         rng = np.random.RandomState(7)
         states = [(rng.rand(18).astype(np.float32),
-                   rng.rand(9, 16).astype(np.float32),
-                   rng.rand(5, 16).astype(np.float32),
-                   rng.rand(5, 16).astype(np.float32))
+                   rng.rand(9, 24).astype(np.float32),
+                   rng.rand(5, 24).astype(np.float32),
+                   rng.rand(5, 24).astype(np.float32))
                   for _ in range(3)]
 
         def forward(stacked):

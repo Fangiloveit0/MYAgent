@@ -68,12 +68,22 @@ MODEL_WEIGHTS_PATH = os.path.join(DATA_DIR, "sv_eval_model_v2.pt")
 ACTION_SIZE = 246
 ENGAGE_ACTION_BASE = 160
 FUSION_ACTION_BASE = 165
-ITEM_DIM = 16
-GLOBAL_DIM = 18
+ITEM_DIM = 24  # Step215 Nai核准擴充
+GLOBAL_DIM = 32  # Step215 Nai核准擴充
 MAX_HAND = 9
 MAX_BOARD = 5
 
-# Step26A 特徵佈局（形狀契約不變：hand (9,16)、board (5,16)）。
+# Step215 特徵佈局（Nai核准：hand (9,24)、board (5,24)、
+# global 32；舊權重/buffer 全廢須重訓）。
+# global 18-31：18/19 證據我/敵/10、20/21 信仰/10、
+# 22/23 連携/20、24/25 融合次數/10、26/27 護符數/5、
+# 28/29 紋章數/5、30 敵土印/5、31 敵連擊/10。
+# item 16-23 board：16 護符實體、17 倒數(cd+1)/11、
+# 18 證據量/10、19 土印量/15、20 策動已用、21 光紋、
+# 22 沉默、23 本回合進場。hand：16 奧義計數/15、
+# 17 融合次數/5、18 融合卡、19 爆能可用、20 增幅/10、
+# 21 策動卡、22 倒數護符、23 中立。
+# Step26A 舊佈局 0-15 保留：
 # 共用通道 0-8（hand/board 語意對齊，DeepSets 分開編碼但對齊
 # 有助遷移）：0 費用/10、1 ATK/12（夾 15）、2 HP/12（夾 15，
 # board 為當前 HP）、3 hand 類型碼（從者1/護符0.5/法術0.25，

@@ -15,7 +15,7 @@ class T(unittest.TestCase):
         self.assertEqual(sm.planned_train_steps(100000),sm.SANDBOX_MAX_TRAIN_STEPS)
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d,"data"))
-            samples=[((np.zeros(18),np.zeros((9,16)),np.zeros((5,16)),np.zeros((5,16))),np.eye(160)[0],0.0) for _ in range(10)]
+            samples=[((np.zeros(32),np.zeros((9,24)),np.zeros((5,24)),np.zeros((5,24))),np.eye(160)[0],0.0) for _ in range(10)]
             self.assertTrue(sm.append_training_samples(samples,base_dir=d)["ok"])
             info=sm.train_on_sandbox_buffer(base_dir=d)
             self.assertTrue(info["accumulating"]); self.assertIn("512",info["error"])
