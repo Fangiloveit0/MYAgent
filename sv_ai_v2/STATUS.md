@@ -264,8 +264,5 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 ## Step189
 「離場消失」定義修正（Nai：離場是指怨靈血量歸 0 時就消失）：vanish_on_leave 只在 hp<=0 清理時消失（不進墓地/已破壞池、不觸發謝幕曲）；返回手牌不再消失、照常回手（滿手消失規則不變）。test_step156 回手斷言同步，含 step188/165 共 12項 OK。核心契約未變，setup_all 仍 PAUSED。
 
-## Step189
-「離場消失」定義修正（Nai：離場是指怨靈血量歸 0 時就消失）：vanish_on_leave 只在 hp<=0 清理時消失（不進墓地/已破壞池、不觸發謝幕曲）；返回手牌不再消失、照常回手（滿手消失規則不變）。test_step156 回手斷言同步，含 step188/165 共 12項 OK。核心契約未變，setup_all 仍 PAUSED。
-
 ## Step190
 消失結算順序（Nai：怨靈撞 2/1，2/1 先被破壞、怨靈才消失）：_cleanup_dead_followers 改一般破壞（墓地/謝幕曲/ally_follower_destroyed）先結算、消失後結算；戰鬥跨方以 _defer_vanish 延後消失至雙方破壞結算完再 flush。test_step190 驗證消失時防禦者已進墓地，含 step156/188 共 9項 OK。核心契約未變，setup_all 仍 PAUSED。
