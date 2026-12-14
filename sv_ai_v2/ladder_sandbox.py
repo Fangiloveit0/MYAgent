@@ -2365,6 +2365,46 @@ def _showcase_pair(state):
     return top, opponent
 
 
+def similar_cr_candidates(state, target_cr,
+                          exclude_fingerprint=None,
+                          window=100.0, min_candidates=3):
+    """Step160：相近段位候選（|CR 差| <= window）。
+
+    候選不足 min_candidates 時逐步放寬窗寬（100→200→400→
+    全部），回 (候選 agents, 實際窗寬)；排除同指紋牌組
+    （不配到自己同一套）。純函式可單測。
+    """
+    agents = [a for a in (state or {}).get("agents") or []
+              if not (exclude_fingerprint
+                      and a.get("fingerprint")
+                      == exclude_fingerprint)]
+    if not agents:
+        return [], float(window)
+    for width in (float(window), 200.0, 400.0, float("inf")):
+        if width < float(window):
+            continue
+        cands = [a for a in agents
+                 if abs(float(a.get("cr") or 0)
+                        - float(target_cr)) <= width]
+        if len(cands) >= min_candidates or width == float("inf"):
+            return cands, width
+    return agents, float("inf")
+
+
+def pick_random_similar_cr_opponent(state, target_cr, rng=None,
+                                    exclude_fingerprint=None):
+    """Step160：隨機挑一名相近段位對手。
+
+    回 (agent, 窗寬, 候選數)；無候選回 (None, 窗寬, 0)。
+    """
+    rng = rng or random.Random()
+    cands, width = similar_cr_candidates(
+        state, target_cr, exclude_fingerprint=exclude_fingerprint)
+    if not cands:
+        return None, width, 0
+    return rng.choice(cands), width, len(cands)
+
+
 def format_showcase_summary(result) -> str:
     """現場推演一局的結果摘要（展示訓練成果用）。"""
     result = result or {}
@@ -2394,6 +2434,21 @@ def format_showcase_summary(result) -> str:
         "逐步看手牌、場面、血量與 PP 變化"
         "（雙方手牌全公開的上帝視角，模擬對局非實戰）。",
     ]
+    match = result.get("match") or {}
+    if match:
+        if match.get("selected_cr_known"):
+            lines.append(
+                f"  配對：選取牌組 CR {match.get('target_cr', 0):.0f}"
+                f"，隨機相近段位對手（窗寬 ±"
+                f"{match.get('window', 0):.0f}，候選 "
+                f"{match.get('candidates')} 名，CR 差 "
+                f"{match.get('cr_diff', 0):.0f}）。")
+        else:
+            lines.append(
+                "  配對：選取牌組尚無沙盒 CR 紀錄（段位未知），"
+                f"以全體中位 CR {match.get('target_cr', 0):.0f} "
+                f"隨機配相近段位對手（候選 "
+                f"{match.get('candidates')} 名）。")
     if result.get("saved_path"):
         lines.append(f"  已存入回放檔：{result['saved_path']}")
     else:
@@ -2404,7 +2459,8 @@ def format_showcase_summary(result) -> str:
 def run_showcase_game(db=None, meta_pool=None, state=None,
                       base_dir=None, seed=None, policy=None,
                       evaluator=None, save=False,
-                      a_is_first=True, policy_mode="model") -> dict:
+                      a_is_first=True, policy_mode="model",
+                      selected_deck=None) -> dict:
     """現場推演一局展示訓練成果（Step61）。
 
     以目前沙盒排行榜第 1 名對次高名（優先不同職業）
@@ -2419,7 +2475,7 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
               "steps": 0, "saved_path": None,
               "policy_mode_effective": None,
               "model_device": None, "model_fingerprint": None,
-              "model_fallback": None,
+              "model_fallback": None, "match": None,
               "error": None, "guidance": None, "text": ""}
     if db is None:
         try:
@@ -2444,13 +2500,75 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
             return result
         state, _info = create_sandbox_state(
             db, meta_pool=meta_pool, rng=random.Random(seed))
-    pair = _showcase_pair(state)
-    if pair is None:
-        result["error"] = "沙盒 AI 不足 2 名，無法現場推演"
-        result["guidance"] = "請先啟動天梯沙盒推演建立族群"
-        result["text"] = format_showcase_summary(result)
-        return result
-    agent_a, agent_b = pair
+    if selected_deck is not None:
+        # Step160：選取已匯入牌組，隨機配相近段位對手。
+        sel_ids = [str(i) for i in
+                   (selected_deck.get("deck_ids") or [])]
+        if len(sel_ids) != 40:
+            result["error"] = (
+                f"選取牌組須為 40 張（目前 {len(sel_ids)} 張）")
+            result["guidance"] = "請先在匯入牌組分頁匯入完整牌組"
+            result["text"] = format_showcase_summary(result)
+            return result
+        sel_fp = deck_fingerprint(sel_ids)
+        agents = state.get("agents") or []
+        matched = next((a for a in agents
+                        if a.get("fingerprint") == sel_fp), None)
+        if matched is not None:
+            target_cr = float(matched.get("cr") or INITIAL_CR)
+            cr_known = True
+        elif agents:
+            crs = sorted(float(a.get("cr") or 0) for a in agents)
+            target_cr = crs[len(crs) // 2]
+            cr_known = False
+        else:
+            target_cr, cr_known = INITIAL_CR, False
+        opponent, width, cand_count = \
+            pick_random_similar_cr_opponent(
+                state, target_cr,
+                rng=random.Random(seed),
+                exclude_fingerprint=sel_fp)
+        if opponent is None:
+            result["error"] = "尚無可配對的相近段位對手"
+            result["guidance"] = "請先啟動天梯沙盒推演建立族群"
+            result["text"] = format_showcase_summary(result)
+            return result
+        class_id = int(selected_deck.get("class_id")
+                       or (matched or {}).get("class_id") or 0)
+        agent_a = {
+            "id": "selected_deck",
+            "name": str(selected_deck.get("name")
+                        or "選取的匯入牌組"),
+            "class_id": class_id,
+            "class_name": (selected_deck.get("class_name_zh")
+                           or CLASS_NAMES_ZH.get(class_id, "?")),
+            "archetype": str(selected_deck.get("name") or ""),
+            "slug": None, "origin": "user_imported",
+            "deck_ids": sel_ids, "fingerprint": sel_fp,
+            "cr": target_cr if cr_known else 0,
+            "games": 0, "wins": 0, "losses": 0, "draws": 0,
+        }
+        agent_b = opponent
+        result["match"] = {
+            "selected_name": agent_a["name"],
+            "selected_cr_known": cr_known,
+            "target_cr": round(target_cr, 1),
+            "opponent_name": opponent.get("name"),
+            "opponent_cr": round(
+                float(opponent.get("cr") or 0), 1),
+            "cr_diff": round(abs(
+                float(opponent.get("cr") or 0) - target_cr), 1),
+            "window": (width if width != float("inf") else 9999),
+            "candidates": cand_count,
+        }
+    else:
+        pair = _showcase_pair(state)
+        if pair is None:
+            result["error"] = "沙盒 AI 不足 2 名，無法現場推演"
+            result["guidance"] = "請先啟動天梯沙盒推演建立族群"
+            result["text"] = format_showcase_summary(result)
+            return result
+        agent_a, agent_b = pair
     from sandbox_replay import (append_replays, record_game,
                                 replay_id, replay_path)
     # Step78：展示局預設用共用模型（名實相符展示訓練成果），
@@ -2499,7 +2617,11 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
                   "class_b_name": agent_b.get("class_name"),
                   "cr_a": round(float(agent_a.get("cr") or 0), 1),
                   "cr_b": round(float(agent_b.get("cr") or 0), 1),
-                  "featured_reason": "現場推演（展示訓練成果）"})
+                  "featured_reason": (
+                      "選取匯入牌組配相近段位對手"
+                      if selected_deck is not None
+                      else "現場推演（展示訓練成果）"),
+                  "match": result.get("match")})
     except Exception as e:
         result["error"] = f"現場推演失敗：{e}"
         result["guidance"] = "請確認卡池與主流構築完整後再試"

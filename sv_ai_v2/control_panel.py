@@ -275,6 +275,16 @@ QLabel#followerCardEvolve { color:#ffffff; font-size:13px;
 QLabel#handCardHighlight { color:#1c1c1e; font-size:12px;
   font-weight:700; background:#ffe58a; border:3px solid #ffd60a;
   border-radius:8px; padding:4px 6px; }
+/* Step160 回放場面變化/抽牌凸顯 */
+QLabel#followerCardChanged { color:#1c1c1e; font-size:13px;
+  font-weight:800; background:#7df9ff; border:4px solid #ff9500;
+  border-radius:10px; padding:6px 8px; }
+QLabel#amuletCardChanged { color:#1c1c1e; font-size:13px;
+  font-weight:800; background:#b8ffd0; border:4px solid #ff9500;
+  border-radius:10px; padding:6px 8px; }
+QLabel#handCardDrawn { color:#ffffff; font-size:12px;
+  font-weight:800; background:#0a84ff; border:4px solid #ffd60a;
+  border-radius:8px; padding:4px 6px; }
 QLabel#leaderBarHit { color:#ffffff; font-size:15px; font-weight:700;
   background:#c81e1e; border:2px solid #ffd60a; border-radius:12px;
   padding:8px 12px; }
@@ -1939,12 +1949,30 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
         weights_path=weights_path)
 
 def run_sandbox_showcase(manager=None, base_dir=None,
-                         seed=None, policy_mode="model") -> dict:
-    """現場推演一局展示訓練成果（Step61，不存檔不改 CR）。"""
+                         seed=None, policy_mode="model",
+                         selected_deck=None) -> dict:
+    """現場推演一局展示訓練成果（Step61，不存檔不改 CR）。
+
+    Step160：selected_deck 給定時改以選取的已匯入牌組
+    隨機配相近段位（CR）對手推演一局供回放。
+    """
     from ladder_sandbox import run_showcase_game
     db = getattr(manager, "db", None) if manager is not None else None
     return run_showcase_game(db=db, base_dir=base_dir, seed=seed,
-                             policy_mode=policy_mode)
+                             policy_mode=policy_mode,
+                             selected_deck=selected_deck)
+
+
+def list_imported_decks_for_replay(base_dir=None, cards=None) -> list:
+    """Step160：回放可選取的已匯入牌組（data/decks/，40 張）。
+
+    只列使用者匯入牌組（source=user）且 deck_ids 完整 40 張
+    者；尚無回空列，UI 明示先匯入，不捏造。
+    """
+    return [e for e in list_selectable_decks(base_dir, cards=cards)
+            if e.get("source") == "user"
+            and len(e.get("deck_ids") or []) == 40
+            and not e.get("error")]
 
 
 def load_sandbox_leaderboard(base_dir=None) -> dict:
@@ -5814,6 +5842,32 @@ class ControlPanel(QWidget):
                 self._on_sandbox_record_toggled)
             showcase_row.addWidget(self.sandbox_record_checkbox)
         layout.addLayout(showcase_row)
+        # Step160：選取已匯入牌組，隨機配相近段位對手推演回放
+        deck_match_row = QHBoxLayout()
+        deck_match_label = QLabel("已匯入牌組")
+        deck_match_label.setObjectName("hintLabel")
+        deck_match_row.addWidget(deck_match_label)
+        if QComboBox is not None:
+            self.sandbox_deck_selector = QComboBox()
+        else:
+            self.sandbox_deck_selector = QLineEdit()
+            self.sandbox_deck_selector.setPlaceholderText(
+                "已匯入牌組名稱")
+        deck_match_row.addWidget(self.sandbox_deck_selector)
+        self.sandbox_deck_refresh_btn = QPushButton("重新整理牌組")
+        self.sandbox_deck_refresh_btn.clicked.connect(
+            lambda checked=False:
+            self._refresh_replay_deck_selector())
+        deck_match_row.addWidget(self.sandbox_deck_refresh_btn)
+        self.sandbox_deck_match_btn = QPushButton(
+            "用此牌組配對相近段位推演")
+        self.sandbox_deck_match_btn.clicked.connect(
+            lambda checked=False: self._on_sandbox_deck_showcase())
+        deck_match_row.addWidget(
+            self._primary(self.sandbox_deck_match_btn))
+        layout.addLayout(deck_match_row)
+        self._replay_deck_entries = []
+        self._refresh_replay_deck_selector()
         # Step114 D（P1-7）：現場推演結果專用框；推演紀錄框
         # （淘汰與填補）不再被現場推演結果覆寫。
         self.sandbox_showcase_box = self._result_box(
@@ -6049,6 +6103,100 @@ class ControlPanel(QWidget):
         self._sandbox_record_replays = checked
         return checked
 
+    def _refresh_replay_deck_selector(self):
+        """Step160：刷新已匯入牌組下拉（尚無明示先匯入）。"""
+        try:
+            entries = list_imported_decks_for_replay(
+                getattr(self, "base_dir", None))
+        except Exception:
+            entries = []
+        self._replay_deck_entries = entries
+        selector = getattr(self, "sandbox_deck_selector", None)
+        if selector is not None and QComboBox is not None:
+            try:
+                selector.clear()
+                if not entries:
+                    selector.addItem(
+                        "（尚無已匯入牌組，請先到匯入牌組分頁匯入）",
+                        -1)
+                for index, entry in enumerate(entries):
+                    label = (
+                        f"{entry.get('name')}"
+                        f"（{entry.get('class_name_zh') or '職業未知'}"
+                        f"，{entry.get('count')} 張）")
+                    try:
+                        selector.addItem(label, index)
+                    except Exception:
+                        selector.addItem(label)
+                selector.setCurrentIndex(0)
+            except Exception:
+                pass
+        return entries
+
+    def _selected_replay_deck(self):
+        """Step160：目前選取的已匯入牌組 entry 或 None。"""
+        entries = getattr(self, "_replay_deck_entries", None) or []
+        if not entries:
+            entries = self._refresh_replay_deck_selector()
+        if not entries:
+            return None
+        selector = getattr(self, "sandbox_deck_selector", None)
+        index = 0
+        if selector is not None and QComboBox is not None:
+            try:
+                data = selector.currentData()
+                index = int(data) if data is not None else \
+                    int(selector.currentIndex())
+            except Exception:
+                index = 0
+        if 0 <= index < len(entries):
+            return entries[index]
+        return entries[0]
+
+    def _on_sandbox_deck_showcase(self):
+        """Step160：選取牌組隨機配相近段位對手推演一局回放。"""
+        entry = self._selected_replay_deck()
+        if entry is None:
+            self.sandbox_replay_box.setPlainText(
+                "尚無已匯入牌組：請先到「1 匯入牌組」分頁匯入，"
+                "再回來選取配對。")
+            return None
+        thread = getattr(self, "_sandbox_showcase_thread", None)
+        if thread is not None and thread.is_alive():
+            self.sandbox_replay_box.setPlainText(
+                "現場推演進行中，請稍候…")
+            return None
+        selected = {
+            "name": entry.get("name"),
+            "deck_ids": list(entry.get("deck_ids") or []),
+            "class_id": entry.get("class_id"),
+            "class_name_zh": entry.get("class_name_zh"),
+        }
+        self.sandbox_deck_match_btn.setEnabled(False)
+        self.sandbox_replay_box.setPlainText(
+            f"配對推演中：以「{selected['name']}」隨機配"
+            "相近段位對手打一局…")
+        self._render_sandbox_board(
+            None, message="配對推演中：隨機配相近段位對手…")
+
+        def work():
+            try:
+                outcome = run_sandbox_showcase(
+                    manager=self._deck_manager,
+                    base_dir=self.base_dir,
+                    selected_deck=selected)
+            except Exception as e:
+                outcome = {"ok": False, "error": str(e),
+                           "guidance": "請確認卡池/主流構築完整",
+                           "replay": None,
+                           "text": f"配對推演未完成：{e}"}
+            self._msg_queue.put(("sandbox_showcase_done", outcome))
+
+        self._sandbox_showcase_thread = threading.Thread(
+            target=work, daemon=True, name="sandbox-deck-showcase")
+        self._sandbox_showcase_thread.start()
+        return self._sandbox_showcase_thread
+
     def _on_sandbox_showcase(self):
         """現場推演一局：即時生成展示，不存檔不改 CR。"""
         thread = getattr(self, "_sandbox_showcase_thread", None)
@@ -6085,6 +6233,9 @@ class ControlPanel(QWidget):
         btn = getattr(self, "sandbox_showcase_btn", None)
         if btn is not None:
             btn.setEnabled(True)
+        deck_btn = getattr(self, "sandbox_deck_match_btn", None)
+        if deck_btn is not None:
+            deck_btn.setEnabled(True)
         outcome = outcome or {}
         replay = outcome.get("replay")
         if not outcome.get("ok") or not isinstance(replay, dict):
@@ -6542,6 +6693,18 @@ class ControlPanel(QWidget):
         frame = getattr(self, "_replay_anim_frame", None)
         if not frame:
             return default
+        # Step160：場面變化/抽牌凸顯（進場/變化亮橘框，
+        # 抽到的新手牌亮藍底金框）
+        for change in frame.get("changes") or []:
+            if (change.get("zone") == zone_name
+                    and change.get("player") == player_index
+                    and change.get("index") == index
+                    and change.get("kind") != "left"):
+                if zone_name == "hand":
+                    return "handCardDrawn"
+                if zone_name == "amulet":
+                    return "amuletCardChanged"
+                return "followerCardChanged"
         for delta in frame.get("hp_deltas") or []:
             if (zone_name == "leader"
                     and delta.get("player") == player_index):
@@ -6635,10 +6798,14 @@ class ControlPanel(QWidget):
                     else "followerCard"),
                 tooltip=follower.get("name"), collect=collect))
         # Step133 護符與從者共用5格，同列顯示不另佔一列
-        for amulet in (player.get("amulets") or []):
+        for amulet_index, amulet in enumerate(
+                player.get("amulets") or []):
             board_row.addWidget(self._board_label(
                 "護符：" + self._amulet_text(amulet),
-                "amuletCard", tooltip=amulet.get("name"), collect=collect))
+                self._anim_zone_style(
+                    "amulet", player.get("index"), amulet_index,
+                    "amuletCard"),
+                tooltip=amulet.get("name"), collect=collect))
         for _ in range(int(player.get("empty_slots") or 0)):
             board_row.addWidget(self._board_label(
                 "・", "emptySlot", collect=collect))
