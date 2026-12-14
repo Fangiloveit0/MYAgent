@@ -1494,17 +1494,26 @@ class SVHeadlessEnv:
                 cost_text = name[len(prefix):-len(suffix)]
                 if cost_text.isdigit():
                     wanted_cost = int(cost_text)
+                    # Step139：官方「戰場上的卡片」含護符
+                    # （證據護符為1費卡，優雅的照護者/探鼠
+                    # 條件須計入；舊版只掃從者低估）。
                     return sum(
                         1 for f in self.boards[side]
                         if (not exclude_self or f is not self_follower)
-                        and self._follower_cost(f) == wanted_cost)
+                        and self._follower_cost(f) == wanted_cost) + sum(
+                        1 for e in self.amulet_entities[side]
+                        if int((e.get("card") or {}).get(
+                            "cost", 0) or 0) == wanted_cost)
         for prefix, side in (("my_board_original_cost_ge", p),
                              ("opp_board_original_cost_ge", opp)):
             if name.startswith(prefix) and name.endswith("_count"):
                 t = name[len(prefix):-6]
                 if t.isdigit():
                     return sum(1 for f in self.boards[side]
-                               if self._follower_cost(f) >= int(t))
+                               if self._follower_cost(f) >= int(t)) + sum(
+                        1 for e in self.amulet_entities[side]
+                        if int((e.get("card") or {}).get(
+                            "cost", 0) or 0) >= int(t))
         if name.startswith("named_on_board_"):
             # Step111E：指名在場計數（90014320／90023110）。
             # metric 名格式：named_on_board_<卡名>_count；

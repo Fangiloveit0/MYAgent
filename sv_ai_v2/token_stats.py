@@ -26,6 +26,42 @@ TOKEN_STAT_MAP = {
     # 2費法術召喚 2/2，GameWith Clay Golem stats 1/2/2）。
     "泥塵巨像": {"atk": 2, "hp": 2, "cost": 1, "keywords": [],
                  "source": "Step136 Nai指正/GameWith Clay Golem"},
+    # Step139 證據包召喚體：被召喚複本須帶謝幕曲/進場觸發
+    # （入場曲召喚不觸發，故犬伴不帶 fanfare）。
+    "純真的報童": {"atk": 2, "hp": 1, "cost": 2,
+                   "keywords": ["rush"],
+                   "source": "official 11021110 Step139",
+                   "effects_v2": {
+                       "target_mode": "none",
+                       "keywords": ["rush"], "branches": [
+                           {"trigger": "last_words",
+                            "condition_type": "none",
+                            "actions": [{
+                                "action_type": "summon_follower",
+                                "filter_type": "amulet",
+                                "token_name": "神域的物證",
+                                "secondary_value": 1,
+                                "value": 0, "side": "my"}]}]}},
+    "好奇的探鼠": {"atk": 1, "hp": 1, "cost": 1,
+                   "keywords": ["rush"],
+                   "source": "official 11012110 Step139",
+                   "effects_v2": {
+                       "target_mode": "none",
+                       "keywords": ["rush"], "branches": [
+                           {"trigger": "self_entered",
+                            "condition_type": "threshold",
+                            "condition_metric":
+                                "my_other_board_original_cost_1_count",
+                            "condition_op": ">=",
+                            "condition_threshold": 2,
+                            "actions": [{
+                                "action_type": "buff_self",
+                                "target": "self",
+                                "value": 2,
+                                "secondary_value": 1}]}]}},
+    "心契的犬伴": {"atk": 2, "hp": 3, "cost": 4,
+                   "keywords": ["storm"],
+                   "source": "official 11013110 Step139"},
     "骷髏": {"atk": 1, "hp": 1, "cost": None, "keywords": [],
              "source": "corpus: summon 1x 1/1 skeleton"},
     "殭屍": {"atk": 2, "hp": 2, "cost": None, "keywords": [],
