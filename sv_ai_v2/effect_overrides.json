@@ -5977,7 +5977,7 @@
        },
        {
         "action_type": "evolve_follower",
-        "target": "just_summoned",
+        "target": "just_summoned_all",
         "target_count": 3
        }
       ],
@@ -5994,8 +5994,8 @@
     "謳歌青春",
     "青春の謳歌"
    ],
-   "reading_notes": "[近似] 入場曲：召喚怨靈(1/1)、蝙蝠(1/1)、骷髏士兵(1/1)各1張到戰場，並使其進化。「使其進化」對象範圍未完全確定：本筆寫為三張召喚物皆進化（target_count=3）；若實機僅其中一張進化，終驗時修正。",
-   "source": "Step96 官方原文"
+   "reading_notes": "入場曲：召喚怨靈(1/1)、蝙蝠(1/1)、骷髏士兵(1/1)各1張到戰場，並使其進化。日文原文「ゴースト1枚、バット1枚、スケルトン1枚を自分の場に出し、それらは進化する」（それら=三張全部，Step159 查證），寫法 evolve_follower target=just_summoned_all target_count=3；舊寫法 just_summoned 只指最後召喚批次，僅骷髏士兵進化（Step159 實跑證實並修正）。",
+   "source": "Step96 官方原文；Step159 日文原文查證進化範圍"
   },
   {
    "card_ids": [
@@ -13100,7 +13100,7 @@
     "翼天的轉變‧奧魯梅利歐",
     "翼天の変貌・オルメリオ"
    ],
-   "reading_notes": "從者，cost 6、3/5。當自己的護符卡被破壞時，由下列能力中依序發動1個能力：(1)隨機給予2張敵方戰場上的從者卡3點傷害，(2)回復自己的主戰者2點生命值，(3)召喚1張[神聖獵鷹]到自己戰場上。寫法為 ally_amulet_destroyed 三分支 sequence_index 1/2/3；序列取完後循環（官方 Q&A：能力(3)發動後再有護符被破壞仍發動能力(1)）。神聖獵鷹為 2/2、cost 3、rush，Step 99 已補 token_stats。[進化時]破壞自己戰場上全部護符卡，寫 evolve 分支 destroy_amulet target=all_my_followers；每破壞1張護符即分派一次，N 張護符依序觸發 N 步。[近似]無身分的護符（僅 amulet_count 計數）與土之印計數被 destroy_amulet 扣掉時無法分派，只有 amulet_entities 內的護符會觸發。",
+   "reading_notes": "從者，cost 6、3/5。當自己的護符卡被破壞時，由下列能力中依序發動1個能力：(1)隨機給予2張敵方戰場上的從者卡3點傷害，(2)回復自己的主戰者2點生命值，(3)召喚1張[神聖獵鷹]到自己戰場上。寫法為 ally_amulet_destroyed 三分支 sequence_index 1/2/3；序列取完後循環（官方 Q&A：能力(3)發動後再有護符被破壞仍發動能力(1)）。神聖獵鷹為 2/2、cost 3、疾走（storm，Step159 查證 Game8 WB ホーリーファルコン 3費2/2【疾走】，token_stats 原已正確），Step 99 已補 token_stats。[進化時]破壞自己戰場上全部護符卡，寫 evolve 分支 destroy_amulet target=all_my_followers；每破壞1張護符即分派一次，N 張護符依序觸發 N 步。Step159：無身分護符（amulet_count 超出實體數）被 destroy_amulet 破壞時亦逐張分派 ally_amulet_destroyed 並進墓地計數；土之印護符免疫能力破壞（Step137）不被此效果破壞，官方一致。",
    "source": "Step100 官方原文"
   },
   {
@@ -18390,7 +18390,7 @@
     "天書的深淵",
     "天書の深淵"
    ],
-   "reading_notes": "逐段理解:法術，指定1張戰場上的卡片破壞(destroy_follower target=chosen_any_card；target_mode=any_card)；增加1張『天書的深淵』到自己的手牌中(add_to_hand 生成卡近似，filter_type=spell、generated_cost=1)。Step101重核修正:補指定自己護符卡的獎勵分支——如果指定的是自己的護符卡，給予敵方主戰者2點傷害，寫法沿用 10663210 崇高的天書前例:破壞分支之後另起 fanfare 分支，condition_type=target_is_my_amulet、condition_threshold=1；sim 以 _last_target_is_my_amulet 旗標傳遞。[Step102]護符指定機制:戰場實體(從者+護符)合併索引,出牌指定槽位 t=2..6(敵方)/t=8..12(我方)對應實體 0..4,不動 ACTION_SIZE;破壞動作依目標實體類型分派,護符走單體護符破壞路徑並設旗標,獎勵分支現可發動。[近似] 生成的手牌複本在 sim 無效果(生成卡不帶 effects_v2)，待生成卡查表擴充時修正。官方原文：official_cht/ja 90064320，技能『指定1張戰場上的卡片。將其破壞。如果指定的是自己的護符卡，則會給予敵方的主戰者2點傷害。增加1張『天書的深淵』到自己的手牌中。』",
+   "reading_notes": "逐段理解:法術，指定1張戰場上的卡片破壞(destroy_follower target=chosen_any_card；target_mode=any_card)；增加1張『天書的深淵』到自己的手牌中(add_to_hand 生成卡近似，filter_type=spell、generated_cost=1)。Step101重核修正:補指定自己護符卡的獎勵分支——如果指定的是自己的護符卡，給予敵方主戰者2點傷害，寫法沿用 10663210 崇高的天書前例:破壞分支之後另起 fanfare 分支，condition_type=target_is_my_amulet、condition_threshold=1；sim 以 _last_target_is_my_amulet 旗標傳遞。[Step102]護符指定機制:戰場實體(從者+護符)合併索引,出牌指定槽位 t=2..6(敵方)/t=8..12(我方)對應實體 0..4,不動 ACTION_SIZE;破壞動作依目標實體類型分派,護符走單體護符破壞路徑並設旗標,獎勵分支現可發動。Step159：生成複本改走同名自複製（add_to_hand token_name 與執行卡同名時複製其 effects_v2/target_mode），複本打出可再破壞+再生成，不再是無效果佔位。官方原文：official_cht/ja 90064320，技能『指定1張戰場上的卡片。將其破壞。如果指定的是自己的護符卡，則會給予敵方的主戰者2點傷害。增加1張『天書的深淵』到自己的手牌中。』",
    "source": "Step102 官方原文"
   },
   {

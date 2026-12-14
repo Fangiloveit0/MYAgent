@@ -170,3 +170,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step158
 蛻變的波流 10853310 超進化解禁抽牌減費：查證日文原文「超進化可能ターンならそれらのコスト-1」，それら指抽到的2張（舊筆記誤讀為返回牌堆者減費且條件未寫）。sim draw 動作（自己抽牌）登記 _last_added_hand（對手/雙方抽牌不登記），覆寫加第二 fanfare 分支 condition super_evolve_unlocked>=1（先攻T7/後攻T6）+ cost_reduce_hand target=just_added_hand 只減剛抽到的2張；cost_reduce_hand just_added 比對改身分（dict 相等誤傷同名同費既有手牌）。[近似] 維持18（返回指定仍費用最高啟發式）。test_step158 6項 OK（先攻T6/T7、後攻T5/T6、身分比對、敵抽不登記）；全量 discover 失敗17（11 FAIL+6 ERROR）與 Step157 基準相同。核心契約未變，setup_all 仍 PAUSED。
+
+## Step159
+謳歌青春三張皆進化＋天書的深淵自複製＋未知護符破壞分派：(1) 謳歌青春 10752310 日文「それらは進化する」三張皆進化，舊覆寫 evolve target=just_summoned 只指最後召喚批次、實跑僅骷髏士兵進化，改 just_summoned_all。(2) 天書的深淵 90064320 生成複本舊版 branches=[] 無效果；add_to_hand/add_to_deck token_name 與執行卡同名時複製本體 effects_v2/target_mode/類型，複本打出可再破壞＋再生成。(3) 翼天的轉變 10964120 進化破壞全部自己護符：無身分護符（amulet_count 超出實體數）舊版不被破壞、不分派 ally_amulet_destroyed，改逐張破壞進墓地計數並依序分派（土之印免疫能力破壞不變、self 自毀只拆自身實體）；神聖獵鷹疾走查證與 token_stats 一致，僅更正筆記 rush 誤記。[近似] 18→15（同步 step111_e/150/151/153/154/155/156/157 計數）。test_step159 6項 OK；回歸 step86/87/136/137/139/148-158 共105項 OK；全量 discover 2663項失敗16（10 FAIL+6 ERROR，皆 Step158 基準既有模組，72b 兩項已於基準 worktree 複跑確認同樣失敗），非本次引入。核心契約未變，setup_all 仍 PAUSED。
