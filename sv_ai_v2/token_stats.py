@@ -223,6 +223,42 @@ TOKEN_STAT_MAP = {
                               "actions": [{
                                   "action_type": "draw",
                                   "value": 1}]}]}},
+    # Step157：天命子彈‧峇妮＆峇儂複本（10824110 入場曲召喚
+    # 同名 4/4 突進；進化時加亡命者的槍擊入手，費用未知
+    # cost=None；召喚不觸發入場曲，故不帶 fanfare 召喚/協作段）。
+    "天命子彈‧峇妮＆峇儂": {"atk": 4, "hp": 4, "cost": None,
+                     "keywords": ["rush"],
+                     "source": "official 10824110 Step157",
+                     "effects_v2": {
+                         "target_mode": "none", "keywords": ["rush"],
+                         "branches": [
+                             {"trigger": "evolve",
+                              "condition_type": "none",
+                              "actions": [{
+                                  "action_type": "add_to_hand",
+                                  "source": "generated",
+                                  "token_name": "亡命者的槍擊",
+                                  "value": 1}]}]}},
+    # Step157：狂樂的襲擊者複本（10942110 本體 1/2 疾馳；
+    # 10943110 進化召喚。攻擊時若上個自己回合自己從者曾攻擊
+    # 主戰者，回合結束前自身+1/+0；費用未知 cost=None）。
+    "狂樂的襲擊者": {"atk": 1, "hp": 2, "cost": None,
+                "keywords": ["storm"],
+                "source": "official 10942110 Step157",
+                "effects_v2": {
+                    "target_mode": "none", "keywords": ["storm"],
+                    "branches": [
+                        {"trigger": "strike",
+                         "condition_type": "threshold",
+                         "condition_metric":
+                             "prev_turn_attacked_leader",
+                         "condition_op": ">=",
+                         "condition_threshold": 1,
+                         "actions": [{
+                             "action_type": "buff_self",
+                             "duration": "until_end_of_turn",
+                             "secondary_value": 0,
+                             "target": "self", "value": 1}]}]}},
     # 費心的雜役（11031110，3費3/3守護）。非 is_token 真卡，
     # 為 11033110 召喚對象；入場曲（召喚神域的物證）與護符
     # 策動 +1/+1 效果本次不寫，條目只供召喚查表。

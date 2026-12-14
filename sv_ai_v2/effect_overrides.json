@@ -8096,7 +8096,7 @@
     "天命の弾丸・バニー＆バロン",
     "天命子彈·峇妮＆峇儂"
    ],
-   "reading_notes": "逐段理解:常駐突進。入場曲召喚同名天命子彈‧峇妮＆峇儂1張,依本體身材4/4填;召喚體的突進以summon keyword=rush補上（Step101修正）；召喚不觸發入場曲，故複製體的入場曲不重複。 [近似]召喚的複製體在sim為無effects_v2的token，若其進化，進化時加亡命者的槍擊效果無法表達。協作20滿足時額外給敵主戰者4點,condition=rally threshold=20。進化時增加亡命者的槍擊1張到手牌。",
+   "reading_notes": "逐段理解:常駐突進。入場曲召喚同名天命子彈‧峇妮＆峇儂1張,依本體身材4/4填;召喚體的突進以summon keyword=rush補上（Step101修正）；召喚不觸發入場曲，故複製體的入場曲不重複。 [近似解除 Step157]召喚的複製體經 token_stats 查表帶 effects_v2（進化時加亡命者的槍擊入手）。協作20滿足時額外給敵主戰者4點,condition=rally threshold=20。進化時增加亡命者的槍擊1張到手牌。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -12055,7 +12055,7 @@
     "塵土的不法者",
     "塵土の無頼漢"
    ],
-   "reading_notes": "入場曲隨機給予1張敵從者4點傷害1次;若上個自己回合自己的從者已攻擊主戰者則改為2次。進化時召喚狂樂的襲擊者1/2。Step87補完:第二次以condition threshold metric=prev_turn_attacked_leader>=1的額外分支建模,去除partial/unsupported。 Step101：進化召喚的狂樂的襲擊者官方為1/2疾馳，補keyword=storm。 [近似]召喚的複製體在sim為無effects_v2的token，其攻擊時條件+1/+0效果無法表達。",
+   "reading_notes": "入場曲隨機給予1張敵從者4點傷害1次;若上個自己回合自己的從者已攻擊主戰者則改為2次。進化時召喚狂樂的襲擊者1/2。Step87補完:第二次以condition threshold metric=prev_turn_attacked_leader>=1的額外分支建模,去除partial/unsupported。 Step101：進化召喚的狂樂的襲擊者官方為1/2疾馳，補keyword=storm。 [近似解除 Step157]召喚的狂樂的襲擊者經 token_stats 查表帶 effects_v2（攻擊時條件+1/+0）。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -14793,9 +14793,9 @@
         "value": 0
        }
       ],
-      "condition_metric": "self_atk",
+      "condition_metric": "self_atk_minus_hp",
       "condition_op": "<",
-      "condition_threshold": 7,
+      "condition_threshold": 0,
       "condition_type": "threshold",
       "trigger": "fanfare"
      },
@@ -14814,9 +14814,9 @@
         "value": 0
        }
       ],
-      "condition_metric": "self_atk",
-      "condition_op": ">=",
-      "condition_threshold": 7,
+      "condition_metric": "self_atk_minus_hp",
+      "condition_op": ">",
+      "condition_threshold": 0,
       "condition_type": "threshold",
       "trigger": "fanfare"
      }
@@ -14833,7 +14833,7 @@
     "表裏探偵・ノー・ライフ",
     "表裡偵探·諾萊芬"
    ],
-   "reading_notes": "逐段理解:常駐突進;手牌中證據策動時攻防互換再+1/+0;入場曲複製自身召喚1張,攻<防時複製體必殺、自身吸血,攻>防時複製體守護、自身疾馳。Step87補完:hand_evidence_act+swap_atk_hp+buff_self,copy後just_summoned/self分工;攻防比較無metric,以self_atk<7/>=7近似(基礎5/6,互換序列攻<防為5,6…攻>防為7,8…,多次互換後可能誤判,已知近似)。 [近似]攻防比較以self_atk<7/>=7近似（原筆記已註明多次互換後可能誤判，Step101補[近似]標記）。",
+   "reading_notes": "逐段理解:常駐突進;手牌中證據策動時攻防互換再+1/+0;入場曲複製自身召喚1張,攻<防時複製體必殺、自身吸血,攻>防時複製體守護、自身疾馳。Step87補完:hand_evidence_act+swap_atk_hp+buff_self,copy後just_summoned/self分工;[近似解除 Step157]攻防比較改 self_atk_minus_hp metric（<0 攻<防、>0 攻>防、=0 皆不觸發），多次互換後仍精確。",
    "source": "Step101 重核（官方原文）"
   },
   {
