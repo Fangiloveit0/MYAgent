@@ -2,7 +2,8 @@ import copy
 import random
 import re
 import numpy as np
-from config import (ACTION_SIZE, ENGAGE_ACTION_BASE, ITEM_DIM, GLOBAL_DIM, MAX_HAND, MAX_BOARD,
+from config import (ACTION_SIZE, ENGAGE_ACTION_BASE,
+                    FUSION_ACTION_BASE, ITEM_DIM, GLOBAL_DIM, MAX_HAND, MAX_BOARD,
                     ROI_MAP, board_slot_boxes)
 from module_1_database import CardDatabase
 from token_stats import lookup_token
@@ -2057,12 +2058,9 @@ class SVHeadlessEnv:
             names = [names]
         if not names:
             return None
+        # 融合自選後變身已在手牌發生；預判只看已融種類，
+        # 不再假設打出時自動融合手牌素材。
         kinds = set(card.get("fused_kinds") or [])
-        for c in self.hands[p]:
-            if self._fusion_material_ok(
-                    str(v2.get("fusion_target") or ""),
-                    list(names), c):
-                kinds.add(str(c.get("name") or ""))
         for br in v2.get("branches", []):
             if br.get("trigger") != "hand_fusion":
                 continue
@@ -2974,8 +2972,80 @@ class SVHeadlessEnv:
             if self._engage_legal(p, _kind, _obj):
                 mask[ENGAGE_ACTION_BASE + _j] = 1.0
 
+        # 融合獨立編碼：165+融合卡索引*9+素材索引（自選素材）
+        for _i in range(min(len(hand), MAX_HAND)):
+            for _j in range(min(len(hand), MAX_HAND)):
+                if self._fusion_legal(p, _i, _j):
+                    mask[FUSION_ACTION_BASE + _i * MAX_HAND
+                         + _j] = 1.0
+
         mask[158] = 1.0
         return mask
+
+    def _fusion_legal(self, p, i, j) -> bool:
+        """融合自選合法性：融合卡有 fusion_target、素材為
+        手牌中另一張合格卡。自己回合由 active 保證（mask/
+        step 只對 active 產生）。不扣 PP（瑟霏 PP2 為
+        hand_fusion 付費段，PP 不足時該段不發、融合照常）。"""
+        hand = self.hands[p]
+        if i == j or not (0 <= i < len(hand)) \
+                or not (0 <= j < len(hand)):
+            return False
+        card = hand[i]
+        if card.get("unusable") or \
+                (card.get("effects_v2") or {}).get("unusable"):
+            return False
+        v2 = card.get("effects_v2") or {}
+        if not v2.get("fusion_target"):
+            return False
+        names = v2.get("fusion_target_names") or []
+        if isinstance(names, str):
+            names = [names]
+        return self._fusion_material_ok(
+            str(v2["fusion_target"]), list(names), hand[j])
+
+    def _do_fusion(self, p, i, j) -> bool:
+        """執行一次手牌融合（玩家自選素材，一次一張）。
+
+        展示融合卡、不展示素材（資訊面：對手編碼不含手牌
+        內容，素材身分不外洩）。素材消耗不計墓地影子、
+        不進已破壞池；變身留手素材（核）回手。hand_fusion
+        只觸發一次（本次融合），瑟霏 PP2 付費段由
+        execute_compiled_branches 既有守衛處理。
+        """
+        if not self._fusion_legal(p, i, j):
+            return False
+        card = self.hands[p][i]
+        mat = self.hands[p].pop(j)
+        if isinstance(card.get("fused_kinds"), list):
+            card["fused_kinds"] = list(card["fused_kinds"])
+        _any_amulet = \
+            self._normalized_card_type(mat) == "amulet" \
+            or self._trait_ok(mat, "證據")
+        _back = self._fuse_material_side_effect(mat, card, p)
+        if _back is not None:
+            self.hands[p].insert(min(j, len(self.hands[p])),
+                                 _back)
+        else:
+            # 融合素材不成為影子（身分留 graveyard_cards
+            # 供參照，不計墓地數量、不入已破壞池）
+            self.graveyard_cards[p].append(mat)
+        card["fused_count"] = int(card.get("fused_count", 0)) + 1
+        self.fusion_count[p] += 1
+        _mat_cost = int(mat.get("cost", 0) or 0)
+        card["fused_cost_sum"] = int(
+            card.get("fused_cost_sum", 0)) + _mat_cost
+        self.fusion_cost_sum[p] += _mat_cost
+        self._note_fused_kind(card, mat)
+        self.execute_compiled_branches(
+            card, trigger="hand_fusion", owner=p,
+            context_card=mat)
+        self._fire_board_triggers(
+            p, "fusion_performed", context_card=card)
+        if _any_amulet:
+            self._fire_board_triggers(
+                p, "amulet_fusion", context_card=card)
+        return True
 
     def _engage_info(self, card):
         """回傳 (act_cost, repeatable, evidence_cost) 或 None。"""
@@ -7362,113 +7432,8 @@ class SVHeadlessEnv:
             except (TypeError, ValueError):
                 pass
             c_type = self._normalized_card_type(card)
-            # Step87 融合近似：打出融合卡時若手牌有素材，
-            # 自動融合（消耗素材、fused_count+、觸發
-            # hand_fusion/fusion_performed/amulet_fusion）。
-            # Step102B 多素材自動融合：fusion_target_names
-            # 具名清單者（如 90073110 破滅α 的 β/γ），單次
-            # 出牌可融多張不同種類素材（每種至多 1 張；已登記
-            # 於 fused_kinds 的種類不再重融），使
-            # self_fusion_kind_count==2 單次出牌可達；無清單
-            # 者維持舊制只融第 1 張（其餘 9 張融合卡行為不變，
-            # 90072110 進攻的創造物 0/1/2/>=3 變身亦不變）。
-            _fv2 = card.get("effects_v2") or {}
-            if _fv2.get("fusion_target"):
-                _target = str(_fv2["fusion_target"])
-                _target_names = _fv2.get("fusion_target_names") or []
-                if isinstance(_target_names, str):
-                    _target_names = [_target_names]
-                else:
-                    _target_names = list(_target_names)
-                _picks = []  # (原手牌索引, 素材 dict)，手牌順序
-                _seen_kinds = set()
-                for _i, _c in enumerate(self.hands[p]):
-                    if not self._fusion_material_ok(
-                            _target, _target_names, _c):
-                        continue
-                    if _target_names:
-                        # 具名多素材：每種至多 1 張；跨回合已
-                        # 登記的種類不再重融（重融不增種類數，
-                        # 只燒手牌；官方 Q&A 跨回合累積語意不變）。
-                        _kind = str(_c.get("name") or "")
-                        if _kind in _seen_kinds:
-                            continue
-                        if _kind in (card.get("fused_kinds") or []):
-                            continue
-                        _seen_kinds.add(_kind)
-                        _picks.append((_i, _c))
-                    else:
-                        _picks.append((_i, _c))
-                        break
-                if _picks:
-                    card = dict(card)
-                    # Step99B：複製同時複製 fused_kinds 列表
-                    # （見 _note_fused_kind 註解）。
-                    if isinstance(card.get("fused_kinds"), list):
-                        card["fused_kinds"] = list(
-                            card["fused_kinds"])
-                    _any_amulet = False
-                    _fused_mats = []
-                    _backs = []  # (原手牌索引, 變身留手素材)
-                    for _orig_idx, _mat in _picks:
-                        # 以身分（is）取索引：同名重複素材
-                        # dict 相等，list.index 會誤取。
-                        _mat_idx = next(
-                            (i for i, c in enumerate(self.hands[p])
-                             if c is _mat), None)
-                        if _mat_idx is None:
-                            continue
-                        _mat = self.hands[p].pop(_mat_idx)
-                        # 素材是否為護符：變身後類型會變（核變身為
-                        # 從者），amulet_fusion 判定須用變身前身分。
-                        if self._normalized_card_type(_mat) == "amulet" \
-                                or self._trait_ok(_mat, "證據"):
-                            _any_amulet = True
-                        # Step99B：素材自身效果（90071210/20 核）：
-                        # 變身者留手牌，否則送墓地；融合照算。
-                        _back = self._fuse_material_side_effect(
-                            _mat, card, p)
-                        if _back is not None:
-                            _backs.append((_orig_idx, _back))
-                        else:
-                            # Step147：融合素材不成為影子
-                            self.graveyard_cards[p].append(_mat)
-                        _fused_mats.append(_mat)
-                        card["fused_count"] = int(
-                            card.get("fused_count", 0)) + 1
-                        self.fusion_count[p] += 1
-                        # Step91：融合消費合計（90072110 進攻的創造物
-                        # 變身條件；以素材印刷費用計，蓋在打出那張卡
-                        # 上供 fanfare 的 self_fusion_cost_sum 讀取；
-                        # 多素材時按實際融合張數逐張累計）
-                        _mat_cost = int(_mat.get("cost", 0) or 0)
-                        card["fused_cost_sum"] = int(
-                            card.get("fused_cost_sum", 0)) + _mat_cost
-                        self.fusion_cost_sum[p] += _mat_cost
-                        # Step99B：融合種類登記（90073110 破滅α；
-                        # 以素材卡名去重，蓋在打出那張卡上供
-                        # hand_fusion 的 self_fusion_kind_count 讀取）
-                        self._note_fused_kind(card, _mat)
-                    # 變身留手素材按原手牌索引補回（單素材時與
-                    # 舊制 insert(min(idx, len)) 同位；手牌順序
-                    # 本身不具語意，動作索引每步重算）。
-                    for _orig_idx, _back in sorted(
-                            _backs, key=lambda t: t[0]):
-                        self.hands[p].insert(
-                            min(_orig_idx, len(self.hands[p])), _back)
-                    if _fused_mats:
-                        # hand_fusion 在全部素材融完後只觸發一次：
-                        # 種類數已是最終值，==2 分支正確變身；
-                        # context_card 取最後一張素材（最近一次融合）。
-                        self.execute_compiled_branches(
-                            card, trigger="hand_fusion", owner=p,
-                            context_card=_fused_mats[-1])
-                        self._fire_board_triggers(
-                            p, "fusion_performed", context_card=card)
-                        if _any_amulet:
-                            self._fire_board_triggers(
-                                p, "amulet_fusion", context_card=card)
-
+            # 融合為手牌自選動作（165-245），打出時不再
+            # 自動融合；未融合直接打出即不融合（玩家選擇）。
             if c_type == "spell" and self._is_emblem_card(card):
                 # Step74：紋章型法術登記常駐，不進墓地
                 self.emblems[p].append(card)
@@ -7772,7 +7737,12 @@ class SVHeadlessEnv:
                 attacker.can_attack = True
                 attacker.attacked_this_turn = False
 
-        elif ENGAGE_ACTION_BASE <= action < ACTION_SIZE:
+        elif action >= FUSION_ACTION_BASE:
+            _rel = action - FUSION_ACTION_BASE
+            self._do_fusion(p, _rel // MAX_HAND,
+                            _rel % MAX_HAND)
+
+        elif ENGAGE_ACTION_BASE <= action < FUSION_ACTION_BASE:
             _j = action - ENGAGE_ACTION_BASE
             _ents = self._board_entities(p)
             if _j < len(_ents):
@@ -8201,7 +8171,25 @@ class SVHeadlessEnv:
                                                   dynamic_board_boxes),
                     "color": "#ff9100"}
 
-        if ENGAGE_ACTION_BASE <= action < ACTION_SIZE:
+        if action >= FUSION_ACTION_BASE:
+            rel = action - FUSION_ACTION_BASE
+            i, j = rel // MAX_HAND, rel % MAX_HAND
+            name = self.hands[p][i].get("name", "") \
+                if i < len(self.hands[p]) else ""
+            mat = self.hands[p][j].get("name", "") \
+                if j < len(self.hands[p]) else ""
+            return {"type": "fusion",
+                    "label": f"融合：{name} ← {mat}",
+                    "box": hand_boxes[i]
+                    if i < len(hand_boxes)
+                    else ROI_MAP["my_hand_slots"][min(i, 8)],
+                    "target_box": hand_boxes[j]
+                    if j < len(hand_boxes)
+                    else ROI_MAP["my_hand_slots"][min(j, 8)],
+                    "hand_index": i, "material_index": j,
+                    "color": "#26a69a"}
+
+        if ENGAGE_ACTION_BASE <= action < FUSION_ACTION_BASE:
             idx = action - ENGAGE_ACTION_BASE
             ents = self._board_entities(p)
             name = ""

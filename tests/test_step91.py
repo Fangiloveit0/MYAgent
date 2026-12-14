@@ -106,6 +106,31 @@ def _env():
     return env
 
 
+
+def _fuse_then_play(env):
+    """融合自選後打出：重現舊測試的融合選擇（具名每種一張、
+    已登記種類不重融；無具名只融第一張合格素材），再 step(0)。"""
+    hand = env.hands[env.active]
+    if hand:
+        v2 = hand[0].get("effects_v2") or {}
+        names = v2.get("fusion_target_names") or []
+        if isinstance(names, str):
+            names = [names]
+        seen = set(hand[0].get("fused_kinds") or [])
+        while True:
+            j = next((k for k in range(1, len(hand))
+                      if env._fusion_legal(env.active, 0, k)
+                      and (not names or hand[k].get("name")
+                           not in seen)), None)
+            if j is None:
+                break
+            seen.add(hand[j].get("name"))
+            assert env.step(165 + j)
+            if not names:
+                break
+    return env.step(0)
+
+
 class TestValidatorAcceptsStep91(unittest.TestCase):
     def test_four_drafts_validate(self):
         for label, draft in (
@@ -182,7 +207,7 @@ class TestBanishHand(unittest.TestCase):
         mid = _card("三費卡", atk=1, hp=1, cost=3)
         pricey = _card("五費卡", atk=1, hp=1, cost=5)
         env.hands[0] = [rabbit, pricey, cheap, mid]
-        env.step(0)  # 打出地害之兔
+        _fuse_then_play(env)  # 打出地害之兔
         names = [c["name"] for c in env.hands[0]]
         self.assertEqual(sorted(names), ["三費卡", "五費卡"])
         self.assertEqual(env.graveyard[0], 0)
@@ -220,7 +245,7 @@ class TestFusionCostSum(unittest.TestCase):
             art["effects_v2"]["fusion_target"] = "創造物"
             mat = _card("古老的創造物", atk=1, hp=1, cost=mat_cost)
             env.hands[0] = [art, mat]
-            env.step(0)  # 打出進攻的創造物，自動融合 1 張素材
+            _fuse_then_play(env)  # 打出進攻的創造物，自動融合 1 張素材
             self.assertEqual(env.fusion_cost_sum[0], mat_cost)
             self.assertEqual(len(env.boards[0]), 1)
             got = env.boards[0][0]
@@ -238,7 +263,7 @@ class TestFusionCostSum(unittest.TestCase):
                     branches=DRAFT_ATTACK_ARTIFACT["branches"])
         art["effects_v2"]["fusion_target"] = "創造物"
         env.hands[0] = [art]
-        env.step(0)
+        _fuse_then_play(env)
         self.assertEqual(env.fusion_cost_sum[0], 0)
         self.assertEqual(env.boards[0][0].name, "進攻的創造物")
         self.assertEqual((env.boards[0][0].atk,

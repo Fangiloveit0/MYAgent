@@ -167,6 +167,31 @@ def _alpha_card():
     return card
 
 
+
+def _fuse_then_play(env):
+    """融合自選後打出：重現舊測試的融合選擇（具名每種一張、
+    已登記種類不重融；無具名只融第一張合格素材），再 step(0)。"""
+    hand = env.hands[env.active]
+    if hand:
+        v2 = hand[0].get("effects_v2") or {}
+        names = v2.get("fusion_target_names") or []
+        if isinstance(names, str):
+            names = [names]
+        seen = set(hand[0].get("fused_kinds") or [])
+        while True:
+            j = next((k for k in range(1, len(hand))
+                      if env._fusion_legal(env.active, 0, k)
+                      and (not names or hand[k].get("name")
+                           not in seen)), None)
+            if j is None:
+                break
+            seen.add(hand[j].get("name"))
+            assert env.step(165 + j)
+            if not names:
+                break
+    return env.step(0)
+
+
 class TestStep99BValidator(unittest.TestCase):
     def test_four_drafts_validate(self):
         for label, draft in (
@@ -201,7 +226,7 @@ class TestStep99BFusionKindCount(unittest.TestCase):
         alpha = _alpha_card()
         beta = _card("破滅的創造物β", atk=4, hp=4, cost=5)
         env.hands[0] = [alpha, beta]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual(env.fusion_count[0], 1)
         self.assertEqual(env.fusion_cost_sum[0], 5)
         got = env.boards[0][0]
@@ -218,7 +243,7 @@ class TestStep99BFusionKindCount(unittest.TestCase):
     def test_no_material_kind_count_zero_stays(self):
         env = _env()
         env.hands[0] = [_alpha_card()]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         got = env.boards[0][0]
         self.assertEqual(got.name, "破滅的創造物α")
         self.assertEqual(got.card_data.get("fused_kinds", []), [])
@@ -234,7 +259,7 @@ class TestStep99BFusionKindCount(unittest.TestCase):
         beta1 = _card("破滅的創造物β", atk=4, hp=4, cost=5)
         beta2 = _card("破滅的創造物β", atk=4, hp=4, cost=5)
         env.hands[0] = [trial, beta1, beta2]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         got = env.boards[0][0]
         self.assertEqual(got.name, "融合試驗體")
         self.assertEqual(got.card_data.get("fused_kinds"),
@@ -252,7 +277,7 @@ class TestStep99BFusionKindCount(unittest.TestCase):
         beta = _card("破滅的創造物β", atk=4, hp=4, cost=5)
         gamma = _card("破滅的創造物γ", atk=5, hp=3, cost=5)
         env.hands[0] = [trial, beta, gamma]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         got = env.boards[0][0]
         self.assertEqual(got.name, "卓絕的創造物Ω")
         self.assertEqual((got.atk, got.hp), (10, 10))
@@ -276,7 +301,7 @@ class TestStep99BFusionKindCount(unittest.TestCase):
         beta1 = _card("破滅的創造物β", atk=4, hp=4, cost=5)
         beta2 = _card("破滅的創造物β", atk=4, hp=4, cost=5)
         env.hands[0] = [trial, beta1, beta2]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         got = env.boards[0][0]
         self.assertEqual(got.name, "融合試驗體")
         self.assertEqual((got.atk, got.hp), (2, 2))
@@ -309,7 +334,7 @@ class TestStep99BFusionKindCount(unittest.TestCase):
         alpha = _alpha_card()
         beta = _card("破滅的創造物β", atk=4, hp=4, cost=5)
         env.hands[0] = [alpha, beta]
-        env.step(0)
+        _fuse_then_play(env)
         clone = env.clone()
         self.assertEqual(
             clone.boards[0][0].card_data.get("fused_kinds"),
@@ -332,7 +357,7 @@ class TestStep99BInHandFusionTransform(unittest.TestCase):
         core = _core_card(DRAFT_FUTURE_CORE_90071210, "未來之核",
                           "進攻的創造物", 5, 1)
         env.hands[0] = [art, core]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         # 融合目標：費用合計 1 → 變身為破滅 α
         self.assertEqual(len(env.boards[0]), 1)
         self.assertEqual(env.boards[0][0].name, "破滅的創造物α")
@@ -367,9 +392,9 @@ class TestStep99BInHandFusionTransform(unittest.TestCase):
         core = _core_card(DRAFT_FUTURE_CORE_90071210, "未來之核",
                           "進攻的創造物", 5, 1)
         env.hands[0] = [art, core]
-        env.step(0)
+        _fuse_then_play(env)
         # 打出變身後的新卡：無素材可融，維持進攻的創造物
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual([f.name for f in env.boards[0]],
                          ["破滅的創造物α", "進攻的創造物"])
         self.assertEqual(env.cur_pp[0], 4)
@@ -383,7 +408,7 @@ class TestStep99BInHandFusionTransform(unittest.TestCase):
         core = _core_card(DRAFT_PAST_CORE_90071220, "過往之核",
                           "堡壘的創造物", 1, 5)
         env.hands[0] = [art, core]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual([c["name"] for c in env.hands[0]],
                          ["堡壘的創造物"])
         new = env.hands[0][0]
@@ -417,7 +442,7 @@ class TestStep99BUnusable(unittest.TestCase):
                           "進攻的創造物", 5, 1)
         plain = _card("普通從者", atk=2, hp=2, cost=1)
         env.hands[0] = [core, plain]
-        self.assertFalse(env.step(0))
+        self.assertFalse(_fuse_then_play(env))
         self.assertEqual([c["name"] for c in env.hands[0]],
                          ["未來之核", "普通從者"])
         self.assertEqual(env.cur_pp[0], 10)
@@ -431,10 +456,10 @@ class TestStep99BUnusable(unittest.TestCase):
                           "進攻的創造物", 5, 1)
         plain = _card("普通從者", atk=2, hp=2, cost=1)
         env.hands[0] = [plain, core]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual([c["name"] for c in env.hands[0]],
                          ["未來之核"])
-        self.assertFalse(env.step(0))
+        self.assertFalse(_fuse_then_play(env))
 
 
 class TestStep99BFaithRandomSplit(unittest.TestCase):
@@ -458,7 +483,7 @@ class TestStep99BFaithRandomSplit(unittest.TestCase):
 
     def test_split_sums_to_faith(self):
         env = self._spell_env(7)
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         self.assertEqual(len(env.boards[0]), 1)
         self.assertEqual(env.boards[0][0].name, "天晶的魔手")
         x, y, z = self._split_parts(env, 10, 20)
@@ -469,7 +494,7 @@ class TestStep99BFaithRandomSplit(unittest.TestCase):
 
     def test_split_zero_faith_is_noop(self):
         env = self._spell_env(0)
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         got = env.boards[0][0]
         self.assertEqual((got.atk, got.hp), (1, 1))
         self.assertEqual(env.hp, [10, 20])
@@ -480,7 +505,7 @@ class TestStep99BFaithRandomSplit(unittest.TestCase):
         env.boards[0] = [Follower(_card(f"守{i}", atk=1, hp=1),
                                   summon_sick=False)
                          for i in range(5)]
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         # 召喚失敗（滿場），無剛召喚者可增益；回復+傷害合計仍=5
         self.assertEqual(len(env.boards[0]), 5)
         y = env.hp[0] - 10
@@ -500,7 +525,7 @@ class TestStep99BFaithRandomSplit(unittest.TestCase):
     def test_split_large_faith(self):
         env = self._spell_env(30)
         env.hp = [1, 20]  # 回復有上限 20：Y 可能溢出
-        self.assertTrue(env.step(0))
+        self.assertTrue(_fuse_then_play(env))
         got = env.boards[0][0]
         x = got.atk - 1
         z = 20 - env.hp[1]
