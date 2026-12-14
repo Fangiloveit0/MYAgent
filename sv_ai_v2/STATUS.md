@@ -401,3 +401,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step243
 流水線收尾彙整：守護、進化、召喚compile、傷害compile、自我對局、評估。29項 OK。流水線停刷句式，待本機沙盒 log。
+
+## Step244
+實機 log 修復：main.py 強制 stdout/stderr UTF-8，cp950 主控台印沙盒摘要不再 UnicodeEncodeError 崩潰。2項 OK。實機確認：舊權重拒載、沙盒一輪 210 局跑完、降級貪婪（無可用權重，待 setup_all 從零訓練）。
