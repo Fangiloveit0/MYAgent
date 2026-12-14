@@ -382,7 +382,7 @@ class ApproxRecheckTest(unittest.TestCase):
         data = json.load(open(path, encoding="utf-8"))
         n = sum(1 for e in data["overrides"]
                 if "[近似]" in (e.get("reading_notes") or ""))
-        self.assertEqual(n, 36)  # Step152 解除2筆
+        self.assertEqual(n, 33)  # Step153 解除3筆
 
 
 if __name__ == "__main__":

@@ -498,7 +498,7 @@
     "天踏む《吊るされた男》・ローフラッド",
     "佇天《倒吊人》·羅弗拉德"
    ],
-   "reading_notes": "逐段理解:入場曲自身+X/+X,X=連擊數。進化時捨棄全部手牌,再隨機複製敵牌堆6張各1張以非公開加入手牌。超進化時使那些複製卡消費-1。Step87補完:copy_opp_deck_to_hand value=6;超進化cost_reduce_hand target=just_added_hand只減剛入手複製卡——注意跨branch just_added_hand不保留,sim若未支援會全減,請主代理處理/確認。 [近似]超進化減費以cost_reduce_hand target=just_added_hand建模，但複製卡是進化分支加入手牌，超進化為另一分支/時機，just_added_hand跨分支未必保留；若sim未保留，減費可能落空或誤減其他卡。（Step101重核標記）",
+   "reading_notes": "逐段理解:入場曲自身+X/+X,X=連擊數。進化時捨棄全部手牌,再隨機複製敵牌堆6張各1張以非公開加入手牌。超進化時使那些複製卡消費-1。Step87補完:copy_opp_deck_to_hand value=6;超進化cost_reduce_hand target=just_added_hand只減剛入手複製卡。Step153實跑驗證：_last_added_hand 跨 evolve→super_evolve 兩次結算保留，6張複製卡各-1、未誤減其他手牌，解除近似。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -11498,7 +11498,7 @@
        {
         "action_type": "gain_keyword",
         "keyword": "ward",
-        "target": "just_summoned"
+        "target": "just_summoned_all"
        }
       ],
       "condition_threshold": 8,
@@ -11528,7 +11528,7 @@
     "陶醉的研究者",
     "心酔の研究者"
    ],
-   "reading_notes": "入場曲召喚2張入神的實驗體2/2。爆能強化8改為3張且召喚的實驗體獲得守護（Step101修正：官方「それは【守護】を持つ」之「其」指召喚的實驗體，舊寫target=self誤給研究者本體；改gain_keyword target=just_summoned），以額外召喚1張建模總數3。 [近似]just_summoned僅涵蓋爆能分支額外召喚的1張，基礎分支的2張未獲得守護；官方語意應為3張皆獲得，跨分支全體授予無法表達。進化時指定自己1張入神的實驗體獲得必殺。Step87補完:進化授予加filter_name=入神的實驗體限定目標,去除partial。",
+   "reading_notes": "入場曲召喚2張入神的實驗體2/2。爆能強化8改為3張且召喚的實驗體獲得守護（Step101修正：官方「それは【守護】を持つ」之「其」指召喚的實驗體，舊寫target=self誤給研究者本體；以額外召喚1張建模總數3。Step153：gain_keyword 改 target=just_summoned_all（本次結算全部進場者），基礎段2張與爆能段1張共3張皆獲得守護，實跑驗證解除近似。進化時指定自己1張入神的實驗體獲得必殺。Step87補完:進化授予加filter_name=入神的實驗體限定目標,去除partial。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -13871,7 +13871,7 @@
     "優雅的照護者",
     "エレガントシッター"
    ],
-   "reading_notes": "[近似]入場曲：召喚1張『神域的物證』（護符，寫法同11002210）。進化時：若自己戰場上有2張以上原始消費為1的卡片，回復自己主戰者2點生命值——以 my_board_original_cost_1_count ≥2 為條件（heal 帶 target my_leader，前例11032110）。缺件：該 metric 僅計戰場上的從者（sim _metric 註明『戰場從者』），不計原始消費1的護符；官網條件為『卡片』含護符，終驗複查。",
+   "reading_notes": "入場曲：召喚1張『神域的物證』（護符，寫法同11002210）。進化時：若自己戰場上有2張以上原始消費為1的卡片，回復自己主戰者2點生命值——以 my_board_original_cost_1_count ≥2 為條件（heal 帶 target my_leader，前例11032110）。Step153實跑驗證：該 metric 自 Step139 起計入護符實體（1費證據護符計1），解除近似。",
    "source": "Step98 官方原文"
   },
   {

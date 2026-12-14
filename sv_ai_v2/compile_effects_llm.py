@@ -138,6 +138,7 @@ TargetType = Literal[
     # --- Step87 新增 ---
     "entered_follower",      # 剛進場者（ally entered 的 context）
     "just_summoned",         # 本分支剛召喚者（複數取全部剛召喚）
+    "just_summoned_all",     # Step153 本次結算全部進場者（跨分支）
     "just_added_hand",       # 本分支剛加入手牌者
     "chosen_other_my_follower", "chosen_other_any_follower",
     "random_other_my_follower",

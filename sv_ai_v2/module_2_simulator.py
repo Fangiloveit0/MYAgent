@@ -889,6 +889,7 @@ class SVHeadlessEnv:
         # Step99 D1：最近一次洗手回牌堆張數（10932120）
         "last_shuffled_count",
         "once_per_turn_used", "_last_summoned", "_last_added_hand",
+        "_summoned_this_resolution",
         "_last_vanished_opp_follower",
         # Step99E：最近一次 _draw_cards 實際抽到的卡（_last_drawn，
         # 供 draw_then_summon_drawn 判定；clone 清空，與
@@ -982,6 +983,9 @@ class SVHeadlessEnv:
         self.once_per_turn_used = set()
         self._last_summoned = []
         self._last_added_hand = []
+        # Step153：本次 execute_compiled_branches 結算內全部
+        # 進場者（just_summoned_all 目標用）；結算外為 None。
+        self._summoned_this_resolution = None
         # Step99E：最近一次抽牌記錄（見 __slots__）與已使用
         # 原始消費集合（見 __slots__；step() 出牌路徑記錄）。
         self._last_drawn = []
@@ -1167,6 +1171,7 @@ class SVHeadlessEnv:
             self, "once_per_turn_used", set()))
         env._last_summoned = []
         env._last_added_hand = []
+        env._summoned_this_resolution = None  # Step153
         # Step99E：抽牌記錄只在單次 execute 內有效，clone 清空
         # （與 _last_added_hand 同例）；已使用消費集合複製
         # （搜尋分支各自累計，不共用同一 set）。
@@ -1235,6 +1240,7 @@ class SVHeadlessEnv:
                 ("once_per_turn_used", set()),
                 ("_last_summoned", []),
                 ("_last_added_hand", []),
+                ("_summoned_this_resolution", None),
                 # Step99E：抽牌記錄與已使用消費集合（見 __init__）
                 ("_last_drawn", []),
                 ("used_costs", [set(), set()]),
@@ -3150,9 +3156,18 @@ class SVHeadlessEnv:
                 side = p if context_follower in self.boards[p] else opp
                 return [(side, context_follower)]
             return []
-        if target == "just_summoned":
+        if target in ("just_summoned", "just_summoned_all"):
+            # Step153：just_summoned_all＝本次結算（同一
+            # execute_compiled_branches，含跨分支）全部進場者，
+            # 如陶醉的研究者爆能段「召喚的實驗體獲得守護」
+            # 涵蓋基礎段先召喚的 2 張；just_summoned 維持
+            # 最近一次召喚動作的批次（劍王逐段授予不互染）。
+            _pool = (getattr(self, "_summoned_this_resolution",
+                             None)
+                     if target == "just_summoned_all"
+                     else getattr(self, "_last_summoned", []))
             return [(p if f in self.boards[p] else opp, f)
-                    for f in getattr(self, "_last_summoned", [])
+                    for f in (_pool or [])
                     if f.hp > 0 and eligible(f)
                     and (f in self.boards[p] or f in self.boards[opp])]
         if target in ("chosen_other_my_follower",
@@ -4045,6 +4060,11 @@ class SVHeadlessEnv:
         if entered is None:
             return
         self._ensure_state()
+        # Step153：登記至當前結算的進場清單（巢狀結算各自
+        # save/restore，不互染；結算外為 None 不登記）。
+        _res = getattr(self, "_summoned_this_resolution", None)
+        if _res is not None and entered not in _res:
+            _res.append(entered)
         if not getattr(entered, "entered_recorded", False):
             entered.entered_recorded = True
             counts = self.entered_name_counts[side]
@@ -4329,6 +4349,11 @@ class SVHeadlessEnv:
         _saved_target_flag = list(getattr(
             self, "_last_target_is_my_amulet", [False, False]))
         self._last_target_is_my_amulet[p] = False
+        # Step153：just_summoned_all 結算範圍——入口開新清單、
+        # 出口還原外層（巢狀觸發的召喚不算進外層結算）。
+        _saved_resolution = getattr(
+            self, "_summoned_this_resolution", None)
+        self._summoned_this_resolution = []
 
         if trigger == "fanfare" and v2.get("is_earth_sigil"):
             # Step137：土之印護符進場已由 _enter_amulet_
@@ -6254,6 +6279,7 @@ class SVHeadlessEnv:
                         finally:
                             self._trigger_depth -= 1
         self._last_target_is_my_amulet[p] = _saved_target_flag[p]
+        self._summoned_this_resolution = _saved_resolution
         return executed_count
 
     def _execute_legacy_effects(self, card: dict, t_idx: int):
