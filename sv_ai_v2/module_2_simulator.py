@@ -2200,12 +2200,16 @@ class SVHeadlessEnv:
             if self._enter_amulet_entity(
                     p, tpl,
                     countdown=self._card_countdown(tpl)) is None:
+                self._note_overflow_vanish(
+                    p, tpl.get("name"), "已破壞池召喚護符")
                 return False
             if any(br.get("trigger") == "act"
                    for br in v2.get("branches", [])):
                 self.pending_act[p].append(tpl)
             return True
         if self._board_full(p):
+            self._note_overflow_vanish(
+                p, tpl.get("name"), "已破壞池召喚")
             return False
         new_f = Follower(tpl, summon_sick=True)
         self.boards[p].append(new_f)
@@ -5439,7 +5443,10 @@ class SVHeadlessEnv:
                                     _am["countdown"]
                                     if _am is not None
                                     else None)) is None:
-                            break
+                            self._note_overflow_vanish(
+                                side, amulet_card.get("name"),
+                                "召喚護符")
+                            continue
                         self.pending_act[side].append(amulet_card)
                 elif atype == "summon_follower":
                     side = opp if act.get("side") == "opp" else p
@@ -5492,6 +5499,11 @@ class SVHeadlessEnv:
                     # 費用/職業過濾的從者；distinct_name 時本次
                     # 召喚不重複卡名（同名副本留在原區域）。
                     # 召喚不觸發其入場曲，但觸發進場類能力。
+                    # Step173：牌堆/手牌拉怪超出上限者不移動
+                    # （官方「場に出す」：手札/デッキから場に
+                    # 出す場合、上限を超えるカードは移動しない），
+                    # 留在原區域，非消失。
+                    self._last_summoned = []
                     zone = self.hands[p] if act.get("source") == "hand" \
                         else self.decks[p]
                     want_class = self._filter_int(
@@ -5530,8 +5542,9 @@ class SVHeadlessEnv:
                             self._reset_cost_mods(dict(chosen)),
                             summon_sick=True)
                         self.boards[p].append(new_f)
-                        self._last_summoned = [new_f]
-                        self._record_follower_entered(p, new_f)
+                        self._last_summoned.append(new_f)
+                        self._record_follower_entered(
+                            p, new_f, via="拉怪召喚")
                 elif atype == "copy_follower":
                     # Step172：先清 just_summoned，滿場複製消失
                     # 時後續 just_summoned 授予不誤作用於舊召喚體
@@ -5593,6 +5606,10 @@ class SVHeadlessEnv:
                     # 故此動作只在 opp_card_vanished 分支內有意義）。
                     _snap = getattr(
                         self, "_last_vanished_opp_follower", None)
+                    if _snap and self._board_full(p):
+                        self._note_overflow_vanish(
+                            p, (_snap.get("card") or {}).get(
+                                "name"), "消失者召喚")
                     if _snap and not self._board_full(p):
                         new_f = Follower(
                             dict(_snap["card"]), summon_sick=True)
@@ -5700,9 +5717,10 @@ class SVHeadlessEnv:
                                 _pool[self.rng.randrange(len(_pool))]
                                 for _ in range(max(1, val))]
                         for _chosen in _chosen_list:
-                            if not self._summon_graveyard_copy(
-                                    _chosen, p):
-                                break
+                            # Step173：滿場者逐張消失記錄，
+                            # 不因第一張溢出漏記其餘
+                            self._summon_graveyard_copy(
+                                _chosen, p)
                 elif atype == "summon_same_name":
                     # Step99E：召喚與 context 從者同名的卡片複本
                     # （僅供 granted last_words 分支內部使用；
@@ -5715,16 +5733,21 @@ class SVHeadlessEnv:
                     if (context_follower is not None
                             and getattr(context_follower,
                                         "card_data", None)):
+                        self._last_summoned = []
                         for _ in range(max(1, val)):
                             if self._board_full(p):
-                                break
+                                self._note_overflow_vanish(
+                                    p, context_follower.name,
+                                    "同名召喚")
+                                continue
                             new_f = Follower(
                                 self._reset_cost_mods(dict(
                                     context_follower.card_data)),
                                 summon_sick=True)
                             self.boards[p].append(new_f)
-                            self._last_summoned = [new_f]
-                            self._record_follower_entered(p, new_f)
+                            self._last_summoned.append(new_f)
+                            self._record_follower_entered(
+                                p, new_f, via="同名召喚")
                 elif atype == "add_to_hand":
                     for _ in range(max(1, val)):
                         if len(self.hands[p]) >= MAX_HAND:
