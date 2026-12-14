@@ -1453,6 +1453,8 @@ _KNOWN_METRICS = frozenset({
     "opp_max_pp", "opp_evolved_board_count",
     "my_neutral_board_count", "opp_neutral_board_count",
     "my_board_slots", "opp_board_slots",
+    # 線H25：進化點/超進化點剩餘（compile 條件）
+    "my_ep", "my_sep", "opp_ep", "opp_sep",
 })
 
 
@@ -2249,6 +2251,11 @@ class SVHeadlessEnv:
             return int(self.cur_pp[p])
         if name == "opp_max_pp":
             return int(self.max_pp[opp])
+        if name in ("my_ep", "my_sep", "opp_ep", "opp_sep"):
+            # 線H25：進化點剩餘 metric（原無，條件永不成立/
+            # 未知 metric 抑制）
+            _arr = self.ep if name.endswith("_ep") else self.sep
+            return int(_arr[p if name.startswith("my_") else opp])
         if name == "opp_evolved_board_count":
             return sum(1 for f in self.boards[opp]
                        if f.hp > 0
@@ -7625,6 +7632,9 @@ class SVHeadlessEnv:
                     # 線G22：side=opp 為從敵方牌組/手牌拉到
                     # 自己場上（compile 僅明示到自己戰場時編）
                     _src_p = 1 - p if act.get("side") == "opp" else p
+                    # 線A31：target=opp 為落敵方場（來源 side
+                    # 另計）；進場登記/連携歸落場方
+                    _dest_p = opp if act.get("target") == "opp" else p
                     zone = self.hands[_src_p] \
                         if act.get("source") == "hand" \
                         else self.decks[_src_p]
@@ -7635,7 +7645,7 @@ class SVHeadlessEnv:
                     # （徒姬 value=0/sec=2 召喚 2 種，舊版只拉 1）
                     _pull_count = sec if sec > 0 else val
                     for _ in range(max(1, _pull_count)):
-                        if self._board_full(p):
+                        if self._board_full(_dest_p):
                             break
                         pool = []
                         for i, c in enumerate(zone):
@@ -7670,10 +7680,10 @@ class SVHeadlessEnv:
                                 keep_fused=act.get(
                                     "source") == "hand"),
                             summon_sick=True)
-                        self.boards[p].append(new_f)
+                        self.boards[_dest_p].append(new_f)
                         self._last_summoned.append(new_f)
                         self._record_follower_entered(
-                            p, new_f, via="拉怪召喚")
+                            _dest_p, new_f, via="拉怪召喚")
                 elif atype == "copy_follower":
                     # Step172：先清 just_summoned，滿場複製消失
                     # 時後續 just_summoned 授予不誤作用於舊召喚體
@@ -8390,18 +8400,18 @@ class SVHeadlessEnv:
                     self._adjust_evidence(
                         opp if act.get("side") == "opp" else p,
                         val)
-                elif atype == "gain_ep":
+                elif atype in ("gain_ep", "gain_sep"):
                     # Step34A：EP 回復，上限 2（初始值/encode /2）
                     # Step35A：下限 0，負 value（LLM 異常輸出）
                     # 不使 EP/SEP 變負數污染 encode
                     # Step193：回復不得反扣（同 restore_pp）
-                    self.ep[p] = (max(self.ep[p], min(
-                        2, self.ep[p] + val)) if val > 0
-                        else max(0, self.ep[p] + val))
-                elif atype == "gain_sep":
-                    self.sep[p] = (max(self.sep[p], min(
-                        2, self.sep[p] + val)) if val > 0
-                        else max(0, self.sep[p] + val))
+                    # 線H25：side=opp 作用於敵方（原一律自己，
+                    # 敵方回復進化點誤給自己）
+                    _arr = self.ep if atype == "gain_ep" else self.sep
+                    _t = opp if act.get("side") == "opp" else p
+                    _arr[_t] = (max(_arr[_t], min(
+                        2, _arr[_t] + val)) if val > 0
+                        else max(0, _arr[_t] + val))
                 elif atype in ("evolve_follower",
                                "super_evolve_follower"):
                     # 效果自動進化：不耗 EP/SEP、不觸發【進化時】/
@@ -9574,6 +9584,7 @@ class SVHeadlessEnv:
             f.super_traits_active = True  # Step207
             self._apply_evo_form(f)
             self.evolve_count[p] += 1
+            _sevo_snap = self._hand_snapshot_keys(p)
             # Step75 官方規則：超進化同時觸發【進化時】與
             # 【超進化時】（原只觸發超進化時，進化效果遺失）
             _v2 = f.card_data.get("effects_v2") or {}
@@ -9589,7 +9600,10 @@ class SVHeadlessEnv:
             else:
                 self._damage_leader(opp, f.sevo_face)
             # Step184：超進化屬進化，進化/超進化監視皆觸發
-            self._fire_evolved_watchers(p, f, sup=True)
+            # 線H25：比照耗點進化帶事件時手牌快照——原超進化
+            # 分支抽到的牌會誤收 hand_ally_evolved 觸發
+            self._fire_evolved_watchers(
+                p, f, sup=True, snapshot_keys=_sevo_snap)
 
         elif 127 <= action <= 156:
             rel = action - 127

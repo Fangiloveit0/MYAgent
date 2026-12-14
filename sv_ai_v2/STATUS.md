@@ -398,3 +398,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step242
 一鍵沙盒驗證 start_sandbox_check.bat：更新、備份舊權重、重設沙盒狀態、跑一輪、存 log。Nai 定版不修手牌指定 [近似]，機制面定版。
+
+## Step243
+流水線收尾彙整：守護、進化、召喚compile、傷害compile、自我對局、評估。29項 OK。流水線停刷句式，待本機沙盒 log。

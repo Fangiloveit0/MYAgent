@@ -87,14 +87,18 @@ def _effective_min_samples(min_samples) -> int:
         return MIN_SAMPLES
 
 
-def _safe_pos_int(value, default):
+def _safe_pos_int(value, default, cap=1000000):
     # 線B22：sample_every/max_steps/games 壞值（NaN/Inf/字串）
     # 原 int() 崩潰；非正/無法解析回退預設。
+    # 線B27：bool 原當 1、超大值（1e30）原使蒐集迴圈近乎
+    # 無界；bool 回退預設、正值夾 cap。
+    if isinstance(value, bool):
+        return default
     try:
         n = int(value)
     except (TypeError, ValueError, OverflowError):
         return default
-    return n if n > 0 else default
+    return min(n, cap) if n > 0 else default
 
 
 def default_calibration_path() -> str:
@@ -658,32 +662,50 @@ def collect_from_game(env, evaluator, db=None, policy=None,
     提供時以 evaluator logits 貪婪選動作（與 train_eval
     貪婪評估一致，且取樣步共用同一次評估不重複推論）。
     """
-    sample_every = _safe_pos_int(sample_every, DEFAULT_SAMPLE_EVERY)
-    max_steps = _safe_pos_int(max_steps, 600)
+    sample_every = _safe_pos_int(
+        sample_every, DEFAULT_SAMPLE_EVERY, cap=10000)
+    max_steps = _safe_pos_int(max_steps, 600, cap=10000)
     if max_samples_per_game is not None:
         max_samples_per_game = _safe_pos_int(
-            max_samples_per_game, 0) or None
+            max_samples_per_game, 0, cap=100000) or None
     pending = []  # [(value, player), ...]
     steps = 0
     while not env.done and steps < max_steps:
         player = env.active
+        if player not in (0, 1) or isinstance(player, bool):
+            return []  # 線B27：active 壞值原標籤全 0 污染校準
         sampling = (steps % sample_every == 0 and (
             max_samples_per_game is None
             or len(pending) < max_samples_per_game))
         action = None
         if sampling or policy is None:
-            logits, values = evaluator(
-                [env.encode_structured_state(db)])
+            try:
+                logits, values = evaluator(
+                    [env.encode_structured_state(db)])
+                _logits0, _value0 = logits[0], values[0]
+            except Exception:
+                return []  # 線B27：evaluator 壞回傳原崩潰整批蒐集
             if sampling:
-                pending.append((_clip_value(values[0]), player))
+                pending.append((_clip_value(_value0), player))
             if policy is None:
-                action = _greedy_action(env, logits[0])
+                action = _greedy_action(env, _logits0)
         if action is None:
-            action = int(policy(env, player))
-        if not env.step(action):
+            try:
+                _a = policy(env, player)
+                action = 158 if isinstance(_a, bool) else int(_a)
+            except Exception:
+                action = 158  # 線B27：policy 回 NaN/None/字串原崩潰
+        try:
+            _stepped = env.step(action)
+        except Exception:
+            return []
+        if not _stepped:
             # 非法動作強制結束回合避免死循環（同 train_eval）
-            if not env.step(158):
-                break
+            try:
+                if not env.step(158):
+                    break
+            except Exception:
+                return []
         steps += 1
     if not env.done or env.winner not in (0, 1):
         return []
@@ -706,14 +728,21 @@ def collect_self_play_samples(decks, evaluator, db=None,
     import，stub 測試不需 simulator/torch）。同模型雙邊
     貪婪對局，兩位玩家的視角樣本皆蒐集。
     """
-    games = _safe_pos_int(games, 0)
+    games = _safe_pos_int(games, 0, cap=100000)
+    # 線B27：decks 字串原逐字元當牌組、含非序列牌組原崩潰
+    decks = [list(d) for d in decks
+             if isinstance(d, (list, tuple))] \
+        if isinstance(decks, (list, tuple)) else []
     if not decks or games <= 0:
         return []
     if env_factory is None:
         from module_2_simulator import SVHeadlessEnv
         env_factory = lambda d0, d1: SVHeadlessEnv(  # noqa: E731
             list(d0), list(d1))
-    rng = random.Random(seed)
+    try:
+        rng = random.Random(seed)
+    except Exception:
+        rng = random.Random()  # 線B27：不可雜湊 seed 原崩潰
     samples = []
     for g in range(games):
         i0 = g % len(decks)
@@ -725,14 +754,22 @@ def collect_self_play_samples(decks, evaluator, db=None,
         random.seed(rng.randrange(2 ** 31))
         try:
             env = env_factory(list(deck_first), list(deck_second))
+        except Exception:
+            continue  # 線B27：單局建立失敗原整批樣本全失
         finally:
             random.setstate(state)
-        game_samples = collect_from_game(
-            env, evaluator, db=db, policy=policy,
-            sample_every=sample_every, max_steps=max_steps)
+        try:
+            game_samples = collect_from_game(
+                env, evaluator, db=db, policy=policy,
+                sample_every=sample_every, max_steps=max_steps)
+        except Exception:
+            game_samples = []
         samples.extend((v, y, g) for v, y in game_samples)
         if progress_fn is not None:
-            progress_fn(g + 1, games, len(samples))
+            try:
+                progress_fn(g + 1, games, len(samples))
+            except Exception:
+                pass  # 線B27：進度回報失敗不丟已蒐集樣本
     return samples
 
 

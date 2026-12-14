@@ -33,6 +33,19 @@ DEFAULT_USER_DECK_WEIGHT = 3.0    # 後段使用者牌組槽位權重
 MAX_USER_DECK_WEIGHT = 20.0
 
 
+def _safe_int(value, default=0):
+    # 線B27：ep/num_decks/episodes 壞值（NaN/Inf/字串/bool）
+    # 原使配對回傳 (nan, nan) 讓蒐集以 decks[nan] 崩潰，
+    # 或 int() 直接拋錯整輪訓練中止；非有限回退預設。
+    if isinstance(value, bool):
+        return default
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return int(v) if math.isfinite(v) else default
+
+
 def normalize_curriculum(enabled=True, split=None, weight=None) -> dict:
     """正規化課程參數（純函式）：非法/超範圍值夾回安全範圍。
 
@@ -60,7 +73,7 @@ def normalize_curriculum(enabled=True, split=None, weight=None) -> dict:
 
 def curriculum_front_episodes(episodes: int, split: float) -> int:
     """前段（均勻）episode 數：round(split * episodes)，夾 [0, N]。"""
-    episodes = max(0, int(episodes or 0))
+    episodes = max(0, _safe_int(episodes, 0))
     split = normalize_curriculum(split=split)["split"]
     return min(episodes, max(0, int(split * episodes + 0.5)))
 
@@ -76,7 +89,7 @@ def curriculum_phase(ep: int, episodes: int, split: float = None,
         return "front"
     front = curriculum_front_episodes(
         episodes, DEFAULT_CURRICULUM_SPLIT if split is None else split)
-    return "front" if int(ep) <= front else "back"
+    return "front" if _safe_int(ep, 1) <= front else "back"
 
 
 def uniform_pair_indices(ep: int, num_decks: int) -> tuple:
@@ -85,8 +98,10 @@ def uniform_pair_indices(ep: int, num_decks: int) -> tuple:
     以 ep（1-based）決定 (i, j)，i != j（num_decks >= 2），
     長期每套構築與每種對手組合皆會出現。
     """
+    num_decks = _safe_int(num_decks, 0)
     if num_decks <= 1:
         return (0, 0)
+    ep = max(1, _safe_int(ep, 1))
     i = (ep - 1) % num_decks
     offset = 1 + ((ep - 1) // num_decks) % (num_decks - 1)
     return (i, (i + offset) % num_decks)
@@ -113,19 +128,21 @@ def weighted_pair_indices(t: int, num_decks: int,
     奇數週期交換先/後手，使使用者牌組先手約佔其對局一半。
     num_decks <= 2 或 weight <= 1 時退回均勻輪替。
     """
+    num_decks = _safe_int(num_decks, 0)
+    t = max(0, _safe_int(t, 0))
     if num_decks <= 1:
         return (0, 0)
     cfg = normalize_curriculum(weight=weight)
     w = min(cfg["user_deck_weight"], float(num_decks - 1))
-    if num_decks <= 2 or w <= 1.0 or user_index is None \
-            or not (0 <= int(user_index) < num_decks):
-        return uniform_pair_indices(int(t) + 1, num_decks)
-    user_index = int(user_index)
+    user_index = _safe_int(user_index, -1)
+    if num_decks <= 2 or w <= 1.0 \
+            or not (0 <= user_index < num_decks):
+        return uniform_pair_indices(t + 1, num_decks)
     metas = [i for i in range(num_decks) if i != user_index]
     share = w / (w + num_decks - 1)
     step = _coprime_step(len(metas))
     cycle_pairs = max(1, int((w + num_decks - 1) / 2.0 + 0.5))
-    cycle = int(t) // cycle_pairs
+    cycle = t // cycle_pairs
 
     def slot(s: int) -> int:
         # 使用者槽位：floor((s+1)*share) > floor(s*share)
@@ -135,7 +152,7 @@ def weighted_pair_indices(t: int, num_decks: int,
         k = s - math.floor(s * share)
         return metas[(k * step + cycle * step) % len(metas)]
 
-    a, b = slot(2 * int(t)), slot(2 * int(t) + 1)
+    a, b = slot(2 * t), slot(2 * t + 1)
     if cycle % 2 == 1:
         a, b = b, a
     return (a, b)
@@ -153,14 +170,17 @@ def curriculum_pair_indices(ep: int, episodes: int, num_decks: int,
     故每次 train（含續訓）的後段加權分布相同。
     """
     cfg = normalize_curriculum(enabled, split, weight)
+    ep = max(1, _safe_int(ep, 1))
+    num_decks = _safe_int(num_decks, 0)
+    base = _safe_int(base_episode, 0)
     if not cfg["enabled"] or user_index is None or num_decks <= 2:
-        return uniform_pair_indices(
-            int(base_episode) if base_episode else int(ep), num_decks)
+        return uniform_pair_indices(base if base >= 1 else ep,
+                                    num_decks)
     front = curriculum_front_episodes(episodes, cfg["split"])
-    if int(ep) <= front:
-        return uniform_pair_indices(
-            int(base_episode) if base_episode else int(ep), num_decks)
-    return weighted_pair_indices(int(ep) - front - 1, num_decks,
+    if ep <= front:
+        return uniform_pair_indices(base if base >= 1 else ep,
+                                    num_decks)
+    return weighted_pair_indices(ep - front - 1, num_decks,
                                  user_index=user_index,
                                  weight=cfg["user_deck_weight"])
 
@@ -176,10 +196,11 @@ def eval_pair_indices(game_index: int, num_decks: int,
     舊版評估輪替（i=g%n, j=(g+1)%n）。
     """
     cfg = normalize_curriculum(enabled, weight=weight)
+    num_decks = _safe_int(num_decks, 0)
     if not cfg["enabled"] or user_index is None or num_decks <= 2 \
             or cfg["user_deck_weight"] <= 1.0:
         return None
-    return weighted_pair_indices(int(game_index), num_decks,
+    return weighted_pair_indices(_safe_int(game_index, 0), num_decks,
                                  user_index=user_index,
                                  weight=cfg["user_deck_weight"])
 
@@ -194,13 +215,18 @@ def curriculum_summary(episodes: int, num_decks: int,
     （以實際排程逐局計，非近似公式）。
     """
     cfg = normalize_curriculum(enabled, split, weight)
-    episodes = max(0, int(episodes or 0))
+    episodes = max(0, _safe_int(episodes, 0))
+    num_decks = _safe_int(num_decks, 0)
+    user_index = (_safe_int(user_index, -1)
+                  if user_index is not None else None)
+    if user_index is not None and not (0 <= user_index < num_decks):
+        user_index = None  # 線B27：越界索引原佔比恆 0 冒充統計
     front = curriculum_front_episodes(episodes, cfg["split"]) \
         if cfg["enabled"] else episodes
     summary = {
         **cfg,
         "episodes": episodes,
-        "num_decks": int(num_decks),
+        "num_decks": num_decks,
         "user_index": user_index,
         "front_episodes": front,
         "back_episodes": episodes - front,
@@ -239,12 +265,15 @@ def pfsp_deck_weights(entries) -> list:
     exp((CR-1500)/300)*(1-WR+0.1)^1.5 分給全部（專打高CR
     低勝率）；缺類別時保底併入餘額。CR賽程不動，此權重
     用於訓練樣本保留抽樣，避免改配對破壞天梯公平性。"""
-    entries = list(entries or [])
+    # 線B27：entries 非 list/含非 dict 原 .get 崩潰整批抽樣
+    entries = list(entries) if isinstance(
+        entries, (list, tuple)) else []
+    entries = [e if isinstance(e, dict) else {} for e in entries]
     n = len(entries)
     if n == 0:
         return []
     def _origin(e):
-        return str((e or {}).get("origin") or "")
+        return str(e.get("origin") or "")
     imported = [i for i, e in enumerate(entries)
                 if _origin(e) == "user_imported"]
     meta = [i for i, e in enumerate(entries)
@@ -263,13 +292,17 @@ def pfsp_deck_weights(entries) -> list:
         rest += PFSP_META_FLOOR
     raw = []
     for e in entries:
-        try: cr = float((e or {}).get("cr") or 1500)
+        try: cr = float(e.get("cr") or 1500)
         except (TypeError, ValueError): cr = 1500.0
+        if isinstance(e.get("cr"), bool):
+            cr = 1500.0
         if not math.isfinite(cr):
             cr = 1500.0
         cr = min(3000.0, max(0.0, cr))
-        try: wr = float((e or {}).get("winrate"))
+        try: wr = float(e.get("winrate"))
         except (TypeError, ValueError): wr = 0.5
+        if isinstance(e.get("winrate"), bool):
+            wr = 0.5
         if not math.isfinite(wr):
             wr = 0.5
         wr = min(1.0, max(0.0, wr))
@@ -287,6 +320,8 @@ def sandbox_curriculum_phase(total_steps=0) -> dict:
     控制牌比例上限與探索率隨階段調整。"""
     try: t = float(total_steps or 0)
     except (TypeError, ValueError): t = 0.0
+    if isinstance(total_steps, bool):
+        t = 0.0
     if not math.isfinite(t) or t < 0:
         t = 0.0  # 線E14：NaN 原誤判 P2、inf 誤判 P3
     if t <= 2000:
@@ -299,9 +334,14 @@ def validation_match_plan(meta_names, seeds=(135001, 135002)) -> list:
     """固定驗證集計畫（hydrogen）：35組配對x先後互換x2種子
     =140局，種子固定可重現。僅產生計畫，不自動暫停沙盒
     執行（無規則AI對照接線前不假裝已驗證）。"""
-    names = list(meta_names or [])
+    # 線B27：meta_names 字串原逐字元配對、seed 壞值 int 崩潰
+    names = [n for n in meta_names if isinstance(n, str) and n] \
+        if isinstance(meta_names, (list, tuple)) else []
     if len(names) < 2:
         return []
+    seeds = tuple(_safe_int(s, 135001 + i)
+                  for i, s in enumerate(seeds)) \
+        if isinstance(seeds, (list, tuple)) and seeds else (135001,)
     pairs = []
     n = len(names)
     for i in range(n):
@@ -322,5 +362,5 @@ def validation_match_plan(meta_names, seeds=(135001, 135002)) -> list:
         for a_first in (True, False):
             for seed in seeds:
                 plan.append({"deck_a": a, "deck_b": b,
-                             "a_is_first": a_first, "seed": int(seed)})
+                             "a_is_first": a_first, "seed": seed})
     return plan
