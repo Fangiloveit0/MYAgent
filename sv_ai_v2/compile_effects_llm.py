@@ -81,6 +81,7 @@ TriggerType = Literal[
     "self_buffed",       # 此卡攻/血因+增加時
     # --- Step136 新增 ---
     "banished",          # 此卡在戰場消失時（非破壞離場，如理想鄉‧尼坎赫亞；策動耗盡證據歸零為破壞，不觸發）
+    "deck_end_of_turn",  # Step163 牌堆中：自己回合結束時（10904110 間斷的輪迴‧澤勒爾瞬念召喚）
 ]
 
 ConditionType = Literal[
@@ -321,6 +322,7 @@ ActionType = Literal[
     "buff_hand_follower_single",  # 指定 1 張自己手牌中的從者卡
     # +value/+secondary_value（啟發式選取最佳目標，見 sim；
     # 與 buff_hand_follower 全體版區分，10853110）。
+    "summon_self_from_deck",  # Step163 將執行中卡片本身由自己牌堆瞬念召喚到戰場（不觸發入場曲；不在牌堆/場滿 no-op，10904110）
     "spellboost_hand_single",  # 指定 1 張自己手牌中擁有
     # 【魔力增幅時】的卡片，使其發動 value 次魔力增幅：
     # 該卡 spellboost_count +value，並其 hand_spellboost
