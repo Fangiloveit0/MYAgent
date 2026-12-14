@@ -1218,6 +1218,16 @@ def create_sandbox_state(db, meta_pool=None,
 # 配對與對局
 # ------------------------------------------------------------------
 
+def _finite_cr(agent) -> float:
+    """線B17：CR NaN/Inf/壞值原污染排序與配對成本
+    （NaN 比較全 False、配對退化），回退 1500。"""
+    try:
+        cr = float((agent or {}).get("cr"))
+    except (TypeError, ValueError):
+        return 1500.0
+    return cr if cr == cr and abs(cr) != float("inf") else 1500.0
+
+
 def pair_agents(agents, rng=None, recent_pairs=None):
     """一局配對：CR 接近者優先（真實天梯佇列概念）。
 
@@ -1233,13 +1243,12 @@ def pair_agents(agents, rng=None, recent_pairs=None):
         x, y = tuple(pair)
         recent.add((x, y))
         recent.add((y, x))
-    unpaired = sorted(agents or [],
-                      key=lambda a: float(a.get("cr") or 0),
+    unpaired = sorted(agents or [], key=_finite_cr,
                       reverse=True)
     pairs = []
     while len(unpaired) >= 2:
         a = unpaired.pop(0)
-        a_id, a_cr = a["id"], float(a.get("cr") or 0)
+        a_id, a_cr = a["id"], _finite_cr(a)
         a_arch = a.get("archetype")
         # Step69 視窗化：700 名全掃描每子輪約 12 萬次成本
         # 計算；a 為 CR 最高者，合理對手必在 CR 最接近的
@@ -1248,7 +1257,7 @@ def pair_agents(agents, rng=None, recent_pairs=None):
         window = unpaired[:PAIRING_CANDIDATE_WINDOW]
         best, best_cost = None, None
         for b in window:
-            cost = abs(a_cr - float(b.get("cr") or 0))
+            cost = abs(a_cr - _finite_cr(b))
             if a_arch and a_arch == b.get("archetype"):
                 cost += 30.0
             if (a_id, b["id"]) in recent:
@@ -1268,7 +1277,15 @@ def schedule_round(agents, games_per_agent, rng=None) -> list:
     局數較少者擔任（平衡先後攻偏差）。
     """
     rng = rng or random.Random()
-    games_per_agent = max(1, int(games_per_agent))
+    # 線B17：壞 games_per_agent（NaN/字串/None）原崩潰
+    # 整輪賽程，改回退預設；<=0 維持至少 1 局。
+    try:
+        _g = float(games_per_agent)
+    except (TypeError, ValueError):
+        _g = float("nan")
+    games_per_agent = (max(1, int(_g)) if _g == _g
+                       and abs(_g) != float("inf")
+                       else DEFAULT_GAMES_PER_AGENT_PER_ROUND)
     by_id = {a["id"]: a for a in agents or []}
     first_counts = {a["id"]: int(a.get("first_games") or 0)
                     for a in agents or []}
@@ -1746,13 +1763,29 @@ def run_round(state, db, meta_pool=None,
                             outcome = played
                     results.append((outcome, replay))
                 batch = batch[:len(results)]
+            # 線B17：結果筆數與賽程不符原 zip 靜默丟局
+            # 且 index 照跳過未打局，CR/局數與賽程脫節。
+            if len(results) != len(batch):
+                raise ValueError(
+                    f"沙盒對局結果 {len(results)} 筆 != "
+                    f"賽程 {len(batch)} 局，拒絕套用")
             for match, (outcome, replay) in zip(batch, results):
                 agent_a = by_id[match["a_id"]]
                 agent_b = by_id[match["b_id"]]
                 featured = bool(match["featured"])
                 cr_before = (float(agent_a.get("cr") or 0),
                              float(agent_b.get("cr") or 0))
-                outcome = 1 if outcome > 0 else -1 if outcome < 0 else 0
+                # 線B17：outcome None/NaN/壞值原崩潰或誤判
+                # 和局污染 CR，改明示跳過該局不記錄。
+                try:
+                    _oc = float(outcome)
+                except (TypeError, ValueError):
+                    _oc = float("nan")
+                if _oc != _oc or abs(_oc) == float("inf"):
+                    log("[天梯沙盒] 警告：對局結果無效"
+                        f"（{outcome!r}），該局不記錄 CR")
+                    continue
+                outcome = 1 if _oc > 0 else -1 if _oc < 0 else 0
                 first_agent = agent_a if match["a_is_first"] else agent_b
                 first_agent["first_games"] = int(
                     first_agent.get("first_games") or 0) + 1

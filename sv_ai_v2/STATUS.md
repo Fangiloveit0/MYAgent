@@ -347,3 +347,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step225
 同時結算/抽牌邊界（cron 四線稽核，與 Step223/224 去重後四項）：戰鬥吸血回復移至同時交換+bane 後、清理前（leader_healed buff 不救活同歸於盡攻擊者）；同時破壞先全數登記墓地/已破壞池再依序謝幕曲（死靈術門檻讀同批死者）；draw_until 逐張判定手牌；巢狀抽牌觸發致死/抽乾後停止後續抽牌。test_step225 4項 OK（修正前全失敗）；line 全量 307 項失敗2與基準相同、step211 bane 1失敗既有。核心契約未變（246/32/24），setup_all 仍 PAUSED，Nai 無需操作。
+
+## Step226
+流水線彙整：評估、進化compile、策動合法、攻擊次數、治療compile、沙盒蒐集、傷害compile、連擊compile、融合compile、buffer、增益compile、期間解析。61項 OK。衝突線留pending。

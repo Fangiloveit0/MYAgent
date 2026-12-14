@@ -42,6 +42,7 @@ import json
 import os
 import random
 import time
+import uuid
 
 import numpy as np
 
@@ -529,8 +530,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
         _ms = float(max_steps)
     except (TypeError, ValueError):
         _ms = float("nan")
+    # 線B17：max_steps<=0 原使每局開局即截斷判和、
+    # 樣本全丟且無警告，改回退預設上限。
     max_steps = (int(_ms) if _ms == _ms
-                 and abs(_ms) != float("inf")
+                 and abs(_ms) != float("inf") and _ms >= 1
                  else MAX_MODEL_GAME_STEPS)
     flags = list(record_flags or [False] * len(matches))
     results = [None] * len(matches)
@@ -757,24 +760,49 @@ def _samples_to_arrays(samples):
 
 
 def _validate_arrays(arrays) -> bool:
+    # 線C17 buffer 二輪：形狀須精確（target (n,1) 原放行，
+    # 後續 concat/載入才爆）、n>0、值域須合生產端契約——
+    # target=value_target clamp [-1,1]、pi=masked softmax
+    # （每列總和≈1、單值<=1；float16 存儲容差 0.02）、
+    # 狀態特徵皆正規化量級（|x|<=100 寬鬆上限）。原只驗
+    # 有限性，target=1e30/pi 總和 100 的損壞樣本可入
+    # buffer，訓練時 value loss 爆炸整輪中止。
     try:
         n = len(arrays["target"])
-        return (
-            arrays["g"].shape == (n,) + _STATE_SHAPES[0]
+        if n <= 0:
+            return False
+        if not (
+            arrays["target"].shape == (n,)
+            and arrays["g"].shape == (n,) + _STATE_SHAPES[0]
             and arrays["hand"].shape == (n,) + _STATE_SHAPES[1]
             and arrays["my_b"].shape == (n,) + _STATE_SHAPES[2]
             and arrays["opp_b"].shape == (n,) + _STATE_SHAPES[3]
-            and arrays["pi"].shape[0] == n
-            and arrays["pi"].shape[1] == _ACTION_SIZE
-            # 模型D2：NaN/Inf 樣本不得入 buffer（原只驗形狀，
-            # NaN pi/target 訓練時才爆 loss 中止整輪）
-            and all(np.isfinite(arrays[k].astype(np.float32)).all()
-                    for k in arrays)
-            and bool((arrays["pi"].astype(np.float32) >= 0).all())
-            and bool((arrays["pi"].astype(np.float32).sum(axis=1)
-                      > 0).all()))
+            and arrays["pi"].shape == (n, _ACTION_SIZE)):
+            return False
+        f = {k: arrays[k].astype(np.float32) for k in
+             ("g", "hand", "my_b", "opp_b", "pi", "target")}
+        return bool(
+            all(np.isfinite(v).all() for v in f.values())
+            and (np.abs(f["target"]) <= 1.0001).all()
+            and (f["pi"] >= 0).all() and (f["pi"] <= 1.0001).all()
+            and (np.abs(f["pi"].sum(axis=1) - 1.0) <= 0.02).all()
+            and all((np.abs(f[k]) <= 100.0).all()
+                    for k in ("g", "hand", "my_b", "opp_b")))
     except Exception:
         return False
+
+
+def _sanitize_cumulative(value, fallback: int) -> int:
+    """cumulative_added 防呆：非數值/負值/非有限回 fallback
+    （現存樣本數），避免損壞 meta 使 append 拋錯卡死或
+    訓練門檻永遠達不到。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return max(0, int(fallback))
+    if not math.isfinite(v) or v < 0:
+        return max(0, int(fallback))
+    return int(v)
 
 
 def load_buffer_arrays(base_dir=None, path=None):
@@ -787,10 +815,17 @@ def load_buffer_arrays(base_dir=None, path=None):
             arrays = {key: data[key] for key in
                       ("g", "hand", "my_b", "opp_b", "pi", "target")}
             meta = json.loads(str(data["meta"].item()))
-        if int(meta.get("schema") or 0) != BUFFER_SCHEMA:
+        if not isinstance(meta, dict) \
+                or int(meta.get("schema") or 0) != BUFFER_SCHEMA:
             return None
         if not _validate_arrays(arrays):
             return None
+        # 線C17：meta 計數欄位正規化（損壞值不傳給
+        # append/train 的 int() 轉換卡死整條管線）
+        meta = dict(meta)
+        meta["cumulative_added"] = _sanitize_cumulative(
+            meta.get("cumulative_added"), len(arrays["target"]))
+        meta["samples"] = int(len(arrays["target"]))
         return arrays, meta
     except Exception:
         return None
@@ -809,7 +844,8 @@ def append_training_samples(samples, base_dir=None, path=None,
     samples = list(samples or [])
     info = {"ok": True, "path": str(path) if path
             else buffer_path(base_dir),
-            "added": 0, "total": 0, "error": None}
+            "added": 0, "total": 0, "error": None,
+            "warning": None}
     if not samples:
         existing = load_buffer_arrays(base_dir, path)
         info["total"] = len(existing[0]["target"]) if existing else 0
@@ -826,22 +862,45 @@ def append_training_samples(samples, base_dir=None, path=None,
                 for key in new_arrays}
         else:
             arrays = new_arrays
-        cap = max(1, int(max_samples or BUFFER_MAX_SAMPLES))
+            if os.path.exists(info["path"]):
+                # 線C17：既有 buffer 損壞/schema 不符被覆寫
+                # 不得靜默——明示舊樣本未保留
+                info["warning"] = ("既有 buffer 無法讀取"
+                                   "（損壞或 schema 不符），"
+                                   "舊樣本未保留")
+        # 線C17：max_samples=None 才用預設；顯式 0/負值
+        # 夾至 1（原 0 被 `or` 當未指定、保留全部）
+        cap = (BUFFER_MAX_SAMPLES if max_samples is None
+               else max(1, int(max_samples)))
         if len(arrays["target"]) > cap:
             arrays = {key: value[-cap:]
                       for key, value in arrays.items()}
-        meta = {"schema": BUFFER_SCHEMA,
-                "cumulative_added": int((_old_meta.get("cumulative_added") or 0) if existing else 0)+len(samples),
+        # 線C17：保留欄位後寫，metadata 不得覆寫
+        # schema/cumulative_added/samples（原覆寫使
+        # buffer 讀不回或訓練門檻被灌水繞過）
+        meta = {**dict(metadata or {}),
+                "schema": BUFFER_SCHEMA,
+                "cumulative_added": (
+                    _sanitize_cumulative(
+                        _old_meta.get("cumulative_added"),
+                        len(old_arrays["target"]))
+                    if existing else 0) + len(samples),
                 "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                "samples": int(len(arrays["target"])),
-                **dict(metadata or {})}
-        os.makedirs(os.path.dirname(info["path"]), exist_ok=True)
-        tmp_path = info["path"] + ".tmp.npz"
-        np.savez(
-            tmp_path, meta=np.asarray(json.dumps(meta,
-                                                 ensure_ascii=False)),
-            **arrays)
-        os.replace(tmp_path, info["path"])
+                "samples": int(len(arrays["target"]))}
+        _dir = os.path.dirname(os.path.abspath(info["path"]))
+        os.makedirs(_dir, exist_ok=True)
+        # 線C17：tmp 唯一名（原固定名，併發 append 互踩）
+        tmp_path = (info["path"] + f".tmp{os.getpid()}"
+                    f".{uuid.uuid4().hex[:8]}.npz")
+        try:
+            np.savez(
+                tmp_path, meta=np.asarray(json.dumps(
+                    meta, ensure_ascii=False)),
+                **arrays)
+            os.replace(tmp_path, info["path"])
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
         info["added"] = len(samples)
         info["total"] = int(len(arrays["target"]))
         return info
@@ -869,9 +928,14 @@ def load_training_samples(base_dir=None, path=None, limit=None,
     info["available"] = int(n)
     info["metadata"] = meta
     indices = list(range(n))
-    if limit is not None and n > int(limit):
+    # 線C17：limit 非數值/NaN 原 int() 拋錯未捕捉
+    try:
+        _limit = None if limit is None else int(float(limit))
+    except (TypeError, ValueError, OverflowError):
+        _limit = None
+    if _limit is not None and n > _limit:
         (rng or random).shuffle(indices)
-        indices = sorted(indices[:max(0, int(limit))])
+        indices = sorted(indices[:max(0, _limit)])
     samples = []
     for i in indices:
         state = (arrays["g"][i].astype(np.float32),
