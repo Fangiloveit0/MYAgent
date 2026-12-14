@@ -4784,7 +4784,16 @@ class SVHeadlessEnv:
                     elif target == "opp_leader":
                         self._draw_cards(opp, val)
                     else:
-                        self._draw_cards(p, val)
+                        # Step158：自己抽到的卡登記
+                        # _last_added_hand，供後續分支
+                        # cost_reduce_hand target=just_added_hand
+                        # 只減費剛抽到的卡（如蛻變的波流
+                        # 超進化解禁回合抽2張消費-1）；此前
+                        # draw 不登記，just_added 只涵蓋生成/
+                        # 複製卡，抽牌減費無從表達。對手/雙方
+                        # 抽牌不登記（語意為自己剛加入手牌）。
+                        self._last_added_hand = \
+                            self._draw_cards(p, val)
                 elif atype == "draw_until":
                     self._draw_cards(p, max(0, val - len(self.hands[p])))
                 elif atype == "draw_then_summon_drawn":
@@ -5703,8 +5712,11 @@ class SVHeadlessEnv:
                         else val
                     new_hand = []
                     for c in self.hands[side]:
-                        if target == "just_added_hand" and c not in \
-                                getattr(self, "_last_added_hand", []):
+                        # Step158：身分比對（dict 相等會誤傷
+                        # 手牌中同名同費的既有卡）。
+                        if target == "just_added_hand" and all(
+                                c is not _x for _x in getattr(
+                                    self, "_last_added_hand", [])):
                             new_hand.append(c)
                             continue
                         if self._card_filter_ok(act, c):

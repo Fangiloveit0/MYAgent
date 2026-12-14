@@ -167,3 +167,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step157
 攻防比較 metric＋召喚複本 token effects：新增 self_atk_minus_hp（sim _metric＋compile ValueSource），表裏偵探‧諾萊芬 11024110 入場曲改攻<防（<0）複製體必殺/自身吸血、攻>防（>0）複製體守護/自身疾馳、攻=防皆不觸發，取代 self_atk<7/>=7 近似（多次攻防互換後誤判、攻=防高攻誤觸）。token_stats 補天命子彈‧峇妮＆峇儂複本（4/4突進、進化加亡命者的槍擊，費用未知 cost=None，召喚不觸發入場曲故不帶 fanfare）與狂樂的襲擊者複本（1/2疾馳、攻擊時上回合曾打臉則+1/+0，cost=None）。[近似] 21→18。test_step157 6項 OK；全量 2651 項失敗17（11 FAIL+6 ERROR）與 Step156 基準相同、皆非本批觸及範圍。核心契約未變。蛻變的波流 10853310 超進化解禁段原文查無，未臆測。
+
+## Step158
+蛻變的波流 10853310 超進化解禁抽牌減費：查證日文原文「超進化可能ターンならそれらのコスト-1」，それら指抽到的2張（舊筆記誤讀為返回牌堆者減費且條件未寫）。sim draw 動作（自己抽牌）登記 _last_added_hand（對手/雙方抽牌不登記），覆寫加第二 fanfare 分支 condition super_evolve_unlocked>=1（先攻T7/後攻T6）+ cost_reduce_hand target=just_added_hand 只減剛抽到的2張；cost_reduce_hand just_added 比對改身分（dict 相等誤傷同名同費既有手牌）。[近似] 維持18（返回指定仍費用最高啟發式）。test_step158 6項 OK（先攻T6/T7、後攻T5/T6、身分比對、敵抽不登記）；全量 discover 失敗17（11 FAIL+6 ERROR）與 Step157 基準相同。核心契約未變，setup_all 仍 PAUSED。

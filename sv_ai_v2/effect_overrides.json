@@ -9362,6 +9362,20 @@
       ],
       "condition_type": "none",
       "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "cost_reduce_hand",
+        "target": "just_added_hand",
+        "value": 1
+       }
+      ],
+      "condition_metric": "super_evolve_unlocked",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "condition_type": "threshold",
+      "trigger": "fanfare"
      }
     ],
     "evo_keywords": [],
@@ -9373,7 +9387,7 @@
     "蛻變的波流",
     "変わりし流れ"
    ],
-   "reading_notes": "[近似] 使自己手牌中的1張卡片返回牌堆並由牌堆抽取2張卡片，寫為 shuffle_hand_to_deck 1 + draw 2。缺件一：sim 返回的是費用最高者而非指定卡片；缺件二：返回牌堆的卡片消費-1，sim 無牌堆內減費動作；且「如果為已超進化解禁的回合」條件亦未寫（同 10823110，單一 turn 門檻無法同時精確先攻 turn>=7、後攻 turn>=6）。留待終驗複查。",
+   "reading_notes": "法術2費。使自己手牌中的1張卡片返回牌堆並抽取2張卡片；如果為已超進化解禁的回合，抽到的2張卡片消費-1（日文原文「それらのコスト-1」指抽到的卡，非返回牌堆者，Step158 更正舊筆記誤讀）。寫法：fanfare 分支 shuffle_hand_to_deck 1 + draw 2（draw 登記 _last_added_hand），第二分支 condition threshold super_evolve_unlocked>=1（先攻T7/後攻T6）+ cost_reduce_hand target=just_added_hand value=1，只減剛抽到的卡。[近似] 返回牌堆的卡片由玩家指定，sim 以費用最高者近似選擇。",
    "source": "Step95 官方原文"
   },
   {
