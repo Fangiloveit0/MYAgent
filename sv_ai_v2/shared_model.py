@@ -33,8 +33,8 @@
   時應 bump BUFFER_SCHEMA 並由 reset 流程封存舊 buffer，
   避免舊規則樣本污染新訓練。
 
-核心契約不變：ACTION_SIZE=160、GLOBAL_DIM=18、
-hand (9,16)、board (5,16)。
+核心契約：ACTION_SIZE=246、GLOBAL_DIM=32、
+hand (9,24)、board (5,24)（Step214-215）。
 """
 import hashlib
 import json
@@ -54,8 +54,8 @@ POLICY_MODES = ("model", "heuristic")
 DEFAULT_POLICY_MODE = "model"
 BUFFER_REL = os.path.join("data", "sandbox_training_buffer.npz")
 BUFFER_SCHEMA = 2  # Step215
-# 上限樣本數：float16 存 (18+144+80+80+160) 維約 1KB/樣本，
-# 32768 約 32MB，整夜運行不會無界累積（Step62 原則）。
+# 上限樣本數：float16 存 (32+216+120+120+246) 維約 1.5KB/樣本，
+# 32768 約 48MB，整夜運行不會無界累積（Step62 原則）。
 BUFFER_MAX_SAMPLES = 32768
 # Step134 Gemini hydrogen 建議（已驗證採納）
 SANDBOX_LR = 3e-4
@@ -144,6 +144,15 @@ def training_health(metrics, value_ev=None) -> dict:
     _chk("pp_utilization", 0.75, None, "費用利用率")
     _chk("pass_with_play_rate", None, 0.05, "有牌空過率")
     _chk("avg_end_turn", 5.0, 12.0, "平均結束回合")
+    _chk("awr_ess", 0.10, None, "AWR-ESS")
+    if m.get("param_delta") is not None:
+        try:
+            if float(m["param_delta"]) <= 0:
+                alerts.append("param_delta=0 參數未變化")
+        except (TypeError, ValueError): pass
+    if m.get("fingerprint_before") and \
+            m.get("fingerprint_before") == m.get("fingerprint_after"):
+        alerts.append("權重指紋未變化")
     if value_ev is not None:
         try:
             if float(value_ev) < 0.20:
@@ -317,10 +326,12 @@ def masked_policy_distribution(logits, legal_mask,
 
 
 def meaningful_actions(legal_mask):
-    """出牌(<117)/攻擊(127-156)合法動作（進化可選不算）。"""
+    """出牌/攻擊/策動/融合合法動作（進化可選不算）。
+    模型線B：原截157，僅策動/融合可動時防空過不生效。"""
     mask = np.asarray(legal_mask).reshape(-1)
-    return [a for a in range(min(len(mask), 157))
-            if mask[a] > 0 and (a < 117 or a >= 127)]
+    return [a for a in range(len(mask))
+            if mask[a] > 0 and (a < 117 or 127 <= a <= 156
+                                or a >= 160)]
 
 
 def choose_model_action(logits, legal_mask, guard=1.0) -> int:
@@ -644,10 +655,10 @@ def _validate_arrays(arrays) -> bool:
     try:
         n = len(arrays["target"])
         return (
-            arrays["g"].shape == (n, 18)
-            and arrays["hand"].shape == (n, 9, 16)
-            and arrays["my_b"].shape == (n, 5, 16)
-            and arrays["opp_b"].shape == (n, 5, 16)
+            arrays["g"].shape == (n,) + _STATE_SHAPES[0]
+            and arrays["hand"].shape == (n,) + _STATE_SHAPES[1]
+            and arrays["my_b"].shape == (n,) + _STATE_SHAPES[2]
+            and arrays["opp_b"].shape == (n,) + _STATE_SHAPES[3]
             and arrays["pi"].shape[0] == n
             and arrays["pi"].shape[1] == _ACTION_SIZE)
     except Exception:
@@ -916,7 +927,7 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         rng = np.random.default_rng(seed)
         n = len(arrays["target"]); losses = []
         ent_c = entropy_coef(_state.get("total_steps") or 0)
-        ess_list = []; value_ev = None
+        ess_list = []; _ev_z = []; _ev_v = []; _pl = []; _vl = []; _ent = []
         model.train()
         for _step_i in range(max(1, int(steps))):
             idx = rng.integers(0, n, size=min(batch_size, n))
@@ -931,20 +942,20 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             adv = (z - v.detach()).cpu().numpy()
             w_np, ess = awr_weights(adv)
             ess_list.append(ess)
-            if _step_i == 0:
-                _z = z.detach().cpu().numpy()
-                _v = v.detach().cpu().numpy()
-                _var = float(np.var(_z))
-                value_ev = (round(1.0 - float(np.var(_z - _v)) / _var, 4)
-                            if _var > 1e-8 else None)
+            _ev_z.append(z.detach().cpu().numpy())
+            _ev_v.append(v.detach().cpu().numpy())
             w = torch.tensor(w_np.astype(np.float32), device=device)
             act = pi.argmax(dim=-1)
             logp = F.log_softmax(logits, dim=-1)
             policy_loss = -(w * logp.gather(
                 1, act.unsqueeze(1)).squeeze(1)).mean()
             entropy = -(logp.exp() * logp).sum(-1).mean()
+            _value_loss = F.huber_loss(v, z, delta=1.0)
             loss = (policy_loss - ent_c * entropy
-                    + 0.5 * F.huber_loss(v, z, delta=1.0))
+                    + 0.5 * _value_loss)
+            _pl.append(float(policy_loss.detach()))
+            _vl.append(float(_value_loss.detach()))
+            _ent.append(float(entropy.detach()))
             if not torch.isfinite(loss):
                 info["error"] = "loss 非有限值（NaN/Inf），中止不寫入權重"
                 return info
@@ -961,7 +972,15 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                        "last_cumulative_added": int(_cum),
                        "last_lr": lr, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S")})
         save_train_state(_state, base_dir)
+        _z_all = np.concatenate(_ev_z) if _ev_z else np.array([])
+        _v_all = np.concatenate(_ev_v) if _ev_v else np.array([])
+        _var = float(np.var(_z_all)) if _z_all.size else 0.0
+        value_ev = (round(1.0 - float(np.var(_z_all - _v_all)) / _var, 4)
+                    if _var > 1e-8 else None)
         info.update({"ok": True, "steps": len(losses),
+                     "policy_loss": round(sum(_pl)/len(_pl),4) if _pl else None,
+                     "value_loss": round(sum(_vl)/len(_vl),4) if _vl else None,
+                     "train_entropy": round(sum(_ent)/len(_ent),4) if _ent else None,
                      "total_steps": _state["total_steps"],
                      "guard": guard_strength(_state["total_steps"]),
                      "loss": round(sum(losses) / len(losses), 4),

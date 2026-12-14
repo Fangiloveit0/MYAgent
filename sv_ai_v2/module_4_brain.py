@@ -105,9 +105,8 @@ class SVAlphaNetV2(nn.Module):
         # pi 目標在 slot 維度原理上不可學——模型分不出
         # 「打哪張牌」，只能學動作類型先驗。新版以逐項
         # embedding 與目標 embedding 配對打分，輸出仍
-        # ACTION_SIZE=160、動作編碼不變；state_dict 鍵名
-        # 改變，舊權重走 _load_weights 部分載入（trunk/
-        # value 保留、policy head 新初始化），須重訓。
+        # state_dict 鍵名改變，舊權重由 _load_weights
+        # 明確拒載（模型線D，不部分載入），須從零重訓。
         self.ctx_proj = nn.Linear(hidden_dim, 64)
         self.play_hand_proj = nn.Linear(64, 64)
         self.play_target_proj = nn.Linear(64, 64)
@@ -699,6 +698,10 @@ def _action_kind(action: int) -> str:
         return "額外PP"
     if action == 158:
         return "結束回合"
+    if 160 <= action <= 164:
+        return "策動"
+    if 165 <= action <= 245:
+        return "融合"
     return "其他行動"
 
 
@@ -732,8 +735,10 @@ def choose_planned_action(votes, legal_mask, action_q=None,
     mask = np.asarray(legal_mask).reshape(-1)
     # Step26D：159 為保留動作，mask 誤設時亦不可選/不可
     # 計入 meaningful（防呆改選時曾可能建議 159）。
+    # 模型線B：策動160-164/融合165-245亦為合法規劃動作，
+    # 僅保留159排除（原 a<=158 使搜尋永不建議策動/融合）。
     legal = [int(a) for a in np.flatnonzero(mask)
-             if a < len(votes) and a <= 158]
+             if a < len(votes) and a != 159]
     if not legal:
         return 158, {"overridden": False, "allowed_end_turn": True,
                      "meaningful_actions": [],
@@ -1135,38 +1140,52 @@ def episode_reward(env: SVHeadlessEnv) -> dict:
                            env.turn)
 
 
+def _state_dict_mismatch(model, state) -> str | None:
+    """模型線D：載入前完整比對鍵名/形狀，維度不符回錯誤
+    說明、相符回 None。先驗證再載入，避免 load_state_dict
+    部分寫入後才報錯，模型混入舊權重卻假裝載入成功。"""
+    if not isinstance(state, dict):
+        return f"權重不是 state_dict（{type(state).__name__}）"
+    current = model.state_dict()
+    missing = sorted(set(current) - set(state))
+    unexpected = sorted(set(state) - set(current))
+    bad_shape = sorted(
+        k for k in set(current) & set(state)
+        if tuple(getattr(state[k], "shape", ())) !=
+        tuple(current[k].shape))
+    if missing or unexpected or bad_shape:
+        return (f"維度/架構不符（缺 {len(missing)}、多 "
+                f"{len(unexpected)}、形狀不符 {len(bad_shape)}"
+                f"；例：{(bad_shape or missing or unexpected)[:3]}）")
+    return None
+
+
 def _load_weights(model, path, device) -> bool:
-    """載入權重，維度不符/損壞時警告並從零開始（盤點 #18）。"""
+    """載入權重；維度不符/損壞明確拒載回 False，模型不變。
+
+    模型線D（推翻 Step83 部分載入）：特徵/動作維度已變更
+    （GLOBAL 32/ITEM 24/ACTION 246），舊權重部分載入會混入
+    污染參數且呼叫端誤判已載入用於 live/沙盒。一律完整
+    相符才載入，否則明示刪除舊檔從零重訓。"""
     if not os.path.exists(path):
         return False
     try:
         try:
-            state = torch.load(path, map_location=device, weights_only=True)
+            state = torch.load(path, map_location=device,
+                               weights_only=True)
         except TypeError:
             state = torch.load(path, map_location=device)
-        try:
-            model.load_state_dict(state)
-            return True
-        except Exception:
-            # Step83：架構變更（slot-aware policy head）時
-            # 部分載入形狀相符的 trunk/value 權重，policy
-            # head 新初始化；明示須重訓，不假裝完整載入。
-            current = model.state_dict()
-            compatible = {
-                k: v for k, v in dict(state).items()
-                if k in current
-                and getattr(v, "shape", None) == current[k].shape}
-            if not compatible:
-                raise
-            model.load_state_dict(compatible, strict=False)
-            print(f"[Brain V2] 警告：權重架構已變更，部分載入 "
-                  f"{len(compatible)}/{len(current)} 個相容參數"
-                  "（trunk/value），policy head 為新初始化，"
-                  "請重新訓練後再用於 live。", flush=True)
-            return True
+        mismatch = _state_dict_mismatch(model, state)
+        if mismatch:
+            print(f"[Brain V2] 拒載舊權重：{mismatch}。"
+                  "請刪除/備份舊權重後從零重訓，"
+                  "不部分載入。", flush=True)
+            return False
+        model.load_state_dict(state)
+        return True
     except Exception as e:
         print(f"[Brain V2] 警告：權重載入失敗（{e}），改從零訓練。"
-              "若為舊 12 維權重請刪除 data/sv_eval_model_v2.pt。")
+              "若為舊權重請刪除 data/sv_eval_model_v2.pt。")
         return False
 
 
@@ -1219,10 +1238,17 @@ def save_checkpoint(model, optimizer, episode: int,
                     weights_path: str = None):
     """存 live 權重（state_dict）+ 續訓 checkpoint（Step 14）。"""
     path = weights_path or MODEL_WEIGHTS_PATH
-    torch.save(model.state_dict(), path)
-    torch.save({"model": model.state_dict(),
-                "optimizer": optimizer.state_dict() if optimizer else None,
-                "episode": int(episode)}, checkpoint_path(path))
+    # 模型線D：原子寫入，存檔中斷不損壞現役權重/指紋
+    for target, payload in (
+            (path, model.state_dict()),
+            (checkpoint_path(path),
+             {"model": model.state_dict(),
+              "optimizer": optimizer.state_dict()
+              if optimizer else None,
+              "episode": int(episode)})):
+        tmp = target + ".tmp"
+        torch.save(payload, tmp)
+        os.replace(tmp, target)
 
 
 def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
@@ -1235,9 +1261,21 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
         # 強制 weights_only=True 阻斷 pickle 任意代碼執行；舊版
         # checkpoint 若載入失敗僅失去續訓狀態，退回權重檔。
         ckpt = torch.load(path, map_location="cpu", weights_only=True)
-        model.load_state_dict(ckpt["model"])
-        if optimizer is not None and ckpt.get("optimizer"):
-            optimizer.load_state_dict(ckpt["optimizer"])
+        mismatch = _state_dict_mismatch(
+            model, ckpt.get("model") if isinstance(ckpt, dict)
+            else None)
+        if mismatch:
+            print(f"[Brain V2] 拒載舊 checkpoint：{mismatch}，"
+                  "不續訓舊權重。", flush=True)
+            return 0
+        _backup = copy.deepcopy(model.state_dict())
+        try:
+            model.load_state_dict(ckpt["model"])
+            if optimizer is not None and ckpt.get("optimizer"):
+                optimizer.load_state_dict(ckpt["optimizer"])
+        except Exception:
+            model.load_state_dict(_backup)
+            raise
         return int(ckpt.get("episode", 0))
     except Exception as e:
         print(f"[Brain V2] 警告：checkpoint 載入失敗（{e}），改用權重檔。")

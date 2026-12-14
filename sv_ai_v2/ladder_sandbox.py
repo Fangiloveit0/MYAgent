@@ -1859,7 +1859,12 @@ def run_round(state, db, meta_pool=None,
                     "針對性訓練將混入更新）")
                 from shared_model import train_on_sandbox_buffer
                 _tr = train_on_sandbox_buffer(base_dir=base_dir, weights_path=weights_path)
-                log("[天梯沙盒] 模型參數更新：" + (f"{_tr['steps']}步 loss={_tr['loss']} AWR-ESS={_tr.get('awr_ess')} valueEV={_tr.get('value_ev')} 變化={_tr['param_delta']} 指紋{_tr['fingerprint_before']}→{_tr['fingerprint_after']}" if _tr.get("ok") else f"未更新 {_tr.get('error')}"))
+                log("[天梯沙盒] 模型參數更新：" + (f"{_tr['steps']}步 loss={_tr['loss']} policy={_tr.get('policy_loss')} value={_tr.get('value_loss')} entropy={_tr.get('train_entropy')} AWR-ESS={_tr.get('awr_ess')} valueEV={_tr.get('value_ev')} 變化={_tr['param_delta']} 指紋{_tr['fingerprint_before']}→{_tr['fingerprint_after']}" if _tr.get("ok") else f"未更新 {_tr.get('error')}"))
+                if _tr.get("ok"):
+                    from shared_model import training_health as _th2
+                    _h2 = _th2(_tr, value_ev=_tr.get("value_ev"))
+                    if not _h2["ok"]:
+                        log("[監控警戒] " + "；".join(_h2["alerts"]))
             else:
                 log("[天梯沙盒] 警告：回饋樣本存檔失敗："
                     f"{training_store.get('error')}")
