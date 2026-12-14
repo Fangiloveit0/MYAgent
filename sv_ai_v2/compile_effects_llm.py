@@ -398,6 +398,12 @@ class AtomicAction(BaseModel):
     filter_damaged: bool = Field(
         default=False,
         description="只取已受到傷害的從者（當前 hp < max_hp）")
+    # --- Step156 同一隨機目標 ---
+    same_target_as_previous: bool = Field(
+        default=False,
+        description="沿用同分支前一 action 的隨機選取目標"
+                    "（「使1張隨機X獲得A與B」同一張時，"
+                    "第二個 action 填 true）")
 
 
 class ConditionalBranch(BaseModel):
@@ -495,6 +501,11 @@ class CardCompiledSchema(BaseModel):
         default=0, description="受到此值以上傷害時轉變；0=無")
     damage_cap_value: int = Field(
         default=0, description="傷害上限轉變後的點數")
+    # --- Step156 離場消失常駐（90051130 怨靈）---
+    vanish_on_leave: bool = Field(
+        default=False,
+        description="離開戰場時消失：破壞/返回手牌改為消失"
+                    "（不進墓地、不觸發謝幕曲）")
     unusable: bool = Field(
         default=False,
         description="無法使用（90071210/20 未來/過往之核）："
@@ -3954,6 +3965,8 @@ _OVERRIDE_TOP_FIELDS = {
     "fusion_target_names",
     # Step154：傷害上限常駐欄位（巨化熊）
     "damage_cap_threshold", "damage_cap_value",
+    # Step156：離場消失常駐欄位（怨靈）
+    "vanish_on_leave",
 }
 _OVERRIDE_BRANCH_FIELDS = {
     "trigger", "condition_type", "condition_threshold",
@@ -3982,6 +3995,8 @@ _OVERRIDE_ACTION_FIELDS = {
     "remove_last_words", "emblem_branches", "emblem_countdown",
     "target_count_source", "filter_last_words",
     "keyword_pool", "filter_damaged",
+    # Step156：同一隨機目標沿用
+    "same_target_as_previous",
 }
 # Step91：double_attack 納入可授予關鍵字（90034350 宏大的回歸以
 # gain_keyword 授予指定從者；sim 的 Follower.apply_keyword 與

@@ -5150,7 +5150,7 @@
     "魅力飛怪",
     "チャーミングモンスター"
    ],
-   "reading_notes": "常駐突進。謝幕曲土之印+2。超進化時(<sev>)土之秘術2召喚2張魅力飛怪;衍生物即本卡身材4/2,填value=4 hp_value=2 secondary=2。 Step101：召喚的魅力飛怪即本體4/2突進，補keyword=rush。 [近似]召喚的複製體在sim為無effects_v2的token，其謝幕曲（土之印+2）與超進化召喚段無法表達。",
+   "reading_notes": "常駐突進。謝幕曲土之印+2。超進化時(<sev>)土之秘術2召喚2張魅力飛怪;衍生物即本卡身材4/2,填value=4 hp_value=2 secondary=2。 Step101：召喚的魅力飛怪即本體4/2突進，補keyword=rush。 [近似解除 Step156]召喚的複製體經 token_stats 查表帶 effects_v2（謝幕曲土之印+2、超進化土之秘術2再召喚，Step156 補）。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -5457,7 +5457,7 @@
     "迷人的傑作",
     "ラブリーマスターピース"
    ],
-   "reading_notes": "逐段理解:入場曲敵方全體從者6傷;常駐守護;謝幕曲土之秘術2(消耗土印2)給敵主戰者3傷,條件不滿足不發;超進化時召喚1張迷人的傑作(本體4/8,故value4 hp8數量1)。進化文同含守護/謝幕曲。 Step101：召喚的迷人的傑作即本體4/8守護，補keyword=ward。 [近似]召喚的複製體在sim為無effects_v2的token，其謝幕曲（土之秘術2敵主戰者3傷）無法表達。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "逐段理解:入場曲敵方全體從者6傷;常駐守護;謝幕曲土之秘術2(消耗土印2)給敵主戰者3傷,條件不滿足不發;超進化時召喚1張迷人的傑作(本體4/8,故value4 hp8數量1)。進化文同含守護/謝幕曲。 Step101：召喚的迷人的傑作即本體4/8守護，補keyword=ward。 [近似解除 Step156]召喚的複製體經 token_stats 查表帶 effects_v2（謝幕曲土之秘術2敵主戰者3傷、超進化再召喚，Step156 補）。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -7053,7 +7053,7 @@
     "野性的播報員",
     "ワイルドキャスター"
    ],
-   "reading_notes": "逐段理解:入場曲召喚解析的創造物1;爆能強化5額外召喚神祕的創造物1;常駐當自己創造物從者進場時使其獲得突進。Step87補完:ally_follower_entered加event_filter_trait=創造物,gain_keyword rush target=entered_follower精確作用於剛進場的創造物。 Step101：爆能召喚的神祕的創造物官方為4/5守護，補keyword=ward。 [近似]召喚的解析的創造物官方90071130進場時抽1，sim summoned token無effects_v2，該進場效果無法表達。",
+   "reading_notes": "逐段理解:入場曲召喚解析的創造物1;爆能強化5額外召喚神祕的創造物1;常駐當自己創造物從者進場時使其獲得突進。Step87補完:ally_follower_entered加event_filter_trait=創造物,gain_keyword rush target=entered_follower精確作用於剛進場的創造物。 Step101：爆能召喚的神祕的創造物官方為4/5守護，補keyword=ward。 [近似解除 Step156]召喚的解析的創造物（官方90071130）經 token_stats 查表帶 self_entered 抽1（Step156 補）。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -14243,7 +14243,7 @@
    ],
    "mode": "replace",
    "source": "Step101 重核（官方原文）",
-   "reading_notes": "逐段理解:入場曲召喚心契的犬伴與好奇的探鼠各1;探鼠官方1/1突進、犬伴官方2/3（Step101修正筆記；召喚身材皆已正確，探鼠補keyword=rush）。 [近似]召喚的犬伴在sim為無effects_v2的token，其進化效果無法表達（入場曲召喚神域的物證，召喚本就不觸發；探鼠進場條件+2/+1自 Step139 token_stats 已表達，Step151 實跑驗證）。超進化時自己其他全部從者+2/+0(不含自身)。",
+   "reading_notes": "逐段理解:入場曲召喚心契的犬伴與好奇的探鼠各1;探鼠官方1/1突進、犬伴官方2/3（Step101修正筆記；召喚身材皆已正確，探鼠補keyword=rush）。 [近似解除 Step156]召喚的犬伴經 token_stats 查表帶進化分支（條件召喚探鼠，Step156 補；入場曲召喚神域的物證，召喚本就不觸發）。超進化時自己其他全部從者+2/+0(不含自身)。",
    "effects": {
     "target_mode": "none",
     "keywords": [],
@@ -15771,7 +15771,8 @@
         "keyword": "rush",
         "target": "random_my_follower",
         "target_count": 1,
-        "value": 0
+        "value": 0,
+        "same_target_as_previous": true
        }
       ],
       "condition_type": "none",
@@ -15803,7 +15804,7 @@
     "長居守墓人",
     "永住の墓守"
    ],
-   "reading_notes": "[近似]入場曲：召喚1張『腐臭的殭屍』（衍生物從者2/2，90051140）。當自己場上的卡片消失時（ally_card_vanished，前例11054110），在自己的回合中：使1張隨機的『死者』特徵從者獲得+2/+2與。缺件：+2/+2 與疾馳為兩個獨立隨機選取，可能落在不同從者上；官網為同一張從者同時獲得兩者，終驗複查。進化時：召喚1張『神域的物證』。",
+   "reading_notes": "[近似解除 Step156]入場曲：召喚1張『腐臭的殭屍』（衍生物從者2/2，90051140）。當自己場上的卡片消失時（ally_card_vanished，前例11054110），在自己的回合中：使1張隨機的『死者』特徵從者獲得+2/+2與突進，同一張（gain_keyword 標 same_target_as_previous 沿用前一隨機選取，Step156 落地）。進化時：召喚1張『神域的物證』。",
    "source": "Step98 官方原文"
   },
   {
@@ -16064,7 +16065,7 @@
     "残思探偵・ノクターン",
     "殘思偵探·洛克塔"
    ],
-   "reading_notes": "入場曲召喚1張怨靈1/1並使其獲得必殺。當自己卡片在戰場消失且為自己回合,召喚1張骷髏士兵1/1使其+2/+4並獲得守護。進化時加1張聽取遺言入手。Step87補完:授予/增益目標改just_summoned;消失觸發改trigger=ally_card_vanished加event_own_turn,去除partial/unsupported。 Step101：召喚的怨靈官方90051130為1/1疾馳，補keyword=storm。 [近似]召喚的怨靈在sim為無effects_v2的token，其離場/回合結束消失效果無法表達（怨靈本體條目另見批次B）。",
+   "reading_notes": "入場曲召喚1張怨靈1/1並使其獲得必殺。當自己卡片在戰場消失且為自己回合,召喚1張骷髏士兵1/1使其+2/+4並獲得守護。進化時加1張聽取遺言入手。Step87補完:授予/增益目標改just_summoned;消失觸發改trigger=ally_card_vanished加event_own_turn,去除partial/unsupported。 Step101：召喚的怨靈官方90051130為1/1疾馳，補keyword=storm。 [近似解除 Step156]召喚的怨靈經 token_stats 查表帶 effects_v2（vanish_on_leave＋回合結束消失，Step156 補）。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -18064,14 +18065,15 @@
     "keywords": [
      "storm"
     ],
-    "target_mode": "none"
+    "target_mode": "none",
+    "vanish_on_leave": true
    },
    "mode": "replace",
    "names": [
     "怨靈",
     "ゴースト"
    ],
-   "reading_notes": "逐段理解:常駐疾馳storm，進化文亦同；自己的回合結束時使這張卡片消失(end_of_turn分支banish_follower target=self，消失不進墓地、不觸發謝幕曲)。[近似] 『離開戰場時消失』無對應機制可寫:mark_vanish 並非離場消失旗標，而是 10704110 特別註記目標‧赫萊哈妮的攻擊時效果(標記交戰對象無法攻擊並於其持有者回合結束時消失)；頂層欄位與 TriggerType 均無 leaves-play/vanish_on_leave 機制。sim 被破壞的怨靈會進墓地，若怨靈在回合結束前被破壞/返回，sim 會誤計墓地+1；待 schema 擴充離場消失旗標時補。官方原文：official_cht/ja 90051130，技能『【疾馳】/離開戰場時，使這張卡片消失。/自己的回合結束時，使這張卡片消失。』 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "逐段理解:常駐疾馳storm，進化文亦同；自己的回合結束時使這張卡片消失(end_of_turn分支banish_follower target=self，消失不進墓地、不觸發謝幕曲)。[近似解除 Step156] 『離開戰場時消失』以頂層 vanish_on_leave=true 建模：被破壞/返回手牌改為消失（不進墓地、不入亡者召還池、不觸發謝幕曲，改發消失觸發）；沉默清除此旗標。官方原文：official_cht/ja 90051130，技能『【疾馳】/離開戰場時，使這張卡片消失。/自己的回合結束時，使這張卡片消失。』 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
   {

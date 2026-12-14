@@ -146,7 +146,7 @@ class Step153Test(unittest.TestCase):
             ov = json.load(fh)["overrides"]
         n = sum(1 for e in ov
                 if "[近似]" in (e.get("reading_notes") or ""))
-        self.assertEqual(n, 28)  # Step155 再清3筆；原 Step154 再清 2 筆
+        self.assertEqual(n, 21)  # Step156 再清7筆；原 Step155 再清3筆；原 Step154 再清 2 筆
         for name in ("陶醉的研究者", "佇天《倒吊人》‧羅弗拉德",
                      "優雅的照護者"):
             self.assertNotIn("[近似]",

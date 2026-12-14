@@ -61,7 +61,23 @@ TOKEN_STAT_MAP = {
                                 "secondary_value": 1}]}]}},
     "心契的犬伴": {"atk": 2, "hp": 3, "cost": 4,
                    "keywords": ["storm"],
-                   "source": "official 11013110 Step139"},
+                   "source": "official 11013110 Step139/156",
+                   "effects_v2": {
+                       "target_mode": "none",
+                       "keywords": ["storm"], "branches": [
+                           {"trigger": "evolve",
+                            "condition_type": "threshold",
+                            "condition_metric":
+                                "my_other_board_original_cost_1_count",
+                            "condition_op": ">=",
+                            "condition_threshold": 2,
+                            "actions": [{
+                                "action_type": "summon_follower",
+                                "token_name": "好奇的探鼠",
+                                "secondary_value": 1,
+                                "value": 1, "hp_value": 1,
+                                "keyword": "rush",
+                                "side": "my"}]}]}},
     # Step154：巨化熊複本（10711110 入場曲召喚同名 6/6；
     # 官方突進/守護＋受到4點以上傷害轉變為3點，費用未知
     # 不臆測 cost=None；召喚不觸發入場曲故 branches 空）。
@@ -134,10 +150,79 @@ TOKEN_STAT_MAP = {
     "守護者巨像": {"atk": 3, "hp": 3, "cost": 3,
                   "keywords": ["ward"],
                   "source": "official_cht/ja 90031120"},
-    # 怨靈（90051130，1費1/1疾馳）。官方另有離場／己方回合結束
-    # 消失效果，本次範圍只補身材與關鍵字，不寫 effects_v2。
+    # 怨靈（90051130，1費1/1疾馳）。Step156 補 effects_v2：
+    # 離開戰場時消失（vanish_on_leave）＋自己回合結束消失，
+    # 被召喚的怨靈複本亦然。
     "怨靈": {"atk": 1, "hp": 1, "cost": 1, "keywords": ["storm"],
-            "source": "official_cht/ja 90051130"},
+            "source": "official_cht/ja 90051130 Step156",
+            "effects_v2": {
+                "target_mode": "none", "keywords": ["storm"],
+                "vanish_on_leave": True, "branches": [
+                    {"trigger": "end_of_turn",
+                     "condition_type": "none",
+                     "actions": [{
+                         "action_type": "banish_follower",
+                         "target": "self"}]}]}},
+    # Step156：魅力飛怪複本（10732110 超進化召喚同名 4/2 突進；
+    # 謝幕曲土之印+2、超進化土之秘術2再召喚2張，費用未知
+    # cost=None 不臆測；召喚不觸發入場曲，本卡無入場曲）。
+    "魅力飛怪": {"atk": 4, "hp": 2, "cost": None,
+                 "keywords": ["rush"],
+                 "source": "official 10732110 Step156",
+                 "effects_v2": {
+                     "target_mode": "none", "keywords": ["rush"],
+                     "branches": [
+                         {"trigger": "last_words",
+                          "condition_type": "none",
+                          "actions": [{
+                              "action_type": "add_earth_sigil",
+                              "value": 2}]},
+                         {"trigger": "super_evolve",
+                          "condition_type": "earth_rite",
+                          "condition_threshold": 2,
+                          "actions": [{
+                              "action_type": "summon_follower",
+                              "token_name": "魅力飛怪",
+                              "secondary_value": 2, "value": 4,
+                              "hp_value": 2, "keyword": "rush",
+                              "side": "my"}]}]}},
+    # Step156：迷人的傑作複本（10734120 超進化召喚同名 4/8 守護；
+    # 謝幕曲土之秘術2敵主戰者3傷，費用未知 cost=None；
+    # 召喚不觸發入場曲，故不帶 fanfare 全體6傷）。
+    "迷人的傑作": {"atk": 4, "hp": 8, "cost": None,
+                   "keywords": ["ward"],
+                   "source": "official 10734120 Step156",
+                   "effects_v2": {
+                       "target_mode": "none",
+                       "keywords": ["ward"], "branches": [
+                           {"trigger": "last_words",
+                            "condition_type": "earth_rite",
+                            "condition_threshold": 2,
+                            "actions": [{
+                                "action_type": "dmg_face",
+                                "target": "opp_leader",
+                                "value": 3}]},
+                           {"trigger": "super_evolve",
+                            "condition_type": "none",
+                            "actions": [{
+                                "action_type": "summon_follower",
+                                "token_name": "迷人的傑作",
+                                "secondary_value": 1, "value": 4,
+                                "hp_value": 8, "keyword": "ward",
+                                "side": "my"}]}]}},
+    # Step156：解析的創造物（90071130，1/1，進入戰場時抽1；
+    # 被召喚亦觸發 self_entered，費用未知 cost=None）。
+    "解析的創造物": {"atk": 1, "hp": 1, "cost": None,
+                     "keywords": [],
+                     "source": "official 90071130 Step156",
+                     "effects_v2": {
+                         "target_mode": "none", "keywords": [],
+                         "branches": [
+                             {"trigger": "self_entered",
+                              "condition_type": "none",
+                              "actions": [{
+                                  "action_type": "draw",
+                                  "value": 1}]}]}},
     # 費心的雜役（11031110，3費3/3守護）。非 is_token 真卡，
     # 為 11033110 召喚對象；入場曲（召喚神域的物證）與護符
     # 策動 +1/+1 效果本次不寫，條目只供召喚查表。
