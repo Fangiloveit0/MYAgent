@@ -7871,9 +7871,9 @@
         "target": "self"
        }
       ],
-      "condition_threshold": 6,
+      "condition_threshold": 1,
       "condition_type": "threshold",
-      "condition_metric": "turn",
+      "condition_metric": "super_evolve_unlocked",
       "condition_op": ">=",
       "trigger": "fanfare"
      },
@@ -7917,7 +7917,7 @@
     "沖田總司",
     "沖田総司"
    ],
-   "reading_notes": "[近似] 突進已寫。入場曲「如果為已超進化解禁的回合，使這張卡片進化」：sim 超進化解禁為先攻 turn>=7、後攻 turn>=6，單一門檻無法同時精確，取 turn>=6，先攻第6回合會提早一回合進化，留待終驗複查。交戰時對交戰對象造成3點傷害寫為 strike + target attacker；已進化時再追加2次（共3次），依 Step75 F2 規則，基本與 evolved_only 分支互斥。",
+   "reading_notes": "[近似解除 Step149] 突進已寫。入場曲「如果為已超進化解禁的回合，使這張卡片進化」改用 super_evolve_unlocked metric（先攻T7/後攻T6），不再以 turn>=6 近似。交戰時對交戰對象造成3點傷害寫為 strike + target attacker；已進化時再追加2次（共3次），依 Step75 F2 規則，基本與 evolved_only 分支互斥。",
    "source": "Step95 官方原文"
   },
   {
@@ -10956,7 +10956,7 @@
    ],
    "mode": "replace",
    "source": "Step101 重核（官方原文）",
-   "reading_notes": "逐段理解:入場曲召喚1張戰慄的海賊旗(護符衍生物身材填0)。進化時生成1張黃金之靴入手。 Step101：召喚的戰慄的海賊旗為護符衍生物，補filter_type=amulet（原缺，sim會誤建成1/1從者）。 [近似]海賊旗官方90021210為倒數7護符，使用法術時倒數-1、謝幕曲敵主戰者2傷；sim護符召喚分支建倒數None且無effects_v2，倒數/謝幕曲/法術減倒數皆無法表達。",
+   "reading_notes": "逐段理解:入場曲召喚1張戰慄的海賊旗(護符衍生物身材填0)。進化時生成1張黃金之靴入手。 Step101：召喚的戰慄的海賊旗為護符衍生物，補filter_type=amulet（原缺，sim會誤建成1/1從者）。 [近似解除 Step149]海賊旗倒數7/法術減倒數/謝幕曲2傷已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地、筆記未同步）。",
    "effects": {
     "target_mode": "none",
     "keywords": [],
@@ -11023,7 +11023,7 @@
    ],
    "mode": "replace",
    "source": "Step101 重核（官方原文）",
-   "reading_notes": "逐段理解:常駐突進。入場曲召喚1張戰慄的海賊旗(身材填0),生成1張黃金之杯入手。 Step101：召喚的戰慄的海賊旗為護符衍生物，補filter_type=amulet（原缺，sim會誤建成1/1從者）。 [近似]海賊旗官方90021210為倒數7護符，使用法術時倒數-1、謝幕曲敵主戰者2傷；sim護符召喚分支建倒數None且無effects_v2，倒數/謝幕曲/法術減倒數皆無法表達。",
+   "reading_notes": "逐段理解:常駐突進。入場曲召喚1張戰慄的海賊旗(身材填0),生成1張黃金之杯入手。 Step101：召喚的戰慄的海賊旗為護符衍生物，補filter_type=amulet（原缺，sim會誤建成1/1從者）。 [近似解除 Step149]海賊旗倒數7/法術減倒數/謝幕曲2傷已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地、筆記未同步）。",
    "effects": {
     "target_mode": "none",
     "keywords": [
@@ -11111,7 +11111,7 @@
    ],
    "mode": "replace",
    "source": "Step101 重核（官方原文）",
-   "reading_notes": "逐段理解:入場曲指定1敵從者打3,召喚1張戰慄的海賊旗(護符衍生物)。進化時重複入場曲。超進化時生成黃金短劍與黃金首飾各1入手且兩者消費變0。Step87補完:海賊旗summon filter_type=amulet;超進化兩張add_to_hand generated_cost=0。 [近似]召喚的戰慄的海賊旗官方90021210為倒數7護符，使用法術時倒數-1、謝幕曲敵主戰者2傷；sim護符召喚分支建倒數None且無effects_v2，倒數/謝幕曲/法術減倒數皆無法表達。（Step101重核標記）",
+   "reading_notes": "逐段理解:入場曲指定1敵從者打3,召喚1張戰慄的海賊旗(護符衍生物)。進化時重複入場曲。超進化時生成黃金短劍與黃金首飾各1入手且兩者消費變0。Step87補完:海賊旗summon filter_type=amulet;超進化兩張add_to_hand generated_cost=0。 [近似解除 Step149]海賊旗倒數7/法術減倒數/謝幕曲2傷已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地、筆記未同步）。",
    "effects": {
     "branches": [
      {
@@ -11240,7 +11240,7 @@
     "黃金時代",
     "アージュドール"
    ],
-   "reading_notes": "法術:召喚1張戰慄的海賊旗(護符衍生物,身材不知填0)並給敵全體從者2傷。爆能強化6:改為召喚2張、4傷;以基礎branch+enhance額外召喚1與額外全體2傷等值編碼(總量相同,順序/場格近似)。 Step101：兩段召喚的戰慄的海賊旗皆補filter_type=amulet（原缺，sim會誤建成1/1從者）。 [近似]海賊旗官方90021210為倒數7護符，使用法術時倒數-1、謝幕曲敵主戰者2傷；sim護符召喚分支建倒數None且無effects_v2，倒數/謝幕曲/法術減倒數皆無法表達。",
+   "reading_notes": "法術:召喚1張戰慄的海賊旗(護符衍生物,身材不知填0)並給敵全體從者2傷。爆能強化6:改為召喚2張、4傷;以基礎branch+enhance額外召喚1與額外全體2傷等值編碼(總量相同,順序/場格近似)。 Step101：兩段召喚的戰慄的海賊旗皆補filter_type=amulet（原缺，sim會誤建成1/1從者）。 [近似解除 Step149]海賊旗倒數7/法術減倒數/謝幕曲2傷已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地、筆記未同步）。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -11282,7 +11282,7 @@
     "逆行の咎人・バルバロス",
     "逆行的罪人·芭芭蘿絲"
    ],
-   "reading_notes": "逐段理解:常駐疾馳;入場曲召喚1張戰慄的海賊旗(護符衍生物filter_type=amulet,身材0/0沿用),再使自己全部戰慄的海賊旗倒數-5(adjust_countdown value=-5 filter_name=戰慄的海賊旗同名全體,含剛召喚者,同branch順序)。Step87補完:護符召喚與同名倒數調整皆已表達,無partial。 [近似]戰慄的海賊旗官方90021210為倒數7護符、謝幕曲敵主戰者2傷；sim召喚的護符倒數為None，adjust_countdown只作用於倒數非None實體，故-5調整與謝幕曲皆不生效，倒數/謝幕曲/法術減倒數皆無法表達。（Step101重核標記）",
+   "reading_notes": "逐段理解:常駐疾馳;入場曲召喚1張戰慄的海賊旗(護符衍生物filter_type=amulet,身材0/0沿用),再使自己全部戰慄的海賊旗倒數-5(adjust_countdown value=-5 filter_name=戰慄的海賊旗同名全體,含剛召喚者,同branch順序)。Step87補完:護符召喚與同名倒數調整皆已表達,無partial。 [近似解除 Step149]海賊旗倒數7/法術減倒數/謝幕曲2傷已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地、筆記未同步）。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -18878,7 +18878,7 @@
     "新約‧白之章",
     "新約・白の章"
    ],
-   "reading_notes": "逐段理解:倒數護符，頂層countdown=1；謝幕曲回復自己的主戰者1點生命值，召喚1張『新約‧黑之章』到自己的戰場上(summon_follower filter_type=amulet，沿用神域的物證前例)。[近似] 被召喚的黑之章倒數為空且無效果，黑白鏈條中斷:sim 護符召喚路徑以 countdown=None 登記實體且 effects_v2 分支為空(僅神域的物證例外)，召喚動作無 countdown 欄位，adjust_countdown 亦跳過 countdown 為 None 的實體；被召喚的黑之章費用亦以預設 1 計(官方 3 費)。待生成護符倒數/效果建模時修正。官方原文：official_cht/ja 90074210，技能『/回復自己的主戰者1點生命值。召喚1張『新約‧黑之章』到自己的戰場上。』",
+   "reading_notes": "逐段理解:倒數護符，頂層countdown=1；謝幕曲回復自己的主戰者1點生命值，召喚1張『新約‧黑之章』到自己的戰場上(summon_follower filter_type=amulet，沿用神域的物證前例)。[近似解除 Step149] 被召喚的黑/白之章倒數1、謝幕曲鏈條與官方3費已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地倒數/效果、Step149 補費用，筆記未同步）。官方原文：official_cht/ja 90074210，技能『/回復自己的主戰者1點生命值。召喚1張『新約‧黑之章』到自己的戰場上。』",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -18918,7 +18918,7 @@
     "新約‧黑之章",
     "新約・黒の章"
    ],
-   "reading_notes": "逐段理解:倒數護符，頂層countdown=1；謝幕曲給予敵方的主戰者1點傷害，召喚1張『新約‧白之章』到自己的戰場上(summon_follower filter_type=amulet，沿用神域的物證前例)。[近似] 被召喚的白之章倒數為空且無效果，黑白鏈條中斷:sim 護符召喚路徑以 countdown=None 登記實體且 effects_v2 分支為空(僅神域的物證例外)，召喚動作無 countdown 欄位，adjust_countdown 亦跳過 countdown 為 None 的實體；被召喚的白之章費用亦以預設 1 計(官方 3 費)。待生成護符倒數/效果建模時修正。官方原文：official_cht/ja 90074220，技能『/給予敵方的主戰者1點傷害。召喚1張『新約‧白之章』到自己的戰場上。』",
+   "reading_notes": "逐段理解:倒數護符，頂層countdown=1；謝幕曲給予敵方的主戰者1點傷害，召喚1張『新約‧白之章』到自己的戰場上(summon_follower filter_type=amulet，沿用神域的物證前例)。[近似解除 Step149] 被召喚的黑/白之章倒數1、謝幕曲鏈條與官方3費已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地倒數/效果、Step149 補費用，筆記未同步）。官方原文：official_cht/ja 90074220，技能『/給予敵方的主戰者1點傷害。召喚1張『新約‧白之章』到自己的戰場上。』",
    "source": "Step101 重核（官方原文）"
   },
   {

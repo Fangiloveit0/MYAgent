@@ -140,3 +140,6 @@ Gemini hydrogen三次諮詢（架構/獎勵課程/驗證停止）採納實作：
 
 ## Step148
 檢索關鍵字過濾修正：_card_filter_ok 此前忽略 filter_keyword，tutor 檢索「擁有【必殺】的復仇者從者」會抓到無必殺卡（屈辱的流放/束刃的罪人‧卡托司瑞德 2 筆覆寫註記已同步）。修：手牌/牌堆卡 filter 檢查本體常駐關鍵字（card.keywords+effects_v2.keywords，與 Follower 初始化一致），進化專屬 evo_keywords 不計（牌堆中未進化），last_words 沿用謝幕曲分支判定。實跑 test_step148 3項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step149
+進化/超進化解禁 metric＋具名倒數護符召喚鏈稽核：新增 evolve_unlocked（先攻T5/後攻T4）/super_evolve_unlocked（先攻T7/後攻T6）metric（sim _metric＋compile ValueSource），沖田總司入場曲由 turn>=6 近似（先攻T6提早一回合誤觸進化）改 super_evolve_unlocked>=1。稽核發現戰慄的海賊旗（倒數7/法術減倒數/謝幕曲2傷）與新約黑/白之章（倒數1謝幕曲互召鏈）早已由 Step111 AMULET_SUMMON_MAP 建模但覆寫筆記未同步，實跑驗證召喚/法術 tick/歸零破壞/逆行 -5 調整/黑白鏈後清除 7 筆過時 [近似]；另補黑/白之章官方 3 費（原召喚預設 1 費誤計原始消費條件，AMULET_SUMMON_MAP 新增 cost 欄）。[近似] 60→52。實跑 test_step149 6項 OK，回歸 step148/144/142/141/140/139/137/136/87/75 共75項 OK。核心契約未變，setup_all 仍 PAUSED。
