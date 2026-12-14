@@ -251,7 +251,7 @@ def score_board_candidates(ranked: list, ocr_atk=None, ocr_hp=None,
     scored = []
     for entry in ranked or []:
         card = entry.get("card") or {}
-        if card.get("type") == "spell":
+        if card.get("type") in ("spell", 4, "法術"):  # Step190 數字類型
             continue
         bonus = stat_match_bonus(card, ocr_atk, ocr_hp, ocr_cost)
         scored.append({**entry, "stat_bonus": bonus,
