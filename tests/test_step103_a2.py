@@ -95,20 +95,20 @@ def _key_card():
 
 def _sb_card(name, cost, atk=0, hp=0, threshold=None):
     """擁有【魔力增幅時】的手牌卡：每次增幅 cost_reduce_self 1
-    且 gain_evidence 1（計數用，證明觸發次數）；threshold 給定時
+    且 gain_faith 1（計數用，證明觸發次數；Step136 起證據為場上護符攜帶數，不再作自由計數器）；threshold 給定時
     另加一條 spellboost 計數門檻分支。"""
     branches = [
         {"trigger": "hand_spellboost", "condition_type": "none",
          "actions": [{"action_type": "cost_reduce_self", "value": 1}]},
         {"trigger": "hand_spellboost", "condition_type": "none",
-         "actions": [{"action_type": "gain_evidence", "value": 1}]},
+         "actions": [{"action_type": "gain_faith", "value": 1}]},
     ]
     if threshold is not None:
         branches.append(
             {"trigger": "hand_spellboost",
              "condition_type": "spellboost",
              "condition_threshold": threshold,
-             "actions": [{"action_type": "gain_evidence",
+             "actions": [{"action_type": "gain_faith",
                           "value": 10}]})
     return _card(name, atk=atk, hp=hp, cost=cost, type="spell",
                  branches=branches)
@@ -124,7 +124,7 @@ def _env():
     env.turn = 7
     env.max_pp = [10, 10]
     env.cur_pp = [10, 10]
-    env.evidence_count = [0, 0]
+    env.faith_count = [0, 0]
     return env
 
 
@@ -239,14 +239,14 @@ class TestStep103A2SpellboostHandSingle(unittest.TestCase):
         plain_c = _hand_card(env, "普通從者")
         self.assertEqual(big.get("spellboost_count"), 4)
         self.assertEqual(big.get("cost_reduction"), 4)
-        self.assertEqual(env.evidence_count[0], 4)
+        self.assertEqual(env.faith_count[0], 4)
         self.assertEqual(cheap.get("spellboost_count", 0), 0)
         self.assertEqual(cheap.get("cost_reduction", 0), 0)
         self.assertEqual(plain_c.get("spellboost_count", 0), 0)
 
     def test_spellboost_single_effect_fires_four_times(self):
         # 【魔力增幅時】效果確實觸發 4 次：cost_reduce_self 累積
-        # 4（非只加數字），gain_evidence 計數亦為 4。
+        # 4（非只加數字），gain_faith 計數亦為 4。
         env = _env()
         sb = _sb_card("增幅卡", cost=3)
         env.hands[0] = [sb]
@@ -255,11 +255,11 @@ class TestStep103A2SpellboostHandSingle(unittest.TestCase):
         sb = _hand_card(env, "增幅卡")
         self.assertEqual(sb.get("spellboost_count"), 4)
         self.assertEqual(sb.get("cost_reduction"), 4)
-        self.assertEqual(env.evidence_count[0], 4)
+        self.assertEqual(env.faith_count[0], 4)
 
     def test_spellboost_single_threshold_sees_new_count(self):
         # 計數先加滿再逐次觸發：門檻 4 的分支在 4 次觸發中皆
-        # 讀到新計數 4，額外效果發動 4 次（gain_evidence +40）。
+        # 讀到新計數 4，額外效果發動 4 次（gain_faith +40）。
         env = _env()
         sb = _sb_card("門檻增幅卡", cost=3, threshold=4)
         env.hands[0] = [sb]
@@ -268,7 +268,7 @@ class TestStep103A2SpellboostHandSingle(unittest.TestCase):
         sb = _hand_card(env, "門檻增幅卡")
         self.assertEqual(sb.get("spellboost_count"), 4)
         # 4 次基礎觸發 + 4 次門檻觸發（每次 +10）
-        self.assertEqual(env.evidence_count[0], 4 + 40)
+        self.assertEqual(env.faith_count[0], 4 + 40)
 
     def test_spellboost_single_no_target_noop(self):
         # 手牌無【魔力增幅時】卡時不發動、不報錯。
@@ -280,7 +280,7 @@ class TestStep103A2SpellboostHandSingle(unittest.TestCase):
             _key_card(), trigger="evolve", owner=0)
         self.assertEqual(plain.get("spellboost_count", 0), 0)
         self.assertEqual(spell.get("spellboost_count", 0), 0)
-        self.assertEqual(env.evidence_count[0], 0)
+        self.assertEqual(env.faith_count[0], 0)
 
 
 if __name__ == "__main__":

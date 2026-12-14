@@ -75,6 +75,8 @@ TriggerType = Literal[
     "leader_healed",     # 自己主戰者回復生命時
     "ally_attack",       # 自己的從者攻擊時（紋章）
     "self_buffed",       # 此卡攻/血因+增加時
+    # --- Step136 新增 ---
+    "banished",          # 此卡在戰場消失時（非破壞離場，如理想鄉‧尼坎赫亞；策動耗盡證據歸零為破壞，不觸發）
 ]
 
 ConditionType = Literal[
@@ -87,7 +89,7 @@ ConditionType = Literal[
     "super_evolved_state",  # 通用：處於超進化狀態分支
     "spellboost",           # 巫師：魔力增幅次數 >= threshold
     # --- Step 22 新增 ---
-    "evidence",   # 證據：evidence_count 計數器 >= threshold（近似，見 sim）
+    "evidence",   # 證據：場上證據護符攜帶數 >= threshold（Step136；非回合累積計數器）
     "rally",      # 連携：累計進場從者數 >= threshold
     "fusion",     # 融合：fusion_count >= threshold（近似，見 sim）
     "threshold",  # 通用門檻：condition_metric 以 condition_op 比較 threshold
@@ -225,7 +227,7 @@ ActionType = Literal[
     "shuffle_hand_to_deck", # value 張手牌洗回牌庫（rng 隨機近似）
     "steal_follower",       # 奪取 target 敵方從者操控權
     "gain_max_hp",          # 我方主戰者生命上限 +value 並回復 value
-    "gain_evidence",        # 證據計數器 +value
+    "gain_evidence",        # 場上證據護符攜帶數 +value（負值消耗，歸零破壞該護符）
     "fuse",                 # 融合近似：消耗手牌 value 張從者，fusion_count+value
     # --- Step34A 新增（附加值，舊 cards.json 不含亦可讀）---
     "gain_ep",              # 進化點 EP +value（sim 上限 2，見 module_2）
@@ -233,7 +235,7 @@ ActionType = Literal[
     # --- Step70 新增 ---
     "evolve_follower",      # 使 target 從者進化（+2/+2，不耗 EP）
     "super_evolve_follower",  # 使 target 從者超進化（+3/+3，不耗 SEP）
-    "reanimate",            # 亡者召還：value=原始費用上限，secondary=次數
+    "reanimate",            # 亡者召還：value=原始費用上限，secondary=次數（已被破壞從者最高費用層遞補，同名複本）
     "destroy_amulet",       # 破壞護符（target 決定陣營/全體/隨機）
     "remove_keyword",       # 移除 target 的 keyword
     "gain_faith",           # 信仰值 +value
@@ -1908,6 +1910,9 @@ def _extract_actions(segment: str, token_stat_map=None):
         acts.append(_act("gain_max_hp", _n(m.group(1))))
     if m := re.search(r"證據\+" + _NUM, seg):
         acts.append(_act("gain_evidence", _n(m.group(1))))
+    if m := re.search(r"證據-" + _NUM, seg):
+        # Step136：證據-N 為消耗場上證據護符攜帶數
+        acts.append(_act("gain_evidence", -_n(m.group(1))))
     if m := re.search(r"將手牌中" + _NUM
                       + r"張(?:從者|法術|護符|卡片)與此卡融合", seg):
         acts.append(_act("fuse", _n(m.group(1))))

@@ -365,7 +365,8 @@ def count_earth_sigils(board_cards: list[dict]) -> int:
 
 
 # Step 25A: live 計數器（證據/連携/融合）合理上限，防推估灌水。
-# 證據基線約等於自己回合數（<=15）加 gain_evidence 額外增益；
+# Step136：證據是場上證據護符攜帶數，只依觀測到的證據護符
+# 進場/消耗/消失推估，不再以回合數為基線；
 # 連携為累計進場從者數（衍生物可超過牌組張數）；融合為累計
 # 素材數（sim 語意：fuse value，非融合事件次數）。
 MAX_EVIDENCE = 30
@@ -388,7 +389,7 @@ def card_counter_effects(card) -> dict:
     實機融合亦可選擇不融合，曝光不等於已融合）。
     """
     result = {"gain_evidence": 0, "fuse_materials": 0,
-              "conditional": False}
+              "conditional": False, "evidence_banish": False}
     if not isinstance(card, dict):
         return result
     v2 = card.get("effects_v2") or {}
@@ -414,7 +415,9 @@ def card_counter_effects(card) -> dict:
             continue
         acts = [a for a in br.get("actions", []) or []
                 if isinstance(a, dict)
-                and a.get("action_type") in ("gain_evidence", "fuse")]
+                and a.get("action_type") in (
+                    "gain_evidence", "fuse", "summon_follower",
+                    "banish_amulet")]
         if not acts:
             continue  # 不標 seen：後選項的計數效果仍可計
         if group > 0:
@@ -424,34 +427,34 @@ def card_counter_effects(card) -> dict:
         if br.get("condition_type", "none") not in (None, "none"):
             result["conditional"] = True
         for act in acts:
-            value = clamp_int(act.get("value", 1), 0, 9, 1)
             if act["action_type"] == "gain_evidence":
-                result["gain_evidence"] += value
-            else:
-                result["fuse_materials"] += value
+                # Step136：gain_evidence 為場上證據護符攜帶數
+                # 增減（負值消耗），保留正負號。
+                result["gain_evidence"] += clamp_int(
+                    act.get("value", 0), -9, 9, 0)
+            elif act["action_type"] == "fuse":
+                result["fuse_materials"] += clamp_int(
+                    act.get("value", 1), 0, 9, 1)
+            elif act["action_type"] == "summon_follower" and (
+                    act.get("token_name") == "神域的物證"):
+                # 召喚證據護符進場：證據數 +1（與舊護符合併）。
+                result["gain_evidence"] += clamp_int(
+                    act.get("secondary_value", 1), 1, 9, 1)
+            elif act["action_type"] == "banish_amulet" and \
+                    act.get("filter_trait") == "證據":
+                result["evidence_banish"] = True
     return result
 
 
 def evidence_baselines(turn, is_my_turn: bool,
                        is_first_player) -> tuple[int, int]:
-    """證據回合基線（Step 25A，純函式，與 sim 對稱規則一致）。
+    """證據基線（Step136 廢止回合推導）。
 
-    sim（Step 23 定版）：先手開局 evidence=1，之後每位玩家在
-    自己回合開始 +1，雙方皆依「自己已開始的回合數」累積。
-    turn 為我方目前/最近回合數：
-    - 我方回合 T：我=T；對手先手時已開始 T 回合、後手 T-1。
-    - 對手回合（我方最近回合 T）：我=T（後手且尚未輪到我方
-      第一回合時呼叫端另行處理為 0）；對手=T（我先手）或
-      T+1（我後手，對手正進行下一回合）。
-    is_first_player=None（先後手未知）以我方先手假設，對手
-    基線取較低值保守估計（可能低估 1，信心標 medium）。
-    gain_evidence 額外增益由 FSM 另加，不在此函式內。
+    證據是場上證據護符攜帶的證據數，開局與每回合開始皆
+    不自動增加；無觀測證據時基線為 0。保留函式介面供舊
+    呼叫端相容，恆回 (0, 0)。
     """
-    t = clamp_int(turn, 1, MAX_TURN, 1)
-    if is_my_turn:
-        return t, (t if is_first_player is False else t - 1)
-    return t, (t + 1 if is_first_player is False else t)
-
+    return (0, 0)
 
 def format_counter_state(state: dict | None) -> str:
     """計數器狀態列片段（Step 25A，Step30 精簡格式，純函式）。
@@ -947,66 +950,50 @@ class MatchLifecycleTracker:
                                 effects["fuse_materials"], source)
             self.counter_confidence["fusion"] = (
                 "low" if effects["conditional"] else "medium")
-        if effects["gain_evidence"]:
-            self._evidence_extra[side] = clamp_int(
-                self._evidence_extra[side]
-                + effects["gain_evidence"], 0, MAX_EVIDENCE)
-            self._counter_event("evidence_extra", side,
-                                effects["gain_evidence"], source)
-            self.refresh_evidence()
+        # Step136：證據推估只依觀測事件——證據護符本身
+        # 進場 +1、召喚神域的物證 +1、gain_evidence 增減、
+        # 證據護符消失歸零。不再以回合數推導。
+        delta = effects["gain_evidence"]
+        if card.get("type") == "amulet" and (
+                21 in set(card.get("tribes") or [])
+                or card.get("name") in (
+                    "神域的物證", "理想鄉‧尼坎赫亞")):
+            delta += 1
+        if effects.get("evidence_banish"):
+            self.evidence_count[side] = 0
+            self._evidence_extra[side] = 0
+            self._counter_event("evidence_banish", side, -1,
+                                source)
+        if delta:
+            self.evidence_count[side] = clamp_int(
+                self.evidence_count[side] + delta,
+                0, MAX_EVIDENCE)
+            self._evidence_extra[side] = self.evidence_count[side]
+            self._counter_event("evidence_extra", side, delta,
+                                source)
+            self.counter_confidence["evidence"] = (
+                "low" if effects["conditional"] else "medium")
         return effects
 
     def refresh_evidence(self, is_my_turn: bool | None = None,
                          turn_hint=None):
-        """依回合/先後手重算證據基線（只升不降）。
+        """證據推估刷新（Step136：不依回合推導）。
 
-        is_my_turn=None 時依目前 phase；IDLE/MULLIGAN/GAME_OVER
-        不推導（等待對局不累積、換牌階段尚未開始回合）。
-        Alt+S 快照可傳 True（分析必在我方回合）強制推導。
-        turn_hint 為當下 max_pp：fsm.turn 可能因回合切換邊緣與
-        max_pp 校正同 tick 重複 +1，以 min(turn, max_pp) 封頂
-        防證據高估（跳費 max_pp>turn 時取 turn；PP 鎖定/誤讀
-        低值時可能低估 1，基線只升不降為下限）。
+        證據是場上證據護符攜帶數；感知層只在觀測到證據
+        護符進場/消耗/消失（_record_counter_card）或明確
+        觀測值（update_resources）時更新。此函式保留介面
+        相容，僅 clamp 現值並標信心，不隨回合增加。
         """
         self._ensure_counters()
-        if is_my_turn is None:
-            if self.phase == MatchPhase.MY_TURN:
-                is_my_turn = True
-            elif self.phase == MatchPhase.OPP_TURN:
-                is_my_turn = False
-            else:
-                return list(self.evidence_count)
-        if (not is_my_turn and self.is_first_player is False
-                and not self._had_my_turn):
-            # 我後手且對手正進行第一回合：我尚未開始任何回合。
-            baseline = (0, 1)
-        else:
-            hint = turn_hint
-            if hint is None:
-                hint = getattr(self, "_last_max_pp_obs", 0)
-            effective_turn = clamp_int(self.turn, 1, MAX_TURN, 1)
-            if isinstance(hint, (int, float)) and hint >= 1:
-                effective_turn = min(effective_turn, int(hint))
-            baseline = evidence_baselines(
-                effective_turn, is_my_turn, self.is_first_player)
         for side in (0, 1):
-            self._evidence_baseline[side] = max(
-                self._evidence_baseline[side], baseline[side])
             self.evidence_count[side] = clamp_int(
-                max(self.evidence_count[side],
-                    self._evidence_baseline[side]
-                    + self._evidence_extra[side]),
-                0, MAX_EVIDENCE)
-        # Step26D 補充：先後手僅 explicit/換牌手牌來源可稱
-        # high；牌庫張數/開局場面推斷（OCR 未校準）維持 medium。
-        # （Step 28B 後 mulligan_hand/deck_count 已不再產生，
-        # 開局推斷來源 opp_board_turn1/opp_turn_first 同屬
-        # 推斷，維持 medium；explicit 仍為 high。）
-        self.counter_confidence["evidence"] = (
-            "high" if self.is_first_player is not None
-            and self.first_player_source in (
-                "explicit", "mulligan_hand")
-            and not any(self._evidence_extra) else "medium")
+                self.evidence_count[side], 0, MAX_EVIDENCE)
+            self._evidence_baseline[side] = 0
+            self._evidence_extra[side] = self.evidence_count[side]
+        if self.counter_confidence.get("evidence") == "high":
+            pass  # 明確觀測值來源維持 high
+        else:
+            self.counter_confidence["evidence"] = "medium"
         return list(self.evidence_count)
 
     def _infer_first_player(self, obs: dict, entered: bool = False):
@@ -1192,8 +1179,8 @@ class MatchLifecycleTracker:
             "is_first_player": self.is_first_player,
             "first_player_source": self.first_player_source,
             "sources": {
-                "evidence": "回合推導"
-                            + (f"+出牌/曝光增益{self._evidence_extra}"
+                "evidence": "場上證據護符推估"
+                            + (f"（觀測增減{self._evidence_extra}）"
                                if any(self._evidence_extra) else ""),
                 "rally": "場上差分/離手從者推估",
                 "fusion": "曝光/出牌融合卡推估",
@@ -1385,9 +1372,7 @@ class MatchLifecycleTracker:
                 if attr == "rally_count":
                     self._pending_rally[idx] = 0
                 elif attr == "evidence_count":
-                    self._evidence_extra[idx] = max(
-                        0, values[idx]
-                        - self._evidence_baseline[idx])
+                    self._evidence_extra[idx] = values[idx]
                 kind = attr.replace("_count", "").replace(
                     "_this_turn", "")
                 if kind in self.counter_confidence:

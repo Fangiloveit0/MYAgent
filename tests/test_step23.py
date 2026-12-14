@@ -261,11 +261,13 @@ class TestGeminiFixes(unittest.TestCase):
         self.assertEqual(e.pp_lock_next[1], 0)
 
     def test_evidence_symmetry_init(self):
+        # Step136：證據為場上證據護符攜帶數，開局雙方皆 0，
+        # 不再先手 1、每回合 +1。
         from module_2_simulator import SVHeadlessEnv
         card = {"id": "x", "name": "x", "type": "follower", "cost": 1, "atk": 1, "hp": 1}
         e = SVHeadlessEnv([dict(card) for _ in range(10)],
                           [dict(card) for _ in range(10)], seed=1)
-        self.assertEqual(e.evidence_count, [1, 0])
+        self.assertEqual(e.evidence_count, [0, 0])
 
 if __name__ == "__main__":
     unittest.main()

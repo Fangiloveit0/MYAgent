@@ -266,12 +266,13 @@ class TestExplicitCounterOverride(unittest.TestCase):
         fsm.is_first_player = True
         fsm.first_player_source = "explicit"
         fsm.refresh_evidence()
-        self.assertEqual(fsm.evidence_count[0], 3)
+        # Step136：證據無回合基線，未觀測時為 0。
+        self.assertEqual(fsm.evidence_count[0], 0)
         fsm.update_resources({"evidence_count": 5})
-        self.assertEqual(fsm._evidence_extra[0], 2)
-        fsm.turn = 4  # 基線成長：5 -> 6，不重複計 extra
+        self.assertEqual(fsm._evidence_extra[0], 5)
+        fsm.turn = 4  # 回合推進不增加證據
         fsm.refresh_evidence(turn_hint=4)
-        self.assertEqual(fsm.evidence_count[0], 6)
+        self.assertEqual(fsm.evidence_count[0], 5)
 
     def test_low_confidence_override_ignored(self):
         fsm = MatchLifecycleTracker(make_belief())

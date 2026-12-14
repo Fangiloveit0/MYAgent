@@ -22,6 +22,10 @@ TOKEN_STAT_MAP = {
     # 一致）。此前 keywords []，召喚體缺突進。
     "妖精": {"atk": 1, "hp": 1, "cost": 1, "keywords": ["rush"],
              "source": "official_cht/ja 90011110"},
+    # Step136：泥塵巨像 1費2/2（召喚真理召喚；Nai 指正
+    # 2費法術召喚 2/2，GameWith Clay Golem stats 1/2/2）。
+    "泥塵巨像": {"atk": 2, "hp": 2, "cost": 1, "keywords": [],
+                 "source": "Step136 Nai指正/GameWith Clay Golem"},
     "骷髏": {"atk": 1, "hp": 1, "cost": None, "keywords": [],
              "source": "corpus: summon 1x 1/1 skeleton"},
     "殭屍": {"atk": 2, "hp": 2, "cost": None, "keywords": [],

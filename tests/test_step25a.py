@@ -263,16 +263,13 @@ def tick(fsm, my_turn=True, max_pp=1, **kw):
 
 class TestEvidence(unittest.TestCase):
     def test_baselines_pure(self):
-        # 先手：我 T 時我=T、敵=T-1；敵回合敵追平
-        self.assertEqual(evidence_baselines(1, True, True), (1, 0))
-        self.assertEqual(evidence_baselines(3, True, True), (3, 2))
-        self.assertEqual(evidence_baselines(3, False, True), (3, 3))
-        # 後手：敵先行，我 T 時敵=T；敵下一回合敵=T+1
-        self.assertEqual(evidence_baselines(1, True, False), (1, 1))
-        self.assertEqual(evidence_baselines(3, True, False), (3, 3))
-        self.assertEqual(evidence_baselines(3, False, False), (3, 4))
-        # 未知先後手：敵基線保守取低值
-        self.assertEqual(evidence_baselines(3, True, None), (3, 2))
+        # Step136：證據為場上證據護符攜帶數，無回合基線。
+        for turn in (1, 3, 5):
+            for my_turn in (True, False):
+                for first in (True, False, None):
+                    self.assertEqual(
+                        evidence_baselines(turn, my_turn, first),
+                        (0, 0))
 
     def test_first_player_sequence(self):
         fsm = MatchLifecycleTracker(make_belief())
@@ -285,17 +282,17 @@ class TestEvidence(unittest.TestCase):
         self.assertTrue(fsm.is_first_player)
         self.assertEqual(fsm.evidence_count, [0, 0])  # 換牌不啟動
         tick(fsm, my_turn=True, max_pp=1)
-        self.assertEqual(fsm.evidence_count, [1, 0])
+        self.assertEqual(fsm.evidence_count, [0, 0])
         tick(fsm, my_turn=False, max_pp=1)
-        self.assertEqual(fsm.evidence_count, [1, 1])
+        self.assertEqual(fsm.evidence_count, [0, 0])
         tick(fsm, my_turn=True, max_pp=2)
-        self.assertEqual(fsm.evidence_count, [2, 1])
+        self.assertEqual(fsm.evidence_count, [0, 0])
         tick(fsm, my_turn=False, max_pp=2)
-        self.assertEqual(fsm.evidence_count, [2, 2])
+        self.assertEqual(fsm.evidence_count, [0, 0])
         tick(fsm, my_turn=True, max_pp=3)
-        self.assertEqual(fsm.evidence_count, [3, 2])
+        self.assertEqual(fsm.evidence_count, [0, 0])
         self.assertEqual(fsm.counter_state()["confidence"]["evidence"],
-                         "high")
+                         "medium")
 
     def test_second_player_sequence(self):
         fsm = MatchLifecycleTracker(make_belief())
@@ -304,20 +301,20 @@ class TestEvidence(unittest.TestCase):
              is_first_player=False)
         self.assertFalse(fsm.is_first_player)
         tick(fsm, my_turn=False, max_pp=0)  # 對手 T1
-        self.assertEqual(fsm.evidence_count, [0, 1])
+        self.assertEqual(fsm.evidence_count, [0, 0])
         tick(fsm, my_turn=True, max_pp=1)
-        self.assertEqual(fsm.evidence_count, [1, 1])
+        self.assertEqual(fsm.evidence_count, [0, 0])
         tick(fsm, my_turn=False, max_pp=1)
-        self.assertEqual(fsm.evidence_count, [1, 2])
+        self.assertEqual(fsm.evidence_count, [0, 0])
         tick(fsm, my_turn=True, max_pp=2)
-        self.assertEqual(fsm.evidence_count, [2, 2])
+        self.assertEqual(fsm.evidence_count, [0, 0])
 
     def test_unknown_first_mid_match_join(self):
         fsm = MatchLifecycleTracker(make_belief())
         tick(fsm, my_turn=True, max_pp=5)
         self.assertIsNone(fsm.is_first_player)
-        # 我方基線由回合推導、對手保守低估 1，信心 medium
-        self.assertEqual(fsm.evidence_count, [5, 4])
+        # Step136：中盤加入無觀測證據護符，證據 0，信心 medium
+        self.assertEqual(fsm.evidence_count, [0, 0])
         self.assertEqual(fsm.counter_state()["confidence"]["evidence"],
                          "medium")
 
@@ -328,15 +325,15 @@ class TestEvidence(unittest.TestCase):
         fsm = MatchLifecycleTracker(make_belief(cards))
         tick(fsm, my_turn=True, max_pp=3, is_first_player=True,
              hand_ids=["ev", "x"], opp_board_ids=[])
-        self.assertEqual(fsm.evidence_count, [3, 2])
+        self.assertEqual(fsm.evidence_count, [0, 0])
         tick(fsm, my_turn=True, max_pp=3, hand_ids=["x"],
              opp_board_ids=[])
-        self.assertEqual(fsm.evidence_count, [5, 2])  # 基線3+增益2
+        self.assertEqual(fsm.evidence_count, [2, 0])  # 觀測增益2
         tick(fsm, my_turn=False, max_pp=3, opp_board_ids=["oev"])
-        self.assertEqual(fsm.evidence_count, [5, 4])  # 基線3+增益1
+        self.assertEqual(fsm.evidence_count, [2, 1])  # 觀測增益1
         # 重複 tick 同一曝光不重複計
         tick(fsm, my_turn=False, max_pp=3, opp_board_ids=["oev"])
-        self.assertEqual(fsm.evidence_count, [5, 4])
+        self.assertEqual(fsm.evidence_count, [2, 1])
 
 
 class TestRally(unittest.TestCase):
@@ -437,7 +434,8 @@ class TestFusion(unittest.TestCase):
         c = v2_card("x", [("fuse", 2), ("gain_evidence", 1)])
         self.assertEqual(card_counter_effects(c),
                          {"gain_evidence": 1, "fuse_materials": 2,
-                          "conditional": False})
+                          "conditional": False,
+                          "evidence_banish": False})
         # 非 fanfare 不計；條件分支標 conditional
         c2 = v2_card("y", [("fuse", 1)], trigger="evolve")
         self.assertEqual(card_counter_effects(c2)["fuse_materials"], 0)
@@ -497,7 +495,7 @@ class TestLifecycleCounters(unittest.TestCase):
              opp_board_ids=[])
         self.assertEqual(fsm.fusion_count, [1, 0])
         self.assertEqual(fsm.rally_count, [1, 0])
-        self.assertEqual(fsm.evidence_count, [3, 2])
+        self.assertEqual(fsm.evidence_count, [0, 0])
 
     def test_new_match_resets_counters(self):
         fsm = self._played_fsm()
@@ -508,7 +506,7 @@ class TestLifecycleCounters(unittest.TestCase):
              opp_board_ids=[])
         self.assertEqual(fsm.fusion_count, [0, 0])
         self.assertEqual(fsm.rally_count, [0, 0])
-        self.assertEqual(fsm.evidence_count, [1, 0])
+        self.assertEqual(fsm.evidence_count, [0, 0])
 
     def test_gameover_freezes_counters(self):
         fsm = self._played_fsm()
@@ -543,7 +541,7 @@ class TestSnapshotAssembly(unittest.TestCase):
         fsm = MatchLifecycleTracker(make_belief())
         tick(fsm, my_turn=True, max_pp=4, is_first_player=True)
         state = fsm.counter_state()
-        self.assertIn("證4/3", state["label"])
+        self.assertIn("證0/0", state["label"])
         self.assertIn("推估", state["label"])
         self.assertEqual(format_counter_state(state), state["label"])
         # 狀態列精簡保留計數段
@@ -719,7 +717,7 @@ class TestSnapshotIntegration(unittest.TestCase):
             grab=lambda: np.zeros((1080, 1920, 3), dtype=np.uint8))
         perc.ocr = lambda img: (None, None)
         perc._lock = threading.RLock()
-        # FSM 已累積：T4 先手證據 4/3、打過融合卡（融合2、連携1）
+        # FSM 已累積：T4 打過融合卡（融合2、連携1）；證據無觀測為 0（Step136）
         tick(perc.fsm, my_turn=True, max_pp=4, is_first_player=True,
              hand_ids=["fus", "a"], my_board_ids=[], opp_board_ids=[])
         tick(perc.fsm, my_turn=True, max_pp=4, hand_ids=["a"],
@@ -746,7 +744,7 @@ class TestSnapshotIntegration(unittest.TestCase):
         env, _boxes = perc.capture_full_snapshot()
         self.assertIsNotNone(env)
         # 計數器寫入 env 供 ISMCTS（非預設 0），連按不灌水
-        self.assertEqual(env.evidence_count, [4, 3])
+        self.assertEqual(env.evidence_count, [0, 0])
         self.assertEqual(env.fusion_count, [2, 0])
         self.assertEqual(env.rally_count, [1, 1])
         self.assertIn("counters", perc.last_snapshot_meta)

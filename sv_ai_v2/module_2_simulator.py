@@ -863,6 +863,10 @@ class SVHeadlessEnv:
         "pp_lock_next", "rally_this_turn",
         # Step70 信仰/護符計數/墓地身分/進化次數
         "faith_count", "amulet_count", "graveyard_cards",
+        # Step136：本局已被破壞的從者池（亡者召還專用；
+        # 與 graveyard_cards 墓地身分分開，捨棄/融合/燒牌
+        # 進墓地者不在此池）
+        "destroyed_followers",
         "evolve_count",
         # Step71：每方本場已進場卡名累計（離場仍保留）
         "entered_name_counts",
@@ -927,9 +931,11 @@ class SVHeadlessEnv:
         self.rng = FastRNG(
             seed if seed is not None else random.getrandbits(64))
         self.max_hp_leader = [20, 20]
-        # Step23: 先手開局即計證據 1，後手於其第一回合開始 +1，
-        # 雙方依自己回合數對稱累積（原版後手永遠早一回合達成）。
-        self.evidence_count = [1, 0]
+        # Step136：證據是場上證據護符攜帶的證據數，不是
+        # 每回合累積的計數器；開局場上無證據護符，故為 0。
+        # evidence_count 僅為場上實體的同步快取（感知快照
+        # 無實體身分時可作估計值保留，見 _sync_evidence_count）。
+        self.evidence_count = [0, 0]
         self.rally_count = [0, 0]
         self.rally_this_turn = [0, 0]
         self.fusion_count = [0, 0]
@@ -939,6 +945,7 @@ class SVHeadlessEnv:
         self.faith_count = [0, 0]
         self.amulet_count = [0, 0]
         self.graveyard_cards = [[], []]
+        self.destroyed_followers = [[], []]
         self.evolve_count = [0, 0]
         self.evolved_this_turn = [False, False]
         self.entered_name_counts = [{}, {}]
@@ -1091,6 +1098,8 @@ class SVHeadlessEnv:
         env.amulet_count = list(getattr(self, "amulet_count", [0, 0]))
         env.graveyard_cards = [list(x) for x in getattr(
             self, "graveyard_cards", [[], []])]
+        env.destroyed_followers = [list(x) for x in getattr(
+            self, "destroyed_followers", [[], []])]
         env.evolve_count = list(getattr(self, "evolve_count", [0, 0]))
         env.evolved_this_turn = list(getattr(
             self, "evolved_this_turn", [False, False]))
@@ -1157,8 +1166,8 @@ class SVHeadlessEnv:
         """手刻 env（__new__ 後逐欄位賦值）補 Step22/23 欄位預設。
 
         逐欄位補缺（Step25E）：已有值（含感知層先寫入的計數器）
-        不覆寫；evidence 預設 [0, 0] 為中局未知近似，開局對稱
-        [1, 0] 僅由 __init__ 設定。
+        不覆寫；evidence 預設 [0, 0]（Step136：證據來自場上
+        證據護符，開局與未知狀態皆不憑回合推導）。
         Step28C：_state_ready 旗標快速路徑（__init__/clone/
         首次補齊後設定）；手刻 env 無旗標走原逐欄補缺。
         """
@@ -1179,6 +1188,7 @@ class SVHeadlessEnv:
                 ("faith_count", [0, 0]),
                 ("amulet_count", [0, 0]),
                 ("graveyard_cards", [[], []]),
+                ("destroyed_followers", [[], []]),
                 ("evolve_count", [0, 0]),
                 ("evolved_this_turn", [False, False]),
                 ("entered_name_counts", [{}, {}]),
@@ -1248,6 +1258,9 @@ class SVHeadlessEnv:
         if name == "combo_count":
             return int(self.combo_count[p])
         if name == "evidence_count":
+            # Step136：場上有證據護符實體時以其實體證據數
+            # 為準；無實體保留感知估計值。
+            self._sync_evidence_count(p)
             return int(self.evidence_count[p])
         if name == "rally_count":
             return int(self.rally_count[p])
@@ -1517,8 +1530,9 @@ class SVHeadlessEnv:
         if ctype == "rally_this_turn":
             return getattr(self, "rally_this_turn", [0, 0])[p] >= max(1, thresh)
         if ctype in ("evidence", "rally", "fusion"):
-            # WB 計數器近似：證據每回合開始 +1（另可 gain_evidence）、
-            # 連携=累計進場從者數、融合=fuse 消耗素材數；皆不消耗。
+            # Step136：證據=場上證據護符攜帶數（_metric 同步
+            # 實體；證據_N 為門檻檢查，消耗由 gain_evidence
+            # 負值動作表達）；連携/融合為累計計數。
             return self._metric(ctype + "_count", p, card) >= thresh
         if ctype == "enhance":
             # 爆能強化：剩餘 PP 須付得起與印刷費用的差額
@@ -1937,18 +1951,20 @@ class SVHeadlessEnv:
                 # 同例），故滿場仍可計入。
                 self.earth_sigils[p] += 1
                 return True
-        if self._board_full(p):
-            return False
         if (chosen.get("type") or "") == "amulet":
             v2 = tpl.get("effects_v2") or {}
-            self.amulet_count[p] += 1
-            self.amulet_entities[p].append({
-                "card": tpl,
-                "countdown": self._card_countdown(tpl)})
+            # Step136：經 _enter_amulet_entity 登記，證據
+            # 護符複本進場同樣合併消失舊證據護符。
+            if self._enter_amulet_entity(
+                    p, tpl,
+                    countdown=self._card_countdown(tpl)) is None:
+                return False
             if any(br.get("trigger") == "act"
                    for br in v2.get("branches", [])):
                 self.pending_act[p].append(tpl)
             return True
+        if self._board_full(p):
+            return False
         new_f = Follower(tpl, summon_sick=True)
         self.boards[p].append(new_f)
         # Step99A：累加（非覆寫）本分支剛召喚者，供
@@ -2115,6 +2131,172 @@ class SVHeadlessEnv:
         m = re.search(r"倒數[_\s：:]*(\d+)", text)
         return int(m.group(1)) if m else None
 
+    # --- Step136 證據護符 ---
+    @classmethod
+    def _is_evidence_card(cls, card) -> bool:
+        """是否為擁有【證據】的護符卡。
+
+        判定：護符類型且 tribes 含證據（21）、或具名證據
+        護符（神域的物證/理想鄉‧尼坎赫亞，手刻/生成卡
+        可能缺 tribes）、或 effects_v2/card 明示 is_evidence。
+        名稱含「證據」的一般卡不算，避免子字串誤判。
+        """
+        card = card or {}
+        if card.get("type") not in ("amulet", None, ""):
+            return False
+        v2 = card.get("effects_v2") or {}
+        if card.get("is_evidence") or v2.get("is_evidence"):
+            return True
+        if 21 in set(card.get("tribes") or []):
+            return True
+        return str(card.get("name") or "") in (
+            "神域的物證", "理想鄉‧尼坎赫亞",
+            "理想鄉·尼坎赫亞")
+
+    def _evidence_entities(self, side: int) -> list:
+        self._ensure_state()
+        return [e for e in self.amulet_entities[side]
+                if self._is_evidence_card(e.get("card"))]
+
+    def _sync_evidence_count(self, side: int = None,
+                             force: bool = False):
+        """evidence_count 與場上證據護符實體同步。
+
+        場上有證據護符實體時，計數 = 其攜帶證據數合計
+        （合併後恆為單一實體）。無實體時預設保留現值：
+        感知快照只知估計證據數、不知實體身分，不可憑空
+        歸零；force=True 用於實體確實離場（破壞/消失/
+        消耗歸零）後歸零。
+        """
+        self._ensure_state()
+        sides = (0, 1) if side is None else (side,)
+        for sd in sides:
+            entities = self._evidence_entities(sd)
+            if entities:
+                self.evidence_count[sd] = sum(
+                    max(0, int(e.get("evidence", 1) or 0))
+                    for e in entities)
+            elif force:
+                self.evidence_count[sd] = 0
+
+    def _remove_amulet_entity(self, side: int, entity: dict):
+        """移出護符實體並清策動佇列（不觸發任何效果）。"""
+        entities = self.amulet_entities[side]
+        for _i, _e in enumerate(entities):
+            if _e is entity:
+                del entities[_i]
+                break
+        else:
+            return False
+        self.amulet_count[side] = max(
+            0, self.amulet_count[side] - 1)
+        for _i, _c in enumerate(self.pending_act[side]):
+            if _c is entity.get("card"):
+                del self.pending_act[side][_i]
+                break
+        return True
+
+    def _banish_amulet_entity(self, side: int, entity: dict,
+                              fire_triggers: bool = True) -> bool:
+        """護符消失：不進墓地、不觸發謝幕曲。
+
+        觸發該卡自身的 banished 分支（如理想鄉‧尼坎赫亞
+        「消失時回復主戰者 2」）與雙方 ally/opp_card_
+        vanished。證據護符消失後計數依剩餘實體同步。
+        """
+        self._ensure_state()
+        card = entity.get("card") or {}
+        was_evidence = self._is_evidence_card(card)
+        if not self._remove_amulet_entity(side, entity):
+            return False
+        if was_evidence:
+            self._sync_evidence_count(side, force=True)
+        if fire_triggers:
+            self.execute_compiled_branches(
+                card, trigger="banished", owner=side)
+            self._fire_board_triggers(
+                side, "ally_card_vanished", context_card=card)
+            self._fire_board_triggers(
+                1 - side, "opp_card_vanished",
+                context_card=card)
+        return True
+
+    def _enter_amulet_entity(self, side: int, card: dict,
+                             countdown=None,
+                             evidence: int = None):
+        """護符進場登記（Step136 證據合併在此統一處理）。
+
+        證據護符進場時：自己場上其他證據護符全部消失
+        （觸發其 banished 分支，如理想鄉回血），證據數
+        合計到新護符（舊合計 + 新卡自帶，預設 1）。滿場
+        時若有舊證據護符將消失騰格，新證據護符仍可進場。
+        非證據護符滿場回 None。回傳新實體 dict。
+        """
+        self._ensure_state()
+        is_evidence = self._is_evidence_card(card)
+        old_evidence = (self._evidence_entities(side)
+                        if is_evidence else [])
+        if self._board_full(side) and not old_evidence:
+            return None
+        carried = 0
+        banished_cards = []
+        for entity in old_evidence:
+            carried += max(0, int(entity.get("evidence", 1)
+                                  or 0))
+            banished_cards.append(entity.get("card") or {})
+            self._remove_amulet_entity(side, entity)
+        entity = {"card": card, "countdown": countdown}
+        if is_evidence:
+            entity["evidence"] = carried + (
+                1 if evidence is None else max(0, evidence))
+        self.amulet_entities[side].append(entity)
+        self.amulet_count[side] += 1
+        if is_evidence:
+            self._sync_evidence_count(side, force=True)
+            # 舊證據護符消失觸發在新護符登記後結算，順序
+            # 近似官方合併（合計先行、消失效果隨後）。
+            for old_card in banished_cards:
+                self.execute_compiled_branches(
+                    old_card, trigger="banished", owner=side)
+                self._fire_board_triggers(
+                    side, "ally_card_vanished",
+                    context_card=old_card)
+                self._fire_board_triggers(
+                    1 - side, "opp_card_vanished",
+                    context_card=old_card)
+        return entity
+
+    def _adjust_evidence(self, side: int, delta: int):
+        """證據數增減（gain_evidence）：調整場上證據護符。
+
+        無證據護符實體時：感知快照估計值直接增減並夾
+        下限 0（無實體可破壞）；訓練 sim 場上無護符時
+        計數恆 0，增減自然 no-op，不產生幽靈證據。
+        實體證據數降至 0 以下時該護符被破壞（非消失：
+        進墓地、觸發謝幕曲/ally_amulet_destroyed，不觸發
+        banished 分支——策動耗盡證據的官方處理）。
+        """
+        self._ensure_state()
+        entities = self._evidence_entities(side)
+        if not entities:
+            if int(self.evidence_count[side]) > 0:
+                self.evidence_count[side] = max(
+                    0, int(self.evidence_count[side]) + delta)
+            return
+        entity = entities[0]
+        entity["evidence"] = int(
+            entity.get("evidence", 1) or 0) + delta
+        # 合併後應只有一個實體；舊狀態多實體時其餘一併
+        # 消失合計，避免並存（防禦性收斂）。
+        for extra in entities[1:]:
+            entity["evidence"] += max(
+                0, int(extra.get("evidence", 1) or 0))
+            self._banish_amulet_entity(side, extra)
+        if entity["evidence"] <= 0:
+            self._destroy_amulet_entity(side, entity)
+        else:
+            self._sync_evidence_count(side, force=True)
+
     def get_legal_mask(self) -> np.ndarray:
         self._ensure_state()
         mask = np.zeros(ACTION_SIZE, dtype=np.float32)
@@ -2142,7 +2324,11 @@ class SVHeadlessEnv:
             # 擋從者，護符會被建議打出後 step 失敗）。
             if card.get("type") in ("follower", "amulet") \
                     and _board_full \
-                    and not self._is_emblem_card(card):
+                    and not self._is_emblem_card(card) \
+                    and not (self._is_evidence_card(card)
+                             and self._evidence_entities(p)):
+                # Step136：滿場時證據護符仍可打出——舊證據
+                # 護符消失騰格，證據數合計到新護符。
                 continue
             tgt_mode = card.get("target", "none")
             if tgt_mode in ("opp_follower", "my_follower"):
@@ -2302,6 +2488,13 @@ class SVHeadlessEnv:
             self.graveyard[side] += 1
             self._ensure_state()
             self.graveyard_cards[side].append(f.card_data)
+            # Step136：亡者召還池只收「已被破壞的從者」。
+            # 此漏斗是唯一破壞離場路徑（戰鬥/效果破壞/葬送
+            # 皆 hp<=0 後經此清理）；捨棄、融合素材、燒牌、
+            # 放逐、返回手牌不經此處，不入池。存複本並清
+            # 費用修正，原始消費以 card_data.cost 為準。
+            self.destroyed_followers[side].append(
+                self._reset_cost_mods(dict(f.card_data or {})))
             # Step99A：本回合被破壞的式神從者原始攻/血合計
             # （90034120 式神‧貴人進場 +X/+Y）。判定用 _trait_ok
             # （名稱含「式神」或 tribes 含 13）；攻/血取印刷值
@@ -2985,6 +3178,10 @@ class SVHeadlessEnv:
             if _c is entity["card"]:
                 del self.pending_act[side][_i]
                 break
+        # Step136：證據護符被破壞，證據數依剩餘實體歸零/
+        # 同步（破壞非消失，不觸發 banished 分支）。
+        if self._is_evidence_card(entity["card"]):
+            self._sync_evidence_count(side, force=True)
         self.execute_compiled_branches(
             entity["card"], trigger="last_words", owner=side)
         self._fire_board_triggers(
@@ -3185,6 +3382,43 @@ class SVHeadlessEnv:
             for token_kw in hit.get("keywords") or []:
                 if token_kw not in generated["keywords"]:
                     generated["keywords"].append(token_kw)
+        # Step136 具名生成卡身分修正（Nai 截圖指正）：
+        # 召喚真理是 2 費法術「召喚1張泥塵巨像（2/2）」，
+        # 不是 1 費 1/1 從者（舊版查無 token 表，落入預設
+        # 佔位）；神域的物證是 1 費證據護符（tribes 21，
+        # 策動 1 抽 1 並消耗 1 證據），加入手牌後打出須
+        # 走證據合併。兩者皆不依賴覆寫端 filter 欄位。
+        _gname = act.get("token_name")
+        if _gname == "召喚真理":
+            generated.update({
+                "type": "spell", "cost": 2, "atk": 0, "hp": 0,
+                "effects_v2": {
+                    "target_mode": "none", "keywords": [],
+                    "is_earth_sigil": False,
+                    "branches": [{
+                        "trigger": "fanfare",
+                        "condition_type": "none",
+                        "actions": [{
+                            "action_type": "summon_follower",
+                            "token_name": "泥塵巨像",
+                            "value": 2, "hp_value": 2,
+                            "secondary_value": 1,
+                            "side": "my"}]}]}})
+        elif _gname == "神域的物證":
+            generated.update({
+                "type": "amulet", "cost": 1, "atk": 0, "hp": 0,
+                "tribes": [21],
+                "effects_v2": {
+                    "target_mode": "none", "keywords": [],
+                    "is_earth_sigil": False,
+                    "branches": [{
+                        "trigger": "act", "act_cost": 1,
+                        "act_repeatable": True,
+                        "condition_type": "none",
+                        "actions": [
+                            {"action_type": "draw", "value": 1},
+                            {"action_type": "gain_evidence",
+                             "value": -1}]}]}})
         return generated
 
     # --- Step25B 局面價值評估（choose-one / 策動閘門共用）---
@@ -3468,12 +3702,29 @@ class SVHeadlessEnv:
             return 0
         repeatable = any(br.get("act_repeatable") for br in act_branches)
         act_cost = max(int(br.get("act_cost", 0)) for br in act_branches)
+        # Step136：證據策動須場上證據護符仍在且證據數足夠
+        # 消耗（gain_evidence 負值）；護符已合併消失/破壞
+        # 或證據耗盡時不可策動（舊版計數器可扣成負數續抽）。
+        evidence_cost = sum(
+            -int(a.get("value", 0) or 0)
+            for br in act_branches
+            for a in br.get("actions", [])
+            if a.get("action_type") == "gain_evidence"
+            and int(a.get("value", 0) or 0) < 0)
         executed = 0
         while executed < 10:
             if self_follower is not None and (
                     self_follower.hp <= 0
                     or self_follower not in self.boards[owner]):
                 break
+            if evidence_cost > 0:
+                if self._is_evidence_card(card) and not any(
+                        e.get("card") is card
+                        for e in self.amulet_entities[owner]):
+                    break
+                if self._metric("evidence_count", owner) \
+                        < evidence_cost:
+                    break
             if act_cost > 0 or executed > 0:
                 clone = self.clone()
                 clone_follower = None
@@ -3500,7 +3751,7 @@ class SVHeadlessEnv:
                 owner, "amulet_act", context_card=card)
             self._fire_hand_triggers(
                 owner, "hand_amulet_act", context_card=card)
-            if self._trait_ok(card, "證據"):
+            if self._is_evidence_card(card):
                 self.evidence_acted_this_turn[owner] += 1
                 self._fire_board_triggers(
                     owner, "evidence_act", context_card=card)
@@ -4131,8 +4382,10 @@ class SVHeadlessEnv:
                     self._fire_hand_triggers(p, "hand_earth_rite")
                 elif ctype == "necromancy":
                     self.graveyard[p] -= thresh
-                    # Step72B：消耗墓地須同步移除身分，否則
-                    # 亡者召還仍可拉回已被死靈術消耗的卡。
+                    # Step72B：消耗墓地須同步移除身分（墓地
+                    # 回收類效果用）；Step136 亡者召還池是
+                    # 「已被破壞」歷史，死靈術消耗墓地數不
+                    # 抹除破壞紀錄，故不動 destroyed_followers。
                     del self.graveyard_cards[p][:thresh]
                 else:
                     fodder = [i for i, c in enumerate(self.hands[p])
@@ -4142,6 +4395,11 @@ class SVHeadlessEnv:
                         buried = self.hands[p].pop(idx)
                         self.graveyard[p] += 1
                         self.graveyard_cards[p].append(buried)
+                        # Step136：葬送是召喚後破壞，該從者
+                        # 屬已被破壞者，進亡者召還池。
+                        self._ensure_state()
+                        self.destroyed_followers[p].append(
+                            self._reset_cost_mods(dict(buried)))
             elif not self._condition_met(
                     br, p, card, self_follower=self_follower,
                     strike_vs_follower=_strike_vs_follower):
@@ -4428,26 +4686,14 @@ class SVHeadlessEnv:
                 elif atype == "banish_follower":
                     for side, f in targets("chosen_opp_follower"):
                         # Step102A：chosen_*_card 可解析出護符實體：
-                        # 單體放逐——移出 amulet_entities、不進墓地、
-                        # 不觸發謝幕曲（官方「消失」）；消失觸發以
-                        # context_card 傳遞（無從者身分）；放逐不
-                        # 更新 _last_vanished_opp_follower（從者專用）。
+                        # 單體放逐——不進墓地、不觸發謝幕曲
+                        # （官方「消失」）；放逐不更新
+                        # _last_vanished_opp_follower（從者專用）。
+                        # Step136：經 _banish_amulet_entity，
+                        # 同步證據數、清策動佇列、觸發該卡
+                        # banished 分支與雙方消失觸發。
                         if self._is_amulet_target(f):
-                            _entities = self.amulet_entities[side]
-                            for _i, _e in enumerate(_entities):
-                                if _e is f:
-                                    del _entities[_i]
-                                    break
-                            else:
-                                continue
-                            self.amulet_count[side] = max(
-                                0, self.amulet_count[side] - 1)
-                            self._fire_board_triggers(
-                                side, "ally_card_vanished",
-                                context_card=f.get("card"))
-                            self._fire_board_triggers(
-                                1 - side, "opp_card_vanished",
-                                context_card=f.get("card"))
+                            self._banish_amulet_entity(side, f)
                             continue
                         if f in self.boards[side]:
                             self.boards[side].remove(f)
@@ -4610,8 +4856,6 @@ class SVHeadlessEnv:
                     # 證據-1（官網原文）
                     side = opp if act.get("side") == "opp" else p
                     for _ in range(max(1, sec)):
-                        if self._board_full(side):
-                            break
                         amulet_card = {
                             "id": "token_amulet",
                             "name": act.get("token_name") or "護符",
@@ -4637,19 +4881,23 @@ class SVHeadlessEnv:
                                     if act.get("token_name")
                                     == "神域的物證" else [])},
                         }
-                        self.amulet_count[side] += 1
                         _am = AMULET_SUMMON_MAP.get(
                             act.get("token_name") or "")
                         if _am is not None:
                             amulet_card["effects_v2"] = copy.deepcopy(
                                 _am["effects_v2"])
-                        self.amulet_entities[side].append({
-                            "card": amulet_card,
-                            "countdown": (_am["countdown"]
-                                          if _am is not None else None)})
+                        # Step136：經 _enter_amulet_entity 登記；
+                        # 神域的物證進場使舊證據護符合併消失、
+                        # 證據數合計（+1），不再自由計數 +1；
+                        # 滿場但有舊證據護符騰格時仍可進場。
+                        if self._enter_amulet_entity(
+                                side, amulet_card,
+                                countdown=(
+                                    _am["countdown"]
+                                    if _am is not None
+                                    else None)) is None:
+                            break
                         self.pending_act[side].append(amulet_card)
-                        if act.get("token_name") == "神域的物證":
-                            self.evidence_count[side] += 1
                 elif atype == "summon_follower":
                     side = opp if act.get("side") == "opp" else p
                     count = max(1, sec)
@@ -4829,8 +5077,8 @@ class SVHeadlessEnv:
                     # Step99A：已破壞池召喚（10663210 崇高的天書、
                     # 10664110 崇高的憎惡‧坎蒂瑪、10903210 崩亂的
                     # 監獄‧阿茲弗特）。隨機召喚符合 filter 的已破壞
-                    # 卡複本到戰場；不移除墓地真卡（與 reanimate
-                    # 不同，reanimate 會移除真卡並扣墓地計數）。
+                    # 卡複本到戰場；不移除墓地真卡（Step136 起
+                    # reanimate 同例：召喚同名複本，不動紀錄）。
                     # value=種類數、distinct_name=不同名各 1 張；
                     # filter_type=amulet 時登記為護符實體（含倒數/
                     # 謝幕曲）；filter_last_words 只取有謝幕曲者。
@@ -5131,7 +5379,9 @@ class SVHeadlessEnv:
                     self.max_hp_leader[p] += val
                     self.hp[p] += val
                 elif atype == "gain_evidence":
-                    self.evidence_count[p] += val
+                    # Step136：調整場上證據護符攜帶數，歸零
+                    # 破壞該護符（見 _adjust_evidence）。
+                    self._adjust_evidence(p, val)
                 elif atype == "gain_ep":
                     # Step34A：EP 回復，上限 2（初始值/encode /2）
                     # Step35A：下限 0，負 value（LLM 異常輸出）
@@ -5165,34 +5415,39 @@ class SVHeadlessEnv:
                             side, "ally_evolved",
                             context_follower=f)
                 elif atype == "reanimate":
-                    # 亡者召還：墓地原始消費<=value 且最高者隨機
+                    # Step136 亡者召還_N：從本局「已被破壞的
+                    # 從者」池（destroyed_followers，見
+                    # _cleanup_dead_followers）中，取原始消費
+                    # <=N 的最高費用層隨機召喚同名複本；無 N
+                    # 費被破壞者就往下遞補次高費用層。複本
+                    # 不移除被破壞紀錄、不扣墓地數，同一效果
+                    # 多次發動可再次拉同名。無合格者不發動
+                    # （舊版以墓地清單為池、移除真卡扣墓地，
+                    # 池空還生成 N/N 通用佔位，皆已移除）。
+                    self._ensure_state()
                     for _ in range(max(1, sec)):
                         if self._board_full(p):
                             break
-                        pool = [c for c in self.graveyard_cards[p]
-                                if c.get("type") == "follower"
-                                and int(c.get("cost", 0) or 0) <= val]
-                        if pool:
-                            top = max(int(c.get("cost", 0) or 0)
-                                      for c in pool)
-                            pool = [c for c in pool
-                                    if int(c.get("cost", 0) or 0) == top]
-                            chosen = pool[self.rng.randrange(len(pool))]
-                            self.graveyard_cards[p].remove(chosen)
-                            self.graveyard[p] = max(
-                                0, self.graveyard[p] - 1)
-                            tpl = dict(chosen)
-                        else:
-                            # 無墓地身分（感知/舊狀態）：N/N 近似
-                            if self.graveyard[p] <= 0:
-                                break
-                            self.graveyard[p] -= 1
-                            tpl = {"id": "reanimate", "name": "亡者召還",
-                                   "type": "follower", "cost": val,
-                                   "atk": max(1, val),
-                                   "hp": max(1, val), "keywords": []}
+                        pool = [c for c in
+                                self.destroyed_followers[p]
+                                if int(c.get("cost", 0) or 0)
+                                <= val]
+                        if not pool:
+                            break
+                        top = max(int(c.get("cost", 0) or 0)
+                                  for c in pool)
+                        pool = [c for c in pool
+                                if int(c.get("cost", 0) or 0)
+                                == top]
+                        chosen = pool[self.rng.randrange(
+                            len(pool))]
+                        tpl = self._reset_cost_mods(dict(chosen))
+                        tpl["type"] = "follower"
                         new_f = Follower(tpl, summon_sick=True)
                         self.boards[p].append(new_f)
+                        self._last_summoned = list(
+                            getattr(self, "_last_summoned", [])
+                        ) + [new_f]
                         self._record_follower_entered(p, new_f)
                 elif atype == "destroy_amulet":
                     # 護符無完整實體：以 amulet_count/土之印計數近似
@@ -5267,6 +5522,10 @@ class SVHeadlessEnv:
                                 self.pending_act[side].remove(
                                     entity["card"])
                             n -= 1
+                            if self._is_evidence_card(
+                                    entity["card"]):
+                                self._sync_evidence_count(
+                                    side, force=True)
                             self.execute_compiled_branches(
                                 entity["card"],
                                 trigger="last_words", owner=side)
@@ -5397,16 +5656,34 @@ class SVHeadlessEnv:
                             and act["filter_name"] not in e.get(
                                 "name", "")]
                 elif atype == "banish_amulet":
+                    # Step136：依 filter_trait/filter_name 精確
+                    # 消失對象（舊版不論 filter 清空全部護符，
+                    # 洛克塔的審問會誤放逐非證據護符）。消失
+                    # 觸發 banished 分支（如理想鄉回血），不
+                    # 進墓地、不觸發謝幕曲。
                     sides = ([opp] if act.get("side") == "opp"
                              else [p] if act.get("side") == "my"
                              else [p, opp])
                     for side in sides:
-                        # 消失：不觸發謝幕曲、不進墓地
-                        self.amulet_count[side] = max(
-                            0, self.amulet_count[side]
-                            - len(self.amulet_entities[side]))
-                        self.amulet_entities[side] = []
-                        if act.get("filter_trait") == "證據":
+                        for entity in list(
+                                self.amulet_entities[side]):
+                            ecard = entity.get("card") or {}
+                            if act.get("filter_trait") and not \
+                                    self._trait_ok(
+                                        ecard,
+                                        act["filter_trait"]):
+                                continue
+                            if act.get("filter_name") and \
+                                    act["filter_name"] not in \
+                                    str(ecard.get("name") or ""):
+                                continue
+                            self._banish_amulet_entity(
+                                side, entity)
+                        if act.get("filter_trait") == "證據" \
+                                and not self._evidence_entities(
+                                    side):
+                            # 無實體身分（感知快照）時證據估計
+                            # 值一併歸零。
                             self.evidence_count[side] = 0
                 elif atype == "adjust_countdown":
                     # target=self：自身護符/紋章；filter_name：同名；
@@ -5436,6 +5713,10 @@ class SVHeadlessEnv:
                                             self.pending_act[side]:
                                         self.pending_act[side].remove(
                                             entity["card"])
+                                    if self._is_evidence_card(
+                                            entity["card"]):
+                                        self._sync_evidence_count(
+                                            side, force=True)
                                     self.execute_compiled_branches(
                                         entity["card"],
                                         trigger="last_words",
@@ -5948,10 +6229,12 @@ class SVHeadlessEnv:
                     if not _v2.get("is_earth_sigil"):
                         self.earth_sigils[p] += 1
                 else:
-                    self.amulet_count[p] += 1
-                    self.amulet_entities[p].append({
-                        "card": card,
-                        "countdown": self._card_countdown(card)})
+                    # Step136：證據護符打出進場合併消失舊
+                    # 證據護符並合計證據數（_enter_amulet_
+                    # entity）；滿場騰格情境 legal mask 已放行。
+                    self._enter_amulet_entity(
+                        p, card,
+                        countdown=self._card_countdown(card))
             # Step70 連擊含本卡：fanfare 判定前先計數
             self.combo_count[p] += 1
 
@@ -6307,7 +6590,7 @@ class SVHeadlessEnv:
             self._draw_cards(self.active, 1)
 
             # 回合開始（近似順序：PP 回復+抽牌後）：下回合減費
-            # 生效、證據累積、策動待觸發、場上 start_of_turn/act、
+            # 生效、策動待觸發、場上 start_of_turn/act、
             # 敵方 opp_start。
             # Step28A（Gemini #5）：抽乾牌庫判負（或回合結束效果
             # 已致死）後不再跑回合開始觸發，避免死者 start_of_turn
@@ -6333,7 +6616,7 @@ class SVHeadlessEnv:
                 _turn_start_emblems_opp = list(self.emblems[o])
                 _turn_start_amulets_opp = list(self.amulet_entities[o])
                 self._activate_next_cost(a)
-                self.evidence_count[a] += 1
+                # Step136：證據不隨回合累積（場上護符攜帶數）。
                 pending, self.pending_act[a] = self.pending_act[a], []
                 for act_card in pending:
                     # Step25B 策動：扣 act_cost PP、價值閘門；未觸發
@@ -6407,6 +6690,8 @@ class SVHeadlessEnv:
                     self.graveyard_cards[a].append(entity["card"])
                     if entity["card"] in self.pending_act[a]:
                         self.pending_act[a].remove(entity["card"])
+                    if self._is_evidence_card(entity["card"]):
+                        self._sync_evidence_count(a, force=True)
                     self.execute_compiled_branches(
                         entity["card"], trigger="last_words",
                         owner=a)
