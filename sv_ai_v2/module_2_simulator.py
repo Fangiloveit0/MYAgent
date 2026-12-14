@@ -5361,7 +5361,8 @@ class SVHeadlessEnv:
                         if f not in self.boards[side]:
                             continue
                         self.boards[side].remove(f)
-                        # Step156：離場消失者返回手牌時改消失。
+                        # Step189 Nai 確認：「離場消失」指血量
+                        # 歸 0 時消失，返回手牌不消失、照常回手。
                         # Step165：手牌已滿（9 張）時返回手牌者
                         # 亦消失（官方手牌上限規則），不進墓地、
                         # 不計影子、不留身分供已破壞池複製——
@@ -5369,10 +5370,7 @@ class SVHeadlessEnv:
                         # （add_to_hand/copy/tutor 滿手直接不加入）
                         # 不一致，且回手不是破壞。消失依 banish
                         # 路徑登記快照並分派雙方消失觸發。
-                        if (getattr(f, "vanish_on_leave", False)
-                                and not getattr(
-                                    f, "silenced", False)) \
-                                or len(self.hands[side]) >= MAX_HAND:
+                        if len(self.hands[side]) >= MAX_HAND:
                             self._last_vanished_opp_follower = \
                                 self._snapshot_vanished(f)
                             self._fire_board_triggers(

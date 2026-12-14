@@ -2,7 +2,7 @@
 """Step156：同一隨機目標＋離場消失＋召喚複本 token effects。
 - 長居守墓人 11052110：+2/+2 與突進同一張隨機死者從者
   （same_target_as_previous 沿用前一隨機選取）。
-- 怨靈 90051130：vanish_on_leave——被破壞/返回手牌改消失
+- 怨靈 90051130：vanish_on_leave——血量歸0消失（Step189：返回手牌照常回手）
   （不進墓地、不入亡者召還池）；沉默後恢復進墓地；
   被召喚的怨靈複本帶 effects_v2（回合結束消失）。
 - token 複本補 effects：魅力飛怪（謝幕曲土之印+2）、
@@ -106,7 +106,7 @@ class Step156Test(unittest.TestCase):
         env._cleanup_dead_followers(0)
         self.assertEqual(env.graveyard[0], 1)
 
-    def test_ghost_bounce_vanishes(self):
+    def test_ghost_bounce_returns_to_hand(self):
         env = _env()
         card = _card("怨靈", 1, 1, cost=1)
         ghost = Follower(card, summon_sick=False)
@@ -121,7 +121,8 @@ class Step156Test(unittest.TestCase):
         env.execute_compiled_branches(
             spell, trigger="fanfare", owner=0, t_idx=8)
         self.assertEqual(env.boards[0], [])
-        self.assertEqual(env.hands[0], [])
+        self.assertEqual([c["name"] for c in env.hands[0]],
+                         ["怨靈"])
         self.assertEqual(env.graveyard[0], 0)
 
     def test_summoned_ghost_has_effects(self):
