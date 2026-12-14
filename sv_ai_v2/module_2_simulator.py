@@ -847,10 +847,12 @@ class Follower:
         持有者回合結束時到期——授予者回合結束不清，否則敵方
         回合仍可攻擊。
         """
-        for atk, hp in getattr(self, "temp_buffs", []):
+        for _tb in getattr(self, "temp_buffs", []):
+            atk, hp = _tb[0], _tb[1]
+            _mhp = _tb[2] if len(_tb) > 2 else hp
             self.atk = max(0, self.atk - atk)
             self.hp -= hp
-            self.max_hp = max(1, self.max_hp - hp)
+            self.max_hp = max(1, self.max_hp - _mhp)
         self.temp_buffs = []
         card = getattr(self, "card_data", None) or {}
         innate = set() if getattr(self, "silenced", False) else \
@@ -3105,6 +3107,19 @@ class SVHeadlessEnv:
                 else obj.get("acted_this_turn", False)
             if acted:
                 return False
+        # Step209：策動分支條件未滿足者不進合法 mask
+        # （原 step 回 True 空轉、可無限重複選）
+        _branches = [br for br in
+                     (card.get("effects_v2") or {}).get(
+                         "branches", [])
+                     if br.get("trigger") == "act"]
+        if _branches and not any(
+                self._condition_met(
+                    br, side, card,
+                    self_follower=obj if kind == "follower"
+                    else None)
+                for br in _branches):
+            return False
         return True
 
     def will_action_draw(self, action: int) -> bool:
@@ -3368,6 +3383,13 @@ class SVHeadlessEnv:
             if act.get("filter_exclude_trait") and self._trait_ok(
                     getattr(f, "card_data", None) or {"name": f.name},
                     act["filter_exclude_trait"]):
+                return False
+            # Step209：效果（超）進化目標池排除已進化/不能進化者
+            # （指定/隨機/全體皆然，原啟發式會浪費在已進化大怪）
+            if act.get("action_type") in (
+                    "evolve_follower", "super_evolve_follower") and (
+                    getattr(f, "evolved", False)
+                    or getattr(f, "cannot_evolve", False)):
                 return False
             fe = self._filter_int(act.get("filter_evolved"))
             if fe >= 0 and bool(getattr(f, "evolved", False)) != bool(fe):
@@ -5004,7 +5026,8 @@ class SVHeadlessEnv:
     def _expire_emblem(self, side, emblem):
         if emblem in self.emblems[side]:
             self.emblems[side].remove(emblem)
-            self.graveyard_cards[side].append(emblem)
+            # Step209：紋章非卡片，到期不進墓地身分池
+            # （原 append 使墓地回收可把紋章回收入手）
             # Step194：紋章到期不計墓地
             self.execute_compiled_branches(
                 emblem, trigger="last_words", owner=side)
@@ -5730,13 +5753,18 @@ class SVHeadlessEnv:
                             0, int(card.get("atk", 0) or 0) + val)
                         card["hp"] = int(card.get("hp", 0) or 0) + sec
                     for _side, f in _got:
+                        _old = (f.atk, f.hp, f.max_hp)
                         f.atk = max(0, f.atk + val)
                         f.hp += sec
                         f.max_hp = max(1, f.max_hp + sec)
                         if f.hp > f.max_hp and sec < 0:
                             f.hp = f.max_hp
                         if act.get("duration") == "until_end_of_turn":
-                            f.temp_buffs.append((val, sec))
+                            # Step209：記實際套用差額（clamp 後），
+                            # 到期還原不多還（1攻-2到期原變2攻）
+                            f.temp_buffs.append((
+                                f.atk - _old[0], f.hp - _old[1],
+                                f.max_hp - _old[2]))
                         if (val > 0 or sec > 0) and f.hp > 0:
                             self.execute_compiled_branches(
                                 f.card_data, trigger="self_buffed",
@@ -5882,13 +5910,29 @@ class SVHeadlessEnv:
                             new_f.can_attack = False
                             new_f.can_face = False
                         if not f.can_attack and not getattr(
-                                f, "entered_this_turn", False):
+                                f, "entered_this_turn", False) \
+                                and not getattr(
+                                    f, "cannot_attack", False) \
+                                and not getattr(
+                                    f, "silenced", False):
+                            # Step209：舊 cannot_attack/沉默封鎖
+                            # 不殘留新形態；奪取等其他封鎖保留
                             new_f.can_attack = False
                             new_f.can_face = False
                         elif not new_f.entered_this_turn:
-                            new_f.can_attack = f.can_attack
-                            new_f.can_face = f.can_face or \
-                                new_f.can_face
+                            # Step209：舊封鎖僅 cannot_attack/沉默
+                            # 時新形態恢復攻擊權（非本回合進場）
+                            if getattr(f, "cannot_attack", False) \
+                                    or getattr(
+                                        f, "silenced", False):
+                                new_f.can_attack = not getattr(
+                                    new_f, "cannot_attack", False)
+                                new_f.can_face = \
+                                    new_f.can_attack
+                            else:
+                                new_f.can_attack = f.can_attack
+                                new_f.can_face = f.can_face or \
+                                    new_f.can_face
                         self.boards[side][idx] = new_f
                 elif atype == "transform_hand_card":
                     # Step99E（10602210 蒙受侵略的世界，護符策動）：
@@ -6177,6 +6221,10 @@ class SVHeadlessEnv:
                             # Step71：複製體是新進場實例，不繼承
                             # 原體的 entered_recorded 歷史登記。
                             clone.entered_recorded = False
+                            # Step209：複製體新實例，限1次/策動
+                            # 已用不繼承（Step184 註解原意）
+                            clone.once_used_branches = set()
+                            clone.acted_this_turn = False
                             clone.entered_this_turn = True
                             self.boards[p].append(clone)
                             self._last_summoned.append(clone)
@@ -6623,6 +6671,25 @@ class SVHeadlessEnv:
                     side = opp if target == "opp_leader" else p
                     delta = -val if atype == "cost_increase_hand" \
                         else val
+                    # Step209：secondary_value>0 為張數上限
+                    # （編譯器「手牌中1張卡片費用-N」secondary=1，
+                    # 原不讀而全手牌減費）；指定近似取印刷費用
+                    # 最高者（玩家選擇近似，同 spellboost_single）
+                    _limit = sec if sec > 0 else None
+                    _pick_ids = None
+                    if _limit is not None:
+                        _pool = [c for c in self.hands[side]
+                                 if self._card_filter_ok(act, c)
+                                 and (target != "just_added_hand"
+                                      or any(c is _x for _x in getattr(
+                                          self, "_last_added_hand",
+                                          [])))]
+                        _pool.sort(
+                            key=lambda c: int(
+                                c.get("cost", 0) or 0),
+                            reverse=True)
+                        _pick_ids = {id(c)
+                                     for c in _pool[:_limit]}
                     new_hand = []
                     _replaced = {}
                     for c in self.hands[side]:
@@ -6633,7 +6700,9 @@ class SVHeadlessEnv:
                                     self, "_last_added_hand", [])):
                             new_hand.append(c)
                             continue
-                        if self._card_filter_ok(act, c):
+                        if self._card_filter_ok(act, c) and (
+                                _pick_ids is None
+                                or id(c) in _pick_ids):
                             _old = c
                             c = dict(c)
                             for key in keys:
@@ -6707,6 +6776,10 @@ class SVHeadlessEnv:
                     for side, f in targets("chosen_my_follower"):
                         # Step75：已進化者不可再（超）進化
                         # （原效果超進化可疊加+5/+5）
+                        # Step209：快照逐一執行，中途被監視效果
+                        # 破壞/回手離場者不進化、不計數、不復活
+                        if f not in self.boards[side] or f.hp <= 0:
+                            continue
                         if f.evolved or getattr(
                                 f, "cannot_evolve", False):
                             continue
@@ -7860,26 +7933,37 @@ class SVHeadlessEnv:
 
         elif action == 158:
             self._fire_hand_triggers(p, "hand_end_of_turn")
+            # Step209：同時誘發結算前離場/死亡者不幽靈觸發
             for f in list(self.boards[p]):
-                self.execute_compiled_branches(f.card_data, trigger="end_of_turn", owner=p, self_follower=f)
+                if f in self.boards[p] and f.hp > 0:
+                    self.execute_compiled_branches(f.card_data, trigger="end_of_turn", owner=p, self_follower=f)
                 f.immune_turn = False
             for f in list(self.boards[opp]):
-                self.execute_compiled_branches(f.card_data, trigger="opp_end_of_turn", owner=opp, self_follower=f)
+                if f in self.boards[opp] and f.hp > 0:
+                    self.execute_compiled_branches(f.card_data, trigger="opp_end_of_turn", owner=opp, self_follower=f)
             # Step72B：護符/紋章的回合結束觸發（原版只有從者）
             self._ensure_state()
             for entity in list(self.amulet_entities[p]):
-                self.execute_compiled_branches(
-                    entity["card"], trigger="end_of_turn", owner=p)
+                if any(e is entity
+                       for e in self.amulet_entities[p]):
+                    self.execute_compiled_branches(
+                        entity["card"], trigger="end_of_turn",
+                        owner=p)
             for emblem in list(self.emblems[p]):
-                self.execute_compiled_branches(
-                    emblem, trigger="end_of_turn", owner=p)
+                if any(e is emblem for e in self.emblems[p]):
+                    self.execute_compiled_branches(
+                        emblem, trigger="end_of_turn", owner=p)
             for entity in list(self.amulet_entities[opp]):
-                self.execute_compiled_branches(
-                    entity["card"], trigger="opp_end_of_turn",
-                    owner=opp)
+                if any(e is entity
+                       for e in self.amulet_entities[opp]):
+                    self.execute_compiled_branches(
+                        entity["card"],
+                        trigger="opp_end_of_turn", owner=opp)
             for emblem in list(self.emblems[opp]):
-                self.execute_compiled_branches(
-                    emblem, trigger="opp_end_of_turn", owner=opp)
+                if any(e is emblem for e in self.emblems[opp]):
+                    self.execute_compiled_branches(
+                        emblem, trigger="opp_end_of_turn",
+                        owner=opp)
             # Step163 牌堆中回合結束觸發（10904110 瞬念召喚）：
             # 只掃結束回合者自己的牌堆（快照迭代，召喚移除
             # 真卡不影響迭代；結算中洗回牌堆者本回合不觸發，
@@ -8017,7 +8101,7 @@ class SVHeadlessEnv:
                 for _f in self.boards[a]:
                     _f.acted_this_turn = False
                 for f in list(self.boards[a]):
-                    if f.hp > 0:
+                    if f.hp > 0 and f in self.boards[a]:
                         self.execute_compiled_branches(
                             f.card_data, trigger="start_of_turn",
                             owner=a, self_follower=f)
@@ -8025,25 +8109,32 @@ class SVHeadlessEnv:
                 # Step115C：走回合開始快照（見上方）：結算中新獲得
                 # 者本回合不觸發。
                 for entity in _turn_start_amulets:
-                    self.execute_compiled_branches(
-                        entity["card"], trigger="start_of_turn",
-                        owner=a)
+                    if any(e is entity
+                           for e in self.amulet_entities[a]):
+                        self.execute_compiled_branches(
+                            entity["card"],
+                            trigger="start_of_turn", owner=a)
                 for emblem in _turn_start_emblems:
-                    self.execute_compiled_branches(
-                        emblem, trigger="start_of_turn", owner=a)
+                    if any(e is emblem for e in self.emblems[a]):
+                        self.execute_compiled_branches(
+                            emblem, trigger="start_of_turn",
+                            owner=a)
                 for f in list(self.boards[o]):
-                    if f.hp > 0:
+                    if f.hp > 0 and f in self.boards[o]:
                         self.execute_compiled_branches(
                             f.card_data, trigger="opp_start_of_turn",
                             owner=o, self_follower=f)
                 for entity in _turn_start_amulets_opp:
-                    self.execute_compiled_branches(
-                        entity["card"],
-                        trigger="opp_start_of_turn", owner=o)
+                    if any(e is entity
+                           for e in self.amulet_entities[o]):
+                        self.execute_compiled_branches(
+                            entity["card"],
+                            trigger="opp_start_of_turn", owner=o)
                 for emblem in _turn_start_emblems_opp:
-                    self.execute_compiled_branches(
-                        emblem, trigger="opp_start_of_turn",
-                        owner=o)
+                    if any(e is emblem for e in self.emblems[o]):
+                        self.execute_compiled_branches(
+                            emblem, trigger="opp_start_of_turn",
+                            owner=o)
                 # Step111D：紋章／倒數護符遞減移至全部回合開始觸發之後
                 # （原在觸發前，使倒數 1 紋章的回合開始效果永不發動；
                 # 官方：倒數減少與其他回合開始效果同時誘發、但最晚解決，
