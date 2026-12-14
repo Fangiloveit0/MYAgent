@@ -69,5 +69,28 @@ class TestDistributeRightToLeft(unittest.TestCase):
         self.assertFalse(env.boards[1][0].barrier)
 
 
+    def test_damage_cap_allocation_by_hp(self):
+        # Step198：巨化熊 5/5 分配 5、實傷轉 3，餘 1 給其他從者
+        env = _env([5, 5])
+        env.boards[1][0].damage_cap = (4, 3)
+        _dist(env, 6)
+        self.assertEqual([f.hp for f in env.boards[1]], [2, 4])
+
+    def test_excess_to_leftmost(self):
+        # Step198：總體質 4 分配 6，餘 2 全給最左邊（清單最後）
+        env = _env([2, 2])
+        seen = []
+        orig = SVHeadlessEnv._damage_follower
+        def spy(self, side, f, amount):
+            seen.append((f.name, amount))
+            return orig(self, side, f, amount)
+        SVHeadlessEnv._damage_follower = spy
+        self.addCleanup(
+            setattr, SVHeadlessEnv, "_damage_follower", orig)
+        _dist(env, 6)
+        self.assertEqual(seen, [("敵0", 2), ("敵1", 4)])
+        self.assertEqual(env.hp[1], 20)
+
+
 if __name__ == "__main__":
     unittest.main()
