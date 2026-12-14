@@ -38,6 +38,7 @@
 """
 import json
 import math
+import operator
 import os
 import random
 import time
@@ -72,6 +73,30 @@ def make_random_policy(rng: random.Random = None):
     return policy
 
 
+def _policy_scores(evaluator, env, db):
+    """取 (mask, scores) 並驗證形狀（線B23）。
+
+    evaluator 回空清單原 IndexError、mask 長度不符原 broadcast
+    錯誤，皆改明示 ValueError（同 logits 維度不符的既有約定）。
+    """
+    mask = np.asarray(env.get_legal_mask(), dtype=np.float64)
+    if mask.shape != (ACTION_SIZE,):
+        raise ValueError(
+            f"legal mask 維度 {mask.shape} != ({ACTION_SIZE},)")
+    logits, _ = evaluator([env.encode_structured_state(db)])
+    try:
+        first = logits[0]
+    except (TypeError, IndexError, KeyError) as exc:
+        raise ValueError("evaluator 未回傳 logits 列") from exc
+    scores = np.asarray(first, dtype=np.float64).copy()
+    if scores.shape != (ACTION_SIZE,):
+        raise ValueError(
+            f"evaluator logits 維度 {scores.shape} != "
+            f"({ACTION_SIZE},)，舊 head 權重不可用於評估")
+    scores[~np.isfinite(scores)] = -1e18
+    return mask, scores
+
+
 def make_greedy_policy(evaluator, db):
     """貪婪 policy：evaluator logits 遮罩合法動作後取 argmax。
 
@@ -80,18 +105,11 @@ def make_greedy_policy(evaluator, db):
     """
 
     def policy(env, player):
-        mask = env.get_legal_mask()
-        logits, _ = evaluator([env.encode_structured_state(db)])
-        scores = np.asarray(logits[0], dtype=np.float64).copy()
-        if scores.shape != (ACTION_SIZE,):
-            raise ValueError(
-                f"evaluator logits 維度 {scores.shape} != "
-                f"({ACTION_SIZE},)，舊 head 權重不可用於評估")
-        scores[~np.isfinite(scores)] = -1e18
+        mask, scores = _policy_scores(evaluator, env, db)
         # 線F18：無合法動作回結束回合（原 argmax 回 0 非法動作）。
-        if not np.any(np.asarray(mask) > 0):
+        if not np.any(mask > 0):
             return 158
-        scores[np.asarray(mask) <= 0] = -1e18
+        scores[mask <= 0] = -1e18
         return int(np.argmax(scores))
 
     return policy
@@ -111,15 +129,8 @@ def make_sampled_policy(evaluator, db, temperature: float = 0.7,
     rng = rng or random.Random()
 
     def policy(env, player):
-        mask = env.get_legal_mask()
-        logits, _ = evaluator([env.encode_structured_state(db)])
-        scores = np.asarray(logits[0], dtype=np.float64).copy()
-        if scores.shape != (ACTION_SIZE,):
-            raise ValueError(
-                f"evaluator logits 維度 {scores.shape} != "
-                f"({ACTION_SIZE},)，舊 head 權重不可用於評估")
-        scores[~np.isfinite(scores)] = -1e18
-        legal = np.flatnonzero(np.asarray(mask) > 0)
+        mask, scores = _policy_scores(evaluator, env, db)
+        legal = np.flatnonzero(mask > 0)
         if len(legal) == 0:
             return 158
         # 線F18：NaN 溫度原使 weights 非有限崩潰；非有限/<=0 退貪婪。
@@ -129,8 +140,12 @@ def make_sampled_policy(evaluator, db, temperature: float = 0.7,
             _temp = 0.0
         if temperature is None or not math.isfinite(_temp) or _temp <= 0:
             return int(legal[int(np.argmax(scores[legal]))])
-        scaled = scores[legal] / _temp
-        scaled = scaled - scaled.max()
+        # 線B23：先減最大值再除溫度並夾下限；極小溫度原
+        # scores/temp overflow 成 inf、inf-inf=NaN 使採樣崩潰。
+        with np.errstate(over="ignore", invalid="ignore"):
+            scaled = (scores[legal] - scores[legal].max()) / _temp
+        scaled = np.maximum(np.nan_to_num(
+            scaled, nan=-745.0, posinf=0.0, neginf=-745.0), -745.0)
         probs = np.exp(scaled)
         probs /= probs.sum()
         return int(rng.choices(
@@ -158,69 +173,100 @@ def evaluate_policies(decks: list, policy_a, policy_b,
     配對採課程後段加權排程（curriculum.eval_pair_indices，
     與訓練後段分布一致）；pair_offset 為排程起始序號，
     退步檢定加跑時傳第一階段局數以延續排程、不重演配對。
-    未指定使用者牌組/課程停用時沿用舊版均勻輪替
-    （i0=g%n, i1=(g+1)%n）。配對 (i0, i1) 為
-    (policy_a 牌組, policy_b 牌組)，先後手逐局交替。
+    未指定使用者牌組/課程停用時採鏡像輪替（線B23）：
+    同一配對連打兩局交換先後手再換下一配對
+    （i0=(g//2)%n, i1=(i0+1)%n）。舊版 i0=g%n 與逐局
+    座位交替同奇偶，偶數套牌組時先手永遠是偶數索引
+    牌組、同一對決永不交換座位，牌組強弱與先手優勢
+    完全混淆。配對 (i0, i1) 為 (policy_a 牌組,
+    policy_b 牌組)，先後手逐局交替。seed 固定整局
+    全域 random（洗牌+效果隨機），同 seed 可重現且
+    不污染呼叫端 random 狀態。
     """
     # 線F18：games/max_steps 非整數/非有限原崩潰或全和局污染。
-    try:
-        games = int(games)
-    except (TypeError, ValueError, OverflowError):
-        games = 0
-    try:
-        max_steps = int(max_steps)
-    except (TypeError, ValueError, OverflowError):
-        max_steps = MAX_EVAL_STEPS
+    def _int_or(value, default):
+        if isinstance(value, bool):
+            return default
+        try:
+            return int(value)
+        except (TypeError, ValueError, OverflowError):
+            return default
+    games = _int_or(games, 0)
+    max_steps = _int_or(max_steps, MAX_EVAL_STEPS)
     if max_steps <= 0:
         max_steps = MAX_EVAL_STEPS
-    if not decks or games <= 0:
+    # 線B23：pair_offset/user_deck_index 壞值原崩潰；
+    # offset 夾 >=0，使用者索引非法/超範圍退回均勻輪替。
+    pair_offset = max(0, _int_or(pair_offset, 0))
+    if isinstance(decks, (str, bytes, dict)) or not decks \
+            or games <= 0:
         return {"games": 0, "wins": 0, "losses": 0, "draws": 0,
                 "winrate": None, "a_actions": 0, "a_end_turns": 0,
                 "a_illegal": 0}
+    user_index = _int_or(user_deck_index, None)
+    if user_index is None or not 0 <= user_index < len(decks):
+        user_index = None
     from curriculum import eval_pair_indices
-    rng = random.Random(seed)
+    try:
+        rng = random.Random(seed)
+    except TypeError:
+        rng = random.Random()
     wins = losses = draws = 0
     a_actions = a_end_turns = a_illegal = 0
     for g in range(games):
-        pair = eval_pair_indices(
-            int(pair_offset) + g, len(decks),
-            user_index=user_deck_index,
-            enabled=curriculum_enabled, weight=user_deck_weight)
-        # 模型C2：pair_offset 同時延續先後手與舊版輪替，
+        # 模型C2：pair_offset 同時延續先後手與配對輪替，
         # 加跑不重演第一階段配對/座位（第一階段奇數局時
         # 原座位重啟使 policy_a 多拿先手）。
-        seq = int(pair_offset) + g
+        seq = pair_offset + g
+        pair = eval_pair_indices(
+            seq, len(decks), user_index=user_index,
+            enabled=curriculum_enabled, weight=user_deck_weight)
         if pair is not None:
             i0, i1 = pair
         else:
-            i0 = seq % len(decks)
-            i1 = (seq + 1) % len(decks) if len(decks) > 1 else i0
+            i0 = (seq // 2) % len(decks)
+            i1 = (i0 + 1) % len(decks) if len(decks) > 1 else i0
         a_is_first = (seq % 2 == 0)
         deck_first, deck_second = (decks[i0], decks[i1]) if a_is_first \
             else (decks[i1], decks[i0])
-        # SVHeadlessEnv 以全域 random 洗牌；以 seed 固定評估可重現
+        policies = [policy_a, policy_b] if a_is_first \
+            else [policy_b, policy_a]
+        # 線B23：整局播種全域 random。舊版只播種 env 建立
+        # （洗牌），step 內隨機效果吃呼叫端全域 random，
+        # 同 seed 勝率仍不可重現且污染訓練 random 序列。
         state = random.getstate()
         random.seed(rng.randrange(2 ** 31))
         try:
             env = SVHeadlessEnv(list(deck_first), list(deck_second))
+            steps = 0
+            while not env.done and steps < max_steps:
+                actor_is_a = (env.active == 0) == a_is_first
+                raw = policies[env.active](env, env.active)
+                # 線B23：policy 回 None/NaN/字串/bool 原使
+                # int() 崩潰整批評估；非法動作比照 env 拒絕
+                # 路徑強制結束回合並計 a_illegal。
+                action = None
+                if not isinstance(raw, bool):
+                    try:
+                        action = operator.index(raw)
+                    except TypeError:
+                        if isinstance(raw, float) \
+                                and math.isfinite(raw) \
+                                and raw.is_integer():
+                            action = int(raw)
+                if actor_is_a:
+                    a_actions += 1
+                    if action == 158:
+                        a_end_turns += 1
+                if action is None or not 0 <= action < ACTION_SIZE \
+                        or not env.step(action):
+                    # policy 回傳非法動作：強制結束回合避免死循環
+                    if actor_is_a:
+                        a_illegal += 1
+                    env.step(158)
+                steps += 1
         finally:
             random.setstate(state)
-        policies = [policy_a, policy_b] if a_is_first \
-            else [policy_b, policy_a]
-        steps = 0
-        while not env.done and steps < max_steps:
-            actor_is_a = (env.active == 0) == a_is_first
-            action = int(policies[env.active](env, env.active))
-            if actor_is_a:
-                a_actions += 1
-                if action == 158:
-                    a_end_turns += 1
-            if not env.step(action):
-                # policy 回傳非法動作：強制結束回合避免死循環
-                if actor_is_a:
-                    a_illegal += 1
-                env.step(158)
-            steps += 1
         if not env.done or env.winner not in (0, 1):
             draws += 1
         elif (env.winner == 0) == a_is_first:
@@ -236,20 +282,50 @@ def evaluate_policies(decks: list, policy_a, policy_b,
             "a_illegal": a_illegal}
 
 
+def _strict_count(value):
+    """非負整數計數；bool/非整數/非有限回 None。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        count = operator.index(value)
+    except TypeError:
+        if isinstance(value, float) and math.isfinite(value) \
+                and value.is_integer():
+            count = int(value)
+        else:
+            return None
+    return count if count >= 0 else None
+
+
 def _eval_games_winrate(vs_old):
     """安全取出 (games, winrate)；資料不足回 (0, None)。"""
-    if not vs_old or vs_old.get("winrate") is None:
+    # 線B23：非 dict 原 AttributeError 崩潰；games 小數/bool
+    # 原截斷放行。勝/敗/和欄位存在時須與 games/winrate
+    # 一致，損壞/竄改紀錄（120 局 0 勝卻 winrate 0.9）
+    # 不可判 pass，一律 unknown 不判定。
+    if not isinstance(vs_old, dict) \
+            or vs_old.get("winrate") is None \
+            or isinstance(vs_old.get("winrate"), bool):
         return 0, None
+    games = _strict_count(vs_old.get("games", 0))
     try:
-        games = int(vs_old.get("games", 0))
         winrate = float(vs_old["winrate"])
     except (TypeError, ValueError, OverflowError):
         return 0, None
     # 模型C2：NaN/inf/超範圍勝率不可判 pass（原 NaN
     # 比較全 False 落入 pass，退步檢定形同虛設）。
-    if games < 0 or not math.isfinite(winrate) \
+    if games is None or not math.isfinite(winrate) \
             or not 0.0 <= winrate <= 1.0:
         return 0, None
+    if any(k in vs_old for k in ("wins", "losses", "draws")):
+        counts = [_strict_count(vs_old.get(k))
+                  for k in ("wins", "losses", "draws")]
+        if any(c is None for c in counts) \
+                or sum(counts) != games:
+            return 0, None
+        if games and abs((counts[0] + 0.5 * counts[2]) / games
+                         - winrate) > 0.00011:
+            return 0, None
     return games, winrate
 
 
@@ -374,12 +450,10 @@ def merge_eval_results(*results) -> dict:
     wins = losses = draws = 0
     a_actions = a_end_turns = a_illegal = 0
     def _count(res, key):
-        try:
-            return max(0, int(res.get(key, 0) or 0))
-        except (TypeError, ValueError, OverflowError):
-            return 0
+        # 線B23：小數/bool 計數原截斷灌入累計，改嚴格整數。
+        return _strict_count(res.get(key, 0)) or 0
     for res in results:
-        if not res:
+        if not isinstance(res, dict) or not res:
             continue
         wins += _count(res, "wins")
         losses += _count(res, "losses")
@@ -398,9 +472,13 @@ def merge_eval_results(*results) -> dict:
 
 def append_train_eval(record: dict, path: str = None) -> str:
     """append 一行 JSON 至 train_eval.jsonl；回傳路徑。"""
+    if not isinstance(record, dict):
+        raise TypeError("train_eval record 須為 dict")
     path = path or TRAIN_EVAL_PATH
     from io_utils import append_text_capped
-    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **record}
+    # 線B23：time 以落檔時刻為準，record 內舊 time 不覆寫。
+    entry = {**record,
+             "time": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     return append_text_capped(
         path, json.dumps(entry, ensure_ascii=False) + "\n",
         max_lines=TRAIN_EVAL_MAX_LINES,
@@ -411,19 +489,18 @@ def format_eval_summary(vs_old: dict | None, vs_random: dict | None,
                         regression: bool) -> str:
     def _fmt(label, res):
         # 線F18：winrate None/缺欄位原崩潰，明示未評估。
-        if not res or not res.get("games") \
-                or res.get("winrate") is None:
+        # 線B23：計數/winrate 不一致或超範圍（勝率150%）
+        # 同樣明示未評估，不印出損壞數字誤導判讀。
+        games, wr = _eval_games_winrate(res)
+        if not games or wr is None:
             return f"{label}: 未評估"
-        try:
-            wr = float(res["winrate"])
-        except (TypeError, ValueError):
+        wins = _strict_count(res.get("wins", 0)) or 0
+        losses = _strict_count(res.get("losses", 0)) or 0
+        draws = _strict_count(res.get("draws", 0)) or 0
+        if wins + losses + draws != games:
             return f"{label}: 未評估"
-        if not math.isfinite(wr):
-            return f"{label}: 未評估"
-        return (f"{label}: {res.get('wins', 0)}勝"
-                f"{res.get('losses', 0)}敗"
-                f"{res.get('draws', 0)}和 勝率{wr * 100:.1f}%"
-                f"（{res['games']}局）")
+        return (f"{label}: {wins}勝{losses}敗{draws}和 "
+                f"勝率{wr * 100:.1f}%（{games}局）")
     lines = [_fmt("新 vs 舊", vs_old), _fmt("新 vs 隨機", vs_random)]
     if regression:
         lines.append("警告：新權重對舊權重勝率退步，"

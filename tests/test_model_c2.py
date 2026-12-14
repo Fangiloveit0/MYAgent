@@ -35,9 +35,10 @@ class TestModelC2(unittest.TestCase):
                                  pair_offset=3)
         finally:
             te.SVHeadlessEnv = orig
-        # 累計序號 0..5 連續：座位交替不重啟、配對不重演
-        self.assertEqual(seen, [(0, 1), (2, 1), (2, 3),
-                                (0, 3), (0, 1), (2, 1)])
+        # 累計序號 0..5 連續：座位交替不重啟；線B23 鏡像
+        # 輪替同配對連打兩局交換座位（舊版先手永遠偶數牌組）
+        self.assertEqual(seen, [(0, 1), (1, 0), (1, 2),
+                                (2, 1), (2, 3), (3, 2)])
 
     def test_nan_winrate_not_pass_and_merge_clamps(self):
         self.assertEqual(te.regression_decision(

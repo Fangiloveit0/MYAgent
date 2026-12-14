@@ -8730,7 +8730,9 @@ class SVHeadlessEnv:
                     # 以攻血合計最高、次高印刷費用近似玩家選擇
                     # （同 buff_hand_follower_single）；無
                     # target_count 維持全體增益。
-                    _pool = [c for c in self.hands[p]
+                    # 線A26：side=opp 作用於敵方手牌（原誤加自己）
+                    _hside = opp if act.get("side") == "opp" else p
+                    _pool = [c for c in self.hands[_hside]
                              if self._normalized_card_type(c) == "follower"
                              and self._card_filter_ok(act, c)]
                     _tc = int(act.get("target_count", 0) or 0)
@@ -8905,8 +8907,10 @@ class SVHeadlessEnv:
                         # Step99A：破壞的是從者，非自己護符卡。
                         self._last_target_is_my_amulet[p] = False
                 elif atype == "buff_deck_followers":
+                    # 線A26：side=opp 作用於敵方牌庫
+                    _dside = opp if act.get("side") == "opp" else p
                     new_deck = []
-                    for c in self.decks[p]:
+                    for c in self.decks[_dside]:
                         if self._normalized_card_type(c) == "follower":
                             c = dict(c)
                             self._note_buff_base(c, deck=True)
@@ -8915,7 +8919,7 @@ class SVHeadlessEnv:
                             c["hp"] = max(1, int(
                                 c.get("hp", 0) or 0) + sec)
                         new_deck.append(c)
-                    self.decks[p] = new_deck
+                    self.decks[_dside] = new_deck
                 elif atype == "gain_graveyard":
                     # 線E8：影子計數不為負（負值扣除夾 0，
                     # 同信仰夾限；原可扣成負數污染死靈術判定）
