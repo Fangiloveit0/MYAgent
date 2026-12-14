@@ -199,6 +199,11 @@ class Follower:
         # Step26A：潛行/威壓與進化狀態（特徵通道 9/10/11；
         # 戰鬥語意未改，僅追蹤與編碼，見回報）
         "ambush", "intimidate", "evolved", "super_evolved",
+        # Step207：超進化系統特性（自己回合免傷/不被能力破壞/
+        # 追擊）是否生效。沉默只失去當下能力：先沉默後超進化
+        # 仍生效，先超進化後沉默才失去——以獨立旗標區分順序，
+        # 原 _is_invincible 看 silenced 無法區分。
+        "super_traits_active",
         # Step22 常駐限制/暫時效果（預設 False/空 = 舊行為）
         "untargetable", "immune_damage", "cannot_attack",
         "double_attack", "extra_attack_used",
@@ -273,6 +278,8 @@ class Follower:
         self.ambush = "ambush" in kw
         self.intimidate = "intimidate" in kw
         self.super_evolved = bool(card.get("super_evolved", False))
+        self.super_traits_active = self.super_evolved and not bool(
+            card.get("silenced", False))
         # Step75：超進化者視為已進化（原不一致狀態可再進化）
         self.evolved = bool(card.get("evolved", False)) \
             or self.super_evolved
@@ -612,6 +619,7 @@ class Follower:
                     # Step168：ignore_ward/light_rune 沉默時一併
                     # 清除，快照原漏此二欄，到期永久遺失。
                     "ignore_ward", "light_rune",
+                    "super_traits_active",
                     "can_attack", "can_face")}
             # Step168：attack_count 沉默時歸 1，快照原未存，
             # 到期 double/triple_attack 還原但 attack_count
@@ -648,6 +656,7 @@ class Follower:
         self.sevo_face = 0
         self.ignore_ward = False
         self.light_rune = False
+        self.super_traits_active = False  # Step207
         self.attack_count = 1
         self.temp_keywords = []
         # Step103 A1：沉默清除 opp 清單（授予屬後天能力；暫時
@@ -686,6 +695,9 @@ class Follower:
             f.intimidate = self.intimidate
             f.evolved = self.evolved
             f.super_evolved = self.super_evolved
+            f.super_traits_active = getattr(
+                self, "super_traits_active",
+                self.super_evolved and not self.silenced)
             f.untargetable = self.untargetable
             f.immune_damage = self.immune_damage
             f.cannot_attack = self.cannot_attack
@@ -753,6 +765,10 @@ class Follower:
             f.intimidate = getattr(self, "intimidate", False)
             f.evolved = getattr(self, "evolved", False)
             f.super_evolved = getattr(self, "super_evolved", False)
+            f.super_traits_active = getattr(
+                self, "super_traits_active",
+                f.super_evolved
+                and not getattr(self, "silenced", False))
             f.untargetable = getattr(self, "untargetable", False)
             f.immune_damage = getattr(self, "immune_damage", False)
             f.cannot_attack = getattr(self, "cannot_attack", False)
@@ -3763,7 +3779,8 @@ class SVHeadlessEnv:
             }
 
     @staticmethod
-    def _reset_cost_mods(card: dict) -> dict:
+    def _reset_cost_mods(card: dict,
+                         keep_fused: bool = False) -> dict:
         """區域變更重置費用修正（Step26B）：減費綁手牌實例，
         抽牌/檢索進手、回手、複製進手、洗回牌庫時清除
         permanent/temp/pending，避免打出後消耗的減費被
@@ -3797,7 +3814,15 @@ class SVHeadlessEnv:
                 # 線A：爆能段數綁本次打出，區域變更清除
                 "_enhance_tier",
                 # Step203：手牌觸發 set_cost 覆寫
-                "_set_cost")
+                "_set_cost",
+                # Step207：融合計數綁手牌實例，區域變更清除
+                # （回手/洗回/複製/進已破壞池），無素材重打
+                # 不得免素材再觸發 fused_count 條件。手牌拉怪
+                # （summon_from_deck source=hand）以 keep_fused
+                # 保留手牌中已融合狀態。
+                *(() if keep_fused else (
+                    "fused_count", "fused_cost_sum",
+                    "fused_kinds")))
         if not any(k in card for k in keys):
             return card
         card = dict(card)
@@ -4633,13 +4658,45 @@ class SVHeadlessEnv:
                 # 同名暫時授予到期誤清進化形態旗標。
                 follower.apply_keyword(flag)
 
+    @staticmethod
+    def _card_instance_key(card) -> tuple:
+        """Step207：護符/紋章實例穩定鍵。
+
+        once_per_turn/_seq_state 原以 id(card) 為鍵，env clone
+        以 dict(e) 複製紋章後 id 改變，搜尋分支同回合可重複
+        觸發每回合1次/依序分支回序號1。改在卡 dict 上烙
+        _instance_uid（clone 淺複製跟隨）；首次使用才烙，
+        clone 前未使用者兩分支各自獨立（狀態本就皆空）。
+        """
+        uid = card.get("_instance_uid") if isinstance(
+            card, dict) else None
+        if uid is None:
+            uid = object()
+            if isinstance(card, dict):
+                card["_instance_uid"] = uid
+        return ("uid", uid)
+
     def _is_invincible(self, side, follower) -> bool:
         """Step75 超進化無敵衍生判定：控制者回合中傷害歸零
         且不被能力破壞（官方規則，每個自己回合皆然，不限
         超進化當回合；沉默後失去）。原 immune_turn 旗標只在
         超進化當回合有效、感知層對雙方一律設旗標誤免傷。"""
+        return bool(self._super_traits(follower)
+                    and side == self.active)
+
+    @staticmethod
+    def _super_traits(follower) -> bool:
+        """Step207：超進化系統特性是否生效（沉默順序判定）。
+
+        先沉默後超進化：super_traits_active=True、silenced
+        仍 True，特性生效。先超進化後沉默：旗標被 silence
+        清除且 silenced=True，特性失去。手刻直接設
+        super_evolved=True 未走超進化路徑者（旗標 False、
+        未沉默）視為生效，相容既有測試/感知快照。
+        """
+        if getattr(follower, "super_traits_active", False):
+            return True
         return bool(getattr(follower, "super_evolved", False)
-                    and side == self.active
                     and not getattr(follower, "silenced", False))
 
     def _damage_follower(self, side, follower, amount) -> int:
@@ -5230,7 +5287,8 @@ class SVHeadlessEnv:
             _seq = int(br.get("sequence_index", 0) or 0)
             _seq_key = None
             if _seq > 0:
-                _seq_key = (p, id(card), trigger)
+                _seq_key = (p, self._card_instance_key(card),
+                            trigger)
                 _cur = getattr(self, "_seq_state", None)
                 if _cur is None:
                     self._seq_state = {}
@@ -5267,8 +5325,8 @@ class SVHeadlessEnv:
                     if _once_key in _once_set:
                         continue
                 else:
-                    _once_key = (p, id(card), trigger,
-                                 _seq, _br_idx)
+                    _once_key = (p, self._card_instance_key(card),
+                                 trigger, _seq, _br_idx)
                     if _once_key in self.once_per_turn_used:
                         continue
             # Step74（Gemini P1）：partial branch 高風險抑制
@@ -6059,7 +6117,10 @@ class SVHeadlessEnv:
                         chosen = zone.pop(idx)
                         excluded_names.add(chosen.get("name"))
                         new_f = Follower(
-                            self._reset_cost_mods(dict(chosen)),
+                            self._reset_cost_mods(
+                                dict(chosen),
+                                keep_fused=act.get(
+                                    "source") == "hand"),
                             summon_sick=True)
                         self.boards[p].append(new_f)
                         self._last_summoned.append(new_f)
@@ -6291,7 +6352,6 @@ class SVHeadlessEnv:
                         if act.get("source") == "graveyard":
                             if self.graveyard[p] <= 0:
                                 break
-                            self.graveyard[p] -= 1
                             # Step72B：墓地有身分時回收真卡
                             # （依 filter_type/token_name 隨機抽），
                             # 無身分才維持生成卡近似。
@@ -6306,6 +6366,7 @@ class SVHeadlessEnv:
                                          or c.get("name") == act.get(
                                              "token_name"))]
                             if pool:
+                                self.graveyard[p] -= 1
                                 chosen = pool[self.rng.randrange(
                                     len(pool))]
                                 self.graveyard_cards[p].remove(chosen)
@@ -6315,6 +6376,31 @@ class SVHeadlessEnv:
                                 self.hands[p].append(_rec)
                                 _added.append(_rec)
                                 continue
+                            elif self.graveyard_cards[p] and not (
+                                    # Step207：影子計數（只計被破壞
+                                    # 從者）超過已知從者身分數時，
+                                    # 仍有未識別從者在墓地，回收
+                                    # 從者維持生成近似（如剛打出的
+                                    # 法術身分在清單、影子為從者）。
+                                    self.graveyard[p] > sum(
+                                        1 for _c in
+                                        self.graveyard_cards[p]
+                                        if self._normalized_card_type(
+                                            _c) == "follower")
+                                    and (not act.get("filter_type")
+                                         or self._normalized_card_type(
+                                             {"type": act.get(
+                                                 "filter_type")})
+                                         == "follower")):
+                                # Step207：已知身分已涵蓋墓地且
+                                # 無一符合 filter/token_name 時
+                                # 不發動——原落入生成卡路徑憑空
+                                # 生成假卡且扣墓地、身分與計數
+                                # 脫節。法術/護符身分清單為準，
+                                # 影子計數不代表有法術可回收。
+                                break
+                            else:
+                                self.graveyard[p] -= 1
                         _gen = self._generated_card(act, card)
                         if int(act.get("generated_cost", -1)) >= 0:
                             _gen["cost"] = int(act["generated_cost"])
@@ -6632,6 +6718,7 @@ class SVHeadlessEnv:
                         self._apply_evo_form(f)
                         if sup:
                             f.super_evolved = True
+                            f.super_traits_active = True  # Step207
                             f.immune_turn = True
                             self.has_super_evolved[side] = True
                         self.evolve_count[side] += 1
@@ -7568,6 +7655,7 @@ class SVHeadlessEnv:
             f.immune_turn = True
             f.evolved = True
             f.super_evolved = True
+            f.super_traits_active = True  # Step207
             self._apply_evo_form(f)
             self.evolve_count[p] += 1
             # Step75 官方規則：超進化同時觸發【進化時】與
@@ -7647,8 +7735,7 @@ class SVHeadlessEnv:
                 # 漏發）。防禦者因回手/放逐/變身/奪取離場時
                 # hp > 0，不誤發；此分支此前無發傷點，不重複計數。
                 if defender is not None and defender.hp <= 0 \
-                        and getattr(attacker, "super_evolved", False) \
-                        and not getattr(attacker, "silenced", False):
+                        and self._super_traits(attacker):
                     self._damage_leader(opp, 1)
                 self._cleanup_dead_followers(p)
                 self._cleanup_dead_followers(opp)
@@ -7656,8 +7743,7 @@ class SVHeadlessEnv:
                 # Step111C：同上——攻擊者於觸發階段死亡、
                 # 防禦者亦被其效果擊殺時，追擊 1 傷仍應發。
                 if defender is not None and defender.hp <= 0 \
-                        and getattr(attacker, "super_evolved", False) \
-                        and not getattr(attacker, "silenced", False):
+                        and self._super_traits(attacker):
                     self._damage_leader(opp, 1)
                 self._cleanup_dead_followers(p)
                 if defender is not None and defender.hp <= 0:
@@ -7672,9 +7758,7 @@ class SVHeadlessEnv:
                 defender_died = defender is not None
                 # Step75：超進化追擊1傷含攻擊時能力破壞，
                 # 綁超進化身分（原只綁 immune_turn 戰鬥擊殺）
-                if defender_died and getattr(
-                        attacker, "super_evolved", False) \
-                        and not getattr(attacker, "silenced", False):
+                if defender_died and self._super_traits(attacker):
                     self._damage_leader(opp, 1)
                 self._cleanup_dead_followers(p)
                 self._cleanup_dead_followers(opp)
@@ -7683,9 +7767,9 @@ class SVHeadlessEnv:
                         attacker.card_data, trigger="strike_destroy",
                         owner=p, self_follower=attacker)
             else:
-                # 線B2：戰鬥傷害同時交換——雙方攻擊力先快照，
-                # follower_damaged 延後至交換與死亡清理後分派
-                # （受傷 buff 不進反擊、回手救不走已吃反擊者）。
+                # 線B2/Step205：戰鬥傷害同時交換——雙方攻擊力
+                # 先快照，follower_damaged 延後至交換與死亡
+                # 清理後分派（受傷 buff 不進反擊）。
                 _atk_atk, _def_atk = attacker.atk, defender.atk
                 _simul = self._begin_simultaneous_damage()
                 dealt = self._damage_follower(
@@ -7713,11 +7797,8 @@ class SVHeadlessEnv:
                             False):
                     defender.hp = 0
                 defender_died = defender.hp <= 0
-                if defender_died and getattr(
-                        attacker, "super_evolved", False) \
-                        and not getattr(attacker, "silenced", False):
+                if defender_died and self._super_traits(attacker):
                     self._damage_leader(opp, 1)
-
                 self._cleanup_dead_followers(
                     p, _defer_vanish=True)
                 self._cleanup_dead_followers(
