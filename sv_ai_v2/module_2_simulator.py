@@ -6511,7 +6511,9 @@ class SVHeadlessEnv:
                             break
                         if f.hp <= 0:
                             continue
-                        dmg = min(remaining, f.hp)
+                        dmg = min(remaining,
+                                  1 if getattr(f, "barrier", False)
+                                  else f.hp)
                         dealt = self._damage_follower(
                             opp, f, dmg)
                         _dist_dealt = _dist_dealt or dealt > 0
