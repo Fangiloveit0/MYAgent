@@ -505,7 +505,7 @@ class TestStep99EUsedCosts(unittest.TestCase):
             env._metric("used_costs_covered_count", 0), 8)
         dead = _card("destroyed-follower", atk=2, hp=2, cost=2)
         env.graveyard_cards[0] = [dead]
-        env.destroyed_cards[0] = list(env.graveyard_cards[0])  # Step167 已破壞池
+        env.destroyed_cards[0] = [dict(c, _entered_field=True) for c in env.graveyard_cards[0]]  # Step175 入過場已破壞池
         env.graveyard[0] = 1
         prison = self._place_prison(env)
         env.execute_compiled_branches(
