@@ -1430,6 +1430,7 @@ _KNOWN_METRICS = frozenset({
     "fusion_cost_sum", "self_fusion_cost_sum", "self_fusion_kind_count", "destroyed_shikigami_atk_sum_turn",
     "destroyed_shikigami_hp_sum_turn", "max_pp", "turn", "opp_ward",
     "my_ward", "my_light_rune", "opp_light_rune",
+    "my_intimidate", "opp_intimidate",
     "my_other_same_name_entered_count", "my_other_board", "my_amulet_count",
     "amulet_count", "opp_amulet_count", "faith_count", "skybound_count",
     "my_hand_spell", "my_hand_follower", "my_hand_amulet_count", "my_deck",
@@ -2028,6 +2029,15 @@ class SVHeadlessEnv:
         if name == "my_light_rune":
             return sum(1 for f in self.boards[p]
                        if getattr(f, "light_rune", False)
+                       and f.hp > 0)
+        if name == "opp_intimidate":
+            # 線E25：威壓條件計數（比照 my/opp_ward）
+            return sum(1 for f in self.boards[opp]
+                       if getattr(f, "intimidate", False)
+                       and f.hp > 0)
+        if name == "my_intimidate":
+            return sum(1 for f in self.boards[p]
+                       if getattr(f, "intimidate", False)
                        and f.hp > 0)
         if name == "my_other_same_name_entered_count":
             # Step71：本場自己已進場的其他同名卡累計。進場時
@@ -4710,13 +4720,17 @@ class SVHeadlessEnv:
             return [(opp, f) for f in self.rng.sample(
                 pool, min(count, len(pool)))]
         if target in ("random_opp_follower", "random_my_follower",
-                      "random_follower"):
+                      "random_follower", "random_other_any_follower"):
             if target == "random_opp_follower":
                 pool = [(opp, f) for f in self.boards[opp] if eligible(f)]
             elif target == "random_my_follower":
                 pool = [(p, f) for f in self.boards[p] if eligible(f)]
             else:
-                pool = ([(p, f) for f in self.boards[p]]
+                # 線C24：隨機其他從者排除自身（原無此 target，
+                # compile 句式未解析）
+                pool = ([(p, f) for f in self.boards[p]
+                         if target != "random_other_any_follower"
+                         or f is not self_follower]
                         + [(opp, f) for f in self.boards[opp]])
                 pool = [x for x in pool if eligible(x[1])]
             if not pool:
@@ -8928,7 +8942,9 @@ class SVHeadlessEnv:
                     # 全同取手牌中最前者（與戰場 best() 同例，
                     # max atk+hp）。無符合手牌從者時不發動。
                     # filter（_card_filter_ok）照常過濾。
-                    _pool = [c for c in self.hands[p]
+                    # 線C24：side=opp 作用於敵方手牌（原誤加自己）
+                    _hside = opp if act.get("side") == "opp" else p
+                    _pool = [c for c in self.hands[_hside]
                              if self._normalized_card_type(c) == "follower"
                              and self._card_filter_ok(act, c)]
                     if _pool:
