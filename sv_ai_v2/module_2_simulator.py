@@ -1949,6 +1949,23 @@ class SVHeadlessEnv:
         if act.get("filter_trait") and not cls._trait_ok(
                 card, act["filter_trait"]):
             return False
+        # Step148：filter_keyword（擁有【必殺】等）此前只在
+        # 場上目標過濾檢查，手牌/牌堆卡 filter 忽略，tutor
+        # 會檢索到無該關鍵字的卡。只認本體常駐關鍵字
+        # （card.keywords + effects_v2.keywords，與 Follower
+        # 初始化一致）；進化專屬 evo_keywords 不計——牌堆中
+        # 的卡尚未進化。last_words 沿用謝幕曲分支判定。
+        fk = act.get("filter_keyword")
+        if fk:
+            if fk == "last_words":
+                if not cls._card_has_last_words(card):
+                    return False
+            else:
+                kws = list(card.get("keywords") or [])
+                kws += list((card.get("effects_v2") or {}).get(
+                    "keywords") or [])
+                if fk not in kws and not card.get(fk):
+                    return False
         if not cls._cost_filter_ok(
                 act, int(card.get("cost", 0) or 0)):
             return False
