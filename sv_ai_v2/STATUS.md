@@ -182,3 +182,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step161
 指定捨棄 vs 隨機捨棄區分：覆寫層 discard_hand 卡文皆「指定捨棄」（玩家選擇，佇天全部捨棄除外），舊 sim 無 filter 時 rng 隨機選牌、誤捨關鍵低費卡，有 filter 才捨費用最高者。新增 action 欄位 random_choice（compile schema＋validator 白名單同步），編譯器僅卡文明示「隨機捨棄」（含敵方/雙方隨機）才標記；sim 指定捨棄以玩家選擇啟發式捨費用最高（最卡手）者、同費用 rng，random_choice 才 rng 選牌。同步 5 筆 [近似] 筆記（隨機→啟發式），[近似] 維持 15（啟發式仍非玩家自選）。test_step161 5項 OK（20 seed 指定皆捨最高費、隨機 rng 分散、編譯標記、果斷的龍人覆寫實跑）；回歸 step72a/86/87/136/144/148/159 共89項 OK（step72b 3項失敗與舊 worktree 基準相同，非本次引入）。核心契約未變，setup_all 仍 PAUSED。
+
+## Step163
+牌堆中回合結束瞬念召喚（間斷的輪迴‧澤勒爾 10904110）：舊 sim 無牌堆內觸發，『於牌堆中發動：自己回合結束時，已使用原始消費含 1～8 全部則瞬念召喚自身』整段未寫入。新增 trigger deck_end_of_turn（compile TriggerType 同步；action 158 只掃結束回合者自己牌堆快照，結算中洗回者本回合不觸發）＋ action summon_self_from_deck（ActionType 同步；身分比對移除牌堆真卡、同名複本各自召喚、場滿留牌堆、召喚不觸發入場曲觸發進場類能力）；覆寫補分支 condition used_costs_cover_1_to_8（used_costs 只記出牌印刷費用，同 10903210）。[近似] 15→14（同步 9 檔計數測試）。test_step163 6項 OK（條件齊/缺費/敵回合不觸發/場滿/雙複本/覆寫實跑），回歸 step86/87/136/141/148/150/151/153-157/159-162 OK。核心契約未變，setup_all 仍 PAUSED。

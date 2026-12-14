@@ -5307,6 +5307,27 @@ class SVHeadlessEnv:
                             self.boards[side].append(new_f)
                             self._last_summoned.append(new_f)
                             self._record_follower_entered(side, new_f)
+                elif atype == "summon_self_from_deck":
+                    # Step163 瞬念召喚（10904110 間斷的輪迴‧
+                    # 澤勒爾：牌堆中自己回合結束、已使用原始
+                    # 消費含 1～8 全部時召喚自身）：執行中卡片
+                    # 本身須仍在自己牌堆（身分比對，同名複本
+                    # 各自觸發各自召喚）；場滿留牌堆 no-op；
+                    # 召喚不觸發入場曲、觸發進場類能力，
+                    # 與 summon_from_deck 同例。
+                    if not self._board_full(p):
+                        for _i, _c in enumerate(self.decks[p]):
+                            if _c is card:
+                                self.decks[p].pop(_i)
+                                new_f = Follower(
+                                    self._reset_cost_mods(
+                                        dict(_c)),
+                                    summon_sick=True)
+                                self.boards[p].append(new_f)
+                                self._last_summoned = [new_f]
+                                self._record_follower_entered(
+                                    p, new_f)
+                                break
                 elif atype == "summon_from_deck":
                     # Step70 牌組/手牌拉怪（徒姬）：隨機抽符合
                     # 費用/職業過濾的從者；distinct_name 時本次
@@ -6994,6 +7015,17 @@ class SVHeadlessEnv:
             for emblem in list(self.emblems[opp]):
                 self.execute_compiled_branches(
                     emblem, trigger="opp_end_of_turn", owner=opp)
+            # Step163 牌堆中回合結束觸發（10904110 瞬念召喚）：
+            # 只掃結束回合者自己的牌堆（快照迭代，召喚移除
+            # 真卡不影響迭代；結算中洗回牌堆者本回合不觸發，
+            # 同回合開始快照語意）。條件（如 used_costs 含
+            # 1～8）由分支 condition 判定。
+            for _dc in list(self.decks[p]):
+                if any(br.get("trigger") == "deck_end_of_turn"
+                       for br in (_dc.get("effects_v2") or {})
+                       .get("branches", [])):
+                    self.execute_compiled_branches(
+                        _dc, trigger="deck_end_of_turn", owner=p)
             for side in (p, opp):
                 for f in self.boards[side]:
                     # Step103 A1：own_turn_end 只在持有者回合結束

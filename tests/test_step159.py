@@ -135,7 +135,7 @@ class Step159Test(unittest.TestCase):
             ov = json.load(fh)["overrides"]
         n = sum(1 for e in ov
                 if "[近似]" in (e.get("reading_notes") or ""))
-        self.assertEqual(n, 15)  # Step159 再清 3 筆
+        self.assertEqual(n, 14)  # Step163 再清1筆；原 Step159 再清 3 筆
 
 
 if __name__ == "__main__":
