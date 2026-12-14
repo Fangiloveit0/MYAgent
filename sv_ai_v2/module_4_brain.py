@@ -593,7 +593,8 @@ class _DeterminizedTree:
         # （NaN）或直接崩潰（None/Inf）；回退預設 30、至少 1
         # （sims=1 展開根節點，pi 回退先驗見 result）。
         try:
-            self.sims = max(1, int(sims))
+            self.sims = 30 if isinstance(sims, bool) \
+                else max(1, int(sims))
         except (TypeError, ValueError, OverflowError):
             self.sims = 30
         def _finite_or(value, default):
@@ -602,17 +603,36 @@ class _DeterminizedTree:
             except (TypeError, ValueError):
                 return default
             return default if math.isnan(value) else value
-        self.fpu_reduction = _finite_or(
-            fpu_reduction, FPU_REDUCTION)
+        # 線F22：fpu=±Inf 原穿過 _finite_or（僅擋 NaN），
+        # 未訪問 Q 恆夾 -1/+1 搜尋退化；非有限回預設。
+        _fpu = _finite_or(fpu_reduction, FPU_REDUCTION)
+        self.fpu_reduction = _fpu if math.isfinite(_fpu) \
+            else FPU_REDUCTION
         self.dirichlet_alpha = _finite_or(dirichlet_alpha, 0.0)
         self.dirichlet_epsilon = _finite_or(
             dirichlet_epsilon, 0.0)
         self._rng = rng
         self.base_sim = root_env.clone()
         opp = 1 - self.base_sim.active
-        pool = list(hidden_pool)
+        # 線F22：pool=None/含非 dict 原崩潰或污染 sim；
+        # pool 不足（無構築資料 fallback 空池）原把對手
+        # 手牌/牌庫抹小甚至清空，encode 張數失真且抽乾
+        # 判負假觸發。不足部分以原手牌+牌庫（live 為
+        # 未知牌佔位）補齊，恆保留實際張數；過長截斷
+        # 維持線F20 語意。
+        try:
+            pool = [c for c in list(hidden_pool or [])
+                    if isinstance(c, dict)]
+        except TypeError:
+            pool = []
         random.shuffle(pool)
         h_len = len(self.base_sim.hands[opp])
+        need = h_len + len(self.base_sim.decks[opp])
+        pool = pool[:need]
+        if len(pool) < need:
+            original = (self.base_sim.hands[opp]
+                        + self.base_sim.decks[opp])
+            pool = pool + original[len(pool):need]
         self.base_sim.hands[opp] = pool[:h_len]
         self.base_sim.decks[opp] = pool[h_len:]
         self.root = MCTSNode(1.0)
@@ -783,9 +803,32 @@ class _DeterminizedTree:
                            for c in self.root.children.values()
                            ) / total_visits
             root_val = max(-1.0, min(1.0, float(root_val)))
+        elif self.root.visits > 0 and not self.root.children:
+            # 線F22：終局根節點（首 sim 即終局、無展開）
+            # root_val 原恆 0，勝局顯示 50%；root.q 為
+            # root active 視角終局值。
+            root_val = max(-1.0, min(1.0, float(self.root.q)))
         else:
             root_val = self.root_val
         return pi / (pi.sum() + 1e-8), root_val
+
+
+def _evaluator_rows(evaluator, states):
+    """evaluator 回傳列數驗證（線F22）。
+
+    自訂 evaluator 列數短原 IndexError 崩潰、多列靜默
+    錯位（線F20 僅批次推論路徑有驗）；明示 ValueError。
+    """
+    logits, values = evaluator(states)
+    logits = np.asarray(logits, dtype=np.float64)
+    values = np.asarray(values, dtype=np.float64).reshape(-1)
+    if logits.ndim != 2 or logits.shape[0] != len(states) \
+            or values.shape[0] != len(states):
+        raise ValueError(
+            "MCTS evaluator 回傳列數不符："
+            f"logits{logits.shape}/values{values.shape}，"
+            f"states={len(states)}")
+    return logits, values
 
 
 def run_single_determinized_tree(
@@ -811,7 +854,7 @@ def run_single_determinized_tree(
         state = tree.request_leaf()
         if state is None:
             break
-        logits, values = evaluator([state])
+        logits, values = _evaluator_rows(evaluator, [state])
         tree.apply_leaf(logits[0], float(values[0]))
     return tree.result()
 
@@ -851,7 +894,7 @@ def run_parallel_determinized_trees(
                 states.append(state)
         if not states:
             break
-        logits, values = evaluator(states)
+        logits, values = _evaluator_rows(evaluator, states)
         for i, tree in enumerate(pending):
             tree.apply_leaf(logits[i], float(values[i]))
     if return_stats:

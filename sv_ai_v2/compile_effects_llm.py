@@ -2549,7 +2549,10 @@ def _extract_actions(segment: str, token_stat_map=None):
         # Step72：原「手牌…召喚」會把捨牌+召喚衍生物誤作拉怪
         m_cnt = (re.search(r"召喚" + _NUM + r"個", seg)
                  or re.search(r"將" + _NUM + r"個", seg)
-                 or re.search(_NUM + r"個[^。；;]*?從者", seg))
+                 or re.search(_NUM + r"個[^。；;]*?從者", seg)
+                 # 線G26：數量後置「召喚費用2以下的從者1個」
+                 # 原無數量命中、整段拉怪遺失
+                 or re.search(r"從者" + _NUM + r"個", seg))
         if m_cnt:
             # 線G22：從敵方牌組/手牌拉怪原誤拉自己牌組。明示
             # 到自己戰場者以 side=opp 承載來源（sim 讀敵方區域）；
@@ -2572,6 +2575,11 @@ def _extract_actions(segment: str, token_stat_map=None):
                     distinct_name=("不同名稱" in seg
                                    or "不同卡名" in seg),
                     side="opp" if _opp_src else "",
+                    # 線G26：具有【守護】的從者原丟關鍵字過濾，
+                    # 拉到無守護者；sim _card_filter_ok 已支援
+                    **{k: v for k, v in
+                       _tutor_qualifier_kwargs(seg).items()
+                       if k == "filter_keyword"},
                     **cost_kw, **_class_filter_kwargs(seg)))
                 deck_summoned = True
     # --- 召喚（HP/token 身分/陣營/關鍵字）---
@@ -2581,7 +2589,7 @@ def _extract_actions(segment: str, token_stat_map=None):
             # 身材搜尋不得跨「具名」或與N個（原具名+身材並列
             # 把具名吞掉、身材重複計）。
             r"(在敵方(?:的)?(?:戰場|場)上|使敵方(?:在(?:戰場|場)上)?|讓敵方(?:在(?:戰場|場)上)?)?(?:召喚|叫出|特殊召喚)" + _NUM
-            + r"個(?:(?!與" + _NUM + r"個|「)[^。；;])*?(\d+)/(\d+)(?:並具有【?([^】的]+)】?)?的?([^。；;，,]+?)?(?=到(?:敵方|自己的)?(?:戰場|場)上|與\d+個|。|；|;|，|,|$)",
+            + r"個(?:(?!與" + _NUM + r"個|「)[^。；;])*?(\d+)/(\d+)(?:並具有【?([^】的]+)】?)?的?([^。；;，,]+?)?(?=到(?:敵方|自己的)?(?:戰場|場)上|與\d+個|並(?:召喚|叫出)|。|；|;|，|,|$)",
             seg):
         count, atk, hp = _n(m.group(2)), int(m.group(4)), int(m.group(5))
         kw = _KEYWORD_ZH.get((m.group(6) or "").strip(), "")
@@ -2601,7 +2609,11 @@ def _extract_actions(segment: str, token_stat_map=None):
         for m in re.finditer(
                 r"將" + _NUM + r"個(\d+)/(\d+)"
                 r"(?:並具有【?([^】的]+)】?)?的?([^。；;，,]+?)"
-                r"召喚到(敵方|自己的)?(?:戰場|場)上", seg):
+                # 線G26：將A與B召喚到原 A 名稱吞入「與B」；
+                # 目的地在 B 之後，A 陣營同目的地
+                r"(?:與(?:\d+|[一二兩三四五六七八九十])個"
+                r"[^。；;，,]*?)?召喚到(敵方|自己的)?"
+                r"(?:戰場|場)上", seg):
             kw = _KEYWORD_ZH.get((m.group(4) or "").strip(), "")
             acts.append(_act(
                 "summon_follower", int(m.group(2)), _n(m.group(1)),
@@ -2636,7 +2648,7 @@ def _extract_actions(segment: str, token_stat_map=None):
         # Step34A：與N個A/B的X（省略召喚動詞的第二召喚）
         for m in re.finditer(
                 r"與" + _NUM + r"個(\d+)/(\d+)(?:並具有【?([^】的]+)】?)?"
-                r"的?([^。；;，,]+?)?(?=到(?:敵方|自己的)?(?:戰場|場)上|與\d+個|。|；|;|，|,|$)", seg):
+                r"的?([^。；;，,]+?)?(?=到(?:敵方|自己的)?(?:戰場|場)上|與\d+個|並(?:召喚|叫出)|召喚到|。|；|;|，|,|$)", seg):
             kw = _KEYWORD_ZH.get((m.group(4) or "").strip(), "")
             acts.append(_act(
                 "summon_follower", int(m.group(2)), _n(m.group(1)),
@@ -2645,7 +2657,13 @@ def _extract_actions(segment: str, token_stat_map=None):
                 if int(m.group(3)) != int(m.group(2)) else 0,
                 token_name=(m.group(5) or "").strip(" 。"),
                 # 線G22：第二召喚到敵方原陣營遺失、名稱含後綴
-                side="opp" if seg[m.end():].startswith("到敵方")
+                # 線G26：在敵方戰場上召喚A與B，B 原落自己場；
+                # 明示到自己者不繼承
+                side="opp" if seg[m.end():].startswith(("到敵方", "召喚到敵方"))
+                or (re.search(r"在敵方(?:的)?(?:戰場|場)上"
+                              r"(?:召喚|叫出)", seg)
+                    and not seg[m.end():].startswith(
+                        ("到自己", "到我方")))
                 else ""))
     if not summoned and len(_named_hits) == 1:
         _cnt, _name, _opp = _named_hits[0]
@@ -4044,6 +4062,21 @@ def _extract_actions(segment: str, token_stat_map=None):
             and a.get("target") == "self" for a in acts):
         acts.append(_act("destroy_follower", target="self"))
 
+    # 線G26：雙方各召喚原只召自己場、敵方那隻靜默遺失
+    # 且不標 needs_llm；複製每筆召喚至敵方場（已明示敵方
+    # 者不重複）。
+    if re.search(r"雙方(?:玩家)?各(?:召喚|叫出)"
+                 r"|在雙方(?:的)?(?:戰場|場)上各(?:召喚|叫出)"
+                 r"|使雙方(?:各)?(?:召喚|叫出)"
+                 r"|雙方(?:的)?(?:戰場|場)上各(?:召喚|叫出)", seg):
+        _both = []
+        for _a in acts:
+            _both.append(_a)
+            if _a["action_type"] == "summon_follower" \
+                    and _a.get("side") != "opp":
+                _dup = dict(_a); _dup["side"] = "opp"
+                _both.append(_dup)
+        acts = _both
     # 線C20：已解析紋章句式（全部消失/數量條件/全部倒數）
     # 不再被「紋章/倒數」複雜標記誤標 partial；獲得紋章/
     # 單個消失等未解析者仍留標記守衛。
