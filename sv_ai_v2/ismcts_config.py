@@ -72,6 +72,8 @@ def load_ismcts_config(path: str = None) -> dict:
 def save_ismcts_config(cfg: dict, path: str = None) -> str:
     """寫入設定（sims 先 clamp）；回傳實際路徑。"""
     path = path or ISMCTS_CONFIG_PATH
+    if not isinstance(cfg, dict):
+        cfg = {}  # 線B29：cfg=None 原 AttributeError 崩潰
     # 線F21：NaN target/Inf measured 原寫入非法 JSON 值。
     try:
         _target = float(cfg.get("target_ms", DEFAULT_TARGET_MS))

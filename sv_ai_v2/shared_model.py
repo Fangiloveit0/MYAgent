@@ -76,13 +76,17 @@ def sanitize_lr(lr, default=SANDBOX_LR) -> float:
     # 線B25：default 本身壞值（NaN/負/過大）原原樣回傳，
     # sanitize 後仍是壞 lr 進 optimizer；default 同樣驗證，
     # 再壞回 SANDBOX_LR 並夾 MAX_LR。
+    # 線F26：bool 不是 lr（True 原變 MAX_LR、33 倍沙盒 lr）
     try:
-        _d = float(default)
+        _d = SANDBOX_LR if isinstance(default, bool) \
+            else float(default)
     except (TypeError, ValueError):
         _d = SANDBOX_LR
     if not math.isfinite(_d) or _d <= 0:
         _d = SANDBOX_LR
     _d = min(_d, MAX_LR)
+    if isinstance(lr, bool):
+        return _d
     try:
         value = float(lr)
     except (TypeError, ValueError):
@@ -143,10 +147,13 @@ def planned_train_steps(new_samples, batch_size=128) -> int:
     # 線E11：非有限/非數值輸入回退（原 NaN 直接 ValueError
     # 中止訓練；batch<=0 原以1計使 steps 封頂64、重播比例
     # 暴增16倍過擬合舊 buffer）。
-    try: ns = float(new_samples or 0)
+    # 線F26：bool batch 原變 1、steps 封頂 64 重播舊 buffer
+    try: ns = 0.0 if isinstance(new_samples, bool) \
+        else float(new_samples or 0)
     except (TypeError, ValueError): ns = 0.0
     if not math.isfinite(ns) or ns <= 0: return 0
-    try: bs = int(batch_size)
+    try: bs = 128 if isinstance(batch_size, bool) \
+        else int(batch_size)
     except (TypeError, ValueError, OverflowError): bs = 128
     if bs <= 0: bs = 128
     return max(1, min(SANDBOX_MAX_TRAIN_STEPS,
@@ -158,17 +165,31 @@ def awr_weights(advantages, beta=AWR_BETA, w_max=AWR_W_MAX):
     敗招權重趨近 0，取代 pi 自我蒸餾（hydrogen 建議）。
     回傳 (weights, ess_ratio)；ESS=(Σw)²/Σw²/n 過低代表
     權重集中少數樣本，應調大 beta。"""
-    a = np.asarray(advantages, dtype=np.float64).reshape(-1)
+    # 線F26：字串/bool advantage 原崩潰或捏造權重；壞值
+    # 以 0 計（同非有限值），全壞退均勻權重不中斷訓練。
+    try:
+        _raw = np.asarray(advantages)
+        if _raw.dtype == bool:
+            a = np.zeros(_raw.size, dtype=np.float64)
+        else:
+            a = _raw.astype(np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        try:
+            _n = len(list(advantages))
+        except Exception:
+            _n = 0
+        a = np.zeros(_n, dtype=np.float64)
     if a.size == 0:
         return a, 0.0
     a = np.where(np.isfinite(a), a, 0.0)
     # 線B20：beta/w_max 壞值防呆（原 w_max=NaN 使權重全
     # NaN、負值使權重全負 policy 反向學、beta 非數值崩潰、
     # beta<=0 以 1e-6 計 exp overflow）。回退預設值。
-    try: beta = float(beta)
+    try: beta = AWR_BETA if isinstance(beta, bool) else float(beta)
     except (TypeError, ValueError): beta = AWR_BETA
     if not math.isfinite(beta) or beta <= 0: beta = AWR_BETA
-    try: w_max = float(w_max)
+    try: w_max = AWR_W_MAX if isinstance(w_max, bool) \
+        else float(w_max)
     except (TypeError, ValueError): w_max = AWR_W_MAX
     if not math.isfinite(w_max) or w_max <= 0: w_max = AWR_W_MAX
     std = float(a.std())
@@ -214,6 +235,9 @@ def training_health(metrics, value_ev=None) -> dict:
     def _chk(key, lo=None, hi=None, label=""):
         v = m.get(key)
         if v is None: return
+        # 線F26：bool 指標原捏造健康（entropy=True=1.0 放行）
+        if isinstance(v, bool):
+            alerts.append(f"{label} 非數值（bool）"); return
         try: v = float(v)
         except (TypeError, ValueError): return
         # 線B20：NaN 比較恆 False，原健康檢查全放行（entropy/
@@ -229,39 +253,65 @@ def training_health(metrics, value_ev=None) -> dict:
     _chk("awr_ess", 0.10, None, "AWR-ESS")
     if m.get("param_delta") is not None:
         try:
+            if isinstance(m["param_delta"], bool):
+                raise ValueError("bool")
             _pd = float(m["param_delta"])
             if not math.isfinite(_pd):
                 alerts.append("param_delta 非有限值")
             elif _pd <= 0:
                 alerts.append("param_delta=0 參數未變化")
-        except (TypeError, ValueError): pass
+        except (TypeError, ValueError):
+            alerts.append("param_delta 非數值")
     if m.get("fingerprint_before") and \
             m.get("fingerprint_before") == m.get("fingerprint_after"):
         alerts.append("權重指紋未變化")
     if value_ev is not None:
         try:
+            if isinstance(value_ev, bool):
+                raise ValueError("bool")
             _ev = float(value_ev)
             if not math.isfinite(_ev):
                 alerts.append("value EV 非有限值")
             elif _ev < 0.20:
                 alerts.append(f"value EV={_ev:.3f} 低於警戒0.2")
-        except (TypeError, ValueError): pass
+        except (TypeError, ValueError):
+            alerts.append("value EV 非數值")
     return {"ok": not alerts, "alerts": alerts}
 
 def weighted_sample_indices(weights, k, rng=None) -> list:
     """PFSP 加權不放回抽樣索引（Efraimidis-Spirakis key=u^(1/w)）。"""
     def _w(x):
-        try: v = float(x or 0.0)
+        # 線F26：bool 權重原當 1 參與 PFSP 抽樣
+        try: v = 0.0 if isinstance(x, bool) else float(x or 0.0)
         except (TypeError, ValueError): v = 0.0
         return max(1e-9, v) if v == v and abs(v) != float("inf") else 1e-9
-    w = [_w(x) for x in (weights or [])]
-    try: k = int(k or 0)
+    # 線F26：字串/dict/非 iterable weights 原逐字抽樣或崩潰
+    if weights is None or isinstance(weights, (str, bytes, dict)):
+        return []
+    try:
+        w = [_w(x) for x in weights]
+    except TypeError:
+        return []
+    try: k = 0 if isinstance(k, bool) else int(k or 0)
     except (TypeError, ValueError, OverflowError): k = 0
     k = max(0, min(k, len(w)))
     if k == 0: return []
     # 線B26：rng 無 random 方法（誤傳物件）原崩潰整批抽樣
     r = rng if callable(getattr(rng, "random", None)) else random
-    keys = [(r.random() ** (1.0 / wi), i) for i, wi in enumerate(w)]
+    def _u():
+        # 線F26：rng 回傳非數值原崩潰、NaN/負值使 key 排序
+        # 任意化；壞值夾至 [0,1]（0=key0 不優先）。
+        try:
+            _raw_u = r.random()
+            if isinstance(_raw_u, bool):
+                return 0.0
+            u = float(_raw_u)
+        except Exception:
+            return 0.0
+        if not math.isfinite(u):
+            return 0.0
+        return max(0.0, min(1.0, u))
+    keys = [(_u() ** (1.0 / wi), i) for i, wi in enumerate(w)]
     keys.sort(reverse=True)
     return sorted(i for _key, i in keys[:k])
 # 每輪最多抽樣存入的樣本數（2100 局/輪全存會瞬間洗掉
@@ -1235,6 +1285,10 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
     # 線B20：狀態/累積計數壞值（字串/NaN/Inf，狀態檔損壞
     # 或手改）原 int() 在 try 外崩潰整輪；安全解析回退。
     def _safe_int(v, default=0):
+        # 線F26：bool batch/seed/計數原當 1（batch=1 每步
+        # 只看 1 筆、planned 封頂重播）
+        if isinstance(v, bool):
+            return default
         try:
             f = float(v)
         except (TypeError, ValueError):
@@ -1257,7 +1311,8 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
     seed = _safe_int(seed, 133)
     if steps is not None:
         try:
-            _sf = float(steps)
+            _sf = float("nan") if isinstance(steps, bool) \
+                else float(steps)
             # 線B25：explicit steps 原無上限（1e9 步掛死/
             # 過擬合，auto 路徑才有 SANDBOX_MAX_TRAIN_STEPS
             # 封頂）；0/負原變 1 步照訓，改明示不更新。

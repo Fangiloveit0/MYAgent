@@ -7659,8 +7659,17 @@ class SVHeadlessEnv:
                             break
                         pool = []
                         for i, c in enumerate(zone):
-                            if self._normalized_card_type(
-                                    c) != "follower":
+                            # 線D31：filter_type=amulet/
+                            # countdown_amulet 原池硬編 follower
+                            # 永遠拉不到護符（compile 已承載）
+                            _ft = act.get("filter_type") or "follower"
+                            if self._normalized_card_type(c) != (
+                                    "amulet" if _ft in (
+                                        "amulet", "countdown_amulet")
+                                    else _ft):
+                                continue
+                            if _ft == "countdown_amulet" and \
+                                    self._card_countdown(c) is None:
                                 continue
                             if act.get("distinct_name") and \
                                     c.get("name") in excluded_names:
@@ -7684,6 +7693,27 @@ class SVHeadlessEnv:
                         idx = pool[self.rng.randrange(len(pool))]
                         chosen = zone.pop(idx)
                         excluded_names.add(chosen.get("name"))
+                        if self._normalized_card_type(
+                                chosen) == "amulet":
+                            # 線D31：拉出的護符登記實體（倒數/
+                            # act 分支），不作從者進場
+                            _am = self._reset_cost_mods(
+                                dict(chosen),
+                                keep_fused=act.get(
+                                    "source") == "hand")
+                            _am.pop("_entered_field", None)
+                            if self._enter_amulet_entity(
+                                    _dest_p, _am,
+                                    countdown=self._card_countdown(
+                                        _am)) is None:
+                                zone.insert(idx, chosen)
+                                break
+                            if any(br.get("trigger") == "act"
+                                   for br in (_am.get("effects_v2")
+                                              or {}).get(
+                                                  "branches", [])):
+                                self.pending_act[_dest_p].append(_am)
+                            continue
                         new_f = Follower(
                             self._reset_cost_mods(
                                 dict(chosen),
