@@ -269,3 +269,6 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step191
 消失結算順序（Nai：怨靈撞 2/1，2/1 先被破壞、怨靈才消失；原 Step190 與自動批次同號衝突改號）：_cleanup_dead_followers 改一般破壞（墓地/謝幕曲/ally_follower_destroyed）先結算、消失後結算；戰鬥跨方以 _defer_vanish 延後消失至雙方破壞結算完再 flush。test_step190_vanish 驗證消失時防禦者已進墓地，含 step156/188/190 共 15項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step192
+燒牌定版（Nai：破壞就是進墓地，亡者召還規則老樣子）：手牌滿燒牌計墓地與墓地身分、不觸發 card_drawn；未入過場不入已破壞池、亡者召還拉不到。現行行為本就如此，註解去除未確定標記，補 test_step192，含 step175/136 共 27項 OK。核心契約未變，setup_all 仍 PAUSED。

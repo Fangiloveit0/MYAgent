@@ -3717,11 +3717,10 @@ class SVHeadlessEnv:
                     self._first_lethal = player
                 return drawn
             if len(self.hands[player]) >= MAX_HAND:
-                # Step111E：手牌已滿，抽出的牌消失（燒牌）：
-                # 牌庫仍消耗、計入墓地、不觸發 card_drawn
-                # （official Q&A 11014120／10564120）。
-                # 燒牌是否計墓地未完全確定（教學稱墓場、Q&A 稱
-                # 消失），若日後官方證實為放逐，刪以下兩行。
+                # Step111E/192：手牌已滿燒牌＝被破壞進墓地
+                # （Nai 確認：破壞就是進墓地）；牌庫消耗、
+                # 計墓地與墓地身分、不觸發 card_drawn。
+                # 亡者召還規則不變：未入過場，不入已破壞池。
                 _burned = self.decks[player].pop()
                 self.graveyard[player] += 1
                 self.graveyard_cards[player].append(_burned)
