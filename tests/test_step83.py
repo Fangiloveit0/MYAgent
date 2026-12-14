@@ -106,8 +106,8 @@ class SampledPolicyTest(unittest.TestCase):
                 return mask
 
             def encode_structured_state(self, db):
-                return (np.zeros(18), np.zeros((9, 16)),
-                        np.zeros((5, 16)), np.zeros((5, 16)))
+                return (np.zeros(32), np.zeros((9, 24)),
+                        np.zeros((5, 24)), np.zeros((5, 24)))
 
         def evaluator(states):
             logits = np.zeros((1, 160), dtype=np.float32)

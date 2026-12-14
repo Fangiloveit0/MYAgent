@@ -1106,6 +1106,11 @@ class Follower:
             (1.0 if (self.immune_turn or immune_damage)
              else 0.5 if getattr(self, "barrier", False) else 0.0),
             min(5, max(0, self.sevo_face)) / 5.0,
+            0.0, 0.0, 0.0, 0.0,
+            float(getattr(self, "acted_this_turn", False)),
+            float(getattr(self, "light_rune", False)),
+            float(getattr(self, "silenced", False)),
+            float(getattr(self, "entered_this_turn", False)),
         )
 
     def to_feature_vector(self) -> np.ndarray:
@@ -4682,12 +4687,15 @@ class SVHeadlessEnv:
                     self_follower=self_follower):
                 break
             executed += 1
-            # Step87 護符/證據策動事件
-            self.amulet_acted_this_turn[owner] += 1
-            self._fire_board_triggers(
-                owner, "amulet_act", context_card=card)
-            self._fire_hand_triggers(
-                owner, "hand_amulet_act", context_card=card)
+            # Step87 護符/證據策動事件；線B7：從者策動
+            # 不是護符策動，不計 amulet_acted、不發監視
+            if self_follower is None and \
+                    self._normalized_card_type(card) == "amulet":
+                self.amulet_acted_this_turn[owner] += 1
+                self._fire_board_triggers(
+                    owner, "amulet_act", context_card=card)
+                self._fire_hand_triggers(
+                    owner, "hand_amulet_act", context_card=card)
             if self._is_evidence_card(card):
                 self.evidence_acted_this_turn[owner] += 1
                 self._fire_board_triggers(
@@ -7583,7 +7591,8 @@ class SVHeadlessEnv:
                             self.hands[p].append(nc)
                             self._last_added_hand.append(nc)
                 elif atype == "gain_combo":
-                    self.combo_count[p] += val
+                    self.combo_count[p] = max(
+                        0, self.combo_count[p] + val)
                 elif atype == "halve_opp_max_hp":
                     self.max_hp_leader[opp] = max(
                         1, self.max_hp_leader[opp] // 2)
@@ -7633,8 +7642,11 @@ class SVHeadlessEnv:
                     self.graveyard[p] += val
                 elif atype == "fuse":
 
+                    # 線C7：融合素材不得為執行中卡片自身
+                    # （hand_fusion 內 fuse 原可把自己融掉）
                     fodder = [i for i, c in enumerate(self.hands[p])
-                              if self._normalized_card_type(c) == "follower"]
+                              if c is not card
+                              and self._normalized_card_type(c) == "follower"]
                     fodder.sort(key=lambda i: self._effective_cost(self.hands[p][i]))
                     _fused = fodder[:val]
                     # Step91：融合消費合計（90072110 變身條件；
@@ -7663,6 +7675,12 @@ class SVHeadlessEnv:
                     # Step74：只計實際消耗素材
                     self.fusion_count[p] += len(_fused)
                     self.fusion_cost_sum[p] += _fused_cost
+                    # 線C7：此卡融合記錄與 _do_fusion 一致
+                    # （fused_count 條件如痴迷的才女超進化）
+                    card["fused_count"] = int(
+                        card.get("fused_count", 0)) + len(_fused)
+                    card["fused_cost_sum"] = int(
+                        card.get("fused_cost_sum", 0)) + _fused_cost
                     if _fused:
                         self._fire_board_triggers(
                             p, "fusion_performed", context_card=card)
@@ -7812,12 +7830,14 @@ class SVHeadlessEnv:
             self.combo_count[p] += 1
             # 融合為手牌自選動作（165-245），打出時不再
             # 自動融合；未融合直接打出即不融合（玩家選擇）。
-            if c_type == "spell" and self._is_emblem_card(card):
-                # Step74：紋章型法術登記常駐，不進墓地
-                self.emblems[p].append(card)
-            elif c_type == "spell":
-                self.graveyard_cards[p].append(card)
+            if c_type == "spell":
+                # 線A7：紋章型法術打出亦是使用法術，照常增幅
                 self._apply_spellboost_to_hand(p, 1)
+                if self._is_emblem_card(card):
+                    # Step74：紋章型法術登記常駐，不進墓地
+                    self.emblems[p].append(card)
+                else:
+                    self.graveyard_cards[p].append(card)
             if c_type == "amulet":
                 # Step72B：紋章不佔格/不計護符；土之印只計
                 # earth_sigils（fanfare 執行時 +1），原版同時
@@ -8402,6 +8422,7 @@ class SVHeadlessEnv:
         return True
 
     def encode_structured_state(self, db: CardDatabase) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        self._ensure_state()
         p, opp = self.active, 1 - self.active
         # Step 24: 單人模式血量 25 / 牌庫 45 超出訓練分布，
         # 比值夾在 [0,1] 避免 value 飽和至 -1（勝率顯示 0.0%）；
@@ -8425,6 +8446,20 @@ class SVHeadlessEnv:
             self.graveyard[opp] / 30.0,
             float(self.has_super_evolved[p]),
             float(self.has_super_evolved[opp]),
+            min(1.0, self.evidence_count[p] / 10.0),
+            min(1.0, self.evidence_count[opp] / 10.0),
+            min(1.0, self.faith_count[p] / 10.0),
+            min(1.0, self.faith_count[opp] / 10.0),
+            min(1.0, self.rally_count[p] / 20.0),
+            min(1.0, self.rally_count[opp] / 20.0),
+            min(1.0, self.fusion_count[p] / 10.0),
+            min(1.0, self.fusion_count[opp] / 10.0),
+            min(1.0, len(self.amulet_entities[p]) / 5.0),
+            min(1.0, len(self.amulet_entities[opp]) / 5.0),
+            min(1.0, len(self.emblems[p]) / 5.0),
+            min(1.0, len(self.emblems[opp]) / 5.0),
+            min(1.0, self.earth_sigils[opp] / 5.0),
+            min(1.0, self.combo_count[opp] / 10.0),
         ], dtype=np.float32)
 
         hand_mat = np.zeros((MAX_HAND, ITEM_DIM), dtype=np.float32)
@@ -8466,14 +8501,54 @@ class SVHeadlessEnv:
                     db, c, fingerprint, vec.copy())
                 hand_mat[i] = vec
             hand_mat[i, 0] = self._effective_cost(c) / 10.0
+            hand_mat[i, 16] = min(1.0, self._metric(
+                "skybound_count", p, c) / 15.0)
+            hand_mat[i, 17] = min(1.0, int(
+                c.get("fused_count", 0) or 0) / 5.0)
+            _br = (_v2.get("branches") or [])
+            hand_mat[i, 18] = float(any(
+                b.get("trigger") == "fusion" for b in _br))
+            hand_mat[i, 19] = float(any(
+                b.get("trigger") == "enhance" for b in _br))
+            hand_mat[i, 20] = min(1.0, int(
+                c.get("spellboost_count", 0) or 0) / 10.0)
+            hand_mat[i, 21] = float(any(
+                b.get("trigger") == "act" for b in _br))
+            hand_mat[i, 22] = float(
+                str(c.get("type")) in ("3", "countdown_amulet",
+                                       "倒數護符"))
+            hand_mat[i, 23] = float(
+                int(c.get("class_id", -1) or -1) == 0)
+
+        def _fill_board(side, mat):
+            row = 0
+            for f in self.boards[side]:
+                if row >= MAX_BOARD:
+                    break
+                f.write_feature_vector(mat[row]); row += 1
+            for e in self.amulet_entities[side]:
+                if row >= MAX_BOARD:
+                    break
+                card = e.get("card") or {}
+                mat[row, 0] = min(10, int(
+                    card.get("cost", 0) or 0)) / 10.0
+                mat[row, 3] = 0.5
+                mat[row, 16] = 1.0
+                cd = e.get("countdown")
+                mat[row, 17] = ((int(cd) + 1) / 11.0
+                                if cd is not None else 0.0)
+                mat[row, 18] = min(1.0, int(
+                    e.get("evidence", 0) or 0) / 10.0)
+                mat[row, 19] = min(1.0, int(
+                    e.get("earth_sigils", 0) or 0) / 15.0)
+                mat[row, 20] = float(
+                    e.get("acted_this_turn", False))
+                row += 1
 
         my_b_mat = np.zeros((MAX_BOARD, ITEM_DIM), dtype=np.float32)
-        for i, f in enumerate(self.boards[p][:MAX_BOARD]):
-            f.write_feature_vector(my_b_mat[i])
-
+        _fill_board(p, my_b_mat)
         opp_b_mat = np.zeros((MAX_BOARD, ITEM_DIM), dtype=np.float32)
-        for i, f in enumerate(self.boards[opp][:MAX_BOARD]):
-            f.write_feature_vector(opp_b_mat[i])
+        _fill_board(opp, opp_b_mat)
 
         return g_vec, hand_mat, my_b_mat, opp_b_mat
 

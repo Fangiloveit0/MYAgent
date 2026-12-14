@@ -501,8 +501,8 @@ def make_card(cid="1", **kw):
 class TestConfigContract(unittest.TestCase):
     def test_constants(self):
         self.assertEqual(config.ACTION_SIZE, 246)
-        self.assertEqual(config.GLOBAL_DIM, 18)
-        self.assertEqual(config.ITEM_DIM, 16)
+        self.assertEqual(config.GLOBAL_DIM, 32)
+        self.assertEqual(config.ITEM_DIM, 24)
         self.assertEqual(config.MAX_HAND, 9)
         self.assertEqual(config.MAX_BOARD, 5)
 
@@ -581,10 +581,10 @@ class TestSimulatorShapes(unittest.TestCase):
         deck = [make_card(str(i)) for i in range(40)]
         env = SVHeadlessEnv(list(deck), list(deck))
         g, hand, my_b, opp_b = env.encode_structured_state(self.db)
-        self.assertEqual(g.shape, (18,))
-        self.assertEqual(hand.shape, (9, 16))
-        self.assertEqual(my_b.shape, (5, 16))
-        self.assertEqual(opp_b.shape, (5, 16))
+        self.assertEqual(g.shape, (32,))
+        self.assertEqual(hand.shape, (9, 24))
+        self.assertEqual(my_b.shape, (5, 24))
+        self.assertEqual(opp_b.shape, (5, 24))
 
     def test_legal_mask(self):
         deck = [make_card(str(i), cost=1) for i in range(40)]

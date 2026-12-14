@@ -105,9 +105,9 @@ class TestSharedModelCore(unittest.TestCase):
         self.assertEqual(out["max_batch_size"], 2)
         self.assertTrue(out["samples"])
         state, pi, target = out["samples"][0]
-        self.assertEqual(state[0].shape, (18,))
-        self.assertEqual(state[1].shape, (9, 16))
-        self.assertEqual(state[2].shape, (5, 16))
+        self.assertEqual(state[0].shape, (32,))
+        self.assertEqual(state[1].shape, (9, 24))
+        self.assertEqual(state[2].shape, (5, 24))
         self.assertEqual(pi.shape, (160,))
         self.assertAlmostEqual(float(pi.sum()), 1.0, places=5)
         self.assertGreaterEqual(target, -1.0)
@@ -116,8 +116,8 @@ class TestSharedModelCore(unittest.TestCase):
     def test_buffer_roundtrip_cap_and_schema(self):
         samples = []
         for i in range(10):
-            state = (np.zeros(18), np.zeros((9, 16)),
-                     np.zeros((5, 16)), np.zeros((5, 16)))
+            state = (np.zeros(32), np.zeros((9, 24)),
+                     np.zeros((5, 24)), np.zeros((5, 24)))
             pi = np.zeros(160, dtype=np.float32)
             pi[158] = 1.0
             samples.append((state, pi, 0.5))
@@ -131,13 +131,13 @@ class TestSharedModelCore(unittest.TestCase):
                 base_dir=tmp, limit=4, rng=random.Random(1))
             self.assertEqual(load_info["available"], 6)
             self.assertEqual(len(loaded), 4)
-            self.assertEqual(loaded[0][0][1].shape, (9, 16))
+            self.assertEqual(loaded[0][0][1].shape, (9, 24))
             # schema 不符不載入（舊規則樣本不污染）
             path = sm.buffer_path(tmp)
             arrays = {k: np.zeros((1,) + shape)
                       for k, shape in (
-                          ("g", (18,)), ("hand", (9, 16)),
-                          ("my_b", (5, 16)), ("opp_b", (5, 16)),
+                          ("g", (32,)), ("hand", (9, 24)),
+                          ("my_b", (5, 24)), ("opp_b", (5, 24)),
                           ("pi", (160,)))}
             arrays["target"] = np.zeros(1)
             np.savez_compressed(

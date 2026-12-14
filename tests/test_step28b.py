@@ -443,7 +443,7 @@ class TestBothFourCards(unittest.TestCase):
 
     def test_core_contract_unchanged(self):
         self.assertEqual(config.ACTION_SIZE, 160)
-        self.assertEqual(config.GLOBAL_DIM, 18)
+        self.assertEqual(config.GLOBAL_DIM, 32)
         self.assertEqual(config.MAX_HAND, 9)
         self.assertEqual(config.MAX_BOARD, 5)
 

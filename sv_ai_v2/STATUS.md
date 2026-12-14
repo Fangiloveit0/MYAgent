@@ -320,3 +320,6 @@ Nai確認+四線：信仰不足不給獎勵、奪取計連携、奧義在手進�
 
 ## Step213
 手牌消失不觸發消失監視者（Nai）；四線：進化點數稽核、ramp依value、死亡從者不被指定、場上監視幽靈觸發。test_step213+line_a6/b6/c6/d6 共19項 OK。setup_all 仍 PAUSED。
+
+## Step214-215
+policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）：GLOBAL_DIM 18→32（證據/信仰/連携/融合/護符/紋章等）、ITEM_DIM 16→24（護符實體入board、手牌奧義/融合狀態），BUFFER_SCHEMA 2，舊權重/buffer全廢須從零重訓；三線：紋章法術增幅、從者策動不誤發護符監視、融合不融自身。test_step214/215+line_a7/b7/c7 共14項 OK。setup_all 仍 PAUSED。

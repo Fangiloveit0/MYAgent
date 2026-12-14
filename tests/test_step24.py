@@ -506,13 +506,13 @@ class TestPlanGuard(unittest.TestCase):
 
     def test_contract_shapes_and_ood_clamp(self):
         self.assertEqual(config.ACTION_SIZE, 160)
-        self.assertEqual(config.GLOBAL_DIM, 18)
+        self.assertEqual(config.GLOBAL_DIM, 32)
         db, env = make_env()
         g, hand, my_b, opp_b = env.encode_structured_state(db)
-        self.assertEqual(g.shape, (18,))
-        self.assertEqual(hand.shape, (9, 16))
-        self.assertEqual(my_b.shape, (5, 16))
-        self.assertEqual(opp_b.shape, (5, 16))
+        self.assertEqual(g.shape, (32,))
+        self.assertEqual(hand.shape, (9, 24))
+        self.assertEqual(my_b.shape, (5, 24))
+        self.assertEqual(opp_b.shape, (5, 24))
         # 血量 25 / 牌庫 45 比值夾至 1.0，不超分布
         self.assertEqual(float(g[1]), 1.0)
         self.assertEqual(float(g[9]), 1.0)

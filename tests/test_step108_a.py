@@ -198,10 +198,10 @@ class TestContract(unittest.TestCase):
                        board0=[Follower(card("b1"),
                                         summon_sick=False)])
         g, hm, mb, ob = env.encode_structured_state(_FakeDB())
-        self.assertEqual(g.shape, (18,))
-        self.assertEqual(hm.shape, (9, 16))
-        self.assertEqual(mb.shape, (5, 16))
-        self.assertEqual(ob.shape, (5, 16))
+        self.assertEqual(g.shape, (32,))
+        self.assertEqual(hm.shape, (9, 24))
+        self.assertEqual(mb.shape, (5, 24))
+        self.assertEqual(ob.shape, (5, 24))
 
 
 class TestCloneEmblems(unittest.TestCase):

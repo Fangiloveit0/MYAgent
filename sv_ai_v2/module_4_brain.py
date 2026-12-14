@@ -120,6 +120,12 @@ class SVAlphaNetV2(nn.Module):
         self.attack_target_proj = nn.Linear(64, 64)
         self.attack_target_bias = nn.Linear(64, 6)
         self.misc_head = nn.Linear(hidden_dim, 3)
+        # Step214：策動 160-164（場上5格逐項）、融合
+        # 165-245（手牌9x9配對）head，輸出補齊246。
+        # misc_head 含 BonusPP157/結束158/保留159。
+        self.engage_head = nn.Linear(64, 1)
+        self.fusion_card_proj = nn.Linear(64, 64)
+        self.fusion_mat_proj = nn.Linear(64, 64)
         self.value_head = nn.Sequential(nn.Linear(hidden_dim, 64), nn.GELU(), nn.Linear(64, 1), nn.Tanh())
 
     def forward(self, g_vec, hand_mat, my_b_mat, opp_b_mat):
@@ -160,9 +166,17 @@ class SVAlphaNetV2(nn.Module):
             "bad,btd->bat", attacker_q, atk_target_q) / 8.0
             + self.attack_target_bias(ctx).unsqueeze(1))
         attack_logits = attack_logits.reshape(-1, 30)
+        engage_logits = self.engage_head(board_ctx).squeeze(-1)
+        fusion_q = self.fusion_card_proj(
+            hand_items + ctx.unsqueeze(1))
+        fusion_m = self.fusion_mat_proj(hand_items)
+        fusion_logits = (torch.einsum(
+            "bid,bjd->bij", fusion_q, fusion_m) / 8.0
+        ).reshape(-1, 81)
         logits = torch.cat([
             play_logits, evolve_logits, super_logits,
-            attack_logits, self.misc_head(feat)], dim=-1)
+            attack_logits, self.misc_head(feat),
+            engage_logits, fusion_logits], dim=-1)
         return logits, self.value_head(feat).squeeze(-1)
 
 

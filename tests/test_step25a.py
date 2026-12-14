@@ -558,7 +558,7 @@ class TestSnapshotAssembly(unittest.TestCase):
 
     def test_contract_shapes_with_counters(self):
         self.assertEqual(config.ACTION_SIZE, 160)
-        self.assertEqual(config.GLOBAL_DIM, 18)
+        self.assertEqual(config.GLOBAL_DIM, 32)
         db = synthetic_db()
         env = SVHeadlessEnv()
         apply_snapshot_state(env, {"evidence_count": 6,
@@ -566,10 +566,10 @@ class TestSnapshotAssembly(unittest.TestCase):
                                    "fusion_count": 2})
         env.hands[0] = [card("a")]
         g, hand, my_b, opp_b = env.encode_structured_state(db)
-        self.assertEqual(g.shape, (18,))
-        self.assertEqual(hand.shape, (9, 16))
-        self.assertEqual(my_b.shape, (5, 16))
-        self.assertEqual(opp_b.shape, (5, 16))
+        self.assertEqual(g.shape, (32,))
+        self.assertEqual(hand.shape, (9, 24))
+        self.assertEqual(my_b.shape, (5, 24))
+        self.assertEqual(opp_b.shape, (5, 24))
         self.assertEqual(env.get_legal_mask().shape, (160,))
 
 

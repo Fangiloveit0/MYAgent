@@ -408,7 +408,7 @@ class TestFusePrecheck(unittest.TestCase):
 class TestContract(unittest.TestCase):
     def test_contract_unchanged(self):
         self.assertEqual(config.ACTION_SIZE, 160)
-        self.assertEqual(config.GLOBAL_DIM, 18)
+        self.assertEqual(config.GLOBAL_DIM, 32)
 
 
 if __name__ == "__main__":

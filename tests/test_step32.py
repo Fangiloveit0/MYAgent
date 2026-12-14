@@ -801,15 +801,15 @@ class TestMainAndContract(unittest.TestCase):
 
     def test_contract_unchanged(self):
         self.assertEqual(config.ACTION_SIZE, 160)
-        self.assertEqual(config.GLOBAL_DIM, 18)
+        self.assertEqual(config.GLOBAL_DIM, 32)
         from bench import synthetic_db, synthetic_env
         db = synthetic_db()
         g, hand, my_b, opp_b = synthetic_env(
             db).encode_structured_state(db)
-        self.assertEqual(g.shape, (18,))
-        self.assertEqual(hand.shape, (9, 16))
-        self.assertEqual(my_b.shape, (5, 16))
-        self.assertEqual(opp_b.shape, (5, 16))
+        self.assertEqual(g.shape, (32,))
+        self.assertEqual(hand.shape, (9, 24))
+        self.assertEqual(my_b.shape, (5, 24))
+        self.assertEqual(opp_b.shape, (5, 24))
 
 
 if __name__ == "__main__":

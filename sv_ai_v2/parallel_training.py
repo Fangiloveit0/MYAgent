@@ -42,7 +42,7 @@ MAX_WORKERS = 8
 RESERVED_CORES = 1
 
 # 樣本格式契約（與單程序 buffer 完全一致）
-STATE_SHAPES = ((18,), (9, 16), (5, 16), (5, 16))
+STATE_SHAPES = ((32,), (9, 24), (5, 24), (5, 24))
 try:
     from config import ACTION_SIZE as PI_SIZE
 except Exception:

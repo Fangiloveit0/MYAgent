@@ -206,10 +206,10 @@ class TestBench(unittest.TestCase):
         db = synthetic_db()
         env = synthetic_env(db)
         g, hm, mb, ob = env.encode_structured_state(db)
-        self.assertEqual(g.shape, (18,))
-        self.assertEqual(hm.shape, (9, 16))
-        self.assertEqual(mb.shape, (5, 16))
-        self.assertEqual(ob.shape, (5, 16))
+        self.assertEqual(g.shape, (32,))
+        self.assertEqual(hm.shape, (9, 24))
+        self.assertEqual(mb.shape, (5, 24))
+        self.assertEqual(ob.shape, (5, 24))
         self.assertEqual(len(env.hands[0]), 6)
 
     def test_stub_evaluator_deterministic(self):
@@ -241,9 +241,9 @@ class TestBench(unittest.TestCase):
         self.assertEqual(s["max_ms"], 40.0)
 
     def test_evaluate_buffers_reused(self):
-        states = [(np.zeros(18, np.float32), np.zeros((9, 16), np.float32),
-                   np.zeros((5, 16), np.float32),
-                   np.zeros((5, 16), np.float32))] * 3
+        states = [(np.zeros(32, np.float32), np.zeros((9, 24), np.float32),
+                   np.zeros((5, 24), np.float32),
+                   np.zeros((5, 24), np.float32))] * 3
         seen = []
 
         def forward(stacked):

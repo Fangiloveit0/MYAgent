@@ -53,7 +53,7 @@ except Exception:
 POLICY_MODES = ("model", "heuristic")
 DEFAULT_POLICY_MODE = "model"
 BUFFER_REL = os.path.join("data", "sandbox_training_buffer.npz")
-BUFFER_SCHEMA = 1
+BUFFER_SCHEMA = 2  # Step215
 # 上限樣本數：float16 存 (18+144+80+80+160) 維約 1KB/樣本，
 # 32768 約 32MB，整夜運行不會無界累積（Step62 原則）。
 BUFFER_MAX_SAMPLES = 32768
@@ -168,7 +168,7 @@ DEFAULT_MODEL_BATCH_SIZE = 64
 END_TURN_ACTION = 158
 MAX_MODEL_GAME_STEPS = 600
 
-_STATE_SHAPES = ((18,), (9, 16), (5, 16), (5, 16))
+_STATE_SHAPES = ((32,), (9, 24), (5, 24), (5, 24))
 
 
 def parse_policy_mode(value, default=DEFAULT_POLICY_MODE) -> str:

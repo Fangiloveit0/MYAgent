@@ -215,9 +215,9 @@ class ThroughputTest(unittest.TestCase):
 
 class EpisodeResultFormatTest(unittest.TestCase):
     def _sample(self):
-        state = (np.zeros(18, np.float32), np.zeros((9, 16), np.float32),
-                 np.zeros((5, 16), np.float32),
-                 np.zeros((5, 16), np.float32))
+        state = (np.zeros(32, np.float32), np.zeros((9, 24), np.float32),
+                 np.zeros((5, 24), np.float32),
+                 np.zeros((5, 24), np.float32))
         pi = np.zeros(160, np.float32)
         pi[158] = 1.0
         return state, pi, 0.5
