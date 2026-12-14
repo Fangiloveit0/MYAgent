@@ -1368,6 +1368,12 @@ _KNOWN_METRICS = frozenset({
     "amulet_acted_this_turn", "last_discarded_count", "board_count_diff", "hp_lead",
     "last_shuffled_count", "used_costs_covered_count", "opp_hp_missing", "combo_plus_one",
     "fused_count", "my_last_words_board_count", "field_other_same_cost_as_context", "my_emblem_count", "opp_emblem_count",
+    # 線A27：敵我超進化狀態/場上、生命手牌場面差、敵手牌類型、
+    # 其他護符、目前PP（compile 條件三輪）
+    "opp_super_evolved_state", "my_super_evolved_state",
+    "opp_super_evolved_on_board", "hand_lead", "board_lead",
+    "opp_hand_spell", "opp_hand_follower", "opp_hand_amulet_count",
+    "my_other_amulet_count", "cur_pp",
 })
 
 
@@ -2103,6 +2109,37 @@ class SVHeadlessEnv:
             # 入場曲發動時出牌者已在場上（官網 Q&A：敵 5、
             # 己 0 時 X=4，即 5−1）。下限夾取 0。
             return max(0, sum(1 for f in self.boards[opp] if f.hp > 0) - sum(1 for f in self.boards[p] if f.hp > 0))
+        # 線A27 metrics（compile 條件三輪）
+        if name == "opp_super_evolved_state":
+            return int(bool(getattr(
+                self, "has_super_evolved", [False, False])[opp]))
+        if name == "my_super_evolved_state":
+            return int(bool(getattr(
+                self, "has_super_evolved", [False, False])[p]))
+        if name == "opp_super_evolved_on_board":
+            return sum(1 for f in self.boards[opp]
+                       if f.hp > 0
+                       and getattr(f, "super_evolved", False))
+        if name == "hand_lead":
+            return len(self.hands[p]) - len(self.hands[opp])
+        if name == "board_lead":
+            # 不夾取（board_count_diff 為敵-己且夾0，無法判己多）
+            return (sum(1 for f in self.boards[p] if f.hp > 0)
+                    - sum(1 for f in self.boards[opp] if f.hp > 0))
+        if name == "opp_hand_spell":
+            return sum(1 for c in self.hands[opp]
+                       if self._normalized_card_type(c) == "spell")
+        if name == "opp_hand_follower":
+            return sum(1 for c in self.hands[opp]
+                       if self._normalized_card_type(c) == "follower")
+        if name == "opp_hand_amulet_count":
+            return sum(1 for c in self.hands[opp]
+                       if self._normalized_card_type(c) == "amulet")
+        if name == "my_other_amulet_count":
+            return sum(1 for e in self.amulet_entities[p]
+                       if e.get("card") is not card)
+        if name == "cur_pp":
+            return int(self.cur_pp[p])
         if name == "hp_lead":
             # 10851130：己方主戰者生命 − 敵方主戰者生命；
             # 不夾取（threshold 以 ">" 0 判斷領先，平手/落後
