@@ -772,7 +772,7 @@ def _player_view(replay, snapshot, player) -> dict:
         "hand_count": _int(info.get("hand_count"), len(hand)),
         "hand": hand, "board": board,
         "amulets": amulets, "emblems": emblems,
-        "empty_slots": max(0, BOARD_SLOTS - len(board)),
+        "empty_slots": max(0, BOARD_SLOTS - len(board) - len(amulets)),  # Step133 護符共用5格
         "counters_text": "、".join(counters),
     }
 

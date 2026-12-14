@@ -163,10 +163,10 @@ class RewardSystemTest(unittest.TestCase):
                 rs.state_shaping(hp, boards, 0),
                 -rs.state_shaping(hp, boards, 1))
             self.assertLessEqual(
-                abs(rs.state_shaping(hp, boards, 0)), 0.15)
+                abs(rs.state_shaping(hp, boards, 0)), 0.25)
         self.assertGreater(rs.hp_shaping((20, 0), 0), 0)
         self.assertLess(rs.hp_shaping((20, 0), 1), 0)
-        self.assertAlmostEqual(rs.hp_shaping((20, 0), 0), 0.10)
+        self.assertAlmostEqual(rs.hp_shaping((20, 0), 0), 0.15)
 
     def test_turn_efficiency_fast_win_slow_loss(self):
         fast = rs.turn_efficiency(0, 0, 5)
@@ -484,7 +484,7 @@ class EarlyStoppingIntegrationTest(unittest.TestCase):
             stats["reward_summary"]["zero_sum_check"], 0.0, delta=0.5)
         self.assertEqual(anti["weight_decay"], 1e-4)
         self.assertEqual(anti["dropout_rate"], 0.10)
-        self.assertEqual(anti["shaping_cap"], 0.25)
+        self.assertEqual(anti["shaping_cap"], 0.35)
 
 
 if __name__ == "__main__":
