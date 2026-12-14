@@ -5379,10 +5379,26 @@ class SVHeadlessEnv:
                             if self._board_full(p):
                                 break
                             clone = f.clone()
+                            _v2 = (clone.card_data.get(
+                                "effects_v2") or {})
                             kws = list(clone.card_data.get(
                                 "keywords", [])) + list(
-                                (clone.card_data.get("effects_v2")
-                                 or {}).get("keywords", []))
+                                _v2.get("keywords", []))
+                            # Step164：授予的突進/疾馳跟隨複製——
+                            # temp 授予在 temp_keywords 清單、進化
+                            # 形態關鍵字在 evo_keywords，常駐授予
+                            # 無清單記錄，以原體本回合進場仍可打臉
+                            # 推定疾馳（進化/突進皆不給 can_face）。
+                            kws += list(getattr(
+                                clone, "temp_keywords", []))
+                            kws += list(getattr(
+                                clone, "temp_keywords_opp_end", []))
+                            if getattr(clone, "evolved", False):
+                                kws += list(
+                                    _v2.get("evo_keywords", []))
+                            if getattr(f, "entered_this_turn",
+                                       False) and f.can_face:
+                                kws.append("storm")
                             if getattr(clone, "silenced", False):
                                 clone.can_attack = False
                                 clone.can_face = False
@@ -5391,6 +5407,11 @@ class SVHeadlessEnv:
                                     "storm" in kws or "rush" in kws
                                 clone.can_face = "storm" in kws
                             clone.extra_attack_used = False
+                            # Step164：複製體是新實例，攻擊預算
+                            # 重置（原體已攻擊次數不繼承，雙重
+                            # 攻擊複製體仍可攻擊兩次）。
+                            clone.attacks_used = 0
+                            clone.attacked_this_turn = False
                             # Step71：複製體是新進場實例，不繼承
                             # 原體的 entered_recorded 歷史登記。
                             clone.entered_recorded = False
