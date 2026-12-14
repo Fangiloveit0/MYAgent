@@ -280,9 +280,12 @@ class Follower:
         self.sevo_face = int(card.get("effects", {}).get("sevo_face", 0))
         self.immune_turn = False
         v2 = card.get("effects_v2") or {}
-        self.untargetable = bool(v2.get("untargetable", card.get("untargetable", False)))
-        self.immune_damage = bool(v2.get("immune_damage", card.get("immune_damage", False)))
-        self.cannot_attack = bool(v2.get("cannot_attack", card.get("cannot_attack", False)))
+        # 線B：偽關鍵字寫在 keywords 清單亦須生效（cannot_attack
+        # 為 validator 允許寫法，原只看頂層旗標而靜默無效；
+        # ignore_ward/cannot_be_attacked 等同例）
+        self.untargetable = bool(v2.get("untargetable", card.get("untargetable", False))) or "untargetable" in kw
+        self.immune_damage = bool(v2.get("immune_damage", card.get("immune_damage", False))) or "immune_damage" in kw
+        self.cannot_attack = bool(v2.get("cannot_attack", card.get("cannot_attack", False))) or "cannot_attack" in kw
         self.double_attack = bool(v2.get("double_attack", card.get("double_attack", False)))
         # Step91：keywords 列表的 double_attack 亦視為常駐（與
         # validator _KEYWORDS 一致；否則 keywords 寫入會靜默無效）。
@@ -297,12 +300,12 @@ class Follower:
             self.triple_attack = True
         self.barrier = "barrier" in kw or "barrier" in (v2.get("keywords") or [])
         self.cannot_be_attacked = bool(v2.get(
-            "cannot_be_attacked", card.get("cannot_be_attacked", False)))
+            "cannot_be_attacked", card.get("cannot_be_attacked", False))) or "cannot_be_attacked" in kw
         self.cannot_be_destroyed_by_effects = bool(v2.get(
             "cannot_be_destroyed_by_effects",
-            card.get("cannot_be_destroyed_by_effects", False)))
+            card.get("cannot_be_destroyed_by_effects", False))) or "cannot_be_destroyed_by_effects" in kw
         self.must_be_targeted = bool(v2.get(
-            "must_be_targeted", card.get("must_be_targeted", False)))
+            "must_be_targeted", card.get("must_be_targeted", False))) or "must_be_targeted" in kw
         # Step154：傷害上限常駐（effects_v2.damage_cap_threshold
         # /damage_cap_value；門檻<=0 或缺欄位 = 無上限）。
         _dc_t = int(v2.get("damage_cap_threshold",
@@ -340,7 +343,7 @@ class Follower:
         self.granted_branches = []
         self.attacks_used = 0
         self.ignore_ward = bool(v2.get(
-            "ignore_ward", card.get("ignore_ward", False)))
+            "ignore_ward", card.get("ignore_ward", False))) or "ignore_ward" in kw
         self.light_rune = bool(v2.get("light_rune")
                                or "light_rune" in kw)
         if self.silenced:
@@ -811,7 +814,8 @@ class Follower:
                         "immune_damage", "cannot_attack",
                         "cannot_be_destroyed_by_effects",
                         "must_be_targeted", "double_attack",
-                        "triple_attack"):
+                        "triple_attack", "ignore_ward",
+                        "light_rune"):
                 # 偽關鍵字暫時授予到期；卡片本體常駐旗標保留
                 v2 = card.get("effects_v2") or {}
                 if not (v2.get(kw) or card.get(kw)):
@@ -988,7 +992,7 @@ class SVHeadlessEnv:
         # Step167：本局已被破壞的卡片池（從者+護符，
         # copy/summon_from_destroyed 專用；捨棄/融合/燒牌/
         # 已使用法術/放逐/消失/回手不入池）
-        "destroyed_cards",
+        "destroyed_cards", "burned_cards",
         "evolve_count",
         # Step71：每方本場已進場卡名累計（離場仍保留）
         "entered_name_counts",
@@ -1073,6 +1077,7 @@ class SVHeadlessEnv:
         self.graveyard_cards = [[], []]
         self.destroyed_followers = [[], []]
         self.destroyed_cards = [[], []]
+        self.burned_cards = [[], []]  # Step196 燒牌區
         self.evolve_count = [0, 0]
         self.evolved_this_turn = [False, False]
         self.entered_name_counts = [{}, {}]
@@ -1262,6 +1267,8 @@ class SVHeadlessEnv:
             self, "destroyed_followers", [[], []])]
         env.destroyed_cards = [list(x) for x in getattr(
             self, "destroyed_cards", [[], []])]
+        env.burned_cards = [list(x) for x in getattr(
+            self, "burned_cards", [[], []])]
         env.evolve_count = list(getattr(self, "evolve_count", [0, 0]))
         env.evolved_this_turn = list(getattr(
             self, "evolved_this_turn", [False, False]))
@@ -1359,6 +1366,7 @@ class SVHeadlessEnv:
                 ("graveyard_cards", [[], []]),
                 ("destroyed_followers", [[], []]),
                 ("destroyed_cards", [[], []]),
+                ("burned_cards", [[], []]),
                 ("evolve_count", [0, 0]),
                 ("evolved_this_turn", [False, False]),
                 ("entered_name_counts", [{}, {}]),
@@ -3521,7 +3529,9 @@ class SVHeadlessEnv:
                 "cost_reduction_next_pending",
                 "cost_reduction_opp_temp",
                 # Step142：增幅計數綁手牌實例，區域變更清除
-                "spellboost_count")
+                "spellboost_count",
+                # 線A：爆能段數綁本次打出，區域變更清除
+                "_enhance_tier")
         if not any(k in card for k in keys):
             return card
         card = dict(card)
@@ -3649,8 +3659,7 @@ class SVHeadlessEnv:
         else:
             return False
         self.amulet_count[side] = max(0, self.amulet_count[side] - 1)
-        self.graveyard[side] += 1
-        self.graveyard_cards[side].append(entity["card"])
+        # Step195：護符破壞進已被破壞區，不進墓地
         self._note_destroyed_card(side, entity["card"])
         for _i, _c in enumerate(self.pending_act[side]):
             if _c is entity["card"]:
@@ -3729,19 +3738,13 @@ class SVHeadlessEnv:
                     self._first_lethal = player
                 return drawn
             if len(self.hands[player]) >= MAX_HAND:
-                # Step193 Nai 更正：燒牌不是進墓地，是進
-                # 「已被破壞區」（destroyed_cards/
-                # destroyed_followers）；不計墓地/影子、
-                # 不觸發 card_drawn。亡者召還從已破壞區拉，
-                # 但只拉入場過的從者——燒牌未入場、不標
-                # _entered_field，召還/複製皆不具資格。
+                # Step196 Nai 定版：燒牌進獨立燒牌區
+                # （burned_cards），不進墓地、也不進
+                # 已被破壞區；不計影子、不觸發 card_drawn，
+                # 亡者召還/已破壞複製皆拉不到。
                 _burned = self._reset_cost_mods(
                     dict(self.decks[player].pop()))
-                self.destroyed_cards[player].append(_burned)
-                if self._normalized_card_type(_burned) == \
-                        "follower":
-                    self.destroyed_followers[player].append(
-                        dict(_burned))
+                self.burned_cards[player].append(_burned)
                 continue
             if self.decks[player] and len(self.hands[player]) < MAX_HAND:
                 _nc = self._stamp_skybound(
@@ -4571,10 +4574,9 @@ class SVHeadlessEnv:
             self._trigger_depth -= 1
 
     def _discard_card_at(self, side, idx):
-        """Step87 統一捨棄：進墓地並觸發 discarded。"""
+        """Step87 統一捨棄：觸發 discarded（不計墓地）。"""
         card = self.hands[side].pop(idx)
         self.graveyard_cards[side].append(card)
-        self.graveyard[side] += 1
         self.last_discarded_count[side] = getattr(
             self, "last_discarded_count", [0, 0])[side] + 1
         if self._trigger_depth < 8 and any(
@@ -4592,7 +4594,6 @@ class SVHeadlessEnv:
     def _expire_emblem(self, side, emblem):
         if emblem in self.emblems[side]:
             self.emblems[side].remove(emblem)
-            self.graveyard[side] += 1
             self.graveyard_cards[side].append(emblem)
             self.execute_compiled_branches(
                 emblem, trigger="last_words", owner=side)
@@ -4660,6 +4661,7 @@ class SVHeadlessEnv:
         chosen_my: int = -1,
         context_follower: Follower | None = None,
         context_card: dict | None = None,
+        _fanfare_refire: bool = False,
     ):
         """執行 effects_v2 branches（Step22 擴充，舊資料行為不變）。
 
@@ -4732,7 +4734,15 @@ class SVHeadlessEnv:
         # 由條件判定（皆不通過）。段數選擇權殘留近似：實機或許允許選較
         # 低段，見 REPORT_D.md U4。
         _chosen_enhance = None
-        if trigger == "fanfare":
+        if trigger == "fanfare" and _fanfare_refire:
+            # 線A：入場曲重發（trigger_fanfare）不重付爆能：
+            # 原打出時付了哪段就重發哪段（不扣 PP、不重發
+            # enhance_played）；原未爆能者重發亦不補發爆能段，
+            # 即使當下 PP 已足夠。
+            _chosen_enhance = int(
+                card.get("_enhance_tier", 0) or 0) or None
+            _enhance_paid = True
+        elif trigger == "fanfare":
             _enh_base = int(card.get("cost", 0) or 0)
             _affordable = [
                 int(b.get("condition_threshold", 0))
@@ -4743,6 +4753,10 @@ class SVHeadlessEnv:
                 <= self.cur_pp[p]]
             if _affordable:
                 _chosen_enhance = max(_affordable)
+            if any(b.get("trigger") == "fanfare"
+                   and b.get("condition_type") == "enhance"
+                   for b in v2.get("branches", [])):
+                card["_enhance_tier"] = _chosen_enhance or 0
         _act_paid = False  # Step74：策動費用只扣一次
         # Step108A：同 trigger 是否有 evolved_only 分支的
         # 全表掃描，舊版在每個已進化從者的分支都重掃一次
@@ -4770,10 +4784,14 @@ class SVHeadlessEnv:
                 continue
             # Step111D：多段爆能只取預選段數（見上方 _chosen_enhance）；
             # 未預選（皆付不起）時不擋，各段照舊由條件判定。
-            if (_chosen_enhance is not None
+            # 爆能段數於打出時決定：未選中段（含付不起、
+            # 重發未爆能）一律不發，基礎段回復 PP 後亦不補發。
+            if (trigger == "fanfare"
                     and br.get("condition_type") == "enhance"
-                    and int(br.get("condition_threshold", 0) or 0)
-                    != _chosen_enhance):
+                    and (_chosen_enhance is None
+                         or int(br.get(
+                             "condition_threshold", 0) or 0)
+                         != _chosen_enhance)):
                 continue
             # Step75 F2：進化形態分支（evolved_only）只在已
             # 進化時生效；已進化且有同 trigger 進化形態分支
@@ -5017,9 +5035,11 @@ class SVHeadlessEnv:
                         # Step144：葬送=召喚後破壞，謝幕曲觸發
                         self.execute_compiled_branches(
                             buried, trigger="last_words", owner=p)
-            elif not self._condition_met(
-                    br, p, card, self_follower=self_follower,
-                    strike_vs_follower=_strike_vs_follower):
+            elif not (_fanfare_refire
+                      and ctype == "enhance") and not \
+                    self._condition_met(
+                        br, p, card, self_follower=self_follower,
+                        strike_vs_follower=_strike_vs_follower):
                 continue
 
             if ctype == "enhance" and not _enhance_paid:
@@ -6389,9 +6409,6 @@ class SVHeadlessEnv:
                             _amulet_destroyed = True
                             if side == p:
                                 _own_amulet_destroyed = True
-                            self.graveyard[side] += 1
-                            self.graveyard_cards[side].append(
-                                entity["card"])
                             self._note_destroyed_card(
                                 side, entity["card"])
                             if entity["card"] in \
@@ -6425,7 +6442,6 @@ class SVHeadlessEnv:
                             self.amulet_count[side] = max(
                                 len(self.amulet_entities[side]),
                                 self.amulet_count[side] - 1)
-                            self.graveyard[side] += 1
                             _amulet_destroyed = True
                             if side == p:
                                 _own_amulet_destroyed = True
@@ -6599,6 +6615,11 @@ class SVHeadlessEnv:
                                 _pool, min(_n, len(_pool))) \
                                 if _pool and _n else []
                         for entity in _ents:
+                            # 線C：前一張歸零謝幕曲可能已破壞
+                            # 本張，已離場者不重複調整/移除
+                            if not any(e is entity for e in
+                                       self.amulet_entities[side]):
+                                continue
                             if target == "self" and entity[
                                     "card"] is not card:
                                 continue
@@ -6613,9 +6634,6 @@ class SVHeadlessEnv:
                                         entity)
                                     self.amulet_count[side] = max(
                                         0, self.amulet_count[side] - 1)
-                                    self.graveyard[side] += 1
-                                    self.graveyard_cards[
-                                        side].append(entity["card"])
                                     self._note_destroyed_card(
                                         side, entity["card"])
                                     if entity["card"] in \
@@ -6638,6 +6656,9 @@ class SVHeadlessEnv:
                         for emblem in (list(self.emblems[side])
                                        if "target_count" not in act
                                        else []):
+                            if not any(e is emblem for e in
+                                       self.emblems[side]):
+                                continue
                             if target == "self" and emblem is not card:
                                 continue
                             if act.get("filter_name") and act[
@@ -6909,7 +6930,8 @@ class SVHeadlessEnv:
                                 owner=p, self_follower=self_follower,
                                 chosen_opp=chosen_opp,
                                 chosen_my=chosen_my,
-                                context_follower=context_follower)
+                                context_follower=context_follower,
+                                _fanfare_refire=True)
                         finally:
                             self._trigger_depth -= 1
         self._last_target_is_my_amulet[p] = _saved_target_flag[p]
@@ -7136,7 +7158,6 @@ class SVHeadlessEnv:
                 # Step74：紋章型法術登記常駐，不進墓地
                 self.emblems[p].append(card)
             elif c_type == "spell":
-                self.graveyard[p] += 1
                 self.graveyard_cards[p].append(card)
                 self._apply_spellboost_to_hand(p, 1)
             if c_type == "amulet":
@@ -7644,8 +7665,6 @@ class SVHeadlessEnv:
                     self.amulet_entities[a].remove(entity)
                     self.amulet_count[a] = max(
                         0, self.amulet_count[a] - 1)
-                    self.graveyard[a] += 1
-                    self.graveyard_cards[a].append(entity["card"])
                     self._note_destroyed_card(a, entity["card"])
                     if entity["card"] in self.pending_act[a]:
                         self.pending_act[a].remove(entity["card"])

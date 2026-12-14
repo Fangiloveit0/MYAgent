@@ -75,14 +75,15 @@ def _reanimate(env, n=4):
 
 class TestReanimateEnteredField(unittest.TestCase):
     def test_burned_card_not_eligible(self):
-        # 爆牌：進已被破壞區（Step193）但未入場，不具資格。
+        # 爆牌：進燒牌區（Step196），不具資格。
         env = _env()
         env.hands[0] = [_card(f"手{i}", cost=1) for i in range(9)]
         env.decks[0].append(_card("燒掉的二費"))
         env._draw_cards(0, 1)
         self.assertEqual(env.graveyard[0], 0)
+        self.assertEqual(env.destroyed_followers[0], [])
         self.assertEqual(
-            [c["name"] for c in env.destroyed_followers[0]],
+            [c["name"] for c in env.burned_cards[0]],
             ["燒掉的二費"])
         self.assertEqual(_reanimate(env), [])
 

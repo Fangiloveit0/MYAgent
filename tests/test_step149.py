@@ -79,7 +79,7 @@ class NamedAmuletSummonTest(unittest.TestCase):
             ent["card"], trigger="spell_played", owner=0)
         self.assertEqual(env.amulet_entities[0], [])
         self.assertEqual(env.hp[1], 18)
-        self.assertEqual(env.graveyard[0], 1)
+        self.assertEqual(env.graveyard[0], 0)  # Step194 護符不計墓地
 
     def test_pirate_flag_adjust_minus_five(self):
         # 逆行的罪人：召喚後同名倒數 -5（含剛召喚者）→ 2

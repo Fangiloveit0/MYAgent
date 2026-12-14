@@ -275,3 +275,9 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step193
 大批（Nai 指示減少核准頻率，3-5 機制一 PR）：(1) 燒牌更正（Nai：不是進墓地，是進已被破壞區；亡招只拉入場過者）：燒牌登記 destroyed_cards/destroyed_followers 無 _entered_field，不計墓地/影子，亡者召還與已破壞複製皆不具資格（pending-batch 併入）。(2) 回復截斷不得反扣：Bonus PP 使 cur_pp=max+1 時進化回復 PP 舊版 min 截斷反扣回 max，改已超上限維持不變；從者/主戰者回復、EP/SEP 回復同修。(3) remove_keyword 疾馳：非本回合進場者移除疾馳仍可打臉（與 silence 同例，原一律 can_face=False）。(4) chosen_any_follower 多指定後續名額補潛行/光紋/無法指定封鎖與必指優先（原只擋 untargetable）。test_step193 8項 OK，含 step192/175/136/167 共41項 OK；全量 discover 2811項失敗18（12 FAIL+6 ERROR）與基準相同（回復修正後實跑，燒牌/疾馳/指定併入後相關回歸 OK）。核心契約未變，setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。
+
+## Step194-196
+墓地/已破壞區/燒牌區分區定版（Nai 指正）：(194) 墓地只算友方已被破壞的從者卡數量，護符破壞/捨棄/紋章到期/法術使用不計（葬送、gain_graveyard 保留）。(195) 護符破壞進已被破壞區、不進墓地身分。(196) 燒牌進獨立燒牌區 burned_cards，不進墓地也不進已被破壞區，亡招/已破壞複製拉不到。多餘佔位代碼已清。test_step194 新增，step192/175/111_a/136/137/149 斷言同步，共 59項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step197
+多線稽核彙整（線A/B/C 本地並行、單一 PR 合併）：(A) 爆能強化：入場曲重發不重付爆能（_enhance_tier 記錄原段）、爆能段數打出時決定不因基礎段回 PP 補發，test_line_a_enhance 4項 OK。(B) 守護/威懾/潛行：偽關鍵字 keywords 寫法被忽略修正、暫時 ignore_ward/light_rune 到期補齊，test_line_b_ward 7項 OK。(C) 倒數護符：adjust_countdown 多張調整崩潰守衛，test_line_c_countdown 4項 OK。核心契約未變，setup_all 仍 PAUSED。
