@@ -126,7 +126,7 @@ class Step155Test(unittest.TestCase):
         _effects("渴命的破壞者")
         n = sum(1 for e in _OV
                 if "[近似]" in (e.get("reading_notes") or ""))
-        self.assertEqual(n, 18)  # Step157 再清3筆；原 Step156 再清7筆；原 Step155 再清 3 筆
+        self.assertEqual(n, 15)  # Step159 再清3筆；原 Step157 再清3筆；原 Step156 再清7筆；原 Step155 再清 3 筆
 
 
 if __name__ == "__main__":

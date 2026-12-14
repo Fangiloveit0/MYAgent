@@ -3614,7 +3614,7 @@ class SVHeadlessEnv:
                 tpl["effects_v2"] = hit["effects_v2"]
         return tpl
 
-    def _generated_card(self, act) -> dict:
+    def _generated_card(self, act, source_card=None) -> dict:
         """生成卡近似（Step22）：身分僅有名稱/類型/費用資訊時，
         以 1 費 1/1 從者（或指定費用法術/護符）佔位，見報告。
         Step26B：filter_cost_max/min 佔位費用取上限/下限。
@@ -3695,6 +3695,25 @@ class SVHeadlessEnv:
                             {"action_type": "draw", "value": 1},
                             {"action_type": "gain_evidence",
                              "value": -1}]}]}})
+        # Step159 同名自複製：add_to_hand/add_to_deck 的
+        # token_name 與執行卡同名（如天書的深淵 90064320
+        # 「增加1張『天書的深淵』到手牌」）時，複本須帶
+        # 本體 effects_v2/target_mode/類型/關鍵字，否則
+        # 打出複本是無效果佔位（舊版 branches=[]）。
+        if (source_card and _gname
+                and _gname == source_card.get("name")
+                and (source_card.get("effects_v2") or {})
+                .get("branches")):
+            generated.update({
+                "type": source_card.get("type", generated["type"]),
+                "atk": int(source_card.get("atk", 0) or 0),
+                "hp": int(source_card.get("hp", 0) or 0),
+                "keywords": list(source_card.get("keywords")
+                                 or []),
+                "effects_v2": copy.deepcopy(
+                    source_card["effects_v2"])})
+            if source_card.get("tribes"):
+                generated["tribes"] = list(source_card["tribes"])
         return generated
 
     # --- Step25B 局面價值評估（choose-one / 策動閘門共用）---
@@ -5516,7 +5535,7 @@ class SVHeadlessEnv:
                                         self._reset_cost_mods(
                                             dict(chosen)), p))
                                 continue
-                        _gen = self._generated_card(act)
+                        _gen = self._generated_card(act, card)
                         if int(act.get("generated_cost", -1)) >= 0:
                             _gen["cost"] = int(act["generated_cost"])
                         _gen["atk"] = int(_gen.get("atk", 0) or 0) \
@@ -5858,10 +5877,19 @@ class SVHeadlessEnv:
                     for side in sides:
                         # Step137：土之印護符免疫能力破壞，
                         # 不計入可破壞護符數。
+                        # Step159：無身分護符（amulet_count
+                        # 超出實體數，如感知匯入狀態）同為
+                        # 可破壞護符；舊版只算實體，翼天
+                        # 進化破壞全部自己護符時未知護符
+                        # 不被破壞、ally_amulet_destroyed
+                        # 亦不分派。self 自毀只拆自身實體。
+                        _unknown = 0 if target == "self" else max(
+                            0, self.amulet_count[side]
+                            - len(self.amulet_entities[side]))
                         total = sum(
                             1 for _e in self.amulet_entities[side]
                             if not self._is_earth_sigil_card(
-                                _e.get("card")))
+                                _e.get("card"))) + _unknown
                         n = total if str(target).startswith("all") \
                             else min(total, max(
                                 1, int(act.get("target_count", 1))))
@@ -5921,11 +5949,24 @@ class SVHeadlessEnv:
                             self._fire_board_triggers(
                                 side, "ally_amulet_destroyed",
                                 context_card=entity["card"])
-                        # 未知身分護符計數扣除（土之印實體
-                        # 免疫，不在此扣除攜帶數）。
-                        self.amulet_count[side] = max(
-                            len(self.amulet_entities[side]),
-                            self.amulet_count[side] - n)
+                        # Step159：實體破壞後剩餘名額破壞
+                        # 無身分護符：逐張扣計數、進墓地
+                        # 計數、分派 ally_amulet_destroyed
+                        # （身分未知故無謝幕曲/context，
+                        # 名稱過濾自然不命中）。土之印實體
+                        # 免疫，不在此扣除攜帶數。
+                        while n > 0 and _unknown > 0:
+                            _unknown -= 1
+                            n -= 1
+                            self.amulet_count[side] = max(
+                                len(self.amulet_entities[side]),
+                                self.amulet_count[side] - 1)
+                            self.graveyard[side] += 1
+                            _amulet_destroyed = True
+                            if side == p:
+                                _own_amulet_destroyed = True
+                            self._fire_board_triggers(
+                                side, "ally_amulet_destroyed")
                     # Step99A：有實體護符被破壞才設定旗標
                     # （未破壞任何實體時保留原值——通常為入口
                     # 清零的 False）；自己的護符被破壞為 True，
@@ -6195,7 +6236,7 @@ class SVHeadlessEnv:
                             int(card.get("atk", 0) or 0))
                 elif atype == "add_to_deck":
                     for _ in range(max(1, val)):
-                        gen = self._generated_card(act)
+                        gen = self._generated_card(act, card)
                         if int(act.get("generated_cost", -1)) >= 0:
                             gen["cost"] = int(act["generated_cost"])
                         self.decks[p].append(gen)
