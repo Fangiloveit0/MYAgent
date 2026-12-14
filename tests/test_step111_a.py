@@ -89,7 +89,7 @@ class TestStep111AEffectDrawDeckOut(unittest.TestCase):
 
 
 class TestStep111AHandFullBurn(unittest.TestCase):
-    def test_hand_full_effect_draw_burns_to_graveyard(self):
+    def test_hand_full_effect_draw_burns_to_destroyed_zone(self):
         env = _env()
         env.hands[0] = [_card("手牌%d" % i) for i in range(9)]
         env.decks[0] = [_card("燒掉的牌")]
@@ -97,10 +97,11 @@ class TestStep111AHandFullBurn(unittest.TestCase):
         self.assertEqual(drawn, [])
         self.assertEqual(len(env.hands[0]), 9)
         self.assertEqual(len(env.decks[0]), 0)
-        self.assertEqual(env.graveyard[0], 1)
-        self.assertEqual(env.graveyard_cards[0][0]["name"], "燒掉的牌")
+        # Step193：燒牌進已被破壞區，不計墓地/影子
+        self.assertEqual(env.graveyard[0], 0)
+        self.assertEqual(env.destroyed_cards[0][0]["name"], "燒掉的牌")
 
-    def test_hand_full_turn_start_draw_burns_to_graveyard(self):
+    def test_hand_full_turn_start_draw_burns_to_destroyed_zone(self):
         env = _env()
         env.hands[1] = [_card("手牌%d" % i) for i in range(9)]
         env.decks[1] = [_card("燒掉的牌")]
@@ -108,7 +109,8 @@ class TestStep111AHandFullBurn(unittest.TestCase):
         self.assertEqual(env.active, 1)
         self.assertEqual(len(env.hands[1]), 9)
         self.assertEqual(len(env.decks[1]), 0)
-        self.assertEqual(env.graveyard[1], 1)
+        self.assertEqual(env.graveyard[1], 0)
+        self.assertEqual(len(env.destroyed_cards[1]), 1)
 
     def test_hand_full_turn_start_draw_empty_deck_loses(self):
         env = _env()
