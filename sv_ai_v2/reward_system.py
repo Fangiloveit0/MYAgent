@@ -76,30 +76,42 @@ def outcome_reward(winner, player) -> float:
     return DRAW_REWARD
 
 
-def hp_shaping(hp, player) -> float:
+def shaping_scale(total_steps=0) -> float:
+    """Step134 shaping衰減：熱身期全額，5萬步降至20%低值，
+    後期以勝負為主避免shaping主導策略。"""
+    try: t=max(0.0,float(total_steps or 0))
+    except (TypeError,ValueError): t=0.0
+    return max(0.2, 1.0-0.8*min(1.0,t/50000.0))
+
+def hp_shaping(hp, player, scale=1.0) -> float:
     """血量差 shaping：0.10 * clamp(血量差/20)（對稱）。"""
     try:
         diff = float(hp[player]) - float(hp[1 - player])
     except (TypeError, ValueError, IndexError, KeyError):
         return 0.0
-    return HP_SHAPING_WEIGHT * _clamp(diff / 20.0)
+    return HP_SHAPING_WEIGHT * float(scale) * _clamp(diff / 20.0)
 
 
-def board_shaping(board_values, player) -> float:
+def board_shaping(board_values, player, scale=1.0) -> float:
     """場面 shaping：0.05 * clamp(場面攻防差/20)（對稱）。"""
     try:
         diff = (float(board_values[player])
                 - float(board_values[1 - player]))
     except (TypeError, ValueError, IndexError, KeyError):
         return 0.0
-    return BOARD_SHAPING_WEIGHT * _clamp(diff / 20.0)
+    return BOARD_SHAPING_WEIGHT * float(scale) * _clamp(diff / 20.0)
 
 
-def state_shaping(hp, board_values, player) -> float:
-    """狀態 shaping（血量+場面，±0.15，沿用 Step3 量級）。"""
-    return _clamp(hp_shaping(hp, player)
-                  + board_shaping(board_values, player),
+def state_shaping(hp, board_values, player, total_steps=0) -> float:
+    """狀態 shaping（血量+場面），權重隨訓練步數衰減。"""
+    sc=shaping_scale(total_steps)
+    return _clamp(hp_shaping(hp, player, sc)
+                  + board_shaping(board_values, player, sc),
                   -STATE_SHAPING_CAP, STATE_SHAPING_CAP)
+
+def potential_shaping(prev_potential, next_potential, gamma=0.99) -> float:
+    """Potential-based shaping F=γΦ(s')-Φ(s)，不改最優策略。"""
+    return float(gamma)*float(next_potential)-float(prev_potential)
 
 
 def turn_efficiency(winner, player, turn,

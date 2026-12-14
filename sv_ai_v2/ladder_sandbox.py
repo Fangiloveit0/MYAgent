@@ -1619,8 +1619,11 @@ def run_round(state, db, meta_pool=None,
                     matches, getattr(db, "cards", db), db,
                     model_evaluator, batch_size=model_batch,
                     collect_training=bool(collect_training),
-                    record_flags=record_flags)
+                    record_flags=record_flags, base_dir=base_dir)
                 results = played_batch["results"]
+                if played_batch.get("metrics"):
+                    _m=played_batch["metrics"]
+                    log(f"[監控] entropy={_m.get('entropy')} 費用利用率={_m.get('pp_utilization')} 平均結束回合={_m.get('avg_end_turn')} 有牌空過率={_m.get('pass_with_play_rate')} guard={_m.get('guard')} 訓練步數={_m.get('total_steps')} 對規則AI勝率=無對照局")
                 _block_samples = played_batch.get("samples") or []
                 training_samples_collected_total += len(
                     _block_samples)
