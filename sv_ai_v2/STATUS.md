@@ -206,3 +206,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step170
 地害之兔手牌消失非破壞區分（Nai 指正）：兔子進場隨機使 1 張消費最低手牌「消失」，非破壞、非捨棄。稽核：banish_hand 本身正確（只移除手牌，不進墓地/已破壞池、不觸發 discarded/last_words，實跑驗證），但 token_stats 無地害之兔，被召喚的兔子（荒廢的繁殖/地害矯正者/地害三惡/無果的證詞）是無效果佔位——不消失手牌、不進化、無謝幕曲打臉2。補 token 條目（1/1，self_entered banish_hand+evolve_follower、last_words dmg_face 2，費用未知 cost=None）。回放 board_changes 新增手牌離開區分：墓地未增且牌庫未增＝「手牌消失（非破壞）」、墓地增＝進墓地、牌庫增＝洗回，打出的牌不誤標；change 影格橫幅顯示。test_step170 6項 OK；回歸 step160/162/139/156/167/76 OK（step91 融合墓地斷言失敗為 Step147 後既有，基準同樣失敗）。核心契約未變，setup_all 仍 PAUSED。
+
+## Step171
+亡者召還同名卡完整入場（Nai 指正：招出來的同名卡要入場，不能僅僅是身材出現在戰場）：稽核確認 reanimate 本就走 _record_follower_entered（self_entered/ally/opp entered/連携/手牌進場觸發、印刷身材與常駐關鍵字還原、進化/buff 不繼承；入場曲 fanfare 召喚不觸發為官方規則），實跑全流程驗證。新增 env._entered_log 進場紀錄（via 標示來源：亡者召還/已破壞池召喚/一般進場，clone 不繼承），回放每步 entered/events 記錄「入場：卡名（亡者召還）」，明細與動畫 change 橫幅同步標示。test_step171 3項 OK，回歸 step170/136/160 OK。核心契約未變，setup_all 仍 PAUSED。

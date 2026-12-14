@@ -354,6 +354,10 @@ def record_game(deck_ids_a, deck_ids_b, cards, policy,
     _collect_effects()
 
     def append_step(action, label, actor, illegal=False):
+        # Step171：本步進場紀錄（入場來源，如亡者召還）
+        entered = list(getattr(env, "_entered_log", []) or [])
+        if hasattr(env, "_entered_log"):
+            env._entered_log = []
         replay["steps"].append({
             "index": len(replay["steps"]),
             "turn": _int(getattr(env, "turn", 1), 1),
@@ -364,11 +368,19 @@ def record_game(deck_ids_a, deck_ids_b, cards, policy,
             "action": int(action),
             "label": label,
             "illegal": bool(illegal),
-            "events": [],
+            "entered": entered,
+            "events": [{
+                "kind": "entered",
+                "text": f"入場：{e.get('name')}"
+                        f"（{e.get('via') or '進場'}）",
+                "card_name": e.get("name"),
+                "player": e.get("player")} for e in entered],
             "snapshot": snapshot_env(env),
         })
         _collect_effects()
 
+    if hasattr(env, "_entered_log"):
+        env._entered_log = []
     steps = 0
     while not env.done and steps < int(max_steps):
         actor = _int(getattr(env, "active", 0))
@@ -705,6 +717,9 @@ def format_replay_step(replay, index=-1) -> str:
     lines.append(f"第 {index + 1}/{len(steps)} 步・"
                  f"回合 {step.get('turn')}")
     lines.append(f"{step.get('actor_name')}：{step.get('label')}")
+    for entry in step.get("entered") or []:
+        lines.append(f"入場：{entry.get('name')}"
+                     f"（{entry.get('via') or '進場'}）")
     lines.extend(_delta_lines(replay, before, snapshot))
     lines.extend(_snapshot_lines(replay, snapshot))
     if index == len(steps) - 1:
@@ -1155,6 +1170,22 @@ def animation_frames(replay, index=-1) -> list:
         played = (highlight["actor"],
                   highlight["source"].get("index"))
     changes = board_changes(before, after, played=played)
+    # Step171：進場卡標示入場來源（亡者召還同名卡完整入場，
+    # 不是僅僅身材出現在戰場）
+    _entered = list(step.get("entered") or [])
+    for change in changes:
+        if change["kind"] == "entered":
+            for entry in _entered:
+                if (entry.get("name") == change["name"]
+                        and entry.get("player")
+                        == change["player"]):
+                    via = entry.get("via") or "進場"
+                    change["via"] = via
+                    change["text"] = (
+                        f"入場：{change['name']}（{via}） "
+                        + change["text"].split(" ", 1)[-1])
+                    _entered.remove(entry)
+                    break
     board_side = [c for c in changes
                   if c["kind"] not in ("drawn", "added")]
     drawn = [c for c in changes if c["kind"] == "drawn"]
