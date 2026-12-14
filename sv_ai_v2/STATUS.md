@@ -224,3 +224,6 @@ just_summoned_all 跨分支召喚授予＋過時 [近似] 清除 3 筆（36→33
 
 ## Step176
 同時召喚 2 張以上站場卡卡場消失稽核（Nai 問有無修乾淨）：實跑多重召喚——空位不足依序填滿、其餘逐張消失（單動作召喚 3 衍生物、多動作從者+護符、複製/同名/已破壞池皆然，連携只計入場者）。補兩洞：多重亡者召還溢出只記第一張（改逐張記錄）；summon_from_deck 張數忽略 secondary_value（徒姬 value=0/sec=2 只拉 1 張，改 sec 優先，空位不足後者留牌堆不消失）。test_step176 5項 OK，回歸 step172/173/175 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step177
+牌庫拉從者效果發動確認（Nai 問）：拉出者走完整進場（self_entered/ally entered/連携/常駐關鍵字，突進可打從者不可打臉），入場曲 fanfare 不觸發（召喚非打出，官方規則），實跑驗證。抓到數字類型（type=1）牌堆卡被拉怪池與 _card_filter_ok 排除、會拉錯卡；類型正規化同步至 filter/拉怪池/抽牌拉怪。test_step177 2項 OK（字串/數字類型），回歸 step70/148/176 OK。核心契約未變，setup_all 仍 PAUSED。
