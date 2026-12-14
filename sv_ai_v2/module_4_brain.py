@@ -318,7 +318,19 @@ def temperature_for_step(step: int, temp_moves: int = TEMP_MOVES,
     為 argmax（sample_action_from_pi 處理），內插以
     max(tau_final, 1e-3) 計算避免 log(0)，終點回傳原值。
     """
-    step = max(0, int(step))
+    # 線B20：壞 step/tau/decay 原 int(NaN) 崩潰或回傳 NaN
+    # 溫度使採樣機率全 NaN；非有限回退預設值。
+    def _f(v, default):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return float(default)
+        return v if math.isfinite(v) else float(default)
+    step = max(0, int(_f(step, 0)))
+    temp_moves = max(0, int(_f(temp_moves, TEMP_MOVES)))
+    decay_moves = _f(decay_moves, TEMP_DECAY_MOVES)
+    tau_init = _f(tau_init, TAU_INIT)
+    tau_final = _f(tau_final, TAU_FINAL)
     if step < temp_moves:
         return float(tau_init)
     if decay_moves <= 0 or step >= temp_moves + decay_moves:
@@ -343,12 +355,21 @@ def sample_action_from_pi(pi, tau: float = 1.0, rng=None) -> int:
     p = np.asarray(pi, dtype=np.float64).reshape(-1)
     if p.size == 0:
         return 0
-    if tau is None or float(tau) <= 0 or p.sum() <= 0:
+    # 線B20：pi 非有限/負值清理（原 Inf 使 scaled 全 NaN
+    # 採樣崩潰）；tau 壞值回退 1.0。
+    p = np.where(np.isfinite(p) & (p > 0), p, 0.0)
+    try:
+        tau = float(tau) if tau is not None else 0.0
+    except (TypeError, ValueError):
+        tau = 1.0
+    if not math.isfinite(tau):
+        tau = 1.0
+    if tau <= 0 or p.sum() <= 0:
         return int(np.argmax(p))
     with np.errstate(divide="ignore"):
         log_p = np.where(p > 0, np.log(np.maximum(p, 1e-300)),
                          -np.inf)
-    scaled = log_p / float(tau)
+    scaled = log_p / tau
     scaled = scaled - scaled.max()
     probs = np.exp(scaled)
     probs /= probs.sum()
@@ -390,9 +411,21 @@ def gradient_updates_for_episode(
     None（auto）依 traj 長度比例：每 TRAJ_STEPS_PER_UPDATE
     步 1 次，夾至 [1, MAX_UPDATES_PER_EPISODE]。
     """
+    # 線B20：壞 updates/traj 原 int(NaN/Inf/字串) 崩潰整輪
+    # 訓練；壞 explicit 回退 auto、壞 traj 以 0 計（auto 下限 1）。
     if updates_per_episode is not None:
-        return max(0, int(updates_per_episode))
-    auto = int(traj_len) // TRAJ_STEPS_PER_UPDATE
+        try:
+            _u = float(updates_per_episode)
+        except (TypeError, ValueError):
+            _u = float("nan")
+        if math.isfinite(_u):
+            return max(0, int(_u))
+    try:
+        _t = float(traj_len)
+    except (TypeError, ValueError):
+        _t = 0.0
+    auto = (int(_t) if math.isfinite(_t) else 0) \
+        // TRAJ_STEPS_PER_UPDATE
     return max(1, min(MAX_UPDATES_PER_EPISODE, auto))
 
 

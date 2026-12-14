@@ -1302,7 +1302,7 @@ _KNOWN_METRICS = frozenset({
     "my_hp", "opp_hp", "my_hand", "my_hand_count",
     "opp_hand", "opp_hand_count", "my_board", "my_board_count",
     "opp_board", "opp_board_count", "all_board_count", "my_graveyard",
-    "opp_graveyard", "earth_sigils", "combo_count", "evidence_count",
+    "opp_graveyard", "earth_sigils", "opp_earth_sigils", "combo_count", "evidence_count",
     "rally_count", "rally_this_turn", "drawn_this_turn", "fusion_count",
     "fusion_cost_sum", "self_fusion_cost_sum", "self_fusion_kind_count", "destroyed_shikigami_atk_sum_turn",
     "destroyed_shikigami_hp_sum_turn", "max_pp", "turn", "opp_ward",
@@ -1836,6 +1836,9 @@ class SVHeadlessEnv:
         if name == "earth_sigils":
             self._sync_earth_sigils(p)
             return int(self.earth_sigils[p])
+        if name == "opp_earth_sigils":
+            self._sync_earth_sigils(1 - p)
+            return int(self.earth_sigils[1 - p])
         if name == "combo_count":
             return int(self.combo_count[p])
         if name == "evidence_count":
@@ -8166,6 +8169,14 @@ class SVHeadlessEnv:
                         n = total if str(target).startswith("all") \
                             else min(total, max(
                                 0, int(act.get("target_count", 1))))
+                        # 線G19：self 自毀身分守衛——執行卡非場上
+                        # 護符實體（從者破壞這張卡片等）時不誤拆
+                        # 最後登記的其他護符。
+                        if target == "self" and not any(
+                                _e.get("card") is card
+                                for _e in
+                                self.amulet_entities[side]):
+                            n = 0
                         # Step72B：已知身分護符優先被破壞並觸發
                         # 其謝幕曲、進墓地（原版只扣計數）；
                         # 其次土之印，最後未知計數。
@@ -8343,6 +8354,10 @@ class SVHeadlessEnv:
                         self._heal_leader(p, _y)
                     if _z > 0:
                         self._damage_leader(opp, _z)
+                        if self_follower is not None and getattr(
+                                self_follower, "drain", False):
+                            self._heal_leader(
+                                p, self_follower.atk)
 
                 # --- Step87 新 actions ---
                 elif atype == "gain_emblem":
@@ -9268,8 +9283,10 @@ class SVHeadlessEnv:
                 _simul = self._begin_simultaneous_damage()
                 dealt = self._damage_follower(
                     opp, defender, _atk_atk)
+                _def_dealt = 0
                 if not self._is_invincible(p, attacker):
-                    self._damage_follower(p, attacker, _def_atk)
+                    _def_dealt = self._damage_follower(
+                        p, attacker, _def_atk)
                     # Step111B：必殺不看實際傷害——0 傷（攻擊力 0
                     # 或障壁抵銷）仍在傷害交換後破壞對方從者
                     # （GameWith 必殺說明／SV Evolve 綜合規則
@@ -9296,6 +9313,10 @@ class SVHeadlessEnv:
                     # leader_healed 監視 buff 可救活本應同歸
                     # 於盡的攻擊者，破壞同時結算。
                     self._heal_leader(p, attacker.atk)
+                if defender.drain and _def_dealt > 0:
+                    # 線E20：防禦者吸血同理（反擊傷害回復
+                    # 防禦方主戰者，量看防禦者攻擊力）
+                    self._heal_leader(opp, defender.atk)
                 if defender_died and self._super_traits(attacker):
                     self._damage_leader(opp, 1)
                 self._cleanup_dead_followers(
