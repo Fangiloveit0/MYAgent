@@ -263,3 +263,6 @@ gain_max_hp 屬回復（Nai 確認）：上限與現值同增觸發 leader_heale
 
 ## Step189
 「離場消失」定義修正（Nai：離場是指怨靈血量歸 0 時就消失）：vanish_on_leave 只在 hp<=0 清理時消失（不進墓地/已破壞池、不觸發謝幕曲）；返回手牌不再消失、照常回手（滿手消失規則不變）。test_step156 回手斷言同步，含 step188/165 共 12項 OK。核心契約未變，setup_all 仍 PAUSED。
+
+## Step190
+數字類型正規化覆蓋稽核：官方類型數字 1從者/2護符/3倒數護符/4法術，Step174/177 修滿場守衛與拉怪池後，仍多處只認字串類型——手牌計數 metric（my_hand_spell/follower/amulet_count 恆0）、葬送條件與素材、融合素材計數、buff_hand_follower(_single)、buff_deck_followers、已破壞護符複本召喚（被當從者）、墓地回收 filter_type、融合護符素材判定、護符卡素材判定、選牌評分從者判定，及 module_1 場上候選排除法術、module_5 證據護符推估、compile 土之印判定。全部改走 _normalized_card_type（或數字集合）。test_step190 6項 OK（修正前5項失敗）；回歸 step25b/144/167/174/177 共38項 OK；全量 discover 2799項失敗18（12 FAIL+6 ERROR）與基準相同。核心契約未變，setup_all 仍 PAUSED，Nai 無需操作（本機一鍵更新即可）。
