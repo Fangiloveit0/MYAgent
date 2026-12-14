@@ -97,11 +97,11 @@ class TestStep111AHandFullBurn(unittest.TestCase):
         self.assertEqual(drawn, [])
         self.assertEqual(len(env.hands[0]), 9)
         self.assertEqual(len(env.decks[0]), 0)
-        # Step193：燒牌進已被破壞區，不計墓地/影子
+        # Step196：燒牌進燒牌區，不計墓地/影子
         self.assertEqual(env.graveyard[0], 0)
-        self.assertEqual(env.destroyed_cards[0][0]["name"], "燒掉的牌")
+        self.assertEqual(env.burned_cards[0][0]["name"], "燒掉的牌")
 
-    def test_hand_full_turn_start_draw_burns_to_destroyed_zone(self):
+    def test_hand_full_turn_start_draw_burns_to_burned_zone(self):
         env = _env()
         env.hands[1] = [_card("手牌%d" % i) for i in range(9)]
         env.decks[1] = [_card("燒掉的牌")]
@@ -110,7 +110,7 @@ class TestStep111AHandFullBurn(unittest.TestCase):
         self.assertEqual(len(env.hands[1]), 9)
         self.assertEqual(len(env.decks[1]), 0)
         self.assertEqual(env.graveyard[1], 0)
-        self.assertEqual(len(env.destroyed_cards[1]), 1)
+        self.assertEqual(len(env.burned_cards[1]), 1)
 
     def test_hand_full_turn_start_draw_empty_deck_loses(self):
         env = _env()
@@ -170,7 +170,7 @@ class TestStep111ARegressionPins(unittest.TestCase):
         env.step(158)  # 先攻第 8 回合開始：倒數歸零、謝幕曲抽牌
         self.assertEqual(env.amulet_count[0], 0)
         self.assertEqual(env.amulet_entities[0], [])
-        self.assertEqual(env.graveyard[0], 1)
+        self.assertEqual(env.graveyard[0], 0)  # Step194 護符不計墓地
         self.assertEqual(len(env.hands[0]), 2)  # 回合抽牌 1 + 謝幕曲抽牌 1
 
     def test_extra_pp_windows(self):

@@ -227,7 +227,7 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual(env.evidence_count[0], 0)
         self.assertEqual(env.amulet_entities[0], [])
         self.assertEqual(env.hp[0], 18)
-        self.assertEqual(env.graveyard[0], 1)
+        self.assertEqual(env.graveyard[0], 0)  # Step194 護符不計墓地
 
     def test_gain_evidence_without_amulet_no_phantom(self):
         env = _env()

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Step192/193：燒牌進已被破壞區（非墓地）；亡招只拉入場過者。"""
+"""Step192/193：燒牌進獨立燒牌區（非墓地/已破壞區）。"""
 import os, sys, types, unittest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "sv_ai_v2"))
@@ -19,7 +19,7 @@ def _card(name, cost=2):
 
 
 class TestBurn(unittest.TestCase):
-    def test_burn_to_destroyed_zone_not_graveyard(self):
+    def test_burn_to_burned_zone(self):
         env = SVHeadlessEnv([], [], seed=192)
         env.hands = [[_card(f"手{i}") for i in range(9)], []]
         env.decks = [[_card("被燒的從者")], []]
@@ -28,14 +28,11 @@ class TestBurn(unittest.TestCase):
         self.assertEqual(len(env.decks[0]), 0)
         self.assertEqual(env.graveyard[0], 0)
         self.assertEqual(env.graveyard_cards[0], [])
+        self.assertEqual(env.destroyed_cards[0], [])
+        self.assertEqual(env.destroyed_followers[0], [])
         self.assertEqual(
-            [c["name"] for c in env.destroyed_cards[0]],
+            [c["name"] for c in env.burned_cards[0]],
             ["被燒的從者"])
-        self.assertEqual(
-            [c["name"] for c in env.destroyed_followers[0]],
-            ["被燒的從者"])
-        self.assertFalse(
-            env.destroyed_followers[0][0].get("_entered_field"))
         # 亡者召還拉不到燒牌
         src = {"name": "亡者召還", "type": "spell", "cost": 1,
                "effects_v2": {"branches": [{

@@ -102,7 +102,7 @@ class EarthSigilTest(unittest.TestCase):
             card, trigger="fanfare", owner=0)
         self.assertEqual(env.earth_sigils[0], 0)
         self.assertEqual(env._earth_sigil_entities(0), [])
-        self.assertEqual(env.graveyard[0], 1)  # 破壞進墓地
+        self.assertEqual(env.graveyard[0], 0)  # 破壞進墓地
         self.assertEqual(len(env.hands[0]), 1)
 
     def test_destroy_amulet_cannot_destroy_sigil(self):
