@@ -240,6 +240,13 @@ class Follower:
         # 判定須含此清單，否則「常駐守護＋本回合守護」到期會
         # 誤清常駐守護（原 innate 只看卡面 keywords）。
         "perm_keywords",
+        # Step184：「每自己回合限1次」已發動分支集合
+        # {(trigger, sequence_index, branch_index)}，存於
+        # 從者實例——兩張同名複本共用 card_data/effects_v2
+        # 模板時各自限1次（舊版以卡名+id(br) 為鍵，同名
+        # 複本互相擋下）；clone 複製跟隨、持有者回合開始
+        # 清空、新實例（複製/變身/回手重打）重新計算。
+        "once_used_branches",
     )
 
     def __init__(self, card: dict, summon_sick: bool = True):
@@ -312,6 +319,7 @@ class Follower:
         self.entered_this_turn = bool(summon_sick)
         self.temp_keywords = []
         self.perm_keywords = []
+        self.once_used_branches = set()  # Step184
         self.temp_buffs = []
         # Step103 A1：到敵方回合結束為止的暫時關鍵字（見 apply_keyword）
         self.temp_keywords_opp_end = []
@@ -629,6 +637,7 @@ class Follower:
             f.extra_attack_used = self.extra_attack_used
             f.temp_keywords = list(self.temp_keywords)
             f.perm_keywords = list(self.perm_keywords)
+            f.once_used_branches = set(self.once_used_branches)
             # Step103 A1：opp 清單跟隨複製
             f.temp_keywords_opp_end = list(
                 self.temp_keywords_opp_end)
@@ -691,6 +700,8 @@ class Follower:
             f.temp_keywords = list(getattr(self, "temp_keywords", []))
             f.perm_keywords = list(getattr(
                 self, "perm_keywords", []))
+            f.once_used_branches = set(getattr(
+                self, "once_used_branches", set()))
             f.temp_keywords_opp_end = list(getattr(
                 self, "temp_keywords_opp_end", []))
             f.temp_buffs = list(getattr(self, "temp_buffs", []))
@@ -4710,7 +4721,7 @@ class SVHeadlessEnv:
             _strike_vs_follower = (
                 context_follower is not None
                 or (isinstance(chosen_opp, int) and chosen_opp >= 0))
-        for br in v2.get("branches", []):
+        for _br_idx, br in enumerate(v2.get("branches", [])):
             if self_follower is not None and getattr(
                     self_follower, "silenced", False):
                 break  # 執行中被沉默：後續分支不再發動
@@ -4818,13 +4829,33 @@ class SVHeadlessEnv:
                     _seq_cur = 1
                 if _seq_cur != _seq:
                     continue
-            # Step87 每回合限1次
+            # Step87 每回合限1次；Step184：現行覆寫 4 筆
+            # （10812110/10814120/10822110/11021120）卡文
+            # 皆「每個自己的回合僅限1次」——敵方回合不
+            # 發動亦不消耗（舊版敵回合 self_buffed 誤觸，
+            # 且回合開始重置後同輪可再發動一次）。從者
+            # 以實例集合判定（同名複本各自1次）；無
+            # self_follower 者（護符/紋章）以卡實體 id
+            # 為鍵（舊版卡名鍵使同名複本互擋）。
             _once_key = None
+            _once_set = None
             if br.get("once_per_turn"):
-                _once_key = (p, card.get("name"), trigger,
-                             _seq, id(br))
-                if _once_key in self.once_per_turn_used:
+                if p != self.active:
                     continue
+                if self_follower is not None:
+                    _once_set = getattr(
+                        self_follower, "once_used_branches", None)
+                    if _once_set is None:
+                        _once_set = set()
+                        self_follower.once_used_branches = _once_set
+                    _once_key = (trigger, _seq, _br_idx)
+                    if _once_key in _once_set:
+                        continue
+                else:
+                    _once_key = (p, id(card), trigger,
+                                 _seq, _br_idx)
+                    if _once_key in self.once_per_turn_used:
+                        continue
             # Step74（Gemini P1）：partial branch 高風險抑制
             # ——含代價類 action（捨牌/洗手/交換/融合/增費）
             # 或 choose 群組不完整時整段不執行，避免只付
@@ -4966,7 +4997,10 @@ class SVHeadlessEnv:
                 _act_paid = True
             executed_count += 1
             if _once_key is not None:
-                self.once_per_turn_used.add(_once_key)
+                if _once_set is not None:
+                    _once_set.add(_once_key)
+                else:
+                    self.once_per_turn_used.add(_once_key)
             if _seq_key is not None:
                 self._seq_state[_seq_key] = _seq + 1
 
@@ -7447,6 +7481,13 @@ class SVHeadlessEnv:
                 self.once_per_turn_used = {
                     k for k in self.once_per_turn_used
                     if k[0] != a}
+                # Step184：從者實例的每自己回合限1次同步
+                # 於持有者回合開始清空。
+                for _f in self.boards[a]:
+                    _used = getattr(
+                        _f, "once_used_branches", None)
+                    if _used:
+                        _used.clear()
                 # Step99A：本回合被破壞的式神合計歸零（持有者
                 # 回合開始；90034120 進場時讀取本回合累計）。
                 self.destroyed_shikigami_atk_sum_turn[a] = 0
