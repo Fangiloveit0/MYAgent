@@ -44,7 +44,7 @@ AGGRESSION_FLOOR = -0.10
 FACE_DAMAGE_WEIGHT = 0.012  # 每點主戰者傷害
 FACE_DAMAGE_CAP = 0.08
 ATTACK_ACTION_BONUS = 0.01  # 主動攻擊（127-156）
-LETHAL_BONUS = 0.04  # 斬殺/場攻已達斬殺線
+AGGRESSION_LETHAL_BONUS = 0.04  # 斬殺/場攻已達斬殺線
 LOW_HP_BONUS = 0.015  # 打進敵血 <=5
 BOARD_PRESSURE_WEIGHT = 0.004  # 場攻差變化每點
 BOARD_PRESSURE_CAP = 0.04
@@ -53,6 +53,13 @@ PASS_WITH_PLAY_PENALTY = 0.025  # 有牌空過基礎扣
 IDLE_PP_PENALTY = 0.035  # 空過時未用 PP 比例加扣
 TURN_DRAG_PER_TURN = 0.002  # 第11回合起結束回合拖延扣
 TURN_DRAG_CAP = 0.02
+# 線LE255 算斬殺獎勵（Nai 明示）：有已證明斬殺線時把握
+# 首招 +0.10、錯過 -0.15（錯過斬殺常直接輸掉節奏，
+# 扣重於加）；總調整夾 ±0.15，不翻轉勝負語意
+# （勝局最差仍 > 敗局最好，見模組 docstring 邊際）。
+LETHAL_BONUS = 0.10
+LETHAL_MISS_PENALTY = -0.15
+LETHAL_ADJUST_CAP = 0.15
 TURN_EFFICIENCY_WEIGHT = 0.10  # Step132 加強
 MAX_TURNS = 60  # 線KI255：與 sim TURN_LIMIT 同步
 EFFICIENCY_HORIZON = 20  # 多數對局10回合內分勝負，效率以20回合遞減
@@ -360,10 +367,10 @@ def aggression_breakdown(before, after, action,
     opp_hp_after = _g(after, "opp_hp")
     lethal = 0.0
     if opp_hp_after <= 0 and dmg > 0:
-        lethal = LETHAL_BONUS
+        lethal = AGGRESSION_LETHAL_BONUS
     elif dmg > 0 or atk_gain > 0:
         if 0 < opp_hp_after <= my_atk_after:
-            lethal = LETHAL_BONUS
+            lethal = AGGRESSION_LETHAL_BONUS
         elif dmg > 0 and opp_hp_after <= 5:
             lethal = LOW_HP_BONUS
     attack = ATTACK_ACTION_BONUS if 127 <= int(action) <= 156 else 0.0
@@ -457,7 +464,7 @@ def reward_breakdown(winner, player, hp, board_values, turn,
 
 
 def value_target(winner, player, shaping, turn, pass_penalty=0.0,
-                 aggression=0.0) -> float:
+                 aggression=0.0, lethal_adjust=0.0) -> float:
     """訓練樣本 value target（純函式）。
 
     outcome(+1/-1/和-1) + 狀態 shaping(±0.25) +
@@ -475,7 +482,9 @@ def value_target(winner, player, shaping, turn, pass_penalty=0.0,
            + turn_efficiency(winner, player, turn)
            - _clamp(_finite(pass_penalty), 0.0, PASS_PENALTY)
            + _clamp(_finite(aggression),
-                    AGGRESSION_FLOOR, AGGRESSION_CAP))
+                    AGGRESSION_FLOOR, AGGRESSION_CAP)
+           + _clamp(_finite(lethal_adjust),
+                    -LETHAL_ADJUST_CAP, LETHAL_ADJUST_CAP))
     return _clamp(raw)
 
 

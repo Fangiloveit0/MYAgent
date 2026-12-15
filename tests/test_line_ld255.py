@@ -34,11 +34,11 @@ class TestAggressionReward(unittest.TestCase):
         # 斬殺：打到 0
         bd = r.aggression_breakdown(
             _snap(opp_hp=5, my_atk=5), _snap(opp_hp=0, my_atk=5), 130)
-        self.assertAlmostEqual(bd["lethal"], r.LETHAL_BONUS)
+        self.assertAlmostEqual(bd["lethal"], r.AGGRESSION_LETHAL_BONUS)
         # 場攻達斬殺線（造成傷害後敵血 <= 場攻）
         bd = r.aggression_breakdown(
             _snap(opp_hp=10, my_atk=8), _snap(opp_hp=6, my_atk=8), 131)
-        self.assertAlmostEqual(bd["lethal"], r.LETHAL_BONUS)
+        self.assertAlmostEqual(bd["lethal"], r.AGGRESSION_LETHAL_BONUS)
         # 打進低血但未達斬殺線
         bd = r.aggression_breakdown(
             _snap(opp_hp=8, my_atk=3), _snap(opp_hp=5, my_atk=3), 131)

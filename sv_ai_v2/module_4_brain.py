@@ -3772,72 +3772,155 @@ class TacticalBrainV2:
                 self.last_plan_truncated = True
                 break
 
-            # Step 17：批次抽池共用一次後驗計算（舊 belief 物件
-            # 無此方法時退回逐池抽樣，語意相同）。
-            sample_pools = getattr(belief, "sample_hidden_pools", None)
-            if callable(sample_pools):
-                hidden_pools = sample_pools(num_trees)
-            else:
-                hidden_pools = [belief.sample_hidden_pool()
-                                for _ in range(num_trees)]
-            # 線BC255：live（sims 未手動指定）把整段規劃的
-            # 剩餘時間預算傳入搜尋，首步亦可逾時降級以部分
-            # 結果先顯示；手動 sims（bench 量測）不截斷。
-            _budget_info = {}
-            _deadline = (plan_start + _target_ms / 1000.0
-                         if sims is None else None)
+            # 線LE255 算斬殺優先：有已證明斬殺線直接選
+            # 首招、兩回合窗口選推進動作，跳過搜尋（更快
+            # 且不被模型票數蓋掉斬殺）。未辨識手牌動作
+            # 不強制（辨識不足不臆測斬殺）。
+            _forced_act = None
+            _forced_reason = None
             try:
-                results = run_parallel_determinized_trees(
-                    sim_env, self.model, self.db, self.device,
-                    hidden_pools, sims=use_sims, evaluator=evaluator,
-                    return_stats=True, deadline=_deadline,
-                    budget_info=_budget_info)
-            except TypeError:
-                # 測試替身/舊簽名不支援 return_stats 時降級
-                results = run_parallel_determinized_trees(
-                    sim_env, self.model, self.db, self.device,
-                    hidden_pools, sims=use_sims, evaluator=evaluator)
-            if _budget_info.get("deadline_hit"):
-                self.last_plan_truncated = True
-            self.last_search_budget = _budget_info
-            votes = np.zeros(ACTION_SIZE, dtype=np.float32)
-            vals = []
-            q_sum: dict = {}
-            visit_sum: dict = {}
-            for result in results or []:
-                # 線F21：單樹 pi/value/Q 非有限原污染票數與
-                # 勝率（NaN 勝率曾顯示 >99%）；逐樹清理。
+                from lethal import (assess_two_turn_action,
+                                    lethal_estimate,
+                                    maybe_lethal_line,
+                                    two_turn_lethal_plan)
+                _untrusted_pre = {
+                    i * 13 + t
+                    for i, c in enumerate(
+                        sim_env.hands[sim_env.active])
+                    if str(c.get("id")) == "unknown_hand"
+                    for t in range(13)}
+                _line = maybe_lethal_line(
+                    sim_env, side=sim_env.active)
+                if _line and _line[0] not in _untrusted_pre:
+                    _forced_act = int(_line[0])
+                    _forced_reason = (
+                        f"斬殺線（{len(_line)} 步致死）")
+                else:
+                    _est = lethal_estimate(
+                        sim_env, side=sim_env.active,
+                        fast=True)
+                    _upper = (_est["potential"]
+                              + sum(max(0, int(f.atk))
+                                    for f in sim_env.boards[
+                                        sim_env.active][:5]
+                                    if f.hp > 0)
+                              + sum(max(0, int(
+                                  c.get("atk", 0) or 0))
+                                  for c in sim_env.hands[
+                                      sim_env.active][:9]
+                                  if isinstance(c, dict)))
+                    _plan = (two_turn_lethal_plan(
+                        sim_env, side=sim_env.active)
+                        if _upper >= sim_env.hp[
+                            1 - sim_env.active]
+                        else {"feasible": False})
+                    if _plan["feasible"]:
+                        _mask_pre = sim_env.get_legal_mask()
+                        _best_key = None
+                        for _a in range(len(_mask_pre)):
+                            if _mask_pre[_a] <= 0 or _a in (
+                                    158, 159) or _a in \
+                                    _untrusted_pre:
+                                continue
+                            _assess = assess_two_turn_action(
+                                sim_env, _a,
+                                side=sim_env.active,
+                                plan=_plan)
+                            if not _assess["progress"]:
+                                continue
+                            _key = (_assess["damage_dealt"]
+                                    + _assess["setup_gain"],
+                                    -_a)
+                            if _best_key is None or \
+                                    _key > _best_key:
+                                _best_key = _key
+                                _forced_act = int(_a)
+                        if _forced_act is not None:
+                            _forced_reason = (
+                                "兩回合斬殺規劃（本回合"
+                                f"{_plan['damage_this_turn']}"
+                                f"+下回合"
+                                f"{_plan['damage_next_turn']}"
+                                f" >= 敵血{_plan['opp_hp']}"
+                                "+預估回復"
+                                f"{_plan['heal_estimate']['expected']:.1f}）")
+            except Exception:
+                _forced_act = None
+            if _forced_act is not None:
+                votes = np.zeros(ACTION_SIZE, dtype=np.float32)
+                votes[_forced_act] = 1.0
+                vals = [1.0]
+                action_q = {_forced_act: 1.0}
+                visit_sum = {_forced_act: 1.0}
+                self.last_search_budget = {
+                    "lethal_forced": _forced_reason}
+            else:
+                # Step 17：批次抽池共用一次後驗計算（舊 belief 物件
+                # 無此方法時退回逐池抽樣，語意相同）。
+                sample_pools = getattr(belief, "sample_hidden_pools", None)
+                if callable(sample_pools):
+                    hidden_pools = sample_pools(num_trees)
+                else:
+                    hidden_pools = [belief.sample_hidden_pool()
+                                    for _ in range(num_trees)]
+                # 線BC255：live（sims 未手動指定）把整段規劃的
+                # 剩餘時間預算傳入搜尋，首步亦可逾時降級以部分
+                # 結果先顯示；手動 sims（bench 量測）不截斷。
+                _budget_info = {}
+                _deadline = (plan_start + _target_ms / 1000.0
+                             if sims is None else None)
                 try:
-                    pi_t = np.asarray(result[0], dtype=np.float64) \
-                        .reshape(-1)
-                except (TypeError, ValueError, IndexError):
-                    continue
-                if pi_t.size != ACTION_SIZE:
-                    continue
-                votes += np.where(np.isfinite(pi_t) & (pi_t > 0),
-                                  pi_t, 0.0).astype(np.float32)
-                try:
-                    _v = float(result[1])
-                except (TypeError, ValueError, IndexError,
-                        OverflowError):
-                    _v = None
-                if _v is not None and math.isfinite(_v):
-                    vals.append(max(-1.0, min(1.0, _v)))
-                stats = result[2] if len(result) > 2 else None
-                for act_id, pair in (stats or {}).items():
+                    results = run_parallel_determinized_trees(
+                        sim_env, self.model, self.db, self.device,
+                        hidden_pools, sims=use_sims, evaluator=evaluator,
+                        return_stats=True, deadline=_deadline,
+                        budget_info=_budget_info)
+                except TypeError:
+                    # 測試替身/舊簽名不支援 return_stats 時降級
+                    results = run_parallel_determinized_trees(
+                        sim_env, self.model, self.db, self.device,
+                        hidden_pools, sims=use_sims, evaluator=evaluator)
+                if _budget_info.get("deadline_hit"):
+                    self.last_plan_truncated = True
+                self.last_search_budget = _budget_info
+                votes = np.zeros(ACTION_SIZE, dtype=np.float32)
+                vals = []
+                q_sum: dict = {}
+                visit_sum: dict = {}
+                for result in results or []:
+                    # 線F21：單樹 pi/value/Q 非有限原污染票數與
+                    # 勝率（NaN 勝率曾顯示 >99%）；逐樹清理。
                     try:
-                        visits, q = float(pair[0]), float(pair[1])
+                        pi_t = np.asarray(result[0], dtype=np.float64) \
+                            .reshape(-1)
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                    if pi_t.size != ACTION_SIZE:
+                        continue
+                    votes += np.where(np.isfinite(pi_t) & (pi_t > 0),
+                                      pi_t, 0.0).astype(np.float32)
+                    try:
+                        _v = float(result[1])
                     except (TypeError, ValueError, IndexError,
                             OverflowError):
-                        continue
-                    if not (math.isfinite(visits)
-                            and math.isfinite(q)) or visits <= 0:
-                        continue
-                    q_sum[act_id] = q_sum.get(act_id, 0.0) + q * visits
-                    visit_sum[act_id] = (visit_sum.get(act_id, 0)
-                                         + visits)
-            action_q = {a: q_sum[a] / visit_sum[a]
-                        for a in q_sum if visit_sum[a] > 0}
+                        _v = None
+                    if _v is not None and math.isfinite(_v):
+                        vals.append(max(-1.0, min(1.0, _v)))
+                    stats = result[2] if len(result) > 2 else None
+                    for act_id, pair in (stats or {}).items():
+                        try:
+                            visits, q = float(pair[0]), float(pair[1])
+                        except (TypeError, ValueError, IndexError,
+                                OverflowError):
+                            continue
+                        if not (math.isfinite(visits)
+                                and math.isfinite(q)) or visits <= 0:
+                            continue
+                        q_sum[act_id] = q_sum.get(act_id, 0.0) + q * visits
+                        visit_sum[act_id] = (visit_sum.get(act_id, 0)
+                                             + visits)
+                action_q = {a: q_sum[a] / visit_sum[a]
+                            for a in q_sum if visit_sum[a] > 0}
 
             from explain import is_value_saturated, value_to_win_prob
             mean_val = float(np.mean(vals)) if vals else 0.0
@@ -3894,6 +3977,8 @@ class TacticalBrainV2:
                     guard,
                     reason="手牌辨識不足，未辨識牌不建議打出，"
                            "請重按 Alt+S")
+            elif _forced_reason:
+                guard = dict(guard, reason=_forced_reason)
             info = sim_env.describe_action(
                 best_act, hand_boxes or None,
                 dynamic_board_boxes=board_boxes)

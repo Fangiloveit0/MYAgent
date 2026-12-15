@@ -12463,6 +12463,7 @@ class SVHeadlessEnv:
                 if row >= MAX_BOARD:
                     break
                 f.write_feature_vector(mat[row]); row += 1
+            _follower_rows = row
             for e in self.amulet_entities[side]:
                 if row >= MAX_BOARD:
                     break
@@ -12489,11 +12490,40 @@ class SVHeadlessEnv:
                 # 21 身分雜湊、22 謝幕預覽類別、23 策動可用度。
                 mat[row, 21:24] = _amulet_identity_features(card)
                 row += 1
+            return _follower_rows
 
         my_b_mat = np.zeros((MAX_BOARD, ITEM_DIM), dtype=np.float32)
-        _fill_board(p, my_b_mat)
+        _my_rows = _fill_board(p, my_b_mat)
         opp_b_mat = np.zeros((MAX_BOARD, ITEM_DIM), dtype=np.float32)
-        _fill_board(opp, opp_b_mat)
+        _opp_rows = _fill_board(opp, opp_b_mat)
+
+        # 線LE255 斬殺距離編碼（不擴契約）：board 從者列
+        # 16-19 原閒置（護符列 16 為護符旗標、17 倒數，
+        # 以 dim3 列型態 1/0.5 區分）。16=該方斬殺比
+        # min(1, 本回合可打臉上限/敵血)，17=斬殺距離
+        # clamp((上限-敵血)/20,-1,1)（>=0 即估計可斬）。
+        # 我方以當下手牌/PP 估計；敵方以 assume_turn 場攻
+        # 威脅估計（敵手牌未知不臆測）。空場無從者列可
+        # 承載時特徵缺席（已知限制，推演搜尋仍把關）。
+        # 舊 buffer 此二維為 0，模型可續訓漸進適應。
+        if _my_rows or _opp_rows:
+            try:
+                from lethal import lethal_estimate
+                if _my_rows:
+                    _est = lethal_estimate(self, side=p,
+                                           fast=True)
+                    my_b_mat[:_my_rows, 16] = _est["ratio"]
+                    my_b_mat[:_my_rows, 17] = max(
+                        -1.0, min(1.0, -_est["gap"] / 20.0))
+                if _opp_rows:
+                    _est = lethal_estimate(
+                        self, side=opp, fast=True,
+                        assume_turn=True)
+                    opp_b_mat[:_opp_rows, 16] = _est["ratio"]
+                    opp_b_mat[:_opp_rows, 17] = max(
+                        -1.0, min(1.0, -_est["gap"] / 20.0))
+            except Exception:
+                pass  # 編碼不因估計失敗崩潰（特徵留 0）
 
         return g_vec, hand_mat, my_b_mat, opp_b_mat
 
