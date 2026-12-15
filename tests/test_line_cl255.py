@@ -101,14 +101,15 @@ class RegistryT(unittest.TestCase):
         self.assertTrue(r["ok"], r)  # 僅大小寫變更可改
         r = mr.rename_model_backup(r["path"], "OTHER", self.base)
         self.assertTrue(r["ok"] and r.get("unchanged"), r)
-        # 舊 .bak-*（data/ 下）不可改/刪
+        # 舊 .bak-*（data/ 下）可改/刪（EU255 Nai 實機修正，
+        # 改名移入 model_backups/；詳 test_line_eu255）
         legacy = os.path.join(
             self.base, "data", "sv_eval_model_v2.bak-20261215.pt")
         open(legacy, "wb").write(b"old")
-        self.assertFalse(mr.rename_model_backup(
-            legacy, "x", self.base)["ok"])
-        self.assertFalse(mr.delete_model_backup(
-            legacy, self.base)["ok"])
+        r = mr.rename_model_backup(legacy, "舊備份", self.base)
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(mr.delete_model_backup(
+            r["path"], self.base)["ok"])
 
     def test_build_model_rows(self):
         rows = mr.build_model_rows(

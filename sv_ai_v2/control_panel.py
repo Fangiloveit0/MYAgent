@@ -9076,7 +9076,7 @@ class ControlPanel(QWidget):
                                         describe_model_file,
                                         is_deletable_backup)
             if not is_deletable_backup(path, self.base_dir):
-                msg = "只能刪除 data/model_backups/ 的備份，現役不可刪"
+                msg = "只能刪除備份模型，現役不可刪"
                 self._set_model_hint(kind, msg)
                 return {"ok": False, "error": msg}
             info = describe_model_file(path)
