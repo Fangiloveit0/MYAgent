@@ -854,7 +854,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
     guard = guard_strength(total_steps)
     metrics = {"entropy_sum":0.0,"entropy_n":0,"pp_util_sum":0.0,
                "pp_util_n":0,"end_turns":[],"pass_with_play":0,
-               "full_pp_pass":0,
+               "full_pp_pass":0,"aggression_sum":0.0,
+               "aggression_n":0,"face_damage":0.0,
                "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
         return {"results": results, "samples": samples,
@@ -940,10 +941,12 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 # 可為 argmax，勝局反而強化未執行的空過）。
                 _act = _t[5] if len(_t) > 5 else int(
                     np.argmax(pi))
+                _agg = _t[6] if len(_t) > 6 else 0.0
                 samples.append((
                     state_tuple, pi,
                     value_target(env.winner, player, shaping,
-                                 env.turn, pass_penalty=_pen),
+                                 env.turn, pass_penalty=_pen,
+                                 aggression=_agg),
                     int(_act)))
                 # 線KW255-A：權重/弱套標記依決策方歸屬
                 # （player 為 env 玩家索引，a_player 對照）
@@ -1011,6 +1014,12 @@ def play_model_games_batched(matches, cards, db, evaluator,
             if action==END_TURN_ACTION:
                 _mx=float((getattr(env,'max_pp',[0,0]) or [0,0])[actor] or 0); _cur=float((getattr(env,'cur_pp',[0,0]) or [0,0])[actor] or 0)
                 if _mx>0: metrics['pp_util_sum']+=max(0.0,min(1.0,1.0-_cur/_mx)); metrics['pp_util_n']+=1
+            # 線LD255 進攻性獎勵：行動前快照，step 後算
+            # 逐動作 credit 入樣本 target；監控同步累計。
+            from reward_system import (aggression_reward,
+                                       aggression_snapshot)
+            _agg_before = aggression_snapshot(env, actor)
+            _meaningful = bool(meaningful_actions(mask))
             if collect_training:
                 from reward_system import PASS_PENALTY
                 # Step135 空過懲罰條件化（護控制牌留解）：
@@ -1025,7 +1034,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 game["traj"].append((
                     state_tuple, pi, actor,
                     _state_shaping(env, actor, total_steps), _pen,
-                    int(action)))
+                    int(action), 0.0))
             replay = game["replay"]
             label = None
             if replay is not None:
@@ -1050,9 +1059,16 @@ def play_model_games_batched(matches, cards, db, evaluator,
             if not env.step(action):
                 # 線B28：非法動作未執行、實際強制結束回合，
                 # 樣本動作須改記 158，否則 AWR 強化非法招。
+                # 線LD255：非法招以有牌空過計進攻懲罰。
+                _agg_val = aggression_reward(
+                    _agg_before, _agg_before, END_TURN_ACTION,
+                    meaningful=_meaningful)
+                metrics["aggression_sum"] += _agg_val
+                metrics["aggression_n"] += 1
                 if collect_training and game["traj"]:
                     _last = game["traj"][-1]
-                    game["traj"][-1] = _last[:5] + (END_TURN_ACTION,)
+                    game["traj"][-1] = _last[:5] + (
+                        END_TURN_ACTION, _agg_val)
                 if replay is not None:
                     append_step(action, label + "（非法，未執行）",
                                 illegal=True)
@@ -1060,8 +1076,21 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 if replay is not None:
                     append_step(END_TURN_ACTION,
                                 "強制結束回合（非法動作）")
-            elif replay is not None:
-                append_step(action, label)
+            else:
+                _agg_after = aggression_snapshot(env, actor)
+                _agg_val = aggression_reward(
+                    _agg_before, _agg_after, action,
+                    meaningful=_meaningful)
+                metrics["aggression_sum"] += _agg_val
+                metrics["aggression_n"] += 1
+                metrics["face_damage"] += max(
+                    0.0, _agg_before.get("opp_hp", 0)
+                    - _agg_after.get("opp_hp", 0))
+                if collect_training and game["traj"]:
+                    _last = game["traj"][-1]
+                    game["traj"][-1] = _last[:6] + (_agg_val,)
+                if replay is not None:
+                    append_step(action, label)
             game["steps"] += 1
             if env.done or game["steps"] >= int(max_steps):
                 finish_game(game)
@@ -1075,6 +1104,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "avg_end_turn": round(sum(metrics["end_turns"])/len(metrics["end_turns"]),2) if metrics["end_turns"] else None,
            "pass_with_play_rate": round(metrics["pass_with_play"]/metrics["decisions"],4) if metrics["decisions"] else None,
            "full_pp_pass_rate": round(metrics["full_pp_pass"]/metrics["decisions"],4) if metrics["decisions"] else None,
+           "avg_aggression": round(metrics["aggression_sum"]/metrics["aggression_n"],4) if metrics["aggression_n"] else None,
+           "face_damage_per_game": round(metrics["face_damage"]/len(metrics["end_turns"]),2) if metrics["end_turns"] else None,
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
     return {"results": results, "samples": samples,
