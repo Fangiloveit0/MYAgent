@@ -435,7 +435,9 @@ class TestFusion(unittest.TestCase):
         self.assertEqual(card_counter_effects(c),
                          {"gain_evidence": 1, "fuse_materials": 2,
                           "conditional": False,
-                          "evidence_banish": False})
+                          "evidence_banish": False,
+                          "gain_faith": 0, "gain_faith_opp": 0,
+                          "emblems": []})  # 線BM255 新增信仰/紋章欄
         # 非 fanfare 不計；條件分支標 conditional
         c2 = v2_card("y", [("fuse", 1)], trigger="evolve")
         self.assertEqual(card_counter_effects(c2)["fuse_materials"], 0)

@@ -14,8 +14,12 @@ sims=20、最多 7 步規劃）的耗時，拆分：
 data/ismcts_config.json（--no-write-config 可略過、stub
 不寫），live 讀取該設定自適應。
 """
+import json
+import math
+import platform
 import random
 import statistics
+import sys
 import time
 
 import numpy as np
@@ -153,14 +157,35 @@ def _percentile(sorted_vals, q):
 
 
 def summarize_ms(samples_ms: list) -> dict:
-    vals = sorted(samples_ms)
+    # 線BO255：非有限/負樣本剔除（NaN 原污染 median/min）；
+    # 補 mean/p90/原始樣本，實機回報可判尾端是否單一離群。
+    vals = sorted(float(v) for v in (samples_ms or [])
+                  if isinstance(v, (int, float))
+                  and not isinstance(v, bool)
+                  and math.isfinite(float(v)) and float(v) >= 0)
     return {
         "n": len(vals),
+        "mean_ms": round(statistics.fmean(vals), 2) if vals else 0.0,
         "median_ms": round(statistics.median(vals), 2) if vals else 0.0,
+        "p90_ms": round(_percentile(vals, 0.90), 2),
         "p95_ms": round(_percentile(vals, 0.95), 2),
         "min_ms": round(vals[0], 2) if vals else 0.0,
         "max_ms": round(vals[-1], 2) if vals else 0.0,
+        "samples_ms": [round(v, 2) for v in vals],
     }
+
+
+def bench_verdict(measured) -> dict | None:
+    """Alt+S 目標判定（中位數<500、p95<750）；缺量測回 None。"""
+    if not measured or not measured.get("n"):
+        return None
+    median_ok = float(measured.get("median_ms", 1e18)) < 500.0
+    p95_ok = float(measured.get("p95_ms", 1e18)) < 750.0
+    return {"median_ok": median_ok, "p95_ok": p95_ok,
+            "ok": bool(median_ok and p95_ok),
+            "n": int(measured["n"]),
+            # n<20 時最近秩 p95 近乎 max，僅供參考明示
+            "p95_reliable": int(measured["n"]) >= 20}
 
 
 def bench_plan(iters: int = 10, evaluator=None, seed: int = 17,
@@ -200,6 +225,7 @@ def bench_plan(iters: int = 10, evaluator=None, seed: int = 17,
 
 def bench_micro(iters: int = 2000) -> dict:
     """熱路徑微量測：clone / legal_mask / encode / step(clone 後)。"""
+    iters = max(1, int(iters)) if not isinstance(iters, bool) else 1
     db = synthetic_db()
     env = synthetic_env(db)
     out = {}
@@ -291,6 +317,11 @@ def bench_real_model(iters: int = 5, sims: int = 20) -> dict | None:
         evaluator = make_torch_evaluator(model, device)
         result = bench_plan(iters=iters, evaluator=evaluator, sims=sims)
         result["device"] = str(device)
+        result["device_name"] = (
+            torch.cuda.get_device_name(device)
+            if device.type == "cuda" else platform.processor()
+            or platform.machine())
+        result["torch_version"] = str(torch.__version__)
         result["weights_loaded"] = bool(loaded)
         return result
     except Exception:
@@ -312,12 +343,31 @@ def bench_recommendation(real, stub, bench_sims: int,
     from ismcts_config import recommend_sims
     measured = real if real is not None else stub
     source = "bench-real" if real is not None else "bench-stub"
-    p95 = float((measured or {}).get("p95_ms", 0.0) or 0.0)
+    # 線BW255：p95 異常（缺失/0/負/NaN/inf/bool/非數值）原
+    # 仍 write_allowed=True，run_bench 會以未量測的推薦覆寫
+    # 既有設定；字串 p95 更直接 ValueError 崩潰。target 異常
+    # 同理不寫。異常時 measured_ms 正規化 0.0 明示未量測，
+    # 推薦維持現值（recommend_sims 既有容錯）。
+    _raw_p95 = (measured or {}).get("p95_ms") \
+        if isinstance(measured, dict) else None
+    try:
+        p95 = float(_raw_p95) \
+            if not isinstance(_raw_p95, bool) else 0.0
+    except (TypeError, ValueError, OverflowError):
+        p95 = 0.0
+    if not math.isfinite(p95) or p95 <= 0:
+        p95 = 0.0
+    try:
+        _target = float(target_ms) \
+            if not isinstance(target_ms, bool) else 0.0
+    except (TypeError, ValueError, OverflowError):
+        _target = 0.0
+    _target_ok = math.isfinite(_target) and _target > 0
     return {
         "source": source,
         "measured_ms": p95,
         "recommended_sims": recommend_sims(p95, bench_sims, target_ms),
-        "write_allowed": real is not None,
+        "write_allowed": real is not None and p95 > 0 and _target_ok,
     }
 
 
@@ -331,9 +381,15 @@ def run_bench(iters: int = 10, sims: int = None,
     stub 量測不寫設定（不含 forward，推薦偏樂觀）。
     sims 參數為量測基準（預設讀設定檔現值）。
     """
-    from ismcts_config import load_ismcts_config, save_ismcts_config
+    from ismcts_config import (clamp_sims, load_ismcts_config,
+                               save_ismcts_config)
     cfg = load_ismcts_config(config_path)
-    bench_sims = sims if sims is not None else cfg["sims"]
+    # 線BW255：--sims 超界原顯示原值，但 plan_turn_safe 內部
+    # clamp 至 4..64 實際量測，報告/推薦基準與實測不一致；
+    # 入口先 clamp，三者一致。
+    bench_sims = clamp_sims(sims) if sims is not None \
+        else cfg["sims"]
+    iters = max(1, int(iters)) if not isinstance(iters, bool) else 10
     print("[Bench] 合成中盤狀態（Turn 6、手牌 6、雙方場上各 3、"
           f"8 樹 x sims={bench_sims}、最多 7 步規劃）")
     micro = bench_micro()
@@ -351,19 +407,43 @@ def run_bench(iters: int = 10, sims: int = None,
     stub = bench_plan(iters=iters, sims=bench_sims)
     print(f"[Bench] Alt+S 分析（stub evaluator，不含 NN forward）"
           f"x{stub['n']}: 中位數 {stub['median_ms']}ms | "
-          f"p95 {stub['p95_ms']}ms | min {stub['min_ms']}ms | "
-          f"max {stub['max_ms']}ms | 平均規劃 {stub['avg_steps']} 步")
-    real = bench_real_model(iters=max(3, iters // 2), sims=bench_sims)
+          f"mean {stub.get('mean_ms', '?')}ms | "
+          f"p90 {stub.get('p90_ms', '?')}ms | "
+          f"p95 {stub['p95_ms']}ms | min {stub.get('min_ms', '?')}ms | "
+          f"max {stub.get('max_ms', '?')}ms | "
+          f"平均規劃 {stub['avg_steps']} 步")
+    # 線BO255：real 原僅 iters//2（預設 5）樣本，p95=max
+    # 單一離群即決定推薦；至少 10 次，n<20 仍明示不可靠。
+    real = bench_real_model(iters=max(10, iters), sims=bench_sims)
     if real is None:
         print("[Bench] 真實模型量測略過（此環境無 torch 或建模失敗）；"
               "請在 Windows 實機重跑 --mode bench 取得含 forward 數字。")
     else:
-        print(f"[Bench] Alt+S 分析（真實模型 {real['device']}，"
+        print(f"[Bench] Alt+S 分析（真實模型 {real['device']} "
+              f"{real.get('device_name', '')}，torch "
+              f"{real.get('torch_version', '?')}，"
               f"權重{'已載入' if real['weights_loaded'] else '隨機初始化'}）"
               f"x{real['n']}: 中位數 {real['median_ms']}ms | "
-              f"p95 {real['p95_ms']}ms | 平均規劃 {real['avg_steps']} 步")
+              f"mean {real.get('mean_ms', '?')}ms | "
+              f"p90 {real.get('p90_ms', '?')}ms | "
+              f"p95 {real['p95_ms']}ms | "
+              f"min {real.get('min_ms', '?')}ms | "
+              f"max {real.get('max_ms', '?')}ms | "
+              f"平均規劃 {real['avg_steps']} 步")
     print("[Bench] 目標：實機單次分析中位數 < 500ms、p95 < 750ms"
           "（回合時限內可多次 Alt+S 重算）。")
+    verdict = bench_verdict(real)
+    if verdict is not None:
+        print(f"[Bench] 判定：{'達標' if verdict['ok'] else '未達標'}"
+              f"（中位數{'OK' if verdict['median_ok'] else '超標'}、"
+              f"p95{'OK' if verdict['p95_ok'] else '超標'}"
+              + ("" if verdict["p95_reliable"] else
+                 f"；n={verdict['n']}<20，p95 近乎 max 僅供參考，"
+                 "建議 --bench-iters 20 重跑") + "）")
+    environment = {"python": sys.version.split()[0],
+                   "platform": platform.platform()}
+    print(f"[Bench] 環境：Python {environment['python']} | "
+          f"{environment['platform']}")
     # Step 21 S2: sims 推薦以 p95 計算；stub 不寫設定。
     rec = bench_recommendation(real, stub, bench_sims, cfg["target_ms"])
     recommended = rec["recommended_sims"]
@@ -381,13 +461,21 @@ def run_bench(iters: int = 10, sims: int = None,
         config_written = True
         print(f"[Bench] 已寫入 {written_path}，live 將自動採用"
               "（--sims 可手動覆寫）。")
+    elif write_config and real is not None:
+        print("[Bench] 真實模型 p95/target 異常，推薦僅供參考，"
+              "不寫入設定檔（避免未量測值覆寫既有設定）。")
     elif write_config:
         print("[Bench] stub 量測不含 NN forward，推薦僅供參考，"
               "不寫入設定檔（避免樂觀 sims 污染 live）；"
               "請在有 torch 的實機重跑 --mode bench。")
-    return {"micro": micro, "train_stub": train_stub,
-            "stub": stub, "real": real,
+    result = {"micro": micro, "train_stub": train_stub,
+            "stub": stub, "real": real, "verdict": verdict,
+            "environment": environment,
             "recommended_sims": recommended, "bench_sims": bench_sims,
             "source": rec["source"], "measured_ms": rec["measured_ms"],
             "config_written": config_written,
             "config_path": written_path}
+    # 單行 JSON 供實機整段貼回判讀（不含路徑以外的本機資訊）
+    print("[Bench] BENCH_JSON " + json.dumps(
+        result, ensure_ascii=False, default=str))
+    return result

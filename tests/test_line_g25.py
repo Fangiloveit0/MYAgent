@@ -35,7 +35,7 @@ class TestG25(unittest.TestCase):
         self.assertEqual(trig("手牌中，當自己進行融合時，抽1張牌。")[0],
                          ["unsupported"])
         self.assertEqual(trig("手牌中，敵方的回合結束時，抽1張牌。")[0],
-                         ["unsupported"])
+                         ["hand_opp_end_of_turn"])  # BG255 已建模
 
     def test_duifang_synonym(self):
         # 原「對方回合結束時」誤歸自己 end_of_turn

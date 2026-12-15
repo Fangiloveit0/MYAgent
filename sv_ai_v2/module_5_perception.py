@@ -372,9 +372,41 @@ def count_earth_sigils(board_cards: list[dict]) -> int:
 MAX_EVIDENCE = 30
 MAX_RALLY = 60
 MAX_FUSION = 40
+# 線BM255：信仰 sim clamp 0..10（module_2 gain_faith）；
+# 紋章每方上限 5、同名不重複（Nai 定版，sim _add_emblem）。
+MAX_FAITH = 10
+MAX_EMBLEMS = 5
 
 
-def card_counter_effects(card) -> dict:
+def emblem_key(name) -> str:
+    """紋章同名鍵：重複去除「紋章：」前綴（同 sim _emblem_key）。"""
+    key = str(name or "").strip()
+    while key.startswith("紋章："):
+        key = key[len("紋章："):].strip()
+    return key
+
+
+def make_emblem(act: dict, card_name=None) -> dict:
+    """由 gain_emblem 動作組紋章 dict（鏡像 sim gain_emblem
+    實體形狀，供 apply_snapshot_state 直接填入 env.emblems）。"""
+    import copy as _copy
+    key = emblem_key(act.get("token_name") or card_name)
+    emblem = {
+        "id": "emblem", "name": "紋章：" + key,
+        "type": "amulet", "cost": 0, "atk": 0, "hp": 0,
+        "keywords": [],
+        "effects_v2": {"target_mode": "none", "keywords": [],
+                       "is_emblem": True,
+                       "branches": _copy.deepcopy(
+                           act.get("emblem_branches") or [])},
+    }
+    cd = clamp_int(act.get("emblem_countdown", -1), -1, 99, -1)
+    if cd >= 0:
+        emblem["countdown"] = cd
+    return emblem
+
+
+def card_counter_effects(card, trigger: str = "fanfare") -> dict:
     """由卡片 effects_v2 取入場計數器效果（Step 25A，純函式）。
 
     只計 fanfare 分支的 gain_evidence / fuse（與 sim 出牌時
@@ -389,13 +421,14 @@ def card_counter_effects(card) -> dict:
     實機融合亦可選擇不融合，曝光不等於已融合）。
     """
     result = {"gain_evidence": 0, "fuse_materials": 0,
-              "conditional": False, "evidence_banish": False}
+              "conditional": False, "evidence_banish": False,
+              "gain_faith": 0, "gain_faith_opp": 0, "emblems": []}
     if not isinstance(card, dict):
         return result
     v2 = card.get("effects_v2") or {}
     branches = [br for br in v2.get("branches", []) or []
                 if isinstance(br, dict)
-                and br.get("trigger") == "fanfare"]
+                and br.get("trigger") == trigger]
 
     def _group(br):
         try:
@@ -417,7 +450,8 @@ def card_counter_effects(card) -> dict:
                 if isinstance(a, dict)
                 and a.get("action_type") in (
                     "gain_evidence", "fuse", "summon_follower",
-                    "banish_amulet")]
+                    "banish_amulet", "gain_faith",
+                    "gain_emblem")]
         if not acts:
             continue  # 不標 seen：後選項的計數效果仍可計
         if group > 0:
@@ -443,6 +477,17 @@ def card_counter_effects(card) -> dict:
             elif act["action_type"] == "banish_amulet" and \
                     act.get("filter_trait") == "證據":
                 result["evidence_banish"] = True
+            elif act["action_type"] == "gain_faith":
+                # 線BM255：信仰增減保留正負號；side=opp 歸對手
+                # （sim gain_faith side 語意），clamp 於套用端。
+                key = ("gain_faith_opp" if act.get("side") == "opp"
+                       else "gain_faith")
+                result[key] += clamp_int(act.get("value", 0),
+                                         -10, 10, 0)
+            elif act["action_type"] == "gain_emblem":
+                result["emblems"].append({
+                    "side": 1 if act.get("side") == "opp" else 0,
+                    "emblem": make_emblem(act, card.get("name"))})
     return result
 
 
@@ -518,12 +563,30 @@ def apply_snapshot_state(env: SVHeadlessEnv, state: dict) -> SVHeadlessEnv:
         env.has_super_evolved[0] = bool(state["has_super_evolved"])
     if "opp_has_super_evolved" in state:
         env.has_super_evolved[1] = bool(state["opp_has_super_evolved"])
+    # 線AW254：主戰者屏障感知輸入（GLOBAL32 不擴充，僅
+    # sim 狀態供搜尋/顯示；缺欄位保留 env 現值）
+    if "leader_barrier" in state or "opp_leader_barrier" in state:
+        ensure_lb = getattr(env, "_ensure_state", None)
+        if callable(ensure_lb):
+            ensure_lb()
+        current_lb = list(getattr(env, "leader_barrier",
+                                  [False, False]))
+        if state.get("leader_barrier") is not None:
+            current_lb[0] = bool(state["leader_barrier"])
+        if state.get("opp_leader_barrier") is not None:
+            current_lb[1] = bool(state["opp_leader_barrier"])
+        try:
+            env.leader_barrier = current_lb
+        except AttributeError:
+            pass
     # Step 25A: 證據/連携/融合計數器寫入 env（雙方）。
     # 手刻 env 可能缺 Step22 欄位，先補預設再寫入。
     _counter_keys = ("evidence_count", "opp_evidence_count",
                      "rally_count", "opp_rally_count",
                      "fusion_count", "opp_fusion_count",
-                     "rally_this_turn", "opp_rally_this_turn")
+                     "rally_this_turn", "opp_rally_this_turn",
+                     "faith_count", "opp_faith_count",
+                     "evolve_count", "opp_evolve_count")
     ensure = getattr(env, "_ensure_state", None)
     if callable(ensure) and any(k in state for k in _counter_keys):
         ensure()
@@ -533,7 +596,11 @@ def apply_snapshot_state(env: SVHeadlessEnv, state: dict) -> SVHeadlessEnv:
             ("rally_count", "rally_count", 0, MAX_RALLY),
             ("opp_rally_count", "rally_count", 1, MAX_RALLY),
             ("fusion_count", "fusion_count", 0, MAX_FUSION),
-            ("opp_fusion_count", "fusion_count", 1, MAX_FUSION)):
+            ("opp_fusion_count", "fusion_count", 1, MAX_FUSION),
+            ("faith_count", "faith_count", 0, MAX_FAITH),
+            ("opp_faith_count", "faith_count", 1, MAX_FAITH),
+            ("evolve_count", "evolve_count", 0, 99),
+            ("opp_evolve_count", "evolve_count", 1, 99)):
         if key in state and state[key] is not None:
             values = getattr(env, attr, None)
             if values is None:
@@ -559,6 +626,34 @@ def apply_snapshot_state(env: SVHeadlessEnv, state: dict) -> SVHeadlessEnv:
             env.rally_this_turn = current
         except AttributeError:
             pass
+    # 線BM255：紋章/已進化旗標寫入 env。紋章僅接受 dict 清單，
+    # 同名去重、上限 5（同 sim _add_emblem 定版）；深複製防
+    # 搜尋 clone/結算回寫污染 FSM 追蹤清單。
+    import copy as _copy
+    for key, idx in (("emblems", 0), ("opp_emblems", 1)):
+        if isinstance(state.get(key), (list, tuple)):
+            seen, cleaned = set(), []
+            for e in state[key]:
+                if not isinstance(e, dict):
+                    continue
+                k = emblem_key(e.get("name"))
+                if not k or k in seen:
+                    continue
+                seen.add(k)
+                cleaned.append(_copy.deepcopy(e))
+                if len(cleaned) >= MAX_EMBLEMS:
+                    break
+            try:
+                env.emblems[idx] = cleaned
+            except (AttributeError, TypeError, IndexError):
+                pass
+    for key, idx in (("evolved_this_turn", 0),
+                     ("opp_evolved_this_turn", 1)):
+        if key in state:
+            try:
+                env.evolved_this_turn[idx] = bool(state[key])
+            except (AttributeError, TypeError, IndexError):
+                pass
     return env
 
 
@@ -860,6 +955,14 @@ class MatchLifecycleTracker:
         self.rally_count = [0, 0]
         self.rally_this_turn = [0, 0]
         self.fusion_count = [0, 0]
+        # 線BM255：信仰/紋章/進化次數追蹤（原完全缺漏，live
+        # env faith 恆 0、emblems 恆空、evolve_count 恆 0，
+        # 信仰條件/紋章觸發/奧義計數在搜尋中全失真）。
+        self.faith_count = [0, 0]
+        self.emblems = [[], []]
+        self.evolve_count = [0, 0]
+        self.super_evolve_count = [0, 0]
+        self.evolved_this_turn = [False, False]
         self._evidence_extra = [0, 0]
         self._evidence_baseline = [0, 0]
         # 我方離手從者訊號，待與場上進場差分對帳（取 max 不重複
@@ -876,7 +979,8 @@ class MatchLifecycleTracker:
         self._last_graveyard_delta = [0, 0]
         self._last_max_pp_obs = 0
         self.counter_confidence = {
-            "evidence": "medium", "rally": "low", "fusion": "low"}
+            "evidence": "medium", "rally": "low", "fusion": "low",
+            "faith": "low", "emblem": "low", "evolve": "low"}
         self._counter_events: list[dict] = []
 
     def _ensure_counters(self):
@@ -884,6 +988,9 @@ class MatchLifecycleTracker:
         defaults = {
             "evidence_count": [0, 0], "rally_count": [0, 0],
             "rally_this_turn": [0, 0], "fusion_count": [0, 0],
+            "faith_count": [0, 0], "emblems": [[], []],
+            "evolve_count": [0, 0], "super_evolve_count": [0, 0],
+            "evolved_this_turn": [False, False],
             "_evidence_extra": [0, 0], "_evidence_baseline": [0, 0],
             "_pending_rally": [0, 0], "is_first_player": None,
             "first_player_source": None, "_had_my_turn": False,
@@ -894,7 +1001,9 @@ class MatchLifecycleTracker:
             "_card_cache": {}, "_last_graveyard_delta": [0, 0],
             "_last_max_pp_obs": 0,
             "counter_confidence": {"evidence": "medium",
-                                   "rally": "low", "fusion": "low"},
+                                   "rally": "low", "fusion": "low",
+                                   "faith": "low", "emblem": "low",
+                                   "evolve": "low"},
             "_counter_events": [],
         }
         for name, value in defaults.items():
@@ -930,6 +1039,40 @@ class MatchLifecycleTracker:
         cards = getattr(db, "cards", None) or {}
         return cards.get(str(cid))
 
+    def _apply_faith_emblem(self, effects: dict, side: int,
+                            source: str):
+        """線BM255：信仰增減/紋章獲得套用至追蹤狀態。
+
+        信仰 clamp 0..10（sim 語意，負值消耗不低於 0）；
+        紋章同名不重複、每方上限 5（定版），第 6 個/重複者
+        不獲得。side 為出牌方，動作 side=opp 者歸另一方。
+        """
+        self._ensure_counters()
+        for rel, delta in ((0, effects.get("gain_faith", 0)),
+                           (1, effects.get("gain_faith_opp", 0))):
+            if delta:
+                target = side if rel == 0 else 1 - side
+                self.faith_count[target] = clamp_int(
+                    self.faith_count[target] + delta, 0, MAX_FAITH)
+                self._counter_event("faith", target, delta, source)
+                self.counter_confidence["faith"] = (
+                    "low" if effects.get("conditional")
+                    else "medium")
+        for item in effects.get("emblems") or []:
+            target = side if item.get("side", 0) == 0 else 1 - side
+            emblem = item.get("emblem") or {}
+            key = emblem_key(emblem.get("name"))
+            if not key or len(self.emblems[target]) >= MAX_EMBLEMS:
+                continue
+            if any(emblem_key(e.get("name")) == key
+                   for e in self.emblems[target]):
+                continue
+            import copy as _copy
+            self.emblems[target].append(_copy.deepcopy(emblem))
+            self._counter_event("emblem", target, 1, source)
+            self.counter_confidence["emblem"] = (
+                "low" if effects.get("conditional") else "medium")
+
     def _record_counter_card(self, cid, side: int, source: str):
         """一張卡打出/曝光時的融合與證據額外增益推估。
 
@@ -942,6 +1085,7 @@ class MatchLifecycleTracker:
         if card is None:
             self.counter_confidence["fusion"] = "low"
             return effects
+        self._apply_faith_emblem(effects, side, source)
         if effects["fuse_materials"]:
             self.fusion_count[side] = clamp_int(
                 self.fusion_count[side] + effects["fuse_materials"],
@@ -1175,7 +1319,11 @@ class MatchLifecycleTracker:
                 "evidence_count", "opp_evidence_count",
                 "rally_count", "opp_rally_count",
                 "rally_this_turn", "opp_rally_this_turn",
-                "fusion_count", "opp_fusion_count")},
+                "fusion_count", "opp_fusion_count",
+                "faith_count", "opp_faith_count",
+                "evolve_count", "opp_evolve_count")},
+            "emblem_names": [[e.get("name") for e in side]
+                             for side in self.emblems],
             "is_first_player": self.is_first_player,
             "first_player_source": self.first_player_source,
             "sources": {
@@ -1184,6 +1332,9 @@ class MatchLifecycleTracker:
                                if any(self._evidence_extra) else ""),
                 "rally": "場上差分/離手從者推估",
                 "fusion": "曝光/出牌融合卡推估",
+                "faith": "曝光/出牌/進化信仰增益推估",
+                "emblem": "曝光/出牌/進化紋章推估",
+                "evolve": "進化事件/紫框偵測推估",
             },
             "confidence": dict(self.counter_confidence),
             "pending_rally": list(self._pending_rally),
@@ -1295,21 +1446,67 @@ class MatchLifecycleTracker:
         self.last_hand_count = sum(current.values())
         return newly_seen
 
+    def record_evolve(self, side: int = 0, super_evolve: bool = False,
+                      card_id=None) -> None:
+        """線BM255：明確記錄一次（超）進化事件。
+
+        原僅有 has_super_evolved 布林：evolve_count（奧義計數
+        來源）與 evolved_this_turn 從未追蹤、一般進化無記錄
+        入口、第二次超進化不扣 SEP。呼叫端確知事件發生時用
+        本函式（每次呼叫計一次、扣 EP/SEP）；card_id 提供時
+        另套該卡 evolve/super_evolve 分支的信仰/紋章增益
+        （覆寫中 gain_emblem 多數掛此二 trigger，曝光推估
+        計不到）。進化本身不計連携（與 sim 一致）。
+        """
+        self._ensure_counters()
+        side = 1 if side == 1 else 0
+        self.evolve_count[side] = clamp_int(
+            self.evolve_count[side] + 1, 0, 99)
+        self.evolved_this_turn[side] = True
+        if super_evolve:
+            self.super_evolve_count[side] = clamp_int(
+                self.super_evolve_count[side] + 1, 0, MAX_SEP)
+            if side == 0:
+                self.sep = clamp_int(self.sep - 1, 0, MAX_SEP)
+                self.has_super_evolved = True
+            else:
+                self.opp_sep = clamp_int(
+                    self.opp_sep - 1, 0, MAX_SEP)
+                self.opp_has_super_evolved = True
+        else:
+            if side == 0:
+                self.ep = clamp_int(self.ep - 1, 0, MAX_EP)
+            else:
+                self.opp_ep = clamp_int(
+                    self.opp_ep - 1, 0, MAX_EP)
+        self._counter_event(
+            "super_evolve" if super_evolve else "evolve",
+            side, 1, "record_evolve")
+        self.counter_confidence["evolve"] = "medium"
+        if card_id is not None:
+            card = self._lookup_card(card_id)
+            if card is not None:
+                for trigger in (("super_evolve", "evolve")
+                                if super_evolve else ("evolve",)):
+                    self._apply_faith_emblem(
+                        card_counter_effects(card, trigger),
+                        side, f"record_{trigger}")
+
     def record_super_evolve(self, side: int = 0) -> None:
         """記錄某方已發動超進化（side 0=我方、1=對手）。
 
-        進化/超進化本身不計連携（與 sim 一致，從者未重新進場）；
-        進化觸發召喚由場上差分計入。
+        快照紫框偵測路徑：同一超進化者會在每次 Alt+S 重複
+        被偵測，故僅 False->True 轉換時計次/扣 SEP，避免
+        重複快照灌水。已知限制：第二次超進化（has 已 True）
+        紫框路徑分辨不出、不計次，須靠 record_evolve 明確
+        事件或 EP/SEP 圓球觀測校正（update_resources）。
+        進化本身不計連携（與 sim 一致）。
         """
-        # 僅在 False->True 轉換時扣 SEP，避免重複快照重複扣除
-        if side == 0:
-            if not self.has_super_evolved:
-                self.sep = clamp_int(self.sep - 1, 0, MAX_SEP)
-            self.has_super_evolved = True
-        else:
-            if not self.opp_has_super_evolved:
-                self.opp_sep = clamp_int(self.opp_sep - 1, 0, MAX_SEP)
-            self.opp_has_super_evolved = True
+        self._ensure_counters()
+        already = (self.has_super_evolved if side == 0
+                   else self.opp_has_super_evolved)
+        if not already:
+            self.record_evolve(side, super_evolve=True)
 
     def set_earth_sigils(self, count: int) -> int:
         self.earth_sigils = clamp_int(count, 0, MAX_EARTH_SIGILS)
@@ -1357,7 +1554,11 @@ class MatchLifecycleTracker:
                 ("opp_rally_this_turn", "rally_this_turn", 1,
                  MAX_RALLY),
                 ("fusion_count", "fusion_count", 0, MAX_FUSION),
-                ("opp_fusion_count", "fusion_count", 1, MAX_FUSION)):
+                ("opp_fusion_count", "fusion_count", 1, MAX_FUSION),
+                ("faith_count", "faith_count", 0, MAX_FAITH),
+                ("opp_faith_count", "faith_count", 1, MAX_FAITH),
+                ("evolve_count", "evolve_count", 0, 99),
+                ("opp_evolve_count", "evolve_count", 1, 99)):
             if obs.get(key) is not None \
                     and obs.get(f"{key}_ok", True) is not False:
                 # Step26D：明確值覆寫須同步推估狀態——rally
@@ -1419,6 +1620,14 @@ class MatchLifecycleTracker:
                 0, MAX_RALLY),
             "fusion_count": self.fusion_count[0],
             "opp_fusion_count": self.fusion_count[1],
+            "faith_count": self.faith_count[0],
+            "opp_faith_count": self.faith_count[1],
+            "emblems": [dict(e) for e in self.emblems[0]],
+            "opp_emblems": [dict(e) for e in self.emblems[1]],
+            "evolve_count": self.evolve_count[0],
+            "opp_evolve_count": self.evolve_count[1],
+            "evolved_this_turn": self.evolved_this_turn[0],
+            "opp_evolved_this_turn": self.evolved_this_turn[1],
         }
 
     @staticmethod
@@ -1536,6 +1745,7 @@ class MatchLifecycleTracker:
             # Step183：雙方一併歸零，敵方回合中我方進場不外洩
             # 到我方下一回合（與 sim 回合切換重置一致）。
             self.rally_this_turn = [0, 0]
+            self.evolved_this_turn = [False, False]
         elif self.phase == MatchPhase.MY_TURN \
                 and new_phase == MatchPhase.OPP_TURN:
             # Step 25A: 我方回合結束，結算離手從者 pending 連携
@@ -1553,6 +1763,7 @@ class MatchLifecycleTracker:
                     self._board_baseline_stale[0] = True
             # Step183：雙方一併歸零（見上方）
             self.rally_this_turn = [0, 0]
+            self.evolved_this_turn = [False, False]
         self.phase = new_phase
         if new_phase == MatchPhase.MY_TURN:
             self._had_my_turn = True
@@ -2774,6 +2985,32 @@ class ScreenPerception:
         note("my_pp", pp_ok, (env.cur_pp[0], env.max_pp[0]))
         meta["pp"] = {"cur": env.cur_pp[0], "max": env.max_pp[0],
                       "ok": pp_ok}
+        # 線BD255：對手 PP（opp_pp ROI 原未讀，快照恆 0/0，
+        # ISMCTS 結束回合後對手 max_pp 由 0+1 起算全錯）。
+        # OCR 失敗以先後手推導 max（我先攻對手少1、後攻
+        # 相同；增幅會使推導低估，故標低信心），cur 以
+        # max 佔位（對手回合開始 sim 會回滿重算）。
+        opp_cur_pp, opp_max_pp, opp_pp_ok = parse_pp_text(
+            self._ocr_text(self._crop(frame, ROI_MAP["opp_pp"])))
+        if opp_pp_ok:
+            env.cur_pp[1], env.max_pp[1] = opp_cur_pp, opp_max_pp
+            self.last_known["opp_cur_pp"] = opp_cur_pp
+            self.last_known["opp_max_pp"] = opp_max_pp
+        elif "opp_max_pp" in self.last_known:
+            env.max_pp[1] = clamp_int(
+                self.last_known["opp_max_pp"], 0, 10, 0)
+            env.cur_pp[1] = clamp_int(
+                self.last_known.get("opp_cur_pp", env.max_pp[1]),
+                0, env.max_pp[1], env.max_pp[1])
+        else:
+            _first = getattr(self.fsm, "is_first_player", None)
+            env.max_pp[1] = clamp_int(
+                env.max_pp[0] - 1 if _first else env.max_pp[0],
+                0, 10, 0)
+            env.cur_pp[1] = env.max_pp[1]
+        note("opp_pp", opp_pp_ok, (env.cur_pp[1], env.max_pp[1]))
+        meta["opp_pp"] = {"cur": env.cur_pp[1],
+                          "max": env.max_pp[1], "ok": opp_pp_ok}
 
         hand_cards, hand_boxes = self.extract_all_hand_cards(frame, env.cur_pp[0])
         # Step30: 快照辨識失敗格以背景 tick 已辨識同位手牌補齊，
@@ -2809,6 +3046,24 @@ class ScreenPerception:
                 # 同時供場上辨識消歧；辨識改場上專用多假設裁切
                 identified, atk, hp = self.identify_board_slot(slot_img)
                 c_info = identified or {"id": "unit", "name": "場上從者", "keywords": []}
+                # 線BD255：辨識為護符者登記 amulet_entities，
+                # 不再建成可攻擊/可被攻擊的 1/1 從者（策動/
+                # 倒數/證據土印合併皆讀實體）。倒數僅取卡面
+                # 已知值，未知 None 不捏造。
+                if str(c_info.get("type", "")).lower() in (
+                        "amulet", "countdown_amulet", "3"):
+                    _cd = c_info.get("countdown")
+                    if not isinstance(_cd, int):
+                        _cd = (c_info.get("effects_v2") or {}).get(
+                            "countdown")
+                    env.amulet_entities[side_idx].append({
+                        "card": dict(c_info),
+                        "countdown": _cd if isinstance(_cd, int)
+                        else None})
+                    env.amulet_count[side_idx] += 1
+                    (my_board_cards if side_idx == 0
+                     else opp_board_cards).append(c_info)
+                    continue
                 f = Follower({**c_info, "atk": atk, "hp": hp if hp > 0 else 1},
                              summon_sick=False)
                 if self._color_ratio(slot_img, HSV_PURPLE_SEVO) > 0.05:
@@ -2884,6 +3139,18 @@ class ScreenPerception:
             "opp_graveyard": opp_gy, "opp_graveyard_ok": opp_gy_ok,
         })
         apply_snapshot_state(env, self.fsm.resource_state())
+        # 線BD255：護符實體攜帶數與計數器同步（證據/土印
+        # 合併與策動讀實體欄位，計數器為 FSM 推估真相；
+        # 場上有實體時至少 1）。
+        for _side in (0, 1):
+            for _ent in env.amulet_entities[_side]:
+                _card = _ent.get("card") or {}
+                if env._is_evidence_card(_card):
+                    _ent["evidence"] = max(
+                        1, env.evidence_count[_side])
+                if env._is_earth_sigil_card(_card):
+                    _ent["earth_sigils"] = max(
+                        1, env.earth_sigils[_side])
 
         # Step 15/24: 對手職業徽章模板比對；達門檻餵入 FSM
         # 並同步 belief（舊版僅 FSM，belief 停留 prior）。
@@ -2942,9 +3209,21 @@ class ScreenPerception:
 
         hand_ids = [c["id"] for c in hand_cards]
         env.decks[0] = self.deck_mgr.get_remaining_self_deck(hand_ids, self.fsm.seen_self_cards)
+        # 線BD255：對手手牌數（opp_hand_count ROI 原未讀，
+        # 抽樣手牌恆 5 張，opp_hand_count 條件/metric 全錯）。
+        # OCR 失敗回退 5 並標低信心，不以 0 猜測。
+        opp_hand_n, opp_hand_ok = self._read_int_safe(
+            self._crop(frame, ROI_MAP["opp_hand_count"]),
+            "opp_hand_count", 5, 0, 9)
+        if not opp_hand_ok:
+            opp_hand_n = 5
+        note("opp_hand_count", opp_hand_ok, opp_hand_n)
+        meta["opp_hand_count"] = {"count": opp_hand_n,
+                                  "ok": opp_hand_ok}
+        self.last_snapshot_meta = meta
         opp_pool = self.belief.sample_hidden_pool()
-        env.hands[1] = opp_pool[:5]
-        env.decks[1] = opp_pool[5:]
+        env.hands[1] = opp_pool[:opp_hand_n]
+        env.decks[1] = opp_pool[opp_hand_n:]
         return env, hand_boxes
 
     # Step 14: camera/OCR/FSM/last_* 共享狀態加鎖；背景 tick 與

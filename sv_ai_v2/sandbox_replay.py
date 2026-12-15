@@ -88,7 +88,7 @@ _KEYWORD_LABELS = (
 # ------------------------------------------------------------------
 
 def _card_name(card) -> str:
-    card = card or {}
+    card = _as_dict(card)
     return str(card.get("name") or card.get("card_name")
                or card.get("name_ja") or card.get("id")
                or "未知卡")
@@ -120,6 +120,60 @@ def _int(value, default=0) -> int:
         return default
 
 
+# 線BX255：舊回放快照相容——舊檔可能缺欄位，或欄位型別
+# 與現行格式不同（player_names 只剩 1 名、steps/players/
+# hand/board 項目非 dict、meta 非 dict、CR 為字串等）。
+# 讀取端一律正規化：非 dict 視為空 dict、非 list 視為
+# 空列、列中非 dict 以空 dict 佔位（保留位置/張數供
+# 高亮索引，不捏造卡名以外的內容，顯示層以既有 fallback
+# 名稱呈現）；有效舊資料行為不變。
+def _as_dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _dict_items(value) -> list:
+    return [item if isinstance(item, dict) else {}
+            for item in _as_list(value)]
+
+
+def _str_list(value) -> list:
+    """字串列正規化：舊快照 keywords/mulligan 明細若為
+    單一字串，視為一項（不逐字拆開）；list 逐項轉字串。"""
+    if isinstance(value, str):
+        return [value] if value else []
+    return [str(item) for item in _as_list(value)
+            if item is not None and str(item)]
+
+
+def _player_names(replay) -> list:
+    """雙方名稱：缺席/只剩 1 名/非 list 時以玩家N 補齊。"""
+    names = _as_list(_as_dict(replay).get("player_names"))
+    result = [str(names[i]) if i < len(names) and names[i]
+              else f"玩家{i + 1}" for i in (0, 1)]
+    result.extend(str(name) for name in names[2:] if name)
+    return result
+
+
+def _steps(replay) -> list:
+    return _dict_items(_as_dict(replay).get("steps"))
+
+
+def _snapshot_players(snapshot) -> list:
+    players = _dict_items(_as_dict(snapshot).get("players"))
+    return (players + [{}, {}])[:2]
+
+
+def _float_or_none(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 _TYPE_NAME_TO_ID = {"follower": 1, "amulet": 2,
                     "countdown_amulet": 3, "spell": 4}
 
@@ -130,7 +184,7 @@ def _card_type_id(card) -> int:
     sim 生成卡 type 為字串（follower/amulet/spell），卡池
     為數字；舊快照字串型 _int 歸 0 導致手牌不標體質。
     """
-    raw = (card or {}).get("type")
+    raw = _as_dict(card).get("type")
     if isinstance(raw, str):
         return _TYPE_NAME_TO_ID.get(raw.strip().lower(), 0)
     return _int(raw)
@@ -154,15 +208,16 @@ def _is_evidence_amulet(card, entity=None) -> bool:
 
 
 def snapshot_hand_card(card) -> dict:
-    card = card or {}
+    card = _as_dict(card)
     type_id = _card_type_id(card)
     # 線L254：法術/護符無體值。生成卡佔位 atk/hp（如法術
     # 誤帶 1/1）不進快照，避免回放顯示假體值；費用照存
     # （0 費法術顯示 0 費，不被預設值吃掉）。
     countdown = card.get("countdown")
     if countdown is None:
-        v2_cd = (card.get("effects_v2") or {}).get("countdown")
+        v2_cd = _as_dict(card.get("effects_v2")).get("countdown")
         countdown = v2_cd if isinstance(v2_cd, int) \
+            and not isinstance(v2_cd, bool) \
             and v2_cd >= 0 else None
     return {"card_id": str(card.get("id") or ""),
             "name": _card_name(card),
@@ -235,8 +290,8 @@ def snapshot_amulet(entity) -> dict:
     攜帶證據數 evidence（sim 進場登記恆寫入，缺鍵時比照
     sim 同步語意預設 1）；非證據護符為 None 不顯示。
     """
-    entity = entity or {}
-    card = entity.get("card") or {}
+    entity = _as_dict(entity)
+    card = _as_dict(entity.get("card"))
     countdown = entity.get("countdown")
     # 線L254：證據/土印護符攜帶數進快照，回放場上護符
     # 直接標剩餘數（Nai 指正：只在主戰者列看計數器不夠）。
@@ -263,7 +318,7 @@ def snapshot_emblem(emblem) -> dict:
     只取顯示欄位；countdown 為 None 表示無倒數（JSON null）。
     Step112 A 新增。
     """
-    emblem = emblem or {}
+    emblem = _as_dict(emblem)
     countdown = emblem.get("countdown")
     return {"card_id": str(emblem.get("id") or ""),
             # 線F253：存恰一層前綴（舊 sim 雙前綴名在此收斂）
@@ -273,8 +328,11 @@ def snapshot_emblem(emblem) -> dict:
 
 
 def _pair(env, attr, default=0):
-    values = getattr(env, attr, None) or [default, default]
-    return [_int(values[0], default), _int(values[1], default)]
+    values = getattr(env, attr, None)
+    if not isinstance(values, (list, tuple)):
+        values = []
+    return [_int(values[i], default) if i < len(values)
+            else default for i in (0, 1)]
 
 
 def snapshot_env(env) -> dict:
@@ -287,6 +345,9 @@ def snapshot_env(env) -> dict:
     earth = _pair(env, "earth_sigils")
     graveyard = _pair(env, "graveyard")
     evidence = _pair(env, "evidence_count")
+    # 線AW254：主戰者屏障（舊 env 無此欄位視為無，不捏造）
+    _lb = getattr(env, "leader_barrier", None) or [False, False]
+    leader_barrier = [bool(_lb[0]), bool(_lb[1])]
     rally = _pair(env, "rally_count")
     fusion = _pair(env, "fusion_count")
     for player in (0, 1):
@@ -311,6 +372,7 @@ def snapshot_env(env) -> dict:
             "graveyard": graveyard[player],
             "combo": combo[player], "earth_sigils": earth[player],
             "evidence": evidence[player], "rally": rally[player],
+            "leader_barrier": leader_barrier[player],
             "fusion": fusion[player],
             # Step138：開局留換明細（舊 env 無此資料為空 dict，
             # 顯示層明示無資料，不補假明細）
@@ -524,12 +586,12 @@ def record_game(deck_ids_a, deck_ids_b, cards, policy,
 # ------------------------------------------------------------------
 
 def replay_id(replay) -> str:
-    meta = (replay or {}).get("meta") or {}
+    replay = _as_dict(replay)
+    meta = _as_dict(replay.get("meta"))
     key = "|".join(str(x) for x in (
         meta.get("round"), meta.get("agent_a_id"),
-        meta.get("agent_b_id"), (replay or {}).get("seed"),
-        (replay or {}).get("outcome"),
-        len((replay or {}).get("steps") or [])))
+        meta.get("agent_b_id"), replay.get("seed"),
+        replay.get("outcome"), len(_steps(replay))))
     return "replay_" + hashlib.sha1(
         key.encode("utf-8")).hexdigest()[:12]
 
@@ -541,26 +603,27 @@ def score_replay(replay) -> float:
     overall_champion（全體第 1 名參與）才有對應加分，
     缺席不捏造。分數只供每輪保留前幾局排序。
     """
-    replay = replay or {}
-    meta = replay.get("meta") or {}
+    replay = _as_dict(replay)
+    meta = _as_dict(replay.get("meta"))
     score = 0.0
     if meta.get("featured"):
         score += 40.0
     if meta.get("overall_champion"):
         score += 25.0
-    cr_a, cr_b = meta.get("cr_a"), meta.get("cr_b")
+    cr_a = _float_or_none(meta.get("cr_a"))
+    cr_b = _float_or_none(meta.get("cr_b"))
     if cr_a is not None and cr_b is not None:
-        score += max(0.0, (float(cr_a) + float(cr_b) - 2000.0)
+        score += max(0.0, (cr_a + cr_b - 2000.0)
                      / 50.0)  # 雙方 CR 越高越精選
         outcome = _int(replay.get("outcome"))
         if outcome != 0:
-            winner_cr = float(cr_a) if outcome > 0 else float(cr_b)
-            loser_cr = float(cr_b) if outcome > 0 else float(cr_a)
+            winner_cr = cr_a if outcome > 0 else cr_b
+            loser_cr = cr_b if outcome > 0 else cr_a
             if winner_cr < loser_cr:
                 score += min(20.0, (loser_cr - winner_cr) / 10.0)
-    final = replay.get("final") or {}
-    players = final.get("players") or []
-    if len(players) == 2:
+    players = _dict_items(
+        _as_dict(replay.get("final")).get("players"))
+    if len(players) == 2 and all("hp" in p for p in players):
         hp_diff = abs(_int(players[0].get("hp"))
                       - _int(players[1].get("hp")))
         score += max(0.0, 15.0 - hp_diff)  # 越接近越精彩
@@ -569,22 +632,22 @@ def score_replay(replay) -> float:
 
 
 def format_replay_label(replay) -> str:
-    replay = replay or {}
-    meta = replay.get("meta") or {}
-    names = replay.get("player_names") or ["玩家1", "玩家2"]
+    replay = _as_dict(replay)
+    meta = _as_dict(replay.get("meta"))
+    names = _player_names(replay)
     winner = replay.get("winner_name") or "和局"
     round_text = (f"第{meta['round']}輪 "
                   if meta.get("round") is not None else "")
     return (f"{round_text}{names[0]} vs {names[1]}"
             f"（勝者：{winner}，{_int(replay.get('turns'))} 回合，"
-            f"{len(replay.get('steps') or [])} 步）")
+            f"{len(_steps(replay))} 步）")
 
 
 def replay_summary(replay) -> dict:
     """輕量摘要（UI 清單用，不含逐步快照）。"""
-    replay = replay or {}
-    meta = replay.get("meta") or {}
-    names = replay.get("player_names") or ["玩家1", "玩家2"]
+    replay = _as_dict(replay)
+    meta = _as_dict(replay.get("meta"))
+    names = _player_names(replay)
     return {
         "id": replay.get("id") or replay_id(replay),
         "round": meta.get("round"),
@@ -598,7 +661,7 @@ def replay_summary(replay) -> dict:
         "outcome": _int(replay.get("outcome")),
         "winner_name": replay.get("winner_name") or "和局",
         "turns": _int(replay.get("turns")),
-        "steps": len(replay.get("steps") or []),
+        "steps": len(_steps(replay)),
         "score": replay.get("score", score_replay(replay)),
         "featured_reason": meta.get("featured_reason"),
         "recorded_at": replay.get("recorded_at"),
@@ -610,13 +673,7 @@ def replay_path(base_dir=None) -> str:
     return os.path.join(base_dir or _CONFIG_BASE_DIR, REPLAY_REL)
 
 
-def load_replays(base_dir=None) -> list:
-    """讀回放清單（新到舊）；不存在/損壞回 [] 不假裝有回放。"""
-    try:
-        with open(replay_path(base_dir), encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return []
+def _valid_replays(data) -> list:
     replays = data.get("replays") if isinstance(data, dict) else data
     if not isinstance(replays, list):
         return []
@@ -626,11 +683,113 @@ def load_replays(base_dir=None) -> list:
     return replays
 
 
+def _parse_replay_file(path):
+    """回傳 (replays, ok)；ok=False 表示缺檔/損壞/截斷。
+
+    utf-8-sig 容忍 Windows 編輯器加的 BOM（純 utf-8 不受
+    影響）；深巢狀 JSON 的 RecursionError 亦視為損壞。
+    """
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return [], False
+    return _valid_replays(data), True
+
+
+def _salvage_replays(path) -> list:
+    """截斷檔搶救：掃出仍完整的回放物件（不補假資料）。
+
+    只收具 steps list 且帶 id/player_names/meta 的 dict，
+    並丟棄被更大物件包住的內層 dict；檔案過大不掃。
+    """
+    try:
+        if os.path.getsize(path) > 32 * 1024 * 1024:
+            return []
+        with open(path, encoding="utf-8-sig",
+                  errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return []
+    decoder = json.JSONDecoder()
+    found = []  # (start, end, replay)
+    pos = text.find("{")
+    while pos != -1:
+        try:
+            obj, end = decoder.raw_decode(text, pos)
+        except (ValueError, RecursionError):
+            pos = text.find("{", pos + 1)
+            continue
+        if (isinstance(obj, dict)
+                and isinstance(obj.get("steps"), list)
+                and any(k in obj for k in
+                        ("id", "player_names", "meta"))):
+            found.append((pos, end, obj))
+            pos = text.find("{", end)
+        else:
+            pos = text.find("{", pos + 1)
+    kept = [r for s, e, r in found
+            if not any(s2 <= s and e <= e2 and (s2, e2) != (s, e)
+                       for s2, e2, _ in found)]
+    kept.sort(key=lambda r: _int(r.get("seq")), reverse=True)
+    return kept
+
+
+def load_replays(base_dir=None) -> list:
+    """讀回放清單（新到舊）；不存在/損壞回 [] 不假裝有回放。
+
+    主檔損壞/截斷時依序退回：完整寫完但未 replace 的
+    .tmp、主檔內仍完整的回放物件搶救；合法空清單不
+    復活舊 .tmp。
+    """
+    path = replay_path(base_dir)
+    replays, ok = _parse_replay_file(path)
+    if ok:
+        return replays
+    tmp_replays, tmp_ok = _parse_replay_file(path + ".tmp")
+    if tmp_ok and tmp_replays:
+        return tmp_replays
+    return _salvage_replays(path)
+
+
+def _preserve_corrupt_replay_file(path):
+    """覆寫前保全損壞原檔（改名 .corrupt-時間戳，不刪除）。
+
+    合法檔/空檔不保全；保全失敗不阻擋保存（回 None）。
+    """
+    try:
+        if os.path.getsize(path) == 0:
+            return None
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+        if not text.strip():
+            return None
+        json.loads(text)
+        return None  # 合法 JSON，正常覆寫
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        pass
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    backup = f"{path}.corrupt-{stamp}"
+    suffix = 2
+    while os.path.exists(backup):
+        backup = f"{path}.corrupt-{stamp}-{suffix}"
+        suffix += 1
+    try:
+        os.replace(path, backup)
+    except OSError:
+        return None
+    return backup
+
+
 def save_replays(replays, base_dir=None,
                  limit=REPLAY_STORE_LIMIT) -> str:
     path = replay_path(base_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     kept = list(replays or [])[:max(0, int(limit))]
+    # 損壞原檔先改名保全，避免 append 把可搶救資料覆寫銷毀
+    _preserve_corrupt_replay_file(path)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"version": 1, "replays": kept}, f,
@@ -699,14 +858,16 @@ def archive_replays(base_dir=None):
 # ------------------------------------------------------------------
 
 def _format_board(board) -> str:
+    board = _dict_items(board)
     if not board:
         return "（空場）"
     parts = []
     for follower in board:
         text = (f"{follower.get('name')} "
                 f"{follower.get('atk')}/{follower.get('hp')}")
-        if follower.get("keywords"):
-            text += "（" + "、".join(follower["keywords"]) + "）"
+        keywords = _str_list(follower.get("keywords"))
+        if keywords:
+            text += "（" + "、".join(keywords) + "）"
         parts.append(text)
     return "、".join(parts)
 
@@ -734,6 +895,7 @@ def _amulet_suffix(amulet, info=None) -> str:
 
 
 def _format_hand(hand) -> str:
+    hand = _dict_items(hand)
     if not hand:
         return "（無手牌）"
     parts = []
@@ -756,9 +918,11 @@ def _format_hand(hand) -> str:
 
 
 def _snapshot_lines(replay, snapshot) -> list:
-    names = (replay or {}).get("player_names") or ["玩家1", "玩家2"]
+    names = _player_names(replay)
+    snapshot = _as_dict(snapshot)
     lines = []
-    for player, info in enumerate(snapshot.get("players") or []):
+    for player, info in enumerate(
+            _dict_items(snapshot.get('players'))[:2]):
         name = names[player] if player < len(names) else f"玩家{player + 1}"
         active = "【行動中】" if snapshot.get("active") == player else ""
         lines.append(
@@ -773,30 +937,36 @@ def _snapshot_lines(replay, snapshot) -> list:
         lines.append(
             f"  場面：{_format_board(info.get('board') or [])}")
         # Step112 A：護符／紋章（舊快照無此鍵時不顯示，不補假資料）
-        if info.get("amulets"):
+        amulets = _dict_items(info.get("amulets"))
+        if amulets:
             # 線B254：證據護符標剩餘證據數；舊快照無 evidence
-            # 欄位時以玩家計數回退（僅一張具名證據護符時）
-            _ev_names = [a for a in info["amulets"]
+            # 欄位時以玩家計數回退（僅一張具名證據護符時，
+            # 多張不把總數重複標在每張上）
+            _ev_names = [a for a in amulets
                          if str(a.get("name") or "")
                          in _EVIDENCE_AMULET_NAMES]
             lines.append(
                 "  護符：" + "、".join(
-                    f"{a.get('name')}{_amulet_suffix(a, info)}"
-                    for a in info["amulets"]))
-        if info.get("emblems"):
+                    f"{a.get('name') or '護符'}"
+                    f"{_amulet_suffix(a, info if len(_ev_names) == 1 else None)}"
+                    for a in amulets))
+        emblems = _dict_items(info.get("emblems"))
+        if emblems:
             # 線F253：標籤已含「紋章：」，名稱用裸名防雙前綴
             # （舊回放存雙前綴名亦在此收斂）
             lines.append(
                 "  紋章：" + "、".join(
                     f"{emblem_bare_name(e.get('name')) or '紋章'}"
                     f"{'（倒數 ' + str(e.get('countdown')) + '）' if e.get('countdown') is not None else ''}"
-                    for e in info["emblems"]))
+                    for e in emblems))
         counters = []
         for key, label in (("evidence", "證據"), ("rally", "連携"),
                            ("fusion", "融合"), ("combo", "連擊"),
                            ("earth_sigils", "土印")):
             if info.get(key):
                 counters.append(f"{label} {info[key]}")
+        if info.get("leader_barrier"):
+            counters.append("屏障")
         if counters:
             lines.append("  計數器：" + "、".join(counters))
     return lines
@@ -821,8 +991,11 @@ def _entity_delta_texts(old_items, new_items, label,
     同名以多重集合比對進場／消失；倒數以同名出現序
     配對（進場離場造成索引位移時不誤報他人倒數）。
     """
+    old_items = _dict_items(old_items)
+    new_items = _dict_items(new_items)
+
     def key(item):
-        name = str((item or {}).get("name") or label)
+        name = str(_as_dict(item).get("name") or label)
         return _bare_emblem_name(name) if bare_name else name
 
     texts = []
@@ -850,30 +1023,69 @@ def _entity_delta_texts(old_items, new_items, label,
     return texts
 
 
+# 線BR255：計數器變化欄位（PP/上限/EP/SEP/墓地與各計數器）。
+# 快照本就全有這些欄位，但變化行與動畫影格原只顯示血量/PP，
+# 進化扣 EP、超進化扣 SEP、BPP 漲 PP 上限、破壞進墓地、
+# 證據/連携等增減在回放上完全看不出變化。
+_COUNTER_FIELDS = (
+    ("cur_pp", "PP"), ("max_pp", "PP上限"),
+    ("ep", "EP"), ("sep", "SEP"), ("graveyard", "墓地"),
+    ("evidence", "證據"), ("rally", "連携"), ("fusion", "融合"),
+    ("combo", "連擊"), ("earth_sigils", "土印"))
+
+
+def counter_deltas(before, after) -> list:
+    """雙方計數器變化 [{player,key,label,old,new,delta,text}]。
+
+    舊快照缺欄位時跳過該欄（不捏造 None→0 的假變化）。
+    """
+    deltas = []
+    before_players = _snapshot_players(before)
+    after_players = _snapshot_players(after)
+    for player in (0, 1):
+        old = before_players[player]
+        new = after_players[player]
+        for key, label in _COUNTER_FIELDS:
+            if key not in old or key not in new:
+                continue
+            old_v, new_v = _int(old.get(key)), _int(new.get(key))
+            if new_v != old_v:
+                deltas.append({
+                    "player": player, "key": key, "label": label,
+                    "old": old_v, "new": new_v,
+                    "delta": new_v - old_v,
+                    "text": f"{label} {old_v}→{new_v}"})
+    return deltas
+
+
 def _delta_lines(replay, before, after) -> list:
     if not before or not after:
         return []
-    names = (replay or {}).get("player_names") or ["玩家1", "玩家2"]
+    names = _player_names(replay)
     changes = []
+    before_players = _snapshot_players(before)
+    after_players = _snapshot_players(after)
     for player in (0, 1):
-        try:
-            old = before["players"][player]
-            new = after["players"][player]
-        except (KeyError, IndexError, TypeError):
-            continue
+        old, new = before_players[player], after_players[player]
         name = names[player] if player < len(names) else f"玩家{player + 1}"
         for key, label in (("hp", "血量"), ("cur_pp", "PP"),
-                           ("hand_count", "手牌"),
-                           ("deck_count", "牌庫")):
-            if old.get(key) != new.get(key):
+                           ("max_pp", "PP上限"), ("ep", "EP"),
+                           ("sep", "SEP"), ("hand_count", "手牌"),
+                           ("deck_count", "牌庫"),
+                           ("graveyard", "墓地"),
+                           ("evidence", "證據"), ("rally", "連携"),
+                           ("fusion", "融合"), ("combo", "連擊"),
+                           ("earth_sigils", "土印")):
+            if key in old and key in new \
+                    and old.get(key) != new.get(key):
                 changes.append(
                     f"{name}{label} {old.get(key)}→{new.get(key)}")
-        old_board = len(old.get("board") or [])
-        new_board = len(new.get("board") or [])
+        old_board = len(_as_list(old.get("board")))
+        new_board = len(_as_list(new.get("board")))
         if old_board != new_board:
             changes.append(f"{name}場面 {old_board}→{new_board} 隻")
-        # 線H254：護符／紋章進場消失與倒數、證據數變化
-        # （此前變化行全缺，只看得到血量/PP/手牌/牌庫/場面隻數）
+        # 線H254：護符／紋章進場消失與倒數（此前變化行全缺）；
+        # 證據數變化已由上方線BR255欄位表列出，不重複追加
         for text in _entity_delta_texts(
                 old.get("amulets"), new.get("amulets"), "護符"):
             changes.append(f"{name}{text}")
@@ -881,62 +1093,69 @@ def _delta_lines(replay, before, after) -> list:
                 old.get("emblems"), new.get("emblems"), "紋章",
                 bare_name=True):
             changes.append(f"{name}{text}")
-        if _int(old.get("evidence")) != _int(new.get("evidence")):
+        # 線AW254：主戰者屏障獲得/消耗變化行
+        if bool(old.get("leader_barrier")) != bool(
+                new.get("leader_barrier")):
             changes.append(
-                f"{name}證據 {_int(old.get('evidence'))}"
-                f"→{_int(new.get('evidence'))}")
+                f"{name}屏障{'獲得' if new.get('leader_barrier') else '消耗'}")
     return ["變化：" + "；".join(changes)] if changes else []
 
 
 def _mulligan_lines(replay, snapshot) -> list:
-    names = (replay or {}).get("player_names") or ["玩家1", "玩家2"]
+    names = _player_names(replay)
     lines = ["開局換牌（雙方各抽 4 張留換）："]
-    for player, info in enumerate(snapshot.get("players") or []):
-        name = names[player] if player < len(names) else f"玩家{player + 1}"
-        detail = info.get("mulligan") or {}
+    for player, info in enumerate(
+            _dict_items(_as_dict(snapshot).get("players"))[:2]):
+        name = names[player]
+        detail = _as_dict(info.get("mulligan"))
         if not detail:
             lines.append(f"  {name}：尚無換牌明細（舊回放）")
             continue
         order = "先攻" if player == 0 else "後攻"
         lines.append(
             f"  {name}（{order}）起手4張："
-            f"{'、'.join(detail.get('initial') or []) or '無'}")
+            f"{'、'.join(_str_list(detail.get('initial'))) or '無'}")
         lines.append(
-            f"    ✓保留：{'、'.join(detail.get('kept') or []) or '無'}")
+            f"    ✓保留：{'、'.join(_str_list(detail.get('kept'))) or '無'}")
         lines.append(
-            f"    ✗換掉：{'、'.join(detail.get('replaced') or []) or '無'}"
+            f"    ✗換掉：{'、'.join(_str_list(detail.get('replaced'))) or '無'}"
             f"　＋換入："
-            f"{'、'.join(detail.get('replacements') or []) or '無'}")
+            f"{'、'.join(_str_list(detail.get('replacements'))) or '無'}")
     return lines
 
 
 def format_replay_step(replay, index=-1) -> str:
     """回放第 index 步顯示（-1=開局，0..n-1=動作後狀態）。"""
-    replay = replay or {}
-    steps = replay.get("steps") or []
+    replay = _as_dict(replay)
+    steps = _steps(replay)
     index = max(-1, min(_int(index, -1), len(steps) - 1))
     lines = [format_replay_label(replay)]
-    meta = replay.get("meta") or {}
+    meta = _as_dict(replay.get("meta"))
     if meta.get("featured_reason"):
         lines.append(f"精選原因：{meta['featured_reason']}")
     if index < 0:
-        snapshot = replay.get("initial") or {}
+        snapshot = _as_dict(replay.get("initial"))
         lines.append(f"開局（共 {len(steps)} 步，按下一步開始回放）")
         lines.append(f"回合 {snapshot.get('turn', 1)}")
         lines.extend(_mulligan_lines(replay, snapshot))
         lines.extend(_snapshot_lines(replay, snapshot))
         return "\n".join(lines)
     step = steps[index]
-    snapshot = step.get("snapshot") or {}
-    before = (replay.get("initial") if index == 0
-              else steps[index - 1].get("snapshot"))
+    snapshot = _as_dict(step.get("snapshot"))
+    before = (_as_dict(replay.get("initial")) if index == 0
+              else _as_dict(steps[index - 1].get("snapshot")))
     lines.append(f"第 {index + 1}/{len(steps)} 步・"
                  f"回合 {step.get('turn')}")
-    lines.append(f"{step.get('actor_name')}：{step.get('label')}")
-    for entry in step.get("entered") or []:
+    actor = _int(step.get("actor"))
+    actor_name = (step.get("actor_name")
+                  or (_player_names(replay)[actor]
+                      if actor in (0, 1) else "玩家"))
+    lines.append(f"{actor_name}："
+                 f"{step.get('label') or '（舊回放無動作標籤）'}")
+    for entry in _dict_items(step.get("entered")):
         lines.append(f"入場：{entry.get('name')}"
                      f"（{entry.get('via') or '進場'}）")
-    for entry in step.get("vanished") or []:
+    for entry in _dict_items(step.get("vanished")):
         lines.append(f"滿場消失：{entry.get('name')}"
                      f"（{entry.get('via') or '召喚'}，後入場）")
     lines.extend(_delta_lines(replay, before, snapshot))
@@ -982,13 +1201,13 @@ def _truncate(name, limit) -> str:
 
 
 def _player_view(replay, snapshot, player) -> dict:
-    names = (replay or {}).get("player_names") or ["玩家1", "玩家2"]
-    players = (snapshot or {}).get("players") or []
-    info = players[player] if player < len(players) else {}
-    active = (snapshot or {}).get("active") == player
+    names = _player_names(replay)
+    snapshot = _as_dict(snapshot)
+    info = _snapshot_players(snapshot)[player]
+    active = snapshot.get("active") == player
     cur_pp, max_pp = _int(info.get("cur_pp")), _int(info.get("max_pp"))
     hand = []
-    for card in info.get("hand") or []:
+    for card in _dict_items(info.get("hand")):
         cost = _int(card.get("cost"))
         type_id = _card_type_id(card)
         hand.append({
@@ -1011,7 +1230,7 @@ def _player_view(replay, snapshot, player) -> dict:
             "playable": bool(active and cost <= cur_pp),
         })
     board = []
-    for follower in info.get("board") or []:
+    for follower in _dict_items(info.get("board")):
         hp, max_hp = _int(follower.get("hp")), _int(
             follower.get("max_hp"))
         board.append({
@@ -1020,7 +1239,7 @@ def _player_view(replay, snapshot, player) -> dict:
             "atk": _int(follower.get("atk")), "hp": hp,
             "max_hp": max_hp,
             "damaged": bool(max_hp and hp < max_hp),
-            "keywords": list(follower.get("keywords") or []),
+            "keywords": _str_list(follower.get("keywords")),
             "stats_text": f"{_int(follower.get('atk'))}/{hp}",
             "can_attack": bool(follower.get("can_attack")),
             "can_face": bool(follower.get("can_face")),
@@ -1031,12 +1250,14 @@ def _player_view(replay, snapshot, player) -> dict:
                        ("earth_sigils", "土印")):
         if info.get(key):
             counters.append(f"{label} {info[key]}")
-    a_is_first = bool((replay or {}).get("a_is_first", True))
+    if info.get("leader_barrier"):
+        counters.append("屏障")
+    a_is_first = bool(_as_dict(replay).get("a_is_first", True))
     is_first = (player == 0) == a_is_first
     # Step112 A：護符／紋章（舊快照無此鍵時為空列）
     # 線B254：evidence 傳遞至 view；舊快照無欄位時具名證據
     # 護符以玩家 evidence 計數回退（僅一張時，避免重複標總數）
-    _raw_amulets = info.get("amulets") or []
+    _raw_amulets = _dict_items(info.get("amulets"))
     _ev_named = [a for a in _raw_amulets
                  if str(a.get("name") or "")
                  in _EVIDENCE_AMULET_NAMES]
@@ -1059,7 +1280,7 @@ def _player_view(replay, snapshot, player) -> dict:
             emblem_bare_name(e.get("name")) or "紋章", 11),
         "countdown": (e.get("countdown")
                       if e.get("countdown") is not None else None),
-    } for e in info.get("emblems") or []]
+    } for e in _dict_items(info.get("emblems"))]
     return {
         "index": player,
         "name": (names[player] if player < len(names)
@@ -1079,6 +1300,7 @@ def _player_view(replay, snapshot, player) -> dict:
         "amulets": amulets, "emblems": emblems,
         "empty_slots": max(0, BOARD_SLOTS - len(board) - len(amulets)),  # Step133 護符共用5格
         "counters_text": "、".join(counters),
+        "leader_barrier": bool(info.get("leader_barrier")),
     }
 
 
@@ -1091,24 +1313,28 @@ def replay_board_view(replay, index=-1) -> dict:
     視角在上）、bottom=玩家1（我方在下），仿真實遊戲
     畫面配置；結局步附勝者。無回放回 {"empty": True}。
     """
-    replay = replay or {}
-    steps = replay.get("steps") or []
-    if not replay.get("initial") and not steps:
+    replay = _as_dict(replay)
+    steps = _steps(replay)
+    if not _as_dict(replay.get("initial")) and not steps:
         return {"empty": True}
     index = max(-1, min(_int(index, -1), len(steps) - 1))
     if index < 0:
-        snapshot = replay.get("initial") or {}
+        snapshot = _as_dict(replay.get("initial"))
         action_text = "開局換牌（雙方各抽 4 張留換）"
         delta_text = "\n".join(
             line.strip() for line in
             _mulligan_lines(replay, snapshot)[1:])
     else:
         step = steps[index]
-        snapshot = step.get("snapshot") or {}
-        action_text = (f"{step.get('actor_name')}："
-                       f"{step.get('label')}")
-        before = (replay.get("initial") if index == 0
-                  else steps[index - 1].get("snapshot"))
+        snapshot = _as_dict(step.get("snapshot"))
+        actor = _int(step.get("actor"))
+        actor_name = (step.get("actor_name")
+                      or (_player_names(replay)[actor]
+                          if actor in (0, 1) else "玩家"))
+        action_text = (f"{actor_name}："
+                       f"{step.get('label') or '（舊回放無動作標籤）'}")
+        before = (_as_dict(replay.get("initial")) if index == 0
+                  else _as_dict(steps[index - 1].get("snapshot")))
         delta = _delta_lines(replay, before, snapshot)
         delta_text = delta[0] if delta else ""
     finished = bool(steps) and index == len(steps) - 1
@@ -1174,15 +1400,66 @@ def scaled_animation_ms(duration_ms, speed=1.0) -> int:
         duration / normalize_replay_speed(speed))))
 
 
+# 線BI255 回放控制列：快捷鍵/倍速步進/按鈕狀態純函式，
+# UI 只做鍵名轉譯與套用，固定版面下行為可單測。
+REPLAY_SHORTCUTS = {
+    "left": "prev", "right": "next", "space": "toggle",
+    "home": "start", "end": "end",
+    "pageup": "rewind10", "pagedown": "ffwd10",
+    "plus": "speed_up", "equal": "speed_up",
+    "minus": "speed_down",
+}
+# 焦點在這些元件時鍵盤歸元件原生行為（文字編輯/下拉選倍速/
+# 滑桿拖曳跳步/明細捲動），快捷鍵不得劫持。
+REPLAY_SHORTCUT_BLOCKED_FOCUS = frozenset(
+    ("text", "combo", "slider"))
+# 控制列固定寬度保留：播放/暫停文字與步數標籤長度變化時
+# 整列不跳動（配合固定比例戰場）。
+REPLAY_PLAY_BTN_MIN_WIDTH = 104
+REPLAY_POSITION_MIN_WIDTH = 118
+
+
+def replay_shortcut_action(key, focus_kind=None):
+    """鍵名→回放動作；焦點在輸入/下拉/滑桿時回 None。"""
+    if focus_kind in REPLAY_SHORTCUT_BLOCKED_FOCUS:
+        return None
+    return REPLAY_SHORTCUTS.get(str(key or "").strip().lower())
+
+
+def next_replay_speed(speed, delta) -> float:
+    """倍速上下一檔，兩端夾住不循環（按住 + 不會跳回 0.5x）。"""
+    speeds = list(REPLAY_SPEEDS)
+    cur = normalize_replay_speed(speed)
+    step = 1 if int(delta or 0) > 0 else -1 if int(delta or 0) < 0 else 0
+    return speeds[max(0, min(speeds.index(cur) + step,
+                             len(speeds) - 1))]
+
+
+def replay_control_state(index, total) -> dict:
+    """步進按鈕啟用狀態與位置文字（開局 index=-1）。"""
+    total = max(0, int(total or 0))
+    index = max(-1, min(int(index), total - 1)) if total else -1
+    return {
+        "prev_enabled": index > -1,
+        "next_enabled": total > 0 and index < total - 1,
+        "play_enabled": total > 0,
+        "position_text": ("尚無回放" if not total else
+                          "開局" if index < 0 else
+                          f"第 {index + 1}/{total} 步"),
+    }
+
+
 def _hp_deltas(before, after) -> list:
     """雙方主戰者血量變化 [{player, delta, text}]（無變化省略）。"""
     deltas = []
+    before_players = _snapshot_players(before)
+    after_players = _snapshot_players(after)
     for player in (0, 1):
-        try:
-            old = _int(before["players"][player].get("hp"))
-            new = _int(after["players"][player].get("hp"))
-        except (KeyError, IndexError, TypeError, AttributeError):
-            continue
+        if "hp" not in before_players[player] \
+                or "hp" not in after_players[player]:
+            continue  # 舊快照缺血量不捏造變化
+        old = _int(before_players[player].get("hp"))
+        new = _int(after_players[player].get("hp"))
         if new != old:
             delta = new - old
             deltas.append({
@@ -1192,14 +1469,21 @@ def _hp_deltas(before, after) -> list:
     return deltas
 
 
-def _action_highlight(step) -> dict:
+def _action_highlight(step, before=None) -> dict:
     """由動作編碼推導高亮來源/目標（位置以動作前場面為準）。
 
     回傳 {kind, actor, source, target}；source/target 為
-    {zone: hand|board|leader, player, index} 或 None。
+    {zone: hand|board|amulet|leader, player, index} 或 None。
+    線BP255：策動 160-164（合併實體序：從者在前、護符在
+    後，before 快照可分區）／融合 165-245（手牌融合卡←
+    素材）／保留 159 原全落入 end_turn 誤標，現正確分流；
+    契約外動作標 unknown 不捏造結束回合。
     """
-    action = _int((step or {}).get("action"), END_TURN_ACTION)
-    actor = _int((step or {}).get("actor"))
+    step = _as_dict(step)
+    action = _int(step.get("action"), END_TURN_ACTION)
+    actor = _int(step.get("actor"))
+    if actor not in (0, 1):
+        actor = 0
     opp = 1 - actor
 
     def zone(name, player, index=None):
@@ -1235,9 +1519,32 @@ def _action_highlight(step) -> dict:
         return {"kind": "attack", "actor": actor,
                 "source": zone("board", actor, rel // 6),
                 "target": target}
-    kind = "extra_pp" if action == 157 else "end_turn"
-    return {"kind": kind, "actor": actor,
-            "source": zone("leader", actor), "target": None}
+    if 160 <= action <= 164:  # 策動（合併實體序）
+        idx = action - 160
+        board_len = None
+        if _as_dict(before):
+            board_len = len(_dict_items(
+                _snapshot_players(before)[actor].get("board")))
+        if board_len is not None and idx >= board_len:
+            return {"kind": "engage", "actor": actor,
+                    "source": zone("amulet", actor,
+                                   idx - board_len),
+                    "target": None}
+        return {"kind": "engage", "actor": actor,
+                "source": zone("board", actor, idx),
+                "target": None}
+    if 165 <= action <= 245:  # 融合 165+融合卡*9+素材
+        rel = action - 165
+        return {"kind": "fusion", "actor": actor,
+                "source": zone("hand", actor, rel // 9),
+                "target": zone("hand", actor, rel % 9)}
+    if action in (157, 158, 159):
+        kind = {157: "extra_pp", 158: "end_turn",
+                159: "reserved"}[action]
+        return {"kind": kind, "actor": actor,
+                "source": zone("leader", actor), "target": None}
+    return {"kind": "unknown", "actor": actor,
+            "source": None, "target": None}
 
 
 def _multiset_added(before_items, after_items, key):
@@ -1255,6 +1562,26 @@ def _multiset_added(before_items, after_items, key):
     return added
 
 
+def _paired_same_name(before_items, after_items):
+    """同名第 k 個配第 k 個（回 [(before索引, after索引,
+    old, new)]，配對數=min(前後同名數)）。
+
+    線BP255：changed 原以 zip 位置配對，左側從者/護符離場
+    位移後同名實體錯位、變化整筆遺失；改同名序配對。
+    """
+    queues = {}
+    for index, item in enumerate(before_items or []):
+        queues.setdefault(item.get("name"), []).append(index)
+    pairs = []
+    for index, item in enumerate(after_items or []):
+        queue = queues.get(item.get("name")) or []
+        if queue:
+            old_index = queue.pop(0)
+            pairs.append((old_index, index,
+                          before_items[old_index], item))
+    return pairs
+
+
 def board_changes(before, after, played=None) -> list:
     """Step160：兩快照間場面/手牌變化（回放凸顯動畫用，純函式）。
 
@@ -1269,14 +1596,13 @@ def board_changes(before, after, played=None) -> list:
     """
     changes = []
 
-    def players(snap):
-        return (snap or {}).get("players") or []
-
+    before_players = _snapshot_players(before)
+    after_players = _snapshot_players(after)
     for player in (0, 1):
-        b = players(before)[player] if player < len(players(before)) else {}
-        a = players(after)[player] if player < len(players(after)) else {}
+        b, a = before_players[player], after_players[player]
         # 從者：同名多重集合比對新進場/離場
-        b_board, a_board = b.get("board") or [], a.get("board") or []
+        b_board = _dict_items(b.get("board"))
+        a_board = _dict_items(a.get("board"))
         for index, f in _multiset_added(
                 b_board, a_board, lambda x: x.get("name")):
             changes.append({
@@ -1290,23 +1616,30 @@ def board_changes(before, after, played=None) -> list:
                 "player": player, "zone": "board", "index": index,
                 "kind": "left", "name": f.get("name"),
                 "text": f"離場：{f.get('name')}"})
-        for index, (old, new) in enumerate(zip(b_board, a_board)):
-            if old.get("name") != new.get("name"):
-                continue
+        for _oi, index, old, new in _paired_same_name(
+                b_board, a_board):
             if (_int(old.get("atk")), _int(old.get("hp")),
-                    list(old.get("keywords") or [])) != (
+                    _int(old.get("max_hp")),
+                    _str_list(old.get("keywords"))) != (
                     _int(new.get("atk")), _int(new.get("hp")),
-                    list(new.get("keywords") or [])):
+                    _int(new.get("max_hp")),
+                    _str_list(new.get("keywords"))):
+                text = (f"{new.get('name')} "
+                        f"{_int(old.get('atk'))}/{_int(old.get('hp'))}"
+                        f"→{_int(new.get('atk'))}/"
+                        f"{_int(new.get('hp'))}")
+                _kw_old = _str_list(old.get("keywords"))
+                _kw_new = _str_list(new.get("keywords"))
+                if _kw_old != _kw_new:
+                    text += (f"（{'、'.join(_kw_old) or '無關鍵字'}"
+                             f"→{'、'.join(_kw_new) or '無關鍵字'}）")
                 changes.append({
                     "player": player, "zone": "board",
                     "index": index, "kind": "changed",
-                    "name": new.get("name"),
-                    "text": f"{new.get('name')} "
-                            f"{_int(old.get('atk'))}/{_int(old.get('hp'))}"
-                            f"→{_int(new.get('atk'))}/"
-                            f"{_int(new.get('hp'))}"})
+                    "name": new.get("name"), "text": text})
         # 護符
-        b_am, a_am = b.get("amulets") or [], a.get("amulets") or []
+        b_am = _dict_items(b.get("amulets"))
+        a_am = _dict_items(a.get("amulets"))
         for index, am in _multiset_added(
                 b_am, a_am, lambda x: x.get("name")):
             changes.append({
@@ -1319,31 +1652,21 @@ def board_changes(before, after, played=None) -> list:
                 "player": player, "zone": "amulet", "index": index,
                 "kind": "left", "name": am.get("name"),
                 "text": f"護符消失：{am.get('name')}"})
-        # 線H254：倒數以同名出現序配對（進場/消失造成
-        # 索引位移時，zip 配對會誤報或漏報）
-        _am_old_by_name = {}
-        for _am in b_am:
-            _am_old_by_name.setdefault(
-                _am.get("name"), []).append(_am)
-        _am_seen = {}
-        for index, new in enumerate(a_am):
-            _name = new.get("name")
-            _order = _am_seen.get(_name, 0)
-            _am_seen[_name] = _order + 1
-            _olds = _am_old_by_name.get(_name) or []
-            if _order < len(_olds) and \
-                    _olds[_order].get("countdown") != \
-                    new.get("countdown"):
+        # 線H254/BP255：倒數以同名出現序配對
+        # （進場/消失位移時 zip 會誤報或漏報）
+        for _oi, index, old, new in _paired_same_name(b_am, a_am):
+            if old.get("countdown") != new.get("countdown"):
                 changes.append({
                     "player": player, "zone": "amulet",
                     "index": index, "kind": "changed",
-                    "name": _name,
-                    "text": f"{_name} 倒數 "
-                            f"{_olds[_order].get('countdown')}→"
+                    "name": new.get("name"),
+                    "text": f"{new.get('name')} 倒數 "
+                            f"{old.get('countdown')}→"
                             f"{new.get('countdown')}"})
         # 線H254：紋章進場/消失/倒數（此前動畫變化全缺，
         # 紋章增減在回放橫幅無任何提示）
-        b_em, a_em = b.get("emblems") or [], a.get("emblems") or []
+        b_em = _dict_items(b.get("emblems"))
+        a_em = _dict_items(a.get("emblems"))
         for index, em in _multiset_added(
                 b_em, a_em,
                 lambda x: _bare_emblem_name(x.get("name"))):
@@ -1389,16 +1712,70 @@ def board_changes(before, after, played=None) -> list:
                 "kind": "evidence_changed", "name": "證據",
                 "text": f"證據 {_int(b.get('evidence'))}"
                         f"→{_int(a.get('evidence'))}"})
+        # 線BP255：手牌費用變化（減費/增費）原以 (name,cost)
+        # 多重集合比對，誤報「手牌消失＋加入手牌」兩筆。先以
+        # (name,cost) 精確配對，剩餘同名配對視為費用變化，
+        # 並自離開/新增清單剔除（打出者不參與配對）。
+        b_hand = _dict_items(b.get("hand"))
+        a_hand = _dict_items(a.get("hand"))
+        _played_idx = (played[1] if played is not None
+                       and played[0] == player else None)
+        _exact = {}
+        for _i, _c in enumerate(a_hand):
+            _exact.setdefault(
+                (_c.get("name"), _int(_c.get("cost"))),
+                []).append(_i)
+        _b_rest, _a_used = [], set()
+        for _i, _c in enumerate(b_hand):
+            _q = _exact.get((_c.get("name"),
+                             _int(_c.get("cost")))) or []
+            if _i != _played_idx and _q:
+                _a_used.add(_q.pop(0))
+            else:
+                _b_rest.append(_i)
+        _a_rest = [_i for _i in range(len(a_hand))
+                   if _i not in _a_used]
+        _a_by_name = {}
+        for _i in _a_rest:
+            _a_by_name.setdefault(
+                a_hand[_i].get("name"), []).append(_i)
+        _cost_changed_b, _cost_changed_a = set(), set()
+        for _i in _b_rest:
+            if _i == _played_idx:
+                continue
+            _q = _a_by_name.get(b_hand[_i].get("name")) or []
+            if _q:
+                _j = _q.pop(0)
+                _cost_changed_b.add(_i)
+                _cost_changed_a.add(_j)
+                changes.append({
+                    "player": player, "zone": "hand",
+                    "index": _j, "kind": "cost_changed",
+                    "name": a_hand[_j].get("name"),
+                    "text": f"費用變化：{a_hand[_j].get('name')} "
+                            f"{_int(b_hand[_i].get('cost'))}費→"
+                            f"{_int(a_hand[_j].get('cost'))}費"})
+        _b_hand_eff = [c for _i, c in enumerate(b_hand)
+                       if _i not in _cost_changed_b]
+        _a_hand_eff = [c for _i, c in enumerate(a_hand)
+                       if _i not in _cost_changed_a]
+        _b_orig = [_i for _i in range(len(b_hand))
+                   if _i not in _cost_changed_b]
+        _a_orig = [_i for _i in range(len(a_hand))
+                   if _i not in _cost_changed_a]
         # 手牌離開（Step170 區分消失/捨棄/破壞）：打出者
         # （played=(player, before索引)）不計；其餘離開手牌
         # 者依墓地/牌庫變化區分——墓地未增且牌庫未增＝消失
         # （如地害之兔進場使手牌消失，非破壞、非捨棄，不進
         # 墓地）；墓地增加＝捨棄/破壞進墓地；牌庫增加＝洗回。
         left = _multiset_added(
-            a.get("hand") or [], b.get("hand") or [],
+            _a_hand_eff, _b_hand_eff,
             lambda x: (x.get("name"), _int(x.get("cost"))))
         if played is not None and played[0] == player:
-            left = [(i, c) for i, c in left if i != played[1]]
+            _eff_played = played[1] - sum(
+                1 for _i in _cost_changed_b if _i < played[1])
+            left = [(i, c) for i, c in left if i != _eff_played]
+        left = [(_b_orig[i], c) for i, c in left]
         grave_delta = _int(a.get("graveyard")) - _int(
             b.get("graveyard"))
         deck_delta = _int(a.get("deck_count")) - _int(
@@ -1421,8 +1798,9 @@ def board_changes(before, after, played=None) -> list:
                 "text": text})
         # 手牌新增：牌庫減少量內為抽牌，其餘為效果加入
         added = _multiset_added(
-            b.get("hand") or [], a.get("hand") or [],
+            _b_hand_eff, _a_hand_eff,
             lambda x: (x.get("name"), _int(x.get("cost"))))
+        added = [(_a_orig[i], c) for i, c in added]
         deck_drawn = max(0, _int(b.get("deck_count"))
                          - _int(a.get("deck_count")))
         for order, (index, card) in enumerate(added):
@@ -1444,23 +1822,34 @@ def animation_frames(replay, index=-1) -> list:
     無血量變化時省略）→ settle（回復一般版面）。
     每格含 duration_ms 供 UI QTimer 排程。
     """
-    replay = replay or {}
-    steps = replay.get("steps") or []
+    replay = _as_dict(replay)
+    steps = _steps(replay)
     index = _int(index, -1)
     if index < 0 or index >= len(steps):
         return []
     step = steps[index]
-    before = (replay.get("initial") if index == 0
-              else steps[index - 1].get("snapshot")) or {}
-    after = step.get("snapshot") or {}
-    highlight = _action_highlight(step)
+    before = (_as_dict(replay.get("initial")) if index == 0
+              else _as_dict(steps[index - 1].get("snapshot")))
+    after = _as_dict(step.get("snapshot"))
+    highlight = _action_highlight(step, before)
     kind = highlight["kind"]
     banner = {"evolve": "✦ 進化 ✦",
               "super_evolve": "✦✦ 超進化 ✦✦"}.get(kind, "")
+    # 線BR255：計數器變化（PP/EP/SEP/墓地等）掛 highlight
+    # 影格並併入橫幅，不新增影格、不改既有序列；無變化時
+    # 橫幅維持原樣（如進化橫幅不變）。
+    cdeltas = counter_deltas(before, after)
+    if cdeltas:
+        names = _player_names(replay)
+        ctext = "；".join(
+            f"{names[d['player']] if d['player'] < len(names) else ''}"
+            f"{d['text']}" for d in cdeltas)
+        banner = f"{banner}（{ctext}）" if banner else ctext
     frames = [{
         "phase": "highlight", "kind": kind,
         "highlight": highlight, "banner": banner,
-        "hp_deltas": [], "changes": [], "drawn": [],
+        "hp_deltas": [], "counter_deltas": cdeltas,
+        "changes": [], "drawn": [],
         "duration_ms": ANIMATION_FRAME_MS,
     }]
     # Step160：場面改變凸顯＋抽牌動畫影格（無變化不插入，
@@ -1473,7 +1862,8 @@ def animation_frames(replay, index=-1) -> list:
     changes = board_changes(before, after, played=played)
     # Step171：進場卡標示入場來源（亡者召還同名卡完整入場，
     # 不是僅僅身材出現在戰場）
-    _entered = list(step.get("entered") or [])
+    _entered = [e for e in _as_list(step.get("entered"))
+                if isinstance(e, dict)]
     for change in changes:
         if change["kind"] == "entered":
             for entry in _entered:
@@ -1489,7 +1879,7 @@ def animation_frames(replay, index=-1) -> list:
                     break
     board_side = [c for c in changes
                   if c["kind"] not in ("drawn", "added")]
-    for entry in step.get("vanished") or []:
+    for entry in _dict_items(step.get("vanished")):
         board_side.append({
             "player": entry.get("player"), "zone": "board",
             "index": -1, "kind": "overflow_vanished",
@@ -1503,8 +1893,11 @@ def animation_frames(replay, index=-1) -> list:
             "phase": "change", "kind": kind,
             "highlight": highlight,
             "banner": "場面變化：" + "、".join(
-                c["text"] for c in board_side[:4]),
-            "hp_deltas": [], "changes": board_side, "drawn": [],
+                c["text"] for c in board_side[:4]) + (
+                f"（另{len(board_side) - 4}項）"
+                if len(board_side) > 4 else ""),
+            "hp_deltas": [], "counter_deltas": [],
+            "changes": board_side, "drawn": [],
             "duration_ms": ANIMATION_FRAME_MS,
         })
     if drawn or added:
@@ -1512,7 +1905,8 @@ def animation_frames(replay, index=-1) -> list:
             "phase": "draw", "kind": kind,
             "highlight": highlight,
             "banner": "、".join(c["text"] for c in drawn + added),
-            "hp_deltas": [], "changes": drawn + added,
+            "hp_deltas": [], "counter_deltas": [],
+            "changes": drawn + added,
             "drawn": drawn,
             "duration_ms": ANIMATION_FRAME_MS,
         })
@@ -1521,13 +1915,17 @@ def animation_frames(replay, index=-1) -> list:
         frames.append({
             "phase": "impact", "kind": kind,
             "highlight": highlight, "banner": banner,
-            "hp_deltas": deltas, "changes": changes,
+            # 線BP255：impact 變化含滿場消失（原 changes 不含
+            # overflow_vanished，與 change 影格不一致）
+            "hp_deltas": deltas, "counter_deltas": [],
+            "changes": board_side + drawn + added,
             "drawn": drawn,
             "duration_ms": ANIMATION_FRAME_MS,
         })
     frames.append({
         "phase": "settle", "kind": kind,
         "highlight": None, "banner": "", "hp_deltas": [],
+        "counter_deltas": [],
         "changes": [], "drawn": [], "duration_ms": 0,
     })
     return frames

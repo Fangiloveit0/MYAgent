@@ -492,7 +492,7 @@ def discover_variant_decks(meta_decks_dir, draft):
                     continue
                 try:
                     with open(os.path.join(path, fname), "r",
-                              encoding="utf-8") as f:
+                              encoding="utf-8-sig") as f:
                         text = f.read()
                 except (OSError, UnicodeDecodeError):
                     continue
@@ -505,7 +505,7 @@ def discover_variant_decks(meta_decks_dir, draft):
             if arch is None:
                 continue
             try:
-                with open(path, "r", encoding="utf-8") as f:
+                with open(path, "r", encoding="utf-8-sig") as f:
                     text = f.read()
             except (OSError, UnicodeDecodeError):
                 continue
@@ -646,7 +646,7 @@ class _CardsView:
 def load_name_ja_cache(path=NAME_JA_CACHE_PATH) -> dict:
     """讀日文名對照快取 {name_ja: card_id}，無檔回 {}。"""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
         return {str(k): str(v) for k, v in data.items()} \
             if isinstance(data, dict) else {}
@@ -769,7 +769,7 @@ def build_meta(offline: bool = False, draft_path: str = None,
     if draft_path is None:
         draft_path = default_draft_path()
     try:
-        with open(draft_path, "r", encoding="utf-8") as f:
+        with open(draft_path, "r", encoding="utf-8-sig") as f:
             draft = json.load(f)
     except (OSError, ValueError) as exc:
         print(f"[BuildMeta] 找不到或無法讀取主流構築草稿 "

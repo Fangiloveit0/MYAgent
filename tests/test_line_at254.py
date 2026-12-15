@@ -48,7 +48,8 @@ class TestCompileHandTriggers(unittest.TestCase):
 
     def test_enemy_variants_still_suppressed(self):
         self.assertEqual(
-            _trig("手牌中敵方回合開始時，此卡費用-1。"), ["unsupported"])
+            _trig("手牌中敵方回合開始時，此卡費用-1。"),
+            ["hand_opp_start_of_turn"])  # BG255 已建模
         self.assertEqual(
             _trig("手牌中自己捨棄手牌時，此卡費用-1。"),
             ["hand_discarded"])

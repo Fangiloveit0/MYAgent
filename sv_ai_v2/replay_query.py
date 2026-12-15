@@ -37,6 +37,8 @@ hand (9,16)、board (5,16)；本模組不碰 sim、不碰訓練邏輯。
 import copy
 import json
 import math
+import numbers
+import operator
 import os
 
 try:
@@ -96,20 +98,39 @@ def _read_jsonl(path):
     if not path or not os.path.exists(path):
         return [], 0
     records, bad = [], 0
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                bad += 1
-                continue
-            if not isinstance(rec, dict):
-                bad += 1
-                continue
-            records.append(rec)
+    try:
+        f = open(path, "rb")
+    except OSError:
+        # 線CS255：路徑為目錄/無權限原 IsADirectoryError
+        # 整份崩潰；視同無紀錄（同 control_panel 口徑）。
+        return [], 0
+    try:
+        with f:
+            for raw in f:
+                # 線CS255 嚴格語意：逐行嚴格解碼——壞 UTF-8
+                # 只計該行 bad、不中斷整份（不以 replace
+                # 搶救出可能誤讀的紀錄）；utf-8-sig 容忍
+                # BOM，首筆不被計 bad 丟棄。
+                try:
+                    line = raw.decode("utf-8-sig").strip()
+                except UnicodeDecodeError:
+                    bad += 1
+                    continue
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except (ValueError, RecursionError):
+                    # 深巢狀 JSON 原 RecursionError 整份崩潰。
+                    bad += 1
+                    continue
+                if not isinstance(rec, dict):
+                    bad += 1
+                    continue
+                records.append(rec)
+    except OSError:
+        # 讀取中途 I/O 錯誤：已讀到的紀錄照回，不整份丟棄
+        return records, bad
     return records, bad
 
 
@@ -143,12 +164,45 @@ def _as_text(value):
     return "" if value is None else str(value)
 
 
+def _as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value):
+    return value if isinstance(value, list) else []
+
+
+def _float_or_none(value):
+    """有限數字或 None（bool/NaN/inf/非數字字串不採信）。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _int_or(value, default=0):
+    number = _float_or_none(value)
+    return int(number) if number is not None else default
+
+
+def _steps(replay):
+    """steps 正規化：非 list 回 []，非 dict 項目以 {} 佔位保留索引。"""
+    return [st if isinstance(st, dict) else {}
+            for st in _as_list(_as_dict(replay).get("steps"))]
+
+
 def _meta(replay):
-    return (replay or {}).get("meta") or {}
+    return _as_dict(_as_dict(replay).get("meta"))
 
 
 def _names(replay):
-    return list((replay or {}).get("player_names") or [])
+    names = _as_dict(replay).get("player_names")
+    if isinstance(names, str):
+        return [names]
+    return [str(n) for n in _as_list(names)]
 
 
 def _agent_names(replay):
@@ -182,12 +236,12 @@ def filter_replays(replays, outcome=None, winner_name=None,
     全部條件皆為 AND；未給的條件不篩。
     """
     result = []
-    for replay in list(replays or []):
+    for replay in _as_list(replays):
         if not isinstance(replay, dict):
             continue
         meta = _meta(replay)
-        if outcome is not None and int(replay.get("outcome", 0) or 0) \
-                != int(outcome):
+        if outcome is not None and _int_or(replay.get("outcome")) \
+                != _int_or(outcome, None):
             continue
         if winner_name is not None and \
                 _as_text(replay.get("winner_name")) != str(winner_name):
@@ -202,16 +256,19 @@ def filter_replays(replays, outcome=None, winner_name=None,
             continue
         if featured_only and not meta.get("featured"):
             continue
-        turns = replay.get("turns")
+        turns = _float_or_none(replay.get("turns"))
         if min_turns is not None and (
-                turns is None or int(turns) < int(min_turns)):
+                turns is None or turns < (_float_or_none(min_turns)
+                                          or 0)):
             continue
         if max_turns is not None and (
-                turns is None or int(turns) > int(max_turns)):
+                turns is None or turns > (_float_or_none(max_turns)
+                                          or 0)):
             continue
         if min_score is not None:
-            score = replay.get("score")
-            if score is None or float(score) < float(min_score):
+            score = _float_or_none(replay.get("score"))
+            if score is None or score < (_float_or_none(min_score)
+                                         or 0):
                 continue
         recorded = _as_text(replay.get("recorded_at"))
         if date_from is not None and recorded < str(date_from):
@@ -228,19 +285,19 @@ def sort_replays(replays, sort_by="recorded", reverse=True):
     sort_by：recorded（recorded_at，缺值排最後；同值以 seq
     決勝）／score（精選分數）／turns（回合數）／steps（步數）。
     """
-    items = list(replays or [])
+    items = [r for r in _as_list(replays) if isinstance(r, dict)]
 
     def recorded_key(r):
         return (_as_text(r.get("recorded_at")),
-                int(r.get("seq") or 0))
+                _int_or(r.get("seq")))
 
     def numeric_key(field):
         def key(r):
-            value = r.get(field)
             if field == "steps":
-                value = len(r.get("steps") or [])
-            return (value is None,
-                    float(value) if value is not None else 0.0)
+                value = float(len(_as_list(r.get("steps"))))
+            else:
+                value = _float_or_none(r.get(field))
+            return (value is None, value or 0.0)
         return key
 
     if sort_by == "score":
@@ -256,7 +313,7 @@ def sort_replays(replays, sort_by="recorded", reverse=True):
 
 def find_replay(replays, replay_id):
     """依 id（或 replay_id 推導值）找單局；找不到回 None。"""
-    for replay in list(replays or []):
+    for replay in _as_list(replays):
         if not isinstance(replay, dict):
             continue
         if replay.get("id") == replay_id:
@@ -270,7 +327,7 @@ def summarize_replays(replays):
     wins_by_name 以 winner_name 計（和局不計入任何人）；
     avg_turns／avg_steps 只計有數值的局；缺值不捏造。
     """
-    items = [r for r in list(replays or []) if isinstance(r, dict)]
+    items = [r for r in _as_list(replays) if isinstance(r, dict)]
     wins = {}
     draws = 0
     featured = 0
@@ -279,7 +336,7 @@ def summarize_replays(replays):
     rounds = set()
     scores = []
     for replay in items:
-        outcome = int(replay.get("outcome", 0) or 0)
+        outcome = _int_or(replay.get("outcome"))
         if outcome == 0:
             draws += 1
         elif replay.get("winner_name"):
@@ -287,19 +344,21 @@ def summarize_replays(replays):
             wins[name] = wins.get(name, 0) + 1
         if _meta(replay).get("featured"):
             featured += 1
-        if replay.get("turns") is not None:
-            turns.append(int(replay["turns"]))
-        steps.append(len(replay.get("steps") or []))
+        if _float_or_none(replay.get("turns")) is not None:
+            turns.append(int(_float_or_none(replay["turns"])))
+        steps.append(len(_as_list(replay.get("steps"))))
         if _meta(replay).get("round") is not None:
-            rounds.add(_meta(replay)["round"])
-        if replay.get("score") is not None:
-            scores.append(float(replay["score"]))
+            rnd = _meta(replay)["round"]
+            rounds.add(rnd if _float_or_none(rnd) is not None
+                       else str(rnd))
+        if _float_or_none(replay.get("score")) is not None:
+            scores.append(_float_or_none(replay["score"]))
     return {
         "total": len(items),
         "wins_by_name": wins,
         "draws": draws,
         "featured_count": featured,
-        "rounds": sorted(rounds),
+        "rounds": sorted(rounds, key=lambda v: (str(type(v)), str(v))),
         "avg_turns": (round(sum(turns) / len(turns), 1)
                       if turns else None),
         "avg_steps": (round(sum(steps) / len(steps), 1)
@@ -314,8 +373,8 @@ def summarize_replays(replays):
 # ------------------------------------------------------------------
 
 def _clamp_index(replay, index):
-    steps = (replay or {}).get("steps") or []
-    return max(-1, min(int(index), len(steps) - 1))
+    steps = _steps(replay)
+    return max(-1, min(_int_or(index, -1), len(steps) - 1))
 
 
 def replay_state_at(replay, index=-1):
@@ -326,24 +385,24 @@ def replay_state_at(replay, index=-1):
     原 replay；index 超界夾住（與 format_replay_step 一致）。
     無回放（缺 initial 且無 steps）回 {"empty": True}。
     """
-    replay = replay or {}
-    steps = replay.get("steps") or []
-    if not replay.get("initial") and not steps:
+    replay = _as_dict(replay)
+    steps = _steps(replay)
+    if not _as_dict(replay.get("initial")) and not steps:
         return {"empty": True}
     index = _clamp_index(replay, index)
     if index < 0:
-        snapshot = copy.deepcopy(replay.get("initial") or {})
+        snapshot = copy.deepcopy(_as_dict(replay.get("initial")))
         return {"empty": False, "index": -1,
                 "total_steps": len(steps),
-                "turn": int((snapshot or {}).get("turn", 1) or 1),
+                "turn": _int_or(snapshot.get("turn"), 1) or 1,
                 "step": None, "snapshot": snapshot,
                 "finished": False, "label": "開局"}
     step = steps[index]
     return {"empty": False, "index": index,
             "total_steps": len(steps),
-            "turn": int(step.get("turn", 1) or 1),
+            "turn": _int_or(step.get("turn"), 1) or 1,
             "step": copy.deepcopy(step),
-            "snapshot": copy.deepcopy(step.get("snapshot") or {}),
+            "snapshot": copy.deepcopy(_as_dict(step.get("snapshot"))),
             "finished": bool(steps) and index == len(steps) - 1,
             "label": str(step.get("label") or "")}
 
@@ -355,10 +414,10 @@ def replay_turn_map(replay):
     遞增）；initial 快照（index -1）不列入，其回合見
     replay_state_at(replay, -1)["turn"]。
     """
-    steps = (replay or {}).get("steps") or []
+    steps = _steps(replay)
     mapping = []
     for i, step in enumerate(steps):
-        turn = int(step.get("turn", 1) or 1)
+        turn = _int_or(step.get("turn"), 1) or 1
         if mapping and mapping[-1]["turn"] == turn:
             mapping[-1]["last_index"] = i
             mapping[-1]["steps"] += 1
@@ -374,19 +433,18 @@ def jump_to_turn(replay, turn):
     turn <= 開局回合回 -1（開局）；無該回合時回第一個
     更大回合的第一步；超過最後回合回最後一步 index。
     """
-    replay = replay or {}
-    steps = replay.get("steps") or []
+    replay = _as_dict(replay)
+    steps = _steps(replay)
     if not steps:
         return -1
-    try:
-        target = int(turn)
-    except (TypeError, ValueError):
+    target = _int_or(turn, None)
+    if target is None:
         return -1
-    initial = replay.get("initial") or {}
-    if target <= int(initial.get("turn", 1) or 1):
+    initial = _as_dict(replay.get("initial"))
+    if target <= (_int_or(initial.get("turn"), 1) or 1):
         return -1
     for i, step in enumerate(steps):
-        if int(step.get("turn", 1) or 1) >= target:
+        if (_int_or(step.get("turn"), 1) or 1) >= target:
             return i
     return len(steps) - 1
 
@@ -413,32 +471,38 @@ def _action_kind(action):
 
 
 def _board_names(snapshot, player):
-    players = (snapshot or {}).get("players") or []
+    players = _as_list(_as_dict(snapshot).get("players"))
     if player >= len(players):
         return set()
     return {str(f.get("card_id") or f.get("name") or "")
-            for f in players[player].get("board") or []}
+            for f in _as_list(_as_dict(players[player]).get("board"))
+            if isinstance(f, dict)}
 
 
 def _diff_events(replay, index, step, before, after):
     """前後快照差分推導的事件（血量／場面變化）。"""
     events = []
     names = _names(replay)
-    turn = int(step.get("turn", 1) or 1)
-    actor = int(step.get("actor", 0) or 0)
+    step = _as_dict(step)
+    turn = _int_or(step.get("turn"), 1) or 1
+    actor = max(0, _int_or(step.get("actor")))
     actor_name = str(step.get("actor_name") or
                      (names[actor] if actor < len(names)
                       else f"玩家{actor + 1}"))
-    before_players = (before or {}).get("players") or []
-    after_players = (after or {}).get("players") or []
+    before_players = _as_list(_as_dict(before).get("players"))
+    after_players = _as_list(_as_dict(after).get("players"))
     for player in (0, 1):
         if player >= len(before_players) or \
                 player >= len(after_players):
             continue
-        old, new = before_players[player], after_players[player]
-        old_hp = int(old.get("hp", 20) or 0)
-        new_hp = int(new.get("hp", 20) or 0)
-        if new_hp < old_hp:
+        old = _as_dict(before_players[player])
+        new = _as_dict(after_players[player])
+        # 缺 hp 不捏造預設值：任一邊無有限 hp 就不產血量事件。
+        old_hp = _float_or_none(old.get("hp"))
+        new_hp = _float_or_none(new.get("hp"))
+        old_hp = int(old_hp) if old_hp is not None else None
+        new_hp = int(new_hp) if new_hp is not None else None
+        if old_hp is not None and new_hp is not None and new_hp < old_hp:
             events.append({
                 "step_index": index, "turn": turn, "actor": actor,
                 "actor_name": actor_name, "kind": "leader_damage",
@@ -448,7 +512,7 @@ def _diff_events(replay, index, step, before, after):
                          f"主戰者血量 {old_hp}→{new_hp}"
                          f"（{new_hp - old_hp:+d}）"),
                 "extra": {"hp_from": old_hp, "hp_to": new_hp}})
-        elif new_hp > old_hp:
+        elif old_hp is not None and new_hp is not None and new_hp > old_hp:
             events.append({
                 "step_index": index, "turn": turn, "actor": actor,
                 "actor_name": actor_name, "kind": "leader_heal",
@@ -458,8 +522,8 @@ def _diff_events(replay, index, step, before, after):
                          f"主戰者血量 {old_hp}→{new_hp}"
                          f"（{new_hp - old_hp:+d}）"),
                 "extra": {"hp_from": old_hp, "hp_to": new_hp}})
-        old_board = old.get("board") or []
-        new_board = new.get("board") or []
+        old_board = _as_list(old.get("board"))
+        new_board = _as_list(new.get("board"))
         if len(new_board) > len(old_board):
             gained = _board_names(after, player) - \
                 _board_names(before, player)
@@ -494,11 +558,10 @@ def _recorded_step_events(replay, index, step):
     錄製事件結構 {kind, text, card_name?, value?, player?}；
     kind 缺失者略過，text 缺失者以 kind 代替，不編造描述。
     """
-    recorded = (step or {}).get("events") or []
-    if not isinstance(recorded, list):
-        return []
-    turn = int((step or {}).get("turn", 1) or 1)
-    actor = int((step or {}).get("actor", 0) or 0)
+    step = _as_dict(step)
+    recorded = _as_list(step.get("events"))
+    turn = _int_or(step.get("turn"), 1) or 1
+    actor = max(0, _int_or(step.get("actor")))
     names = _names(replay)
     actor_name = str((step or {}).get("actor_name") or
                      (names[actor] if actor < len(names)
@@ -512,7 +575,7 @@ def _recorded_step_events(replay, index, step):
             "actor_name": actor_name, "kind": str(event["kind"]),
             "player": event.get("player", actor),
             "delta": event.get("value"),
-            "label": str((step or {}).get("label") or ""),
+            "label": str(step.get("label") or ""),
             "text": str(event.get("text") or event["kind"]),
             "extra": {"recorded": True,
                       "card_name": event.get("card_name"),
@@ -541,21 +604,21 @@ def replay_event_timeline(replay):
     欄位時 recorded_events=0、derived_only=True，維持快照
     差分推導為備援。
     """
-    replay = replay or {}
-    steps = replay.get("steps") or []
+    replay = _as_dict(replay)
+    steps = _steps(replay)
     events = []
     recorded_count = 0
     for index, step in enumerate(steps):
-        before = (replay.get("initial") if index == 0
-                  else steps[index - 1].get("snapshot")) or {}
-        after = step.get("snapshot") or {}
-        turn = int(step.get("turn", 1) or 1)
-        actor = int(step.get("actor", 0) or 0)
+        before = _as_dict(replay.get("initial") if index == 0
+                          else steps[index - 1].get("snapshot"))
+        after = _as_dict(step.get("snapshot"))
+        turn = _int_or(step.get("turn"), 1) or 1
+        actor = max(0, _int_or(step.get("actor")))
         names = _names(replay)
         actor_name = str(step.get("actor_name") or
                          (names[actor] if actor < len(names)
                           else f"玩家{actor + 1}"))
-        action = int(step.get("action", END_TURN_ACTION))
+        action = _int_or(step.get("action"), END_TURN_ACTION)
         kind = _action_kind(action)
         if kind == "attack":
             label = str(step.get("label") or "")
@@ -578,16 +641,17 @@ def replay_event_timeline(replay):
         events.extend(recorded)
     if steps:
         winner = replay.get("winner_name")
-        final = steps[-1].get("snapshot") or {}
-        players = final.get("players") or []
-        lethal = any(int(p.get("hp", 20) or 0) <= 0
-                     for p in players)
+        final = _as_dict(steps[-1].get("snapshot"))
+        players = _as_list(final.get("players"))
+        lethal = any(hp is not None and hp <= 0 for hp in
+                     (_float_or_none(_as_dict(p).get("hp"))
+                      for p in players))
         if winner or lethal:
             last = steps[-1]
             events.append({
                 "step_index": len(steps) - 1,
-                "turn": int(last.get("turn", 1) or 1),
-                "actor": int(last.get("actor", 0) or 0),
+                "turn": _int_or(last.get("turn"), 1) or 1,
+                "actor": max(0, _int_or(last.get("actor"))),
                 "actor_name": str(last.get("actor_name") or ""),
                 "kind": "game_end", "player": None, "delta": None,
                 "label": "",
@@ -603,18 +667,20 @@ def replay_event_timeline(replay):
 
 def format_event_timeline(timeline) -> str:
     """事件時間線文字版（純函式，供匯出／明細顯示）。"""
-    timeline = timeline or {}
-    events = timeline.get("events") or []
+    timeline = _as_dict(timeline)
+    events = [e for e in _as_list(timeline.get("events"))
+              if isinstance(e, dict)]
     if not events:
         return "尚無事件：回放無步驟紀錄。"
     lines = [f"關鍵事件時間線（{len(events)} 則，"
              f"共 {timeline.get('total_steps', 0)} 步）："]
     for event in events:
-        lines.append(f"  第 {event.get('step_index', 0) + 1} 步・"
+        lines.append(f"  第 {_int_or(event.get('step_index')) + 1} 步・"
                      f"回合 {event.get('turn')}・"
                      f"{event.get('actor_name')}：{event.get('text')}")
     lines.append("未記錄（儲存格式無此欄位，無法推導）："
-                 + "、".join(timeline.get("unrecorded_kinds") or []))
+                 + "、".join(str(k) for k in
+                             _as_list(timeline.get("unrecorded_kinds"))))
     return "\n".join(lines)
 
 
@@ -622,29 +688,57 @@ def format_event_timeline(timeline) -> str:
 # 訓練成果檢核（train_eval / match_log 趨勢，唯讀）
 # ------------------------------------------------------------------
 
+def _finite_real(value):
+    """只採信有限實數（線CV255）：bool／字串／NaN／inf／
+    巨整數（float 溢位）皆回 None，不編造、不崩潰。"""
+    if isinstance(value, bool) \
+            or not isinstance(value, numbers.Real):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        # 線CS255：巨整數 loss 原 float() OverflowError 崩潰。
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _strict_count(value):
+    """非負整數計數（鏡像 train_eval._strict_count）：
+    bool／小數／字串／非有限值皆回 None。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        count = operator.index(value)
+    except TypeError:
+        if isinstance(value, float) and math.isfinite(value) \
+                and value.is_integer():
+            count = int(value)
+        else:
+            return None
+    return count if count >= 0 else None
+
+
 def _loss_of(record):
     """train_eval 紀錄的 loss（Step114 C）：只採信有限數字，
     無欄位／None／非數字／非有限值皆回 None，不編造。"""
     if not isinstance(record, dict):
         return None
-    value = record.get("loss")
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
+    return _finite_real(record.get("loss"))
 
 
 def _winrate_of(result):
+    """勝率只採信 [0,1] 有限實數（線CV255）：原 NaN／inf／
+    bool／字串／超範圍值直接進摘要，污染 best／worst／
+    delta（NaN）或印出 150% 勝率誤導判讀。"""
     if not isinstance(result, dict):
         return None
-    value = result.get("winrate")
-    try:
-        return float(value) if value is not None else None
-    except (TypeError, ValueError):
+    # 嚴格語意（線CV255 勝 CS255 寬容轉換）：數字字串
+    # winrate/games 不採信，鏡像 train_eval 嚴格口徑；
+    # CS 的 BOM/壞行/非 dict 守衛保留於載入與 eval_points。
+    value = _finite_real(result.get("winrate"))
+    if value is None or not 0.0 <= value <= 1.0:
         return None
+    return value
 
 
 def regression_decision_mirror(vs_old):
@@ -653,12 +747,25 @@ def regression_decision_mirror(vs_old):
     pass／extend／regression／unknown；僅供趨勢報告顯示，
     正式判定以 train_eval.regression_decision 為準。
     """
-    if not vs_old or _winrate_of(vs_old) is None:
+    # 線CV255：games 損壞（字串／NaN／inf）原 int() 崩潰，
+    # bool／小數原截斷放行；勝敗和與 games／winrate 不一致
+    # 的竄改紀錄原可判 pass。鏡像 train_eval 嚴格口徑，
+    # 資料不足一律 unknown 不判定。
+    if not isinstance(vs_old, dict):
         return "unknown"
-    games = int(vs_old.get("games", 0) or 0)
     winrate = _winrate_of(vs_old)
-    if games <= 0:
+    games = _strict_count(vs_old.get("games", 0))
+    if winrate is None or games is None or games <= 0:
         return "unknown"
+    if any(k in vs_old for k in ("wins", "losses", "draws")):
+        counts = [_strict_count(vs_old.get(k))
+                  for k in ("wins", "losses", "draws")]
+        if any(c is None for c in counts) \
+                or sum(counts) != games:
+            return "unknown"
+        if abs((counts[0] + 0.5 * counts[2]) / games
+               - winrate) > 0.00011:
+            return "unknown"
     if games >= REGRESSION_FINAL_GAMES:
         return ("regression" if winrate < REGRESSION_FINAL_WINRATE
                 else "pass")
@@ -674,19 +781,29 @@ def eval_points(records):
     欄位是正常的，不回補）。
     """
     points = []
-    for rec in list(records or []):
+    # 線CV255：records 非 list／tuple（損壞呼叫）原 list()
+    # 對 int 崩潰；vs_old/vs_random 非 dict（線CS255 同）
+    # 原 .get 崩潰；episodes／games 損壞值原樣透傳下游；
+    # regression="false" 字串原 truthy 誤計退步。損壞欄位
+    # 一律 None／False 明示。
+    if not isinstance(records, (list, tuple)):
+        return points
+    for rec in records:
         if not isinstance(rec, dict):
             continue
-        vs_old = rec.get("vs_old") or {}
-        vs_random = rec.get("vs_random") or {}
+        vs_old = rec.get("vs_old")
+        vs_old = vs_old if isinstance(vs_old, dict) else {}
+        vs_random = rec.get("vs_random")
+        vs_random = (vs_random
+                     if isinstance(vs_random, dict) else {})
         points.append({
             "time": rec.get("time"),
-            "episodes": rec.get("episodes"),
+            "episodes": _strict_count(rec.get("episodes")),
             "vs_old": _winrate_of(vs_old),
             "vs_random": _winrate_of(vs_random),
-            "games": vs_old.get("games"),
+            "games": _strict_count(vs_old.get("games")),
             "loss": _loss_of(rec),
-            "regression": bool(rec.get("regression")),
+            "regression": rec.get("regression") is True,
             "decision": regression_decision_mirror(vs_old),
         })
     return points
@@ -770,7 +887,9 @@ def match_winrate_summary(records):
     total = 0
     wins = losses = unknown = 0
     turns = []
-    for rec in list(records or []):
+    if not isinstance(records, (list, tuple)):
+        records = []
+    for rec in records:
         if not isinstance(rec, dict):
             continue
         total += 1
@@ -781,8 +900,11 @@ def match_winrate_summary(records):
             losses += 1
         else:
             unknown += 1
-        if isinstance(rec.get("final_turn"), (int, float)):
-            turns.append(rec["final_turn"])
+        # 線CV255：final_turn NaN／inf／bool／負值／巨整數
+        # 原污染平均或除法溢位崩潰；只採信非負有限實數。
+        turn = _finite_real(rec.get("final_turn"))
+        if turn is not None and turn >= 0:
+            turns.append(turn)
     decided = wins + losses
     return {
         "total": total, "win": wins, "lose": losses,
@@ -817,14 +939,15 @@ def training_progress_summary(eval_records, match_records):
 
 def export_replay_json(replay) -> str:
     """單局回放 JSON 字串（純函式，不寫檔）。"""
-    return json.dumps(replay or {}, ensure_ascii=False, indent=2)
+    return json.dumps(_as_dict(replay), ensure_ascii=False,
+                      indent=2, default=str)
 
 
 def export_replays_index(replays):
     """回放清單輕量索引（純函式，不含逐步快照）。"""
     if replay_summary is None:
         return []
-    return [replay_summary(r) for r in list(replays or [])
+    return [replay_summary(r) for r in _as_list(replays)
             if isinstance(r, dict)]
 
 
@@ -832,8 +955,8 @@ def export_replay_text(replay) -> str:
     """單局回放全文（純函式）：標籤＋逐步驟＋事件時間線。"""
     if format_replay_label is None or format_replay_step is None:
         raise RuntimeError("sandbox_replay 未載入，無法匯出文字版")
-    replay = replay or {}
-    steps = replay.get("steps") or []
+    replay = _as_dict(replay)
+    steps = _steps(replay)
     lines = [format_replay_label(replay), ""]
     for index in range(-1, len(steps)):
         lines.append(format_replay_step(replay, index))

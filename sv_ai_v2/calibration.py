@@ -586,7 +586,7 @@ def load_calibration(path: str = None,
     """讀 calibration.json；不存在/損壞/樣本不足回 None。"""
     path = path or default_calibration_path()
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             calib = json.load(f)
     except (OSError, ValueError):
         return None

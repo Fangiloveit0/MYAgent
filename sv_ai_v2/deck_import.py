@@ -35,6 +35,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from urllib.parse import parse_qs, quote, urlparse
 
 DECK_TOKEN_COUNT = 40
@@ -85,6 +86,19 @@ HASH_GUIDANCE = (
 )
 
 
+def _clean_pasted_text(text) -> str:
+    """清理貼上內容（CO255）：去 BOM/零寬字元，NFKC 全形轉半形。
+
+    Windows 記事本複製帶 UTF-8 BOM、網頁複製帶零寬空格，
+    strip() 皆不去除，曾使 hash/4 碼代碼整段無法辨識；
+    中文輸入法全形英數（Ａｂ１２）NFKC 後才符合格式。
+    全形空白/NBSP 經 NFKC 轉一般空白，交由 strip 處理。
+    """
+    cleaned = str(text or "").translate(
+        {0xFEFF: None, 0x200B: None, 0x2060: None})
+    return unicodedata.normalize("NFKC", cleaned)
+
+
 def auto_deck_name(class_name_zh=None, existing_names=(), when=None):
     """Step57 自動命名（純函式）：職業_日期，如 皇家_20261212。
 
@@ -130,7 +144,7 @@ def parse_deck_hash(text) -> dict:
     （token 解碼未驗證）。
     """
     result = _empty_hash_result()
-    raw = str(text or "").strip()
+    raw = _clean_pasted_text(text).strip()
     if not raw:
         result["error"] = "deck hash 為空"
         return result
@@ -209,7 +223,7 @@ def parse_share_url(text) -> dict:
     result = {"ok": False, "url": None, "hash": None, "parsed": None,
               "format": None, "class_id": None, "class_name_zh": None,
               "token_count": 0, "error": None, "is_detail": False}
-    raw = str(text or "").strip()
+    raw = _clean_pasted_text(text).strip()
     if not raw:
         result["error"] = "分享連結為空"
         return result
@@ -258,7 +272,7 @@ def parse_deck_code(text) -> dict:
     回傳 {ok, code, error, guidance}。code 原樣保留
     （大小寫是否敏感未驗證，不擅自轉換）。
     """
-    code = str(text or "").strip()
+    code = _clean_pasted_text(text).strip()
     if _DECK_CODE_RE.match(code):
         return {"ok": True, "code": code, "error": None,
                 "guidance": DECK_CODE_GUIDANCE}
@@ -275,7 +289,7 @@ def classify_qr_content(content) -> dict:
     hash-like 但格式錯誤者仍歸 deck_hash 並附解析錯誤，
     讓 UI 能明示原因而非只說未知。
     """
-    raw = str(content or "").strip()
+    raw = _clean_pasted_text(content).strip()
     result = {"kind": "unknown", "content": raw, "parsed": None,
               "error": None, "guidance": None}
     if not raw:

@@ -136,7 +136,8 @@ class TestConditions(unittest.TestCase):
 class TestUnknownTriggers(unittest.TestCase):
     def test_unknown_triggers_unsupported(self):
         for text in ("敵方從者被破壞時，抽1張牌。",
-                     "使用護符時，抽1張牌。",
+                     # 線BZ255：使用護符時已建模（card_played+
+                     # event_filter amulet），移出未知清單
                      "護符被破壞時，抽1張牌。",
                      "捨棄手牌時，抽1張牌。",
                      "此從者攻擊後，抽1張牌。",

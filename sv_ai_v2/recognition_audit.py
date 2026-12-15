@@ -65,7 +65,7 @@ def load_manifest(path: str = MANIFEST_PATH) -> list:
     image 路徑相對 manifest 目錄解析為絕對路徑。格式錯誤
     raise ValueError 明示，不靜默跳過樣本灌水準確率。
     """
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:
         data = json.load(f)
     samples = data.get("samples") if isinstance(data, dict) else data
     if not isinstance(samples, list) or not samples:

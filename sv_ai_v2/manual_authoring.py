@@ -100,6 +100,8 @@ _TRIGGER_ZH = {
     "ally_follower_entered": "我方其他從者進場時",
     "opp_follower_entered": "敵方從者進場時",
     "spell_played": "使用法術時", "card_played": "使用卡片時",
+    "opp_card_played": "敵方使用卡片時",
+    "hand_opp_card_played": "手牌中敵方使用卡片時",
     "card_drawn": "抽牌時", "follower_damaged": "此從者受傷時",
     "leader_damaged": "我方主戰者受傷時",
     "unsupported": "未支援觸發（sim 不執行）",
@@ -162,7 +164,7 @@ def load_cards(path=None) -> dict:
     path = path or CARDS_PATH
     if not os.path.exists(path):
         return {}
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:
         raw = json.load(f)
     if isinstance(raw, dict):
         inner = raw.get("cards")
@@ -345,7 +347,7 @@ def write_worksheet(card: dict, card_id: str = "",
 
 
 def load_worksheet(path: str) -> dict:
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:
         ws = json.load(f)
     if not isinstance(ws, dict) or "card" not in ws \
             or "effects" not in ws:
@@ -639,7 +641,7 @@ def clear_overrides(overrides_path=None, today: str = "") -> dict:
     while os.path.exists(archive):
         seq += 1
         archive = f"{path}.bak-{stamp}-{seq}"
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:
         raw_text = f.read()
     with open(archive, "w", encoding="utf-8") as f:
         f.write(raw_text)
@@ -688,7 +690,7 @@ def submit_worksheet(ws: dict, overrides_path=None,
     }
     raw = {}
     if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             raw = json.load(f)
         if not isinstance(raw, dict):
             raw = {"overrides": raw}

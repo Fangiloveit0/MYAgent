@@ -39,7 +39,6 @@ import argparse
 import copy
 import os
 import re
-import shutil
 import sys
 import time
 
@@ -47,6 +46,8 @@ try:
     from config import BASE_DIR as _CONFIG_BASE_DIR
 except Exception:
     _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+from io_utils import copy_file_unique, move_file_unique
 
 WEIGHTS_REL = os.path.join("data", "sv_eval_model_v2.pt")
 CALIBRATION_REL = os.path.join("data", "calibration.json")
@@ -106,33 +107,34 @@ def dated_backup_path(path: str, stamp: str) -> str:
     return candidate
 
 
+def _dated_candidate(path: str, stamp: str):
+    """seq -> 日期備份候選路徑（1=基本名，>=2 加序號）。"""
+    if not _STAMP_RE.match(str(stamp or "")):
+        raise ValueError(f"備份時間戳格式須為 YYYYMMDD-HHMMSS：{stamp!r}")
+    root, ext = os.path.splitext(path)
+
+    def candidate(seq):
+        suffix = "" if seq == 1 else f"-{seq}"
+        return f"{root}.bak-{stamp}{suffix}{ext}"
+
+    return candidate
+
+
 def _copy_backup(path: str, stamp: str):
     """複製日期備份（原檔保留）；不存在回 None。"""
     if not os.path.exists(path):
         return None
-    backup = dated_backup_path(path, stamp)
-    # 模型線H2：先複製到同目錄 tmp 再原子改名，中斷不留
-    # 半份備份冒充完整備份。
-    tmp = backup + ".tmp"
-    try:
-        shutil.copy2(path, tmp)
-        os.replace(tmp, backup)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-    return backup
+    # 線CT255：唯一 tmp + 原子搶名，同秒並發不共用 tmp、
+    # 不覆寫先到備份；中斷不留半份備份冒充完整備份。
+    return copy_file_unique(path, _dated_candidate(path, stamp))
 
 
 def _move_backup(path: str, stamp: str):
     """改名為日期備份（現役位置清空）；不存在回 None。"""
     if not os.path.exists(path):
         return None
-    backup = dated_backup_path(path, stamp)
-    os.replace(path, backup)
-    return backup
+    # 線CT255：原子搶名後才移除原檔，不覆寫同名備份。
+    return move_file_unique(path, _dated_candidate(path, stamp))
 
 
 def reset_sandbox_cr(state: dict, reset_at: str = None) -> dict:

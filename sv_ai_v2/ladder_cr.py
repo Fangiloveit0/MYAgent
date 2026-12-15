@@ -282,7 +282,7 @@ def load_state(base_dir=None) -> dict:
     """讀 CR 狀態；不存在/損壞回預設（不捏造歷史）。"""
     path = state_path(base_dir)
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return default_state()

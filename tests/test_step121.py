@@ -17,10 +17,13 @@ class T(unittest.TestCase):
   evil=os.path.join(self.d,"data","model_backups","..","sv_eval_model_v2_20261213_120000.pt")
   self.assertFalse(mr.is_deletable_backup(evil,self.d))
  def test_wrong_name_refused(self):
+  # 線CL255：改名後檔名無時間後綴，備份目錄 .pt 皆可刪；
+  # 目錄外/穿越仍拒（test_traversal_refused）
   p=os.path.join(self.d,"data","model_backups","other.pt");open(p,"wb").write(b"x")
-  self.assertFalse(mr.delete_model_backup(p,self.d)["ok"]);self.assertTrue(os.path.exists(p))
+  self.assertTrue(mr.delete_model_backup(p,self.d)["ok"]);self.assertFalse(os.path.exists(p))
  def test_missing(self):self.assertFalse(mr.delete_model_backup(os.path.join(self.d,"nope.pt"),self.d)["ok"])
  def test_ui_wiring(self):
   src=open(os.path.join(SRC,"control_panel.py"),encoding="utf-8").read()
-  for k in ("live_model_delete_btn","刪除舊模型","_on_delete_live_model","_live_running_weights","_refresh_live_model_combo()","大小：","時間："):self.assertIn(k,src)
+  # 線CL255：刪除內建下拉清單每列，外部按鈕已移除
+  for k in ("_ModelComboBox","_on_delete_model","_on_delete_live_model","_live_running_weights","_refresh_live_model_combo()","大小：","時間："):self.assertIn(k,src)
 if __name__=="__main__":unittest.main()

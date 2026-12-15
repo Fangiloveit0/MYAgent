@@ -81,9 +81,21 @@ def snapshot_state_dict(state_dict) -> dict:
     snapshot = {}
     for key, value in dict(state_dict or {}).items():
         if hasattr(value, "detach"):
-            snapshot[key] = value.detach().cpu().numpy().copy()
+            # 線BK255：浮點正規化 float32 再轉 numpy
+            # （float16 快照精度已損、bfloat16 .numpy()
+            # 直接崩潰、float64 膨脹 pickle）。
+            tensor = value.detach().cpu()
+            if hasattr(tensor, "is_floating_point") \
+                    and tensor.is_floating_point() \
+                    and str(tensor.dtype) != "torch.float32":
+                tensor = tensor.float()
+            snapshot[key] = tensor.numpy().copy()
         else:
-            snapshot[key] = np.array(value, copy=True)
+            arr = np.array(value, copy=True)
+            if arr.dtype.kind == "f" \
+                    and arr.dtype != np.float32:
+                arr = arr.astype(np.float32)
+            snapshot[key] = arr
     return snapshot
 
 

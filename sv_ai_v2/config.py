@@ -447,7 +447,7 @@ def load_overlay_config(path: str = None) -> dict:
     """讀取 data/overlay_config.json；缺失/損壞回預設，不崩潰。"""
     path = path or OVERLAY_CONFIG_PATH
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             raw = json.load(f)
     except Exception:
         return default_overlay_config()

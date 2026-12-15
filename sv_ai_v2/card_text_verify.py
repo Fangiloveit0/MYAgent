@@ -908,7 +908,7 @@ def format_report(result, detail_result=None, meta=None) -> str:
 
 
 def load_local_cards(path: str = CARDS_PATH) -> dict:
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8-sig") as f:
         data = json.load(f)
     if isinstance(data, dict):
         return {str(cid): card for cid, card in data.items()}
@@ -920,7 +920,7 @@ def load_local_cards(path: str = CARDS_PATH) -> dict:
 
 def load_official_snapshot(path: str) -> dict:
     """讀 --save-official 存的官網原文快照（離線重跑比對）。"""
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8-sig") as f:
         data = json.load(f)
     if isinstance(data, dict) and "cards" in data:
         return data["cards"]

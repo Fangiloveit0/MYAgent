@@ -42,15 +42,90 @@ def atomic_write_json(path, data, backup=False, indent=2) -> str:
     return path
 
 
+def _claim_unique(src_path, make_candidate, move=False):
+    """以不覆寫方式把 src_path 落到 make_candidate(seq) 首個空名。
+
+    seq=1 為基本名、>=2 為序號名（命名由呼叫端決定）。
+    首選 os.link 原子搶名：同秒同名並發建立時，後到者
+    拿到 FileExistsError 改用下一序號，絕不覆寫先到者
+    （舊「exists 檢查 + os.replace」在檢查與改名之間有
+    競態窗，並發同名會共用 tmp 互相污染並靜默覆寫）。
+    檔案系統不支援 hardlink 時回退 O_EXCL 佔位後 replace
+    蓋自己的佔位檔（仍不覆寫他人檔案）。
+    move=True 時落名後移除 src_path（改名語意）。
+    """
+    seq = 1
+    while True:
+        dst = make_candidate(seq)
+        try:
+            os.link(src_path, dst)
+        except FileExistsError:
+            seq += 1
+            continue
+        except OSError:
+            # hardlink 不支援/不允許：獨佔建立佔位搶名。
+            try:
+                fd = os.open(dst, os.O_CREAT | os.O_EXCL
+                             | os.O_WRONLY)
+            except FileExistsError:
+                seq += 1
+                continue
+            os.close(fd)
+            try:
+                os.replace(src_path, dst)
+            except BaseException:
+                try:
+                    os.unlink(dst)
+                except OSError:
+                    pass
+                raise
+            return dst
+        if move:
+            os.unlink(src_path)
+        return dst
+
+
+def copy_file_unique(src, make_candidate, copy_fn=None):
+    """複製 src 為不覆寫的唯一備份檔，回實際路徑。
+
+    先複製到同目錄唯一 tmp（mkstemp，並發不共用），
+    再原子搶名落到 make_candidate(seq) 首個空名；中斷
+    不留半份備份冒充完整檔，失敗清理 tmp 並拋出。
+    """
+    first = make_candidate(1)
+    directory = os.path.dirname(os.path.abspath(first))
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory,
+                               prefix=".tmp-backup-",
+                               suffix=".tmp")
+    os.close(fd)
+    try:
+        (copy_fn or shutil.copy2)(src, tmp)
+        return _claim_unique(tmp, make_candidate)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def move_file_unique(src, make_candidate):
+    """改名 src 為不覆寫的唯一備份檔，回實際路徑。"""
+    directory = os.path.dirname(
+        os.path.abspath(make_candidate(1)))
+    os.makedirs(directory, exist_ok=True)
+    return _claim_unique(src, make_candidate, move=True)
+
+
 def read_json_with_backup(path):
     """回傳 (data, "main"|"backup")；皆失敗拋主檔例外。"""
     path = os.fspath(path)
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             return json.load(f), "main"
     except (OSError, ValueError) as main_err:
         try:
-            with open(path + ".bak", "r", encoding="utf-8") as f:
+            with open(path + ".bak", "r", encoding="utf-8-sig") as f:
                 return json.load(f), "backup"
         except (OSError, ValueError):
             raise main_err

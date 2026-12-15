@@ -280,7 +280,7 @@ def check_meta_archetypes(path, expected_names=None):
             "build-meta 建立")
         return result
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         result["issues"].append(
@@ -381,7 +381,7 @@ def check_variant_decks(meta_decks_dir, today):
         slug = rel.split(os.sep)[0] if os.sep in rel else \
             rel[:-4].split("__", 1)[0]
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8-sig") as f:
                 text = f.read()
         except (OSError, UnicodeDecodeError) as e:
             result["issues"].append(
@@ -430,7 +430,7 @@ def check_meta(meta_decks_dir=None, archetypes_path=None, today=None):
         for fname in files:
             path = os.path.join(meta_decks_dir, fname)
             try:
-                with open(path, "r", encoding="utf-8") as f:
+                with open(path, "r", encoding="utf-8-sig") as f:
                     text = f.read()
             except (OSError, UnicodeDecodeError) as e:
                 decks.append({

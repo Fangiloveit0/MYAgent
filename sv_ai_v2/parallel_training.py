@@ -376,9 +376,20 @@ def snapshot_state_dict(state_dict) -> dict:
         return snapshot  # 線B27：非 dict 原 dict() 轉換崩潰
     for key, value in state_dict.items():
         if hasattr(value, "detach"):
-            snapshot[key] = value.detach().cpu().numpy().copy()
+            # 線BK255：浮點正規化 float32 再轉 numpy
+            # （同 league_training.snapshot_state_dict）。
+            tensor = value.detach().cpu()
+            if hasattr(tensor, "is_floating_point") \
+                    and tensor.is_floating_point() \
+                    and str(tensor.dtype) != "torch.float32":
+                tensor = tensor.float()
+            snapshot[key] = tensor.numpy().copy()
         else:
-            snapshot[key] = np.array(value, copy=True)
+            arr = np.array(value, copy=True)
+            if arr.dtype.kind == "f" \
+                    and arr.dtype != np.float32:
+                arr = arr.astype(np.float32)
+            snapshot[key] = arr
     return snapshot
 
 

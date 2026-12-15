@@ -36,6 +36,26 @@ def clamp_sims(sims) -> int:
     return max(MIN_SIMS, min(MAX_SIMS, int(f)))
 
 
+MAX_SOURCE_LEN = 64
+MAX_MEASURED_MS = 3600000.0  # 1 小時；超過視為損壞值不顯示
+
+
+def _clean_source(value, fallback="default") -> str:
+    """線CA255：source 顯示於 UI/log，截長度並去除控制字元。"""
+    if not isinstance(value, str):
+        return fallback
+    cleaned = "".join(c for c in value if c.isprintable()).strip()
+    return cleaned[:MAX_SOURCE_LEN] or fallback
+
+
+def _clean_measured(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) \
+            and math.isfinite(float(value)) \
+            and 0 <= float(value) <= MAX_MEASURED_MS:
+        return float(value)
+    return None
+
+
 def default_config() -> dict:
     return {"sims": DEFAULT_SIMS, "target_ms": DEFAULT_TARGET_MS,
             "source": "default"}
@@ -46,7 +66,8 @@ def load_ismcts_config(path: str = None) -> dict:
     cfg = default_config()
     path = path or ISMCTS_CONFIG_PATH
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        # 線CA255：utf-8-sig 容忍記事本 BOM 手改，不靜默回預設
+        with open(path, "r", encoding="utf-8-sig") as f:
             raw = json.load(f)
     except Exception:
         return cfg
@@ -61,11 +82,10 @@ def load_ismcts_config(path: str = None) -> dict:
     except (TypeError, ValueError):
         pass
     if isinstance(raw.get("source"), str):
-        cfg["source"] = raw["source"]
-    _mm = raw.get("measured_ms")
-    if isinstance(_mm, (int, float)) and not isinstance(_mm, bool) \
-            and math.isfinite(float(_mm)) and float(_mm) >= 0:
-        cfg["measured_ms"] = float(_mm)
+        cfg["source"] = _clean_source(raw["source"])
+    _mm = _clean_measured(raw.get("measured_ms"))
+    if _mm is not None:
+        cfg["measured_ms"] = _mm
     return cfg
 
 
@@ -84,12 +104,11 @@ def save_ismcts_config(cfg: dict, path: str = None) -> str:
     out = {
         "sims": clamp_sims(cfg.get("sims", DEFAULT_SIMS)),
         "target_ms": _target,
-        "source": str(cfg.get("source", "manual")),
+        "source": _clean_source(cfg.get("source", "manual"), "manual"),
     }
-    _mm = cfg.get("measured_ms")
-    if isinstance(_mm, (int, float)) and not isinstance(_mm, bool) \
-            and math.isfinite(float(_mm)) and float(_mm) >= 0:
-        out["measured_ms"] = float(_mm)
+    _mm = _clean_measured(cfg.get("measured_ms"))
+    if _mm is not None:
+        out["measured_ms"] = _mm
     return atomic_write_json(path, out)  # Step36 原子寫入
 
 

@@ -205,10 +205,28 @@ _DECK_LINE_PATTERNS = [
     # 卡名 x3 / 卡名 ×3 / 卡名 *3 / 卡名 3張 / 卡名 3
     re.compile(r"^(.+?)\s*[x×*]\s*(\d{1,2})\s*張?$", re.I),
     re.compile(r"^(.+?)\s+(\d{1,2})\s*張$"),
+    # Excel/試算表複製貼上的 TSV：卡名<TAB>3（無 x/張標記）
+    re.compile(r"^(.+?)\t+(\d{1,2})\s*張?$"),
     # 3x 卡名 / 3 卡名
     re.compile(r"^(\d{1,2})\s*[x×*]\s*(.+)$", re.I),
+    re.compile(r"^(\d{1,2})\t+(.+)$"),
     re.compile(r"^(\d{1,2})\s+(.+)$"),
 ]
+
+# CO255：剪貼簿/貼上文字常見不可見字元——UTF-8 BOM（Windows
+# 記事本/檔案複製）、零寬空格/word joiner（網頁複製）。strip()
+# 與 \s 都不涵蓋，殘留會使首行卡名/註解/牌組名稱/id 列表
+# 全數無法辨識。全形空白（U+3000）/NBSP 本已屬 \s 不需處理；
+# 全形 ｘ/Ｘ/＊（中文輸入法）轉半形才符合數量寫法。
+_PASTED_TEXT_TRANSLATE = {
+    0xFEFF: None, 0x200B: None, 0x2060: None,
+    0xFF58: "x", 0xFF38: "X", 0xFF0A: "*",
+}
+
+
+def _clean_pasted_deck_text(text) -> str:
+    """清理貼上牌表文字的 BOM/零寬字元與全形數量符號。"""
+    return str(text or "").translate(_PASTED_TEXT_TRANSLATE)
 
 
 def _deck_name_index(cards: dict, alias_index: dict | None = None) -> dict:
@@ -256,7 +274,8 @@ def parse_deck_text(text: str, cards: dict,
     result = {"ok": False, "name": None, "deck_ids": [],
               "count": 0, "unknown": [], "warnings": [],
               "error": None}
-    if not text or not str(text).strip():
+    text = _clean_pasted_deck_text(text)
+    if not text.strip():
         result["error"] = "牌表內容為空"
         return result
     # Step 13：連結偵測只看非註解行——meta_decks 牌表檔頭
@@ -312,7 +331,7 @@ def parse_deck_text(text: str, cards: dict,
             m = pat.match(line)
             if not m:
                 continue
-            if i < 2:
+            if i < 3:
                 key, qty = m.group(1).strip(), int(m.group(2))
             else:
                 qty, key = int(m.group(1)), m.group(2).strip()
@@ -374,7 +393,7 @@ class PlayerDeckManager:
             if fname.endswith(".json"):
                 try:
                     with open(os.path.join(DECKS_DIR, fname), "r",
-                              encoding="utf-8") as f:
+                              encoding="utf-8-sig") as f:
                         data = json.load(f)
                     if not isinstance(data, dict):
                         raise ValueError("格式不符")

@@ -3016,7 +3016,8 @@ def normalize_card_name(text) -> str:
     s = unicodedata.normalize("NFKC", str(text))
     s = s.translate({0x3000: " ", 0xFF0E: ".", 0x30FB: "·",
                      0xFF3F: "_"})
-    s = re.sub(r"[\s\-—–_·・.。,'\"「」『』【】\[\]()（）:：;；!！?？/\\|&＆+＋~～]+",
+    # CO255：貼上卡名可能夾 BOM/零寬空格（strip/\s 不涵蓋）
+    s = re.sub(r"[\s\ufeff\u200b\u2060\-—–_·・.。,'\"「」『』【】\[\]()（）:：;；!！?？/\\|&＆+＋~～]+",
                "", s)
     return s.strip().lower()
 
