@@ -4,8 +4,7 @@
 怨靈 Ghost／腐臭的殭屍 Rotting Zombie=Departed、泥塵/守護者
 巨像=Golem 巨像、懸絲人偶 Puppet=Puppetry 人偶、新綠的妖精
 Springbloom Fairy=Pixie 妖精、鐵甲騎士 Steelclad Knight=
-Officer 士兵、卓絕的創造物Ω=Artifact 創造物；妖精 Fairy／
-蝙蝠 Bat Type="-" 無特徵。勇烈的士兵特徵未查證，不補。
+Officer 士兵、卓絕的創造物Ω=Artifact 創造物；蝙蝠 Bat Type="-" 無特徵。線JU255B更正:妖精官方CardList API cht 90011110 tribes[5]=妖精(GameWith Type="-"與官方不符,以官方為準)。勇烈的士兵特徵未查證，不補。
 """
 import os
 import sys
@@ -29,7 +28,7 @@ class TestTraitTokenTribes(unittest.TestCase):
                   "泥塵巨像": [12], "守護者巨像": [12],
                   "懸絲人偶": [15], "新綠的妖精": [5],
                   "鐵甲騎士": [2], "古老的創造物": [14],
-                  "卓絕的創造物Ω": [14], "妖精": [], "蝙蝠": []}
+                  "卓絕的創造物Ω": [14], "妖精": [5], "蝙蝠": []}  # JT255B官方API妖精tribes[5]
         for name, tribes in expect.items():
             self.assertEqual(lookup_token(name)["tribes"], tribes,
                              name)
@@ -41,8 +40,8 @@ class TestTraitTokenTribes(unittest.TestCase):
         skel = {"name": "骷髏士兵", "tribes": [6]}
         self.assertTrue(ok(skel, "死者"))
         self.assertFalse(ok(skel, "士兵"))
-        fairy = {"name": "妖精", "tribes": []}
-        self.assertFalse(ok(fairy, "妖精"))
+        fairy = {"name": "妖精", "tribes": [5]}
+        self.assertTrue(ok(fairy, "妖精"))  # 線JV255 官方[5]
         self.assertTrue(ok({"name": "新綠的妖精", "tribes": [5]},
                            "妖精"))
         # 無 tribes 欄位舊資料維持名稱墊底
@@ -61,7 +60,7 @@ class TestTraitTokenTribes(unittest.TestCase):
         self.assertEqual((gen["cost"], gen["tribes"],
                           gen["keywords"]), (2, [5], ["ward"]))
         gen = env._generated_card({"token_name": "妖精"})
-        self.assertEqual(gen["tribes"], [])
+        self.assertEqual(gen["tribes"], [5])  # JT255B官方API
 
     def test_card_pool_tribes_carried(self):
         cards = [{"name": "測試巨像", "type": "follower",

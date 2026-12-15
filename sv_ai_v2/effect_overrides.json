@@ -1,6 +1,40 @@
   {
  "說明": "Step79 牌效人工覆寫層 + Step81 逐張人工編寫流程：主流核心卡與最新6彈卡文須以自然語言理解逐張人工編寫，禁止腳本自動生成牌效。流程：python manual_authoring.py queue -> template <卡名> -> 填工作表（reading_notes/effects/checklist）-> check 讀回對照 -> submit 寫入本檔 -> 重跑 compile 生效。詳見 MANUAL_EFFECTS.md。每筆須註明 source。 Step86:主流核心162種(card_id計,169個牌組卡名)已依官網official_cht/ja原文逐張人工編寫;partial/unsupported段落標needs_llm待schema擴充,不宣稱完全表達。 Step87:擴充schema/sim(紋章/倒數/分配傷害/trait過濾/手牌觸發/融合/歷史條件等)補完101種partial+武皇,162種皆完整表達無needs_llm;紋章內容不在官網卡文,查證GameWith/Game8/shadowverse.gg/ccgmaster。",
  "overrides": [
+{
+   "card_ids": [
+    10001210
+   ],
+   "names": [
+    "偵探的放大鏡",
+    "探偵のルーペ"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 策動：破壞這張卡片，指定1張敵方從者使其失去守護（原compile遺失remove_keyword，僅自毀）。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "destroy_amulet",
+        "target": "self"
+       },
+       {
+        "action_type": "remove_keyword",
+        "keyword": "ward",
+        "target": "chosen_opp_follower"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "act"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
   {
    "card_ids": [
     10002110
@@ -35,6 +69,53 @@
       ],
       "condition_type": "none",
       "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
+{
+   "card_ids": [
+    10002210
+   ],
+   "names": [
+    "冒險者公會",
+    "冒険者のギルド"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 入場曲抽1張從者卡（tutor counts_as_draw）；策動：破壞這張卡片，指定1張自己從者使其獲得突進（原compile突進誤給self護符）。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "tutor",
+        "counts_as_draw": true,
+        "filter_type": "follower",
+        "source": "deck",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "destroy_amulet",
+        "target": "self"
+       },
+       {
+        "action_type": "gain_keyword",
+        "keyword": "rush",
+        "target": "chosen_my_follower"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "act"
      }
     ],
     "evo_keywords": [],
@@ -86,7 +167,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10021110
    ],
@@ -105,6 +186,113 @@
    ],
    "reading_notes": "逐段理解:常駐疾馳storm,進化文亦疾馳。無其他效果。【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
+  },
+{
+   "card_ids": [
+    10021310
+   ],
+   "names": [
+    "女僕的準則",
+    "メイドの作法"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 指定1張自己手牌返回牌堆（shuffle_hand_to_deck value1，玩家選擇以sim啟發式近似），再抽2張皇家護衛從者（tutor filter_class_id=2；原compile洗回遺失且filter_trait誤填「‧」）。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "shuffle_hand_to_deck",
+        "value": 1
+       },
+       {
+        "action_type": "tutor",
+        "counts_as_draw": true,
+        "filter_class_id": 2,
+        "filter_type": "follower",
+        "source": "deck",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
+  {
+   "card_ids": [
+    10022120
+   ],
+   "names": [
+    "魔煌詭智者‧拉斯提",
+    "魔煌のトリックスター・ラスティ"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 超進化時由牌堆抽取全部同名『魔煌詭智者‧拉斯提』（tutor filter_name value99=全部，counts_as_draw），入手複本獲得疾馳（gain_keyword_hand just_added_hand；原compile僅自身疾馳、抽全部遺失）。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "tutor",
+        "counts_as_draw": true,
+        "filter_name": "魔煌詭智者‧拉斯提",
+        "filter_type": "follower",
+        "source": "deck",
+        "value": 99
+       },
+       {
+        "action_type": "gain_keyword_hand",
+        "keyword": "storm",
+        "target": "just_added_hand"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
+  {
+   "card_ids": [
+    10022210
+   ],
+   "names": [
+    "傳家皇冠",
+    "正統なる王冠"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 倒數4護符；自己從者進入戰場時使其+1/+1（buff_ally target=entered_follower；原compile誤用chosen_my_follower啟發式選最強者）。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "buff_ally",
+        "secondary_value": 1,
+        "target": "entered_follower",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "ally_follower_entered"
+     }
+    ],
+    "countdown": 4,
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
   },
   {
    "card_ids": [
@@ -154,7 +342,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10031210
    ],
@@ -207,7 +395,7 @@
    "reading_notes": "護符且本身土之印。入場曲抽1。消費1策動使自己戰場土之印+1（可重複策動）。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10031310
    ],
@@ -236,7 +424,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10032110
    ],
@@ -245,18 +433,20 @@
     "相貌の魔女・レミラミ"
    ],
    "mode": "replace",
-   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
-   "reading_notes": "線JO255 守護；入場曲土之秘術1召喚守護者巨像；超進化指定自己巨像從者使其進化並+3/+3。",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 本體無守護（守護為召喚物守護者巨像，原override多守護）；入場曲土之秘術1召喚1張守護者巨像3/3守護（summon value=攻3/hp3/secondary=張數1，原寫反）；超進化指定自己巨像從者使其進化並+3/+3（buff filter_trait=巨像+same_target_as_previous同目標）。",
    "effects": {
     "branches": [
      {
       "actions": [
        {
         "action_type": "summon_follower",
-        "secondary_value": 3,
+        "hp_value": 3,
+        "keyword": "ward",
+        "secondary_value": 1,
         "source": "generated",
         "token_name": "守護者巨像",
-        "value": 1
+        "value": 3
        }
       ],
       "condition_threshold": 1,
@@ -272,6 +462,8 @@
        },
        {
         "action_type": "buff_ally",
+        "filter_trait": "巨像",
+        "same_target_as_previous": true,
         "secondary_value": 3,
         "target": "chosen_my_follower",
         "value": 3
@@ -282,13 +474,52 @@
      }
     ],
     "evo_keywords": [],
-    "keywords": [
-     "ward"
-    ],
+    "keywords": [],
     "target_mode": "none"
    }
   },
   {
+   "card_ids": [
+    10032310
+   ],
+   "names": [
+    "爆裂魔法",
+    "イラプション"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 基礎：戰場上全部從者2傷（無條件先結算）；土之秘術1：抽1張（原compile土秘分支吞基礎全體2傷，無土印時全體傷遺失且順序顛倒）。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "all_followers",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ],
+      "condition_threshold": 1,
+      "condition_type": "earth_rite",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
+{
    "card_ids": [
     10041310
    ],
@@ -333,7 +564,7 @@
     "target_mode": "opp_follower"
    }
   },
-  {
+{
    "card_ids": [
     10042110
    ],
@@ -342,8 +573,8 @@
     "猛撃のドラゴンウォーリアー"
    ],
    "mode": "replace",
-   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
-   "reading_notes": "線JO255 [近似]進化指定敵從者4傷、超進化轉變為全部4傷；進化分支以my_super_evolved_state<1抑制超進化時重複，玩家層級判定（本回合已超進化其他從者時進化此卡會誤抑制）。",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 進化指定敵從者4傷、超進化轉變為全部4傷；進化分支以self_super_evolved<1抑制（per-follower：超進化時旗標先設再觸發進化分支故抑制；先前其他從者超進化不誤抑制本卡一般進化，原my_super_evolved_state整局誤抑制）。",
    "effects": {
     "branches": [
      {
@@ -354,7 +585,7 @@
         "value": 4
        }
       ],
-      "condition_metric": "my_super_evolved_state",
+      "condition_metric": "self_super_evolved",
       "condition_op": "<",
       "condition_threshold": 1,
       "condition_type": "threshold",
@@ -377,7 +608,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10042310
    ],
@@ -419,7 +650,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10052110
    ],
@@ -456,6 +687,83 @@
    ],
    "reading_notes": "謝幕曲增加蝙蝠1張到手牌。 Step101：生成的蝙蝠官方90051120為1/1吸血，補keyword=drain（TOKEN_STAT_MAP蝙蝠條目keywords為空，sim原不給吸血）。",
    "source": "Step101 重核（官方原文）"
+  },
+{
+   "card_ids": [
+    10052120
+   ],
+   "names": [
+    "多情的死靈法師",
+    "ラバーズネクロマンサー"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 進化時召喚2張怨靈（1/1疾馳）；超進化時使其（剛召喚怨靈）獲得吸血（gain_keyword target=just_summoned；原compile吸血誤給自身）。超進化同時觸發進化分支先召喚，just_summoned跨分支保留。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "hp_value": 1,
+        "keyword": "storm",
+        "secondary_value": 2,
+        "token_name": "怨靈",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "gain_keyword",
+        "keyword": "drain",
+        "target": "just_summoned"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
+  {
+   "card_ids": [
+    10052310
+   ],
+   "names": [
+    "捕食靈魂",
+    "魂の捕食"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 指定1張自己從者將其破壞，再抽2張（順序destroy→draw；原compile抽牌先行，滿手/牌堆互動錯誤）。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "destroy_follower",
+        "target": "chosen_my_follower"
+       },
+       {
+        "action_type": "draw",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "my_follower"
+   }
   },
   {
    "card_ids": [
@@ -500,7 +808,7 @@
     "target_mode": "my_follower"
    }
   },
-  {
+{
    "card_ids": [
     10061210
    ],
@@ -548,7 +856,7 @@
    "reading_notes": "逐段理解:護符倒數2頂層countdown=2;謝幕曲召喚1張壯麗大神隼(沿用現有4/4);消費2策動使自身倒數-2(adjust_countdown target=self value=-2),倒數歸零觸發謝幕曲。Step87補完:倒數欄位與策動倒數調整皆已表達,無partial。 Step101：召喚的壯麗大神隼官方為4/4疾馳，補keyword=storm。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10062110
    ],
@@ -557,8 +865,8 @@
     "鉄拳の神父"
    ],
    "mode": "replace",
-   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
-   "reading_notes": "線JO255 [近似]進化指定生命<=3敵從者消失、超進化轉變為全部；抑制方式同猛擊的龍族勇士玩家層級近似。",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 進化指定生命<=3敵從者消失、超進化轉變為全部；抑制方式同猛擊的龍族勇士self_super_evolved<1（per-follower，原my_super_evolved_state整局誤抑制）。",
    "effects": {
     "branches": [
      {
@@ -570,7 +878,7 @@
         "value": 1
        }
       ],
-      "condition_metric": "my_super_evolved_state",
+      "condition_metric": "self_super_evolved",
       "condition_op": "<",
       "condition_threshold": 1,
       "condition_type": "threshold",
@@ -593,7 +901,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10062210
    ],
@@ -640,7 +948,7 @@
    "reading_notes": "逐段理解:護符倒數4(頂層countdown)。謝幕曲召喚1張神聖獵鷹2/2(沿用既有身材)。消費1策動使自身倒數-1,可重複。Step87補完:countdown+adjust_countdown取代partial空act。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10072120
    ],
@@ -649,18 +957,20 @@
     "魔鋼の騎兵"
    ],
    "mode": "replace",
-   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
-   "reading_notes": "線JO255 守護；進化召喚1張魔鋼騎兵（4/4守護由token表）；超進化轉變為2張（super分支補1合計2）。",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JS1逐張核對",
+   "reading_notes": "線JS1 守護；進化召喚1張魔鋼騎兵4/4守護（summon value=攻4/hp4/secondary=張數1/keyword=ward，原value/secondary寫反且複本無守護）；超進化轉變為2張（super分支補1，合計2）。複本身分見token_stats登錄。",
    "effects": {
     "branches": [
      {
       "actions": [
        {
         "action_type": "summon_follower",
-        "secondary_value": 4,
+        "hp_value": 4,
+        "keyword": "ward",
+        "secondary_value": 1,
         "source": "generated",
         "token_name": "魔鋼騎兵",
-        "value": 1
+        "value": 4
        }
       ],
       "condition_type": "none",
@@ -670,10 +980,12 @@
       "actions": [
        {
         "action_type": "summon_follower",
-        "secondary_value": 4,
+        "hp_value": 4,
+        "keyword": "ward",
+        "secondary_value": 1,
         "source": "generated",
         "token_name": "魔鋼騎兵",
-        "value": 1
+        "value": 4
        }
       ],
       "condition_type": "none",
@@ -687,7 +999,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10072210
    ],
@@ -733,7 +1045,7 @@
    "reading_notes": "護符。入場曲加1張懸絲人偶到手牌。倒數2:自己回合結束時加1張懸絲人偶。Step87補完:頂層countdown=2,end_of_turn分支去除partial/unsupported,到期破壞由倒數機制處理。 Step101：生成的懸絲人偶官方90071110為1/1突進，兩段生成皆補keyword=rush。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10131320,
     10831310
@@ -767,7 +1079,7 @@
    "reading_notes": "逐段理解:X由2開始,手牌魔力增幅時X+1,指定1張敵從者給X傷。Step87補完:base_value2+spellboost_count*1表達X成長,移除partial。10831310 為 set 10008 同名重印，官方原文與 10131320 完全相同，見於 03/10 牌組各 x3，Step89 補入同一筆覆寫。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg) + Step89: 10831310 同名重印補入同一筆覆寫。"
   },
-  {
+{
    "card_ids": [
     10501110
    ],
@@ -803,7 +1115,7 @@
    "reading_notes": "入場曲若戰場有其他原始消費1卡，自身+1/+1。metric僅計自己其他1費卡（原文戰場可能含敵方，會低估觸發，非無條件誤觸）。 [近似解除 Step140]條件metric僅計自己戰場原始消費1卡（my_other_board_original_cost_1_count），官方「戰場上」含敵方，敵方1費卡在場時會低估觸發；無全場計數metric，無法修。（Step101重核標記） Step140 全場計數 metric 落地。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10503210
    ],
@@ -850,7 +1162,7 @@
    "reading_notes": "逐段理解:護符倒數5;自己使用其他卡片時,若戰場上有其以外原始消費等於所使用卡片原始消費X的卡片,本卡倒數-1;謝幕曲抽2。Step87補完:頂層countdown=5;card_played分支event_other+condition threshold metric=my_other_board_same_cost_as_context>=1,adjust_countdown target=self value=-1;last_words抽2保留。 [Step111D 修復]倒數條件metric改為 field_other_same_cost_as_context：雙邊戰場計數、排除被打出的卡本身（官方 FAQ：僅敵方場上有同費卡亦觸發；另修 event_other None is None 使分支可執行）。殘留：大遊戲世界自身是否計入（1 費出牌時）尚無官方 Q&A，維持排除執行中卡，待 live 驗證。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10511120
    ],
@@ -908,7 +1220,7 @@
    "reading_notes": "入場曲/進化召妖精;自己其他妖精進場敵主戰者1傷。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10512120
    ],
@@ -929,7 +1241,7 @@
    "reading_notes": "突進/必殺/吸血常駐,無分支。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10512310
    ],
@@ -973,7 +1285,7 @@
    "reading_notes": "敵全體從者與敵主戰者1傷;連擊3改為2傷(threshold combo_count<3基礎段/combo>=3)。",
    "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
   },
-  {
+{
    "card_ids": [
     10513110
    ],
@@ -1032,7 +1344,7 @@
    "reading_notes": "入場曲/進化召3妖精;超進化自己全部妖精獲得必殺(filter_trait)。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10514110
    ],
@@ -1092,7 +1404,7 @@
    "reading_notes": "逐段理解:入場曲自身+X/+X,X=連擊數。進化時捨棄全部手牌,再隨機複製敵牌堆6張各1張以非公開加入手牌。超進化時使那些複製卡消費-1。Step87補完:copy_opp_deck_to_hand value=6;超進化cost_reduce_hand target=just_added_hand只減剛入手複製卡。Step153實跑驗證：_last_added_hand 跨 evolve→super_evolve 兩次結算保留，6張複製卡各-1、未誤減其他手牌，解除近似。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10514120
    ],
@@ -1186,7 +1498,7 @@
    "reading_notes": "逐段理解:入場曲三選一(choose_group1):妖精2張入手/回復PP2/對敵全體從者分配總計3點傷害;進化時發動相同三選一(choose_group2)。Step87補完:分配傷害改用distribute_damage value=3 target=all_opp_followers(總量分配,非每隻3傷),移除partial。 Step101：生成的妖精官方90011110為1/1突進，入場曲/進化兩段皆補keyword=rush（TOKEN_STAT_MAP妖精條目keywords為空）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10521110
    ],
@@ -1231,7 +1543,7 @@
    "reading_notes": "入場曲指定手牌捨棄回復3,捨法術改回復6(3+3)。指定捨棄以啟發式近似;無手牌可捨仍回復3近似。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10521120
    ],
@@ -1285,7 +1597,7 @@
    "reading_notes": "入場曲手牌法術2張以上自身+1/+1並獲得守護;進化時閃耀的金幣入手。",
    "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
   },
-  {
+{
    "card_ids": [
     10522110
    ],
@@ -1330,7 +1642,7 @@
    "reading_notes": "突進。抽到此卡時到回合結束消費變3(hand_drawn+set_cost_temp到期);入場曲抽1回復3。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10522120
    ],
@@ -1373,7 +1685,7 @@
    "reading_notes": "自己回合結束手牌法術2張以上敵全體從者5傷;進化加2閃耀的金幣入手。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10522310
    ],
@@ -1417,7 +1729,7 @@
    "reading_notes": "2費法術召喚2張騎士(官方token90021110 0費1/1士兵);爆能強化4改為4張,enhance_below/enhance互斥。",
    "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
   },
-  {
+{
    "card_ids": [
     10523310
    ],
@@ -1468,7 +1780,7 @@
    "reading_notes": "逐段理解:法術增加2張閃耀的金幣入手。爆能強化5改為4張;以額外+2建模總數4,避免重複計算。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10524110
    ],
@@ -1523,7 +1835,7 @@
    "reading_notes": "自己回合結束:未進化敵全體從者7傷;已進化3次隨機1張其他從者或任一主戰者7傷(逐次獨立)。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10524120
    ],
@@ -1591,7 +1903,7 @@
    "reading_notes": "逐段理解:入場曲指定1敵從者消失+閃耀的金幣1張入手。超進化時獲得紋章:麗金花‧雲惠,倒數4,自己回合結束時加閃耀的金幣1張入手(研究定義)。Step87補完:gain_emblem+emblem_countdown4+end_of_turn分支。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10531120
    ],
@@ -1602,17 +1914,8 @@
        {
         "action_type": "dmg_follower",
         "value": 3,
-        "target": "random_opp_follower"
-       },
-       {
-        "action_type": "dmg_follower",
-        "value": 3,
-        "target": "random_opp_follower"
-       },
-       {
-        "action_type": "dmg_follower",
-        "value": 3,
-        "target": "random_opp_follower"
+        "target": "random_opp_follower",
+        "target_count": 3
        },
        {
         "action_type": "spellboost_hand",
@@ -1631,10 +1934,10 @@
    "names": [
     "流動的操符師"
    ],
-   "reading_notes": "入場曲隨機3張敵從者各3傷(逐次獨立抽選,可能重複近似),手牌全部魔力增幅3次。",
+   "reading_notes": "線JS2b修:入場曲隨機3張不重複敵從者各3傷(target_count=3無放回,原3次獨立抽選可重複),手牌全部魔力增幅3次。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10532110
    ],
@@ -1690,12 +1993,22 @@
    "reading_notes": "入場曲獲得紋章(倒數2,謝幕曲全體從者3傷);進化破壞自己同名紋章(destroy_emblem觸發謝幕曲)。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）+specific紋章10532112"
   },
-  {
+{
    "card_ids": [
     10532120
    ],
    "effects": {
     "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "cost_reduce_self",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "hand_spellboost"
+     },
      {
       "actions": [
        {
@@ -1725,10 +2038,10 @@
    "names": [
     "雅韻的俳句詩人"
    ],
-   "reading_notes": "魔力增幅時消費-1由spellboost既有機制;入場曲抽1,謝幕曲手牌全部增幅1次。",
+   "reading_notes": "線JS2b補:魔力增幅時消費-1須hand_spellboost分支cost_reduce_self(原覆寫遺失,僅靠註記);入場曲抽1,謝幕曲手牌全部增幅1次。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10533110
    ],
@@ -1790,7 +2103,7 @@
    "reading_notes": "入場曲召喚2張守護者巨像3/3。常駐:自己巨像從者進場時土之秘術1使其進化。超進化時指定自己場上1張巨像從者獲得疾馳。Step87補完:ally_follower_entered加event_filter_trait=巨像且目標entered_follower;超進化授予加filter_trait=巨像,去除partial。 Step101：召喚的守護者巨像官方為3/3守護，補keyword=ward。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10533310
    ],
@@ -1822,7 +2135,7 @@
    "reading_notes": "法術:自己全部從者各自變身為由自己牌堆複製的隨機1張從者卡(deck_copy)。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10534110
    ],
@@ -1880,7 +2193,7 @@
    "reading_notes": "逐段理解:常駐突進;入場曲獲得永續紋章,同名琳庫露進場時敵主戰者生命上限-2;超進化時增加10張同名到牌堆。Step87補完:gain_emblem永續+ally_follower_entered/event_filter_name琳庫露/set_leader_max_hp-2 side opp,超進化add_to_deck10。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10534120
    ],
@@ -1935,7 +2248,7 @@
    "reading_notes": "逐段理解:魔力增幅時此卡消費-1(手牌中累積);入場曲指定1張敵從者10傷;進化時指定戰場上其他1張從者變身壯麗大神隼。Step87補完:hand_spellboost分支cost_reduce_self value=1;進化變身改target=chosen_other_any_follower排除自身,壯麗大神隼身材沿用既有查表4/4。 Step101：變身的壯麗大神隼官方為4/4疾馳，補keyword=storm。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10541110
    ],
@@ -1957,7 +2270,7 @@
        {
         "action_type": "dmg_follower",
         "target": "chosen_opp_follower",
-        "target_count": 2,
+        "target_count": 1,
         "value": 5
        }
       ],
@@ -1973,10 +2286,10 @@
    "names": [
     "湧水的汲取者"
    ],
-   "reading_notes": "進化時指定1敵從者5傷;超進化時改為2張(target_count=2多指定)。",
+   "reading_notes": "線JS2b修:進化時指定1敵從者5傷;超進化同時觸發進化時,超進化分支只補第2張(target_count=1),合計2張非3張。",
    "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
   },
-  {
+{
    "card_ids": [
     10541120
    ],
@@ -2020,6 +2333,43 @@
    "reading_notes": "入場曲召滄海虎鯨;自己其他海洋從者進場回復2。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
+ {
+  "card_ids": [
+   10541310
+  ],
+  "effects": {
+   "branches": [
+    {
+     "actions": [
+      {
+       "action_type": "tutor",
+       "counts_as_draw": true,
+       "filter_type": "follower",
+       "value": 1
+      },
+      {
+       "action_type": "dmg_follower",
+       "target": "random_opp_follower",
+       "value": 1,
+       "value_source": "last_drawn_cost"
+      }
+     ],
+     "condition_type": "none",
+     "trigger": "fanfare"
+    }
+   ],
+   "evo_keywords": [],
+   "keywords": [],
+   "target_mode": "none"
+  },
+  "mode": "replace",
+  "names": [
+   "波搖花的裁斷",
+   "波揺花の断裁"
+  ],
+  "reading_notes": "法術3費:由牌堆抽1張從者(counts_as_draw),隨機敵從者X傷,X=所抽卡消費值(last_drawn_cost);牌堆無從者未抽到X=0(sim線JS3清除last_drawn殘留)。費用為印刷消費或有效費用未查證,維持印刷。",
+  "source": "官方 CardList API 日文原文 2026-12-15 實抓 + 10005後半稽核(cht語意) 線JS3逐張人工編寫;cht卡名未實抓以card_id為準、日文名並列"
+ },
   {
    "card_ids": [
     10543110
@@ -2061,7 +2411,7 @@
    "reading_notes": "超進化使自己牌堆消費1/3/5/7/9全部消失,對敵全體從者分配X傷(X=消失張數)。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10543310
    ],
@@ -2111,7 +2461,7 @@
    "reading_notes": "逐段理解:法術使用時發動2次隨機1張敵從者2傷(兩次獨立隨機,可同目標,故兩筆action各target_count=1)。覺醒已發動(PP上限>=7)時額外敵主戰者2傷。無指定目標。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10544110
    ],
@@ -2179,7 +2529,7 @@
    "reading_notes": "逐段理解:常駐守護。自己回合結束時進化前:隨機2張敵從者各8傷+自己主戰者回復8;進化後:敵主戰者8傷。進化時自身失去守護、獲得威懾。Step87補完:end_of_turn兩branch分別unevolved_only/evolved_only。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10544120
    ],
@@ -2269,7 +2619,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10551310
    ],
@@ -2303,7 +2653,7 @@
    "reading_notes": "指定1敵從者5傷,增加1張奧夜花的開戰到自己牌堆。",
    "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
   },
-  {
+{
    "card_ids": [
     10552120
    ],
@@ -2355,7 +2705,7 @@
    "reading_notes": "入場曲/進化指定敵從者到敵回合結束無法攻擊從者或主戰者,抽1。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10553110
    ],
@@ -2418,7 +2768,7 @@
    "reading_notes": "入場曲全部其他從者變身骷髏士兵;骷髏士兵被破壞時回復1(雙方監視);進化全部其他從者1傷。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10553310
    ],
@@ -2477,7 +2827,7 @@
    "reading_notes": "法術獲得紋章(倒數2):自己回合結束抽1,隨後手牌同消費4張以上召骷髏士兵並使其獲得守護。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）+specific紋章10553312"
   },
-  {
+{
    "card_ids": [
     10554110
    ],
@@ -2501,8 +2851,9 @@
       "actions": [
        {
         "action_type": "destroy_follower",
-        "value": 6,
-        "target": "random_other_any_follower"
+        "value": 0,
+        "target": "random_other_any_follower",
+        "target_count": 6
        }
       ],
       "condition_type": "none",
@@ -2544,10 +2895,10 @@
    "names": [
     "饜足《戀人與節制》‧米路緹歐＆盧澤"
    ],
-   "reading_notes": "入場曲亡者召還4+2;進化隨機破壞6張其他從者;超進化紋章:不發動自己從者入場曲/爆能強化(抑制fanfare,爆能PP不退近似),使用從者卡時使其進化。",
+   "reading_notes": "入場曲亡者召還4+2;進化隨機破壞6張其他從者(線JS3:value6誤作傷害值只破壞1張,改target_count=6);超進化紋章:不發動自己從者入場曲/爆能強化(抑制fanfare,爆能PP不退近似),使用從者卡時使其進化。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）+specific紋章10554112"
   },
-  {
+{
    "card_ids": [
     10554120
    ],
@@ -2693,6 +3044,40 @@
    "reading_notes": "入場曲/超進化發動2次:全部手牌回牌堆抽X(X=返回張數),隨後手牌同消費4張以上敵全體從者與敵主戰者4傷。shuffle value99洗全部(執行卡不在手牌)。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
+ {
+  "card_ids": [
+   10561310
+  ],
+  "effects": {
+   "branches": [
+    {
+     "actions": [
+      {
+       "action_type": "shuffle_hand_to_deck",
+       "random_choice": true,
+       "value": 1
+      },
+      {
+       "action_type": "draw",
+       "value": 3
+      }
+     ],
+     "condition_type": "none",
+     "trigger": "fanfare"
+    }
+   ],
+   "evo_keywords": [],
+   "keywords": [],
+   "target_mode": "none"
+  },
+  "mode": "replace",
+  "names": [
+   "霧卷花之激憤",
+   "霧巻花の激憤"
+  ],
+  "reading_notes": "法術3費:自己手牌隨機1張返回牌堆,抽3張。compile原只抽3、洗回靜默遺失。shuffle random_choice真隨機。",
+  "source": "官方 CardList API 日文原文 2026-12-15 實抓 + 10005後半稽核(cht語意) 線JS3逐張人工編寫;cht卡名未實抓以card_id為準、日文名並列"
+ },
   {
    "card_ids": [
     10562110
@@ -2724,10 +3109,10 @@
    "names": [
     "堅定不移的聖騎士"
    ],
-   "reading_notes": "守護。入場曲召3張同名到自己場(召喚不觸發入場曲)。",
+   "reading_notes": "守護。入場曲召3張同名到自己場(召喚不觸發入場曲);線JS3 sim同名召喚複製來源身分(8費/主教class6/守護/入場曲效果),回手重打不落token佔位。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10562120
    ],
@@ -2776,7 +3161,7 @@
    "reading_notes": "入場曲/進化抽1;自己回合自己抽牌時敵全體從者1傷。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10563110
    ],
@@ -2841,6 +3226,56 @@
    "reading_notes": "守護。入場曲/進化/超進化回復1;自己回合主戰者回復時召純淨白狐。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
+ {
+  "card_ids": [
+   10563210
+  ],
+  "effects": {
+   "branches": [
+    {
+     "actions": [
+      {
+       "action_type": "dmg_follower",
+       "target": "chosen_opp_follower",
+       "value": 5
+      }
+     ],
+     "condition_type": "none",
+     "trigger": "fanfare"
+    },
+    {
+     "actions": [
+      {
+       "action_type": "destroy_amulet",
+       "target": "self",
+       "value": 0
+      },
+      {
+       "action_type": "shuffle_hand_to_deck",
+       "random_choice": true,
+       "value": 2
+      },
+      {
+       "action_type": "draw",
+       "value": 2
+      }
+     ],
+     "condition_type": "none",
+     "trigger": "act"
+    }
+   ],
+   "evo_keywords": [],
+   "keywords": [],
+   "target_mode": "opp_follower"
+  },
+  "mode": "replace",
+  "names": [
+   "堅固的霧卷花",
+   "堅固なる霧巻花"
+  ],
+  "reading_notes": "護符3費:入場曲指定敵從者5傷(target_mode=opp_follower);策動破壞自身,手牌隨機2張返回牌堆抽2。compile原策動只抽2、洗回與自毀遺失。",
+  "source": "官方 CardList API 日文原文 2026-12-15 實抓 + 10005後半稽核(cht語意) 線JS3逐張人工編寫;cht卡名未實抓以card_id為準、日文名並列"
+ },
   {
    "card_ids": [
     10564110
@@ -2904,7 +3339,7 @@
    "reading_notes": "入場曲模式二選一:1自身進化/2隨機其他守護進化前從者進化並+1/+1;守護;自己回合結束若已進化全體其他從者-1/-1。",
    "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
   },
-  {
+{
    "card_ids": [
     10564120
    ],
@@ -2921,9 +3356,9 @@
           "actions": [
            {
             "action_type": "summon_follower",
-            "value": 1,
+            "value": 0,
             "secondary_value": 1,
-            "hp_value": 3,
+            "hp_value": 0,
             "token_names": [
              "純淨白狐",
              "神聖獵鷹"
@@ -2945,9 +3380,9 @@
           "actions": [
            {
             "action_type": "summon_follower",
-            "value": 1,
+            "value": 0,
             "secondary_value": 1,
-            "hp_value": 3,
+            "hp_value": 0,
             "side": "opp",
             "token_names": [
              "純淨白狐",
@@ -2993,9 +3428,61 @@
    "names": [
     "霧卷花‧九喜代"
    ],
-   "reading_notes": "突進。入場曲獲得紋章,隨機2手牌回牌堆抽2。紋章:自己回合抽到消費1/3/5隨機召白狐或獵鷹到自己場,2/4/6召到敵場。token_names隨機擇一身材以白狐1/3佔位,獵鷹2/2疾馳由token表覆寫。",
+   "reading_notes": "突進。入場曲獲得紋章,隨機2手牌回牌堆抽2。紋章:自己回合抽到消費1/3/5隨機召白狐或獵鷹到自己場,2/4/6召到敵場。token_names隨機擇一,線JS3改value/hp_value=0由token表取各自真身材(白狐2費1/3守護/獵鷹3費2/2疾馳;舊明文1/3使獵鷹變1/3)。shuffle random_choice由sim rng真隨機(線JS3)。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）+specific紋章10564122"
   },
+ {
+  "card_ids": [
+   10571110
+  ],
+  "effects": {
+   "branches": [
+    {
+     "actions": [
+      {
+       "action_type": "summon_follower",
+       "hp_value": 0,
+       "secondary_value": 1,
+       "token_name": "改良型‧懸絲人偶",
+       "value": 0
+      },
+      {
+       "action_type": "summon_follower",
+       "hp_value": 0,
+       "secondary_value": 1,
+       "token_name": "懸絲人偶",
+       "value": 0
+      }
+     ],
+     "condition_type": "none",
+     "trigger": "fanfare"
+    },
+    {
+     "actions": [
+      {
+       "action_type": "gain_keyword",
+       "keyword": "storm",
+       "target": "just_summoned_all",
+       "value": 0
+      }
+     ],
+     "condition_threshold": 7,
+     "condition_type": "enhance",
+     "trigger": "fanfare"
+    }
+   ],
+   "evo_keywords": [],
+   "keywords": [],
+   "target_mode": "none"
+  },
+  "mode": "replace",
+  "names": [
+   "舞台製作者",
+   "ステージメーカー"
+  ],
+  "reading_notes": "從者4費3/3:入場曲召改良型懸絲人偶(1費3/3突進)+懸絲人偶(0費1/1突進)各1(value/hp=0由token表取身材/特徵15/敵回合結束自毀);爆能強化7剛召喚兩人偶皆疾馳(gain_keyword storm just_summoned_all)。compile原基礎段併入爆能段、疾馳只給最後批次。",
+  "source": "官方 CardList API 日文原文 2026-12-15 實抓 + 10005後半稽核(cht語意) 線JS3逐張人工編寫;cht卡名未實抓以card_id為準、日文名並列"
+ },
   {
    "card_ids": [
     10571120
@@ -3007,7 +3494,8 @@
        {
         "action_type": "tutor",
         "value": 1,
-        "filter_type": "spell"
+        "filter_type": "spell",
+        "counts_as_draw": true
        }
       ],
       "condition_type": "none",
@@ -3032,10 +3520,10 @@
    "names": [
     "花綻的技職者"
    ],
-   "reading_notes": "入場曲抽1張法術;自己使用法術時敵全體從者3傷。",
+   "reading_notes": "入場曲由牌堆抽1張法術(線JS3補counts_as_draw:計抽牌/觸發card_drawn/滿手燒牌);自己使用法術時敵全體從者3傷。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10572110
    ],
@@ -3079,6 +3567,41 @@
    "reading_notes": "入場曲加破滅的創造物β入手;超進化指定手牌消費5以下創造物從者複製召喚1張。指定以隨機合規手牌近似,複製不耗手牌原卡(hand_copy)。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
+ {
+  "card_ids": [
+   10572310
+  ],
+  "effects": {
+   "branches": [
+    {
+     "actions": [
+      {
+       "action_type": "discard_hand",
+       "value": 1
+      },
+      {
+       "action_type": "copy_from_destroyed",
+       "distinct_name": true,
+       "filter_type": "follower",
+       "value": 2
+      }
+     ],
+     "condition_type": "none",
+     "trigger": "fanfare"
+    }
+   ],
+   "evo_keywords": [],
+   "keywords": [],
+   "target_mode": "none"
+  },
+  "mode": "replace",
+  "names": [
+   "復活調律",
+   "リヴァイブチューニング"
+  ],
+  "reading_notes": "法術1費:指定捨棄1張手牌(sim啟發式選牌近似玩家指定);隨機2種本次對戰自己已被破壞從者同名卡各1張非公開入手(copy_from_destroyed distinct_name value=2 filter follower;捨棄者非破壞不入池)。compile原只捨棄、入手遺失。",
+  "source": "官方 CardList API 日文原文 2026-12-15 實抓 + 10005後半稽核(cht語意) 線JS3逐張人工編寫;cht卡名未實抓以card_id為準、日文名並列"
+ },
   {
    "card_ids": [
     10573110
@@ -3121,7 +3644,7 @@
    "reading_notes": "突進。入場曲回復PP X(X=其他從者數=my_board-1);謝幕曲抽2。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
-  {
+{
    "card_ids": [
     10573310
    ],
@@ -3134,7 +3657,7 @@
        {
         "action_type": "transform_follower",
         "hp_value": 3,
-        "target": "chosen_any_follower",
+        "target": "chosen_any_card",
         "token_name": "伊萬里的小鬼",
         "value": 3,
         "keyword": "rush"
@@ -3149,17 +3672,17 @@
      }
     ],
     "keywords": [],
-    "target_mode": "none"
+    "target_mode": "any_card"
    },
    "mode": "replace",
    "names": [
     "誠心的盡小花",
     "誠心なる尽小花"
    ],
-   "reading_notes": "法術指定戰場上任意1卡變身伊萬里的小鬼（官方90074140：3/3突進，Step101修正value/hp_value為3並補keyword=rush）；target_mode無any選項填none，action指定chosen_any_follower。",
+   "reading_notes": "法術指定戰場上任意1卡變身伊萬里的小鬼（官方90074140：3/3突進，Step101修正value/hp_value為3並補keyword=rush）；線JS3:官方指定戰場上任意1卡含護符,target_mode=any_card、action target=chosen_any_card(sim AE254護符變身已支援)。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10574110
    ],
@@ -3285,7 +3808,7 @@
    "reading_notes": "潛行。自己回合結束已進化使敵方獲得紋章(倒數3)自身消失;自己回合開始隨機未發動1項:手牌全部消費-1到回合結束/全部從者+2+2/回復3。紋章持有者回合開始隨機未發動:手牌全部消費+1到回合結束/全部從者-2-2/主戰者3傷。",
    "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）+specific紋章10574112"
   },
-  {
+{
    "card_ids": [
     10574120
    ],
@@ -3351,7 +3874,7 @@
    "reading_notes": "逐段理解:入場曲指定捨棄手牌1張(sim近似選擇)後抽1張法術。自己使用法術時若本卡已進化召喚伊萬里的小鬼3/3(沿用身材),以evolved_only限定。超進化時抽2種消費1法術。Step87補完:evolved_only取代unsupported。 Step101：召喚的伊萬里的小鬼官方90074140為3/3突進，身材3/3已正確，補keyword=rush（TOKEN_STAT_MAP無此條目，sim原不給關鍵字）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10601110
    ],
@@ -3380,7 +3903,7 @@
    "reading_notes": "逐段理解：常駐無關鍵字；謝幕曲給予敵方主戰者1點傷害（dmg_face value=1）。進化文同。官方原文：official_cht/ja 10601110，技能『謝幕曲 給予敵方主戰者1點傷害。』[Step101 重核：日文名修正 混濁の民 → 混濁せし民（official_ja 10601110）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10601120
    ],
@@ -3411,7 +3934,7 @@
    "reading_notes": "逐段理解：常駐必殺；入場曲消滅1張指定敵方戰場上的從者。進化文同。官方原文：official_cht/ja 10601120。[Step101 重核：日文名修正 忍び寄る接近者 → 這い寄られし者（official_ja 10601120）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10602210
    ],
@@ -3439,7 +3962,7 @@
    "reading_notes": "[近似] 逐段理解:[策動]指定1張自己手牌中的卡片,使其變身為由敵方牌堆中複製的隨機1張卡片。寫法:act 觸發,transform_hand_card value=1。手牌指定無動作編碼槽,sim 以 filter 過濾後取印刷費用最低者近似玩家選擇(同費用隨機);敵牌堆或手牌為空時 no-op。官方 Q&A:手牌為 0 張時仍可策動,無可變身卡片故無效果,與 no-op 一致。無其他效果。[Step101 重核：補 [近似] 標記；內容不變——手牌指定變身為 sim 取印刷費用最低者近似玩家選擇，終驗複查。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10603110
    ],
@@ -3476,7 +3999,7 @@
    "reading_notes": "逐段理解:[入場曲]使這張卡片由疾馳、必殺、威懾、吸血、光紋、障壁中隨機獲得 3 個能力。寫法:fanfare 觸發,gain_random_keywords value=3,keyword_pool=[storm, bane, intimidate, drain, light_rune, barrier],target=self,sim 無放回隨機抽取 3 個授予此從者。無其他效果。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     10603210
    ],
@@ -3508,7 +4031,7 @@
    "reading_notes": "護符倒數2。自己回合結束給戰場全部非獵境者從者2傷。Step87補完:頂層countdown=2;非獵境者以filter_exclude_trait=獵境者標記(主代理加欄位/sim支援),去除partial。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10604110
    ],
@@ -3623,7 +4146,7 @@
    "reading_notes": "逐段理解:[入場曲]由 4 個能力中隨機發動 2 個:(1)隨機破壞 1 張敵方戰場上的從者卡;(2)給予敵方主戰者 2 點傷害;(3)回復自己的 PP 2 點;(4)使這張卡片 +4/+4,並使這張卡片的[入場曲]發動。[超進化時]發動與[入場曲]相同的能力。寫法:fanfare 與 super_evolve 各 4 個分支,皆 random_group=1、random_pick=2,sim 無放回隨機抽 2 個執行;分支 (4) 同一分支內先 buff_self +4/+4 再 trigger_fanfare,重發全部 fanfare 分支並重新隨機挑選,遞迴以 _trigger_depth < 8 為上限;超進化分支的 (4) 同樣用 trigger_fanfare,重發的是入場曲。超進化時獨立重抽 2 個,與入場曲抽選無關。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     10611110
    ],
@@ -3670,7 +4193,7 @@
    "reading_notes": "逐段理解：入場曲將1張『新綠的妖精』（2費1/1從者）加入手牌；進化時召喚1張『新綠的妖精』。官方原文：official_cht/ja 10611110。[Step101 重核：日文名修正 慈しみの森の住人 → 慈育の森人（official_ja 10611110）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10611310
    ],
@@ -3707,7 +4230,7 @@
    "reading_notes": "逐段理解：法術，入場曲給予所有敵方戰場上的從者4點傷害，並召喚2張『新綠的妖精』（2費1/1）。官方原文：official_cht/ja 10611310。[Step101 重核：日文名修正 天槍の授与 → 天槍授与（official_ja 10611310）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10612110
    ],
@@ -3740,7 +4263,7 @@
    "reading_notes": "逐段理解：入場曲將1張『新綠的妖精』（2費1/1）加入手牌。進化文同（無進化效果）。官方原文：official_cht/ja 10612110。[Step101 重核：日文名修正 慈顔の推進者 → 慈顔の担い手（official_ja 10612110）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10612310
    ],
@@ -3779,7 +4302,7 @@
    "reading_notes": "逐段理解：5費法術。於手牌中發動：自己的從者進化時，使這張卡片消費-1（hand_ally_evolved+cost_reduce_self，Step141 手牌觸發、Step151 補寫）；入場曲抽2張牌。官方原文：official_cht/ja 10612310（大輪への献上：手札で働く。自分のフォロワーが進化したとき、これのコストを-1する。自分のデッキから2枚を引く）。",
    "source": "Step151 補寫（官方原文 official_cht/ja 10612310）"
   },
-  {
+{
    "card_ids": [
     10613110
    ],
@@ -3822,7 +4345,7 @@
    "reading_notes": "逐段理解：入場曲召喚1張『新綠的妖精』（2費1/1）；自己的從者進化時，回復自己的主戰者1點生命（ally_evolved + heal）。官方原文：official_cht/ja 10613110。[Step101 重核：日文名修正 慈恵の親信 → 慈恵の側近（official_ja 10613110）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10613310
    ],
@@ -3867,7 +4390,7 @@
    "reading_notes": "逐段理解：法術入場曲2選1（choose_group=1，sim 擇優）：消滅1張攻擊力最大的敵方從者，或召喚1張『新綠的妖精』（2費1/1）。官方原文：official_cht/ja 10613310。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step94"
   },
-  {
+{
    "card_ids": [
     10614110
    ],
@@ -3911,7 +4434,7 @@
    "reading_notes": "逐段理解：1回合中可進行2次攻擊（attack_count=2，沿用 10924120 前例）；入場曲召喚3張『新綠的妖精』（2費1/1）；超進化時消滅1張指定敵方戰場上的從者。進化文同（無進化效果）。官方原文：official_cht/ja 10614110。[Step101 重核：日文名修正 慈愛の凛花・オルティニア → 慈愛の凛華・オルテニア（official_ja 10614110）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10614120
    ],
@@ -3980,7 +4503,7 @@
    "reading_notes": "逐段理解:常駐吸血;入場曲信仰值-10、加1張天槍的深淵入手,並使信仰獲得永續能力:自己從者進化時敵主戰者1傷;場上時自己從者進化信仰+1。Step87補完:信仰能力以gain_emblem永續(ally_evolved打臉1),場上ally_evolved gain_faith1。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10622120
    ],
@@ -4012,7 +4535,7 @@
    "reading_notes": "逐段理解：常駐疾馳；入場曲消滅所有體力為1的敵方戰場上的從者（all_opp_followers + filter_hp_max=1）。官方原文：official_cht/ja 10622120。[Step101 重核：日文名修正 器用な猫の船員 → キャットネイビー（official_ja 10622120）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10622310
    ],
@@ -4071,7 +4594,7 @@
    "reading_notes": "逐段理解：法術（1費），使用時獲得『紋章：威武行軍』（倒數2）；【爆能強化_3】使自己的『紋章：威武行軍』倒數回合數+2。紋章效果（Game8 紋章一覽：自分がカードをエンハンスでプレイしたとき、『勇烈の兵士』1枚を自分の場に出す）：自己以爆能強化打出卡片時，召喚1張『勇烈の兵士』到戰場上。寫法：gain_emblem emblem_countdown=2，紋章分支 trigger=enhance_played（10624120 前例：sim 於爆能分支執行時分派 enhance_played，護符／紋章同收）；召喚體勇烈的士兵官方 2費2/2【突進】（official_cht/ja 10621110 勇烈の兵士），summon_follower value=2／hp_value=2／secondary_value=1／keyword=rush（10624110 前例），token_stats 亦補同條目。爆能分支：condition_type=enhance threshold=3 + adjust_countdown filter_name=紋章：威武行軍 value=2（10744120 龍谷的古龍前例）。已知 sim 限制：enhance_played 只在被打出的卡自身帶有爆能分支且條件通過時分派；無爆能分支的卡以高費打出時紋章不發動（既有 sim 限制，本次不擴範圍）。官方原文：official_cht/ja 10622310。",
    "source": "Step103 官方原文＋紋章對照表（Game8）"
   },
-  {
+{
    "card_ids": [
     10624110
    ],
@@ -4168,7 +4691,7 @@
    "reading_notes": "逐段理解:入場曲召喚勇烈的士兵1使其必殺;爆能7額外召喚勇烈的士兵1使其吸血;爆能8額外召喚勇烈的士兵1使其疾馳;超進化時自己其他從者全體+1/+1。Step87補完:三段召喚與關鍵字授予合併同分支,gain_keyword target=just_summoned精確作用於剛召喚的士兵(bane/drain/storm),身材沿用2/2。 Step101：召喚的勇烈的士兵官方為2/2突進，三段召喚皆補keyword=rush。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10624120
    ],
@@ -4242,7 +4765,7 @@
    "reading_notes": "逐段理解:入場曲加1張天劍的深淵入手。場上時自己以爆能強化使用卡片時信仰+1。進化時信仰值-5,並使信仰獲得常駐能力:以爆能強化使用卡片時自己全體從者+1/+1。Step87補完:enhance_played branch gain_faith 1;進化信仰能力以gain_emblem永續(emblem_countdown=-1,token_name=伊朵梅塔信仰)內含enhance_played全體+1/+1。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10631120
    ],
@@ -4286,7 +4809,7 @@
    "reading_notes": "逐段理解：入場曲召喚1張『商隊猛瑪象』（7費10/10）；超進化時，使自己戰場上的其他從者獲得疾馳。官方原文：official_cht/ja 10631120。[Step101 重核：日文名修正 空想の図書管理者 → 空想の司書（official_ja 10631120）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10631310
    ],
@@ -4319,7 +4842,7 @@
    "reading_notes": "逐段理解：法術入場曲召喚2張『天晶的魔手』（1費1/1）。官方原文：official_cht/ja 10631310。[Step101 重核：日文名修正 天晶の授与 → 天晶授与（official_ja 10631310）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10632110
    ],
@@ -4363,7 +4886,7 @@
    "reading_notes": "逐段理解：入場曲召喚2張『天晶的魔手』（1費1/1）；每當1張『天晶的魔手』入場時，回復自己的主戰者1點生命（ally_follower_entered + event_filter_name=天晶的魔手，sim 以 _card_filter_ok 支援此過濾）。官方原文：official_cht/ja 10632110。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step94"
   },
-  {
+{
    "card_ids": [
     10632120
    ],
@@ -4409,7 +4932,7 @@
    "reading_notes": "逐段理解：常駐疾馳；強化6（以6費打出，原3費；threshold=爆能費用，sim 扣差額 PP）時召喚2張『歷險魔法書』（3費3/3，沿用 10523310 的 enhance 分支前例）；謝幕曲使自己手牌中全部的卡片魔力增幅1次。官方原文：official_cht/ja 10632120。[Step101 重核：日文名修正 冒険の魔導書 → ベンチャーグリモワール（official_ja 10632120）。][Step101 重核：原註「消費6→8費」與官方爆能強化語義不符（爆能強化_6=以6費打出，非原費+6），已修正註述；入場曲／謝幕曲動作不變。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10633110
    ],
@@ -4455,7 +4978,7 @@
    "reading_notes": "逐段理解：入場曲召喚2張『天晶的魔手』（1費1/1）；進化時，使自己戰場上所有『天晶的魔手』的攻擊力+1（buff_follower + filter_name 篩選）。官方原文：official_cht/ja 10633110。[Step101 重核：日文名修正 魔意の教師 → 魔酔の教師（official_ja 10633110）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10634110
    ],
@@ -4518,7 +5041,7 @@
    "reading_notes": "逐段理解:常駐吸血;入場曲召喚2張天晶的魔手(沿用1/1);超進化時獲得永續紋章:魔戀的愛慕‧希姆。紋章:天晶的魔手攻擊時該攻擊者永久+1/+0(ally_attack event_filter_name=天晶的魔手,entered_follower為攻擊者context,duration=permanent)。Step87補完:gain_emblem表達紋章,無partial。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10634120
    ],
@@ -4536,7 +5059,7 @@
        },
        {
         "action_type": "gain_keyword",
-        "keyword": "rush",
+        "keyword": "storm",
         "target": "just_summoned"
        }
       ],
@@ -4578,10 +5101,10 @@
     "古老天晶‧卡邇基登斯拉",
     "旧き天晶・カルギデンスラ"
    ],
-   "reading_notes": "逐段理解：於手牌中發動：自己的『天晶的魔手』進場時，使這張卡片消費-1（hand_ally_entered+event_filter_name，Step152 補寫）；入場曲召喚2張『天晶的魔手』（1費1/1）並使其獲得疾馳；進化時將1張『天晶的深淵』（6費法術，official_cht 90034330，覆寫已寫）加入手牌。官方原文：official_cht/ja 10634120。",
+   "reading_notes": "逐段理解：於手牌中發動：自己的『天晶的魔手』進場時，使這張卡片消費-1（hand_ally_entered+event_filter_name，Step152 補寫）；入場曲召喚2張『天晶的魔手』（1費1/1）並使其獲得疾馳（gain_keyword storm，線JT255 修正原誤寫 rush）；進化時將1張『天晶的深淵』（6費法術，official_cht 90034330，覆寫已寫）加入手牌。官方原文：official_cht/ja 10634120。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10641110
    ],
@@ -4622,7 +5145,7 @@
    "reading_notes": "逐段理解:入場曲指定自己手牌1張捨棄(玩家選擇,discard_hand啟發式捨最高費近似註明)。謝幕曲抽2。無條件。 [近似]入場曲指定捨棄由玩家選擇，discard_hand在sim為啟發式捨最高費（Step161），無法表達玩家指定。（Step101重核標記）",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10641120
    ],
@@ -4666,7 +5189,7 @@
    "reading_notes": "逐段理解：強化6（以6費打出，原2費；threshold=爆能費用，sim 扣差額 PP）時召喚2張『熟成的海魚』（2費2/2）；謝幕曲回復自己的主戰者1點生命。官方原文：official_cht/ja 10641120。[Step101 重核：日文名修正 熟れた海の魚 → 完熟の海魚（official_ja 10641120）。][Step101 重核：原註「消費4→6費」與官方爆能強化語義不符（爆能強化_6=以6費打出），已修正註述；動作不變。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10641310
    ],
@@ -4713,7 +5236,7 @@
    "reading_notes": "逐段理解:法術指定自己1從者+2/+2。被捨棄時若此卡消費為4,加1張授予天刀入手且消費變2。Step87補完:discarded觸發+self_cost==4條件+generated_cost2。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10642110
    ],
@@ -4742,10 +5265,10 @@
     "瞬斷的劍聖",
     "即断の剣聖"
    ],
-   "reading_notes": "逐段理解：常駐疾馳、守護之壁；入場曲捨棄1張自己的手牌（discard_hand 隨機捨棄）。官方原文：official_cht/ja 10642110。[Step101 重核：日文名修正 瞬断の剣聖 → 即断の剣聖（official_ja 10642110）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "逐段理解：常駐突進、障壁；入場曲指定1張自己手牌中的卡片將其捨棄（discard_hand）。[近似] 指定捨棄無出牌槽位，sim 以啟發式捨費用最高者近似玩家指定（非隨機，線JT255 更正原誤述）。官方原文：official_cht/ja 10642110。[Step101 重核：日文名修正 瞬断の剣聖 → 即断の剣聖（official_ja 10642110）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10642120
    ],
@@ -4799,7 +5322,7 @@
    "reading_notes": "逐段理解：進化時給予所有敵方戰場上的從者3點傷害，並給予敵方主戰者3點傷害。自己的回合結束時使這張卡片進化：end_of_turn 分支以 threshold self_evolved==0 為條件，內嵌進化動作與傷害——未進化時自動進化並發動傷害；已進化者條件不成立不重複發動；手動進化只走 evolve 分支（evolve_follower 動作本身不觸發進化分支），故兩路徑不重複。官方原文：official_cht/ja 10642120。[Step101 重核：日文名修正 棘の龍 → スパイクドラゴン（official_ja 10642120）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     10642310
@@ -4830,10 +5353,10 @@
     "赤色奔流",
     "赤色流し"
    ],
-   "reading_notes": "逐段理解：法術入場曲捨棄1張自己的手牌，並消滅1張指定敵方戰場上的從者。官方原文：official_cht/ja 10642310。[Step101 重核：日文名修正 赤色の奔流 → 赤色流し（official_ja 10642310）。]",
+   "reading_notes": "逐段理解：法術指定1張自己手牌中的卡片將其捨棄，並指定1張敵方戰場上的從者卡將其破壞。[近似] 指定捨棄無出牌槽位，sim 以啟發式捨費用最高者近似玩家指定（線JT255 補標）。官方原文：official_cht/ja 10642310。[Step101 重核：日文名修正 赤色の奔流 → 赤色流し（official_ja 10642310）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10643110
    ],
@@ -4882,10 +5405,10 @@
     "阻斷的龍鬥士",
     "遮断の竜闘士"
    ],
-   "reading_notes": "逐段理解：常駐守護、守護之壁；入場曲與進化時皆捨棄1張自己的手牌，並隨機給予1張敵方戰場上的從者6點傷害（進化分支沿用 10863110 的入場曲／進化時複寫前例）。官方原文：official_cht/ja 10643110。【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "逐段理解：常駐守護、障壁；入場曲與進化時皆指定1張自己手牌中的卡片將其捨棄，[近似] 指定捨棄無出牌槽位，sim 以啟發式捨費用最高者近似玩家指定（線JT255 補標）；並隨機給予1張敵方戰場上的從者6點傷害（進化分支沿用 10863110 的入場曲／進化時複寫前例）。官方原文：official_cht/ja 10643110。【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10643310
    ],
@@ -4951,7 +5474,7 @@
    "reading_notes": "逐段理解：法術入場曲給予所有敵方戰場上的從者等同於這張卡片消費的傷害（dmg_all_opp value_source=self_cost）。被捨棄時：消費7則複製1張入牌並減費2（→5費），消費5則複製1張入牌並減費4（→3費，因 copy_to_hand 會先清除減費回到基準7費；copy_to_hand 複製完整卡片含效果，故複製卡可繼續連鎖；Step91 的 copy_to_hand 會登記 _last_added_hand 使同分支 cost_reduce_hand target=just_added_hand 命中複製卡）。限制：just_added_hand 以內容比對，手牌已有完全相同的卡時亦會被減費（Step91 已知限制）。官方原文：official_cht/ja 10643310。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step94"
   },
-  {
+{
    "card_ids": [
     10644110
    ],
@@ -4996,7 +5519,7 @@
    "reading_notes": "逐段理解:常駐疾馳/必殺;光紋以keywords light_rune＋頂層light_rune=true建模（Step101修正，Step86筆記稱無對應keyword已過時）。入場曲指定自己手牌1張捨棄(玩家選擇,schema discard_hand隨機近似,註明)+增加2張赤色奔流入手。重複出現於兩牌組,僅一筆。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10644120
    ],
@@ -5062,7 +5585,7 @@
    "reading_notes": "常駐必殺。當此卡被捨棄時召喚1張同名古老天刀‧沃拉萊0/2。進化時加1張天刀的深淵入手;超進化時改為3張,因超進化同時觸發evolve分支,超進化分支以額外+2建模總數3。Step87補完:捨棄觸發改trigger=discarded,去除partial/unsupported。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10651120
    ],
@@ -5097,7 +5620,7 @@
    "reading_notes": "逐段理解：常駐疾馳；謝幕曲將1張『怨靈』（1費1/1從者）加入自己的手牌。官方原文：official_cht/ja 10651120。[Step101 重核：日文名修正 鬼避けの逃亡者 → ゴーストエスケーパー（official_ja 10651120）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10652310
    ],
@@ -5130,7 +5653,7 @@
    "reading_notes": "逐段理解：法術入場曲指定1張敵方戰場上的從者，使其消失並將其複製1張召喚至自己戰場。動作順序調整為先複製後消失：banish_follower 會立即從戰場移除卡片，使 chosen_opp_follower 的索引指向錯位（_resolve_targets 以戰場索引解析指定目標），複製在先可確保複製對象正確；最終狀態與原文一致（原卡消失、複製卡在我方戰場）。官方原文：official_cht/ja 10652310。[Step101 重核：日文名修正 「最強」の魅惑 → 『最強』の魅惑（official_ja 10652310）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10653110
    ],
@@ -5193,10 +5716,10 @@
     "渴命的破壞者",
     "渇命の破壊者"
    ],
-   "reading_notes": "[近似解除 Step155] 逐段理解：入場曲破壞1張其他自己戰場上的從者，之後使這張卡片進化，並召喚1張『蝙蝠』（1費1/1）使其進化；進化分支亦召喚蝙蝠並使其進化（evolve_follower 動作不觸發進化分支，故入場曲內嵌；手動進化只走 evolve 分支，不重複破壞）。缺件：戰場上無其他己方從者可指定時，原文整套效果不發動，但 sim 的動作序列在 destroy 目標為空時仍會繼續執行後續進化與召喚，Step155：入場曲分支加 condition threshold my_other_board>=1（boards 只含從者、排除自身），無其他己方從者時整套不發動（不進化、不召喚蝙蝠），實跑驗證。官方原文：official_cht/ja 10653110。",
+   "reading_notes": "[近似] 逐段理解（線JT255 明標）：官方「指定1張自己戰場上的其他從者卡。如果完成指定，則會將其破壞。使這張卡片進化。」指定具可選語意，現行 mask 無 optional-target 欄位、未開放無目標打出（開放須改出牌編碼語意，屬契約面，本線不做）；有其他己方從者時 sim 強制指定破壞、無其他己方從者時整套不發動，皆為近似。入場曲破壞1張其他自己戰場上的從者，之後使這張卡片進化，並召喚1張『蝙蝠』（1費1/1）使其進化；進化分支亦召喚蝙蝠並使其進化（evolve_follower 動作不觸發進化分支，故入場曲內嵌；手動進化只走 evolve 分支，不重複破壞）。缺件：戰場上無其他己方從者可指定時，原文整套效果不發動，但 sim 的動作序列在 destroy 目標為空時仍會繼續執行後續進化與召喚，Step155：入場曲分支加 condition threshold my_other_board>=1（boards 只含從者、排除自身），無其他己方從者時整套不發動（不進化、不召喚蝙蝠），實跑驗證。官方原文：official_cht/ja 10653110。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step94"
   },
-  {
+{
    "card_ids": [
     10653310
    ],
@@ -5237,7 +5760,7 @@
    "reading_notes": "逐段理解：法術入場曲2選1（choose_group=1，sim 擇優）：獲得1點進化點，或給予所有敵方戰場上的從者2點傷害。官方原文：official_cht/ja 10653310。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step94"
   },
-  {
+{
    "card_ids": [
     10654110
    ],
@@ -5282,7 +5805,7 @@
    "reading_notes": "[已解除近似] 逐段理解：常駐聖光符文（光芒符文，light_rune）且不會被效果破壞（cannot_be_destroyed_by_effects）；交戰時消滅與這張卡片交戰的從者（clash + entered_follower，沿用 10854120 前例）。超進化時：使這張卡片獲得「1回合中可進行3次攻擊」——Step103 A1 以 gain_keyword + keyword=triple_attack + target=self + duration=until_end_of_turn 授予自身，回合結束到期、attack_count 由 3 還原為 1（sim remove_temp_effects）；超進化動作已設 can_attack，故超進化當回合可攻擊 3 次。官方原文：official_cht/ja 10654110。[Step101 重核]evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step103 A1（官方原文）"
   },
-  {
+{
    "card_ids": [
     10654120
    ],
@@ -5334,7 +5857,7 @@
    "reading_notes": "逐段理解：入場曲死靈術4：使這張卡片進化，並將1張『天眼的深淵』（1費法術，official_cht 90054330）加入手牌；進化分支亦將天眼的深淵加入手牌（evolve_follower 動作不觸發進化分支，故入場曲內嵌；手動進化只走 evolve 分支，不重複）。官方原文：official_cht/ja 10654120。[Step101 重核：日文名修正 古の天眼・ビバデ → 旧き天眼・ビバティー（official_ja 10654120）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10661110
    ],
@@ -5344,7 +5867,7 @@
    ],
    "mode": "replace",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step124",
-   "reading_notes": "從者5費4/5。進場時回復自己主戰者2(heal my_leader,fanfare)。常駐必殺bane+守護ward,進化文相同。",
+   "reading_notes": "從者5費4/5。當這張卡片進入戰場時回復自己主戰者2(heal my_leader,self_entered；召喚進場亦觸發，線JT255 修正原 fanfare)。常駐必殺bane+守護ward,進化文相同。",
    "effects": {
     "target_mode": "none",
     "keywords": [
@@ -5354,7 +5877,7 @@
     "evo_keywords": [],
     "branches": [
      {
-      "trigger": "fanfare",
+      "trigger": "self_entered",
       "condition_type": "none",
       "actions": [
        {
@@ -5367,7 +5890,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10661210
    ],
@@ -5389,7 +5912,7 @@
      },
      {
       "act_cost": 1,
-      "act_repeatable": true,
+      "act_repeatable": false,
       "actions": [
        {
         "action_type": "adjust_countdown",
@@ -5411,10 +5934,10 @@
     "汙濁的聖水",
     "汚濁の聖水"
    ],
-   "reading_notes": "逐段理解：護符倒數3（countdown=3）；謝幕曲抽1張牌並消滅1張隨機敵方戰場上的從者；起動（消費1）：使這張卡片的倒數轉變為-1（act + act_cost=1 + act_repeatable=true + adjust_countdown target=self，沿用 10062210 前例）。官方原文：official_cht/ja 10661210。",
+   "reading_notes": "逐段理解：護符倒數3（countdown=3）；謝幕曲抽1張牌並消滅1張隨機敵方戰場上的從者；起動（消費1）：使這張卡片的倒數轉變為-1（act + act_cost=1 + act_repeatable=false + adjust_countdown target=self，線JT255 修正原誤寫可重複策動）。官方原文：official_cht/ja 10661210。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step94"
   },
-  {
+{
    "card_ids": [
     10662110
    ],
@@ -5435,7 +5958,7 @@
    "reading_notes": "逐段理解：僅常駐疾馳、必殺，無其他效果；進化文同。官方原文：official_cht/ja 10662110。[Step101 重核：日文名修正 崇敬の塗り手 → 崇敬の塗布者（official_ja 10662110）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10662120
    ],
@@ -5482,7 +6005,7 @@
    "reading_notes": "逐段理解：入場曲與進化時皆召喚1張『神聖獵鷹』（3費2/2，沿用 10863110 的入場曲／進化時複寫前例）。官方原文：official_cht/ja 10662120。[Step101 重核：日文名修正 飛馬の騎手 → ペガサスの乗り手（official_ja 10662120）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10662210
    ],
@@ -5520,7 +6043,7 @@
    "reading_notes": "逐段理解：護符倒數4（countdown=4）；謝幕曲抽2張牌，給予所有敵方戰場上的從者2點傷害，並回復自己的主戰者2點生命。官方原文：official_cht/ja 10662210。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step94"
   },
-  {
+{
    "card_ids": [
     10663110
    ],
@@ -5567,7 +6090,7 @@
    "reading_notes": "逐段理解：常駐必殺、聖光符文（光芒符文，light_rune）；入場曲召喚1張『崇拜的聖騎士』（6費2/4）；進化時消滅1張指定敵方戰場上的從者。官方原文：official_cht/ja 10663110。【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10663210
    ],
@@ -5620,7 +6143,7 @@
    "reading_notes": "逐段理解:[入場曲]指定 1 張戰場上的其他卡片,將其破壞;如果指定的是自己的護符卡,則回復自己的 PP 2 點。[倒數_2]。[謝幕曲]隨機召喚 1 張與本次對戰中自己已被破壞且原始消費為 2 以下、擁有[謝幕曲]的護符卡同名的卡片到自己的戰場上。寫法:頂層 countdown=2;target_mode=any_card;破壞分支 destroy_follower + chosen_any_card、filter_other=true;獎勵分支 condition_type=target_is_my_amulet、threshold=1、restore_pp 2,須排在破壞分支之後;謝幕曲 summon_from_destroyed value=1、filter_type=amulet、filter_cost_max=2、filter_last_words=true。[Step102]護符指定機制:戰場實體(從者+護符)合併索引,出牌指定槽位 t=2..6(敵方)/t=8..12(我方)對應實體 0..4,不動 ACTION_SIZE;破壞動作依目標實體類型分派,護符走單體護符破壞路徑並設旗標,獎勵分支現可發動;自身以身分排除(「其他卡片」)。",
    "source": "Step102 官方原文"
   },
-  {
+{
    "card_ids": [
     10664110
    ],
@@ -5674,7 +6197,7 @@
    "reading_notes": "逐段理解:[入場曲]隨機召喚 2 種與本次對戰中自己已被破壞且原始消費為 2 以下、擁有[謝幕曲]的護符卡同名的卡片各 1 張到自己的戰場上。[超進化時]指定 1 張戰場上的其他卡片,將其破壞;如果指定的是自己的護符卡,則給予敵方戰場上全部的從者卡 3 點傷害。寫法:入場曲 summon_from_destroyed value=2、distinct_name=true、filter_type=amulet、filter_cost_max=2、filter_last_words=true;超進化破壞分支 destroy_follower + chosen_any_card、filter_other=true;獎勵分支 condition_type=target_is_my_amulet、threshold=1、dmg_all_opp 3、target=all_opp_followers,須排在破壞分支之後。[Step102]護符指定機制:破壞動作依目標實體類型分派,護符走單體護符破壞路徑並設旗標,獎勵分支現可發動;但超進化動作(122..126)無目標槽位,策略不能直接指定目標,目標由 sim 啟發式決定——獎勵全敵 3 傷可擊破 2 名以上敵方從者時犧牲最便宜的自己護符,否則選最佳敵方實體;此為啟發式近似,非策略直選。",
    "source": "Step102 官方原文"
   },
-  {
+{
    "card_ids": [
     10664120
    ],
@@ -5721,7 +6244,7 @@
    "reading_notes": "[近似解除 Step155] 逐段理解：常駐守護；入場曲消滅3張戰場上的其他卡片（destroy_follower target=chosen_any_card target_count=3）；自己的回合結束時信仰值10以上則消耗10點信仰（condition_type=faith、threshold=10，分支發動時原子消耗，信仰上限為10故等同轉變為0），並將1張『天書的深淵』（1費法術，official_cht 90064320）加入手牌。Step155：改 chosen_any_card（Step102A 合併實體索引含護符/雙方），sim 多指定補足跨雙方（敵方價值遞減、我方最弱優先），實跑驗證。官方原文：official_cht/ja 10664120。[Step101 重核：日文名修正 古の天書・リアントス → 旧き天書・リアントース（official_ja 10664120）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10671310
    ],
@@ -5764,7 +6287,7 @@
    "reading_notes": "逐段理解：法術入場曲給予1張指定敵方戰場上的從者4點傷害；如果自己戰場上有原始消費為5以上的從者，則抽1張牌（threshold my_board_original_cost_ge5_count>=1，沿用 10674120 前例）。官方原文：official_cht/ja 10671310。[Step101 重核：日文名修正 天斧の授与 → 天斧授与（official_ja 10671310）。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10672120
    ],
@@ -5796,7 +6319,7 @@
    "reading_notes": "逐段理解：常駐潛伏；入場曲使1張體力為3以下的敵方戰場上的從者消失（banish_follower + filter_hp_max=3）。官方原文：official_cht/ja 10672120。[Step101 重核：日文名修正 臆病な開拓者 → 小胆のパイオニア（official_ja 10672120）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10673110
    ],
@@ -5851,7 +6374,7 @@
    "reading_notes": "逐段理解:入場曲召喚2張同名3/4;自己回合結束與進化時各對敵全部從者分配總計3傷。Step87補完:兩段改distribute_damage總量3,非每隻3傷。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10673310
    ],
@@ -5899,7 +6422,7 @@
    "reading_notes": "逐段理解：於手牌中發動：自己原始消費為5以上的從者進場時，使這張卡片消費-1（至回合結束）（hand_ally_entered+event_filter_cost_min=5+cost_reduce_self duration=until_end_of_turn，Step152 補寫）；法術入場曲隨機使1張自己戰場上原始消費為5以上且為進化前的從者進化，並隨機給予1張敵方戰場上的從者6點傷害。官方原文：official_cht/ja 10673310。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10674110
    ],
@@ -5969,7 +6492,7 @@
    "reading_notes": "逐段理解:入場曲召喚粗劣的玩具1張與拙劣的人偶1張;常駐觸發=自己的其他原始消費>=5從者進場時使其進化;超進化時對敵主戰者造成X傷害,X=自己戰場原始消費>=5從者數。Step87補完:ally_follower_entered加event_other+event_filter_cost_min=5,evolve_follower target=entered_follower;超進化dmg_face value_source=my_board_original_cost_ge5_count倍率1。 Step101：召喚的粗劣的玩具官方為1/3守護，補keyword=ward（召喚不觸發入場曲，抽3段正確省略）；拙劣的人偶官方無常駐關鍵字，不補。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10674120
    ],
@@ -6009,7 +6532,7 @@
    "reading_notes": "逐段理解:常駐突進。入場曲條件=自己戰場上有原始消費5以上從者,成立才加1張天斧的深淵入手。Step87補完:threshold metric=my_board_original_cost_ge5_count>=1(本體2費不計入)。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10701310
    ],
@@ -6038,10 +6561,11 @@
    "reading_notes": "入場曲：選擇1張敵方戰場上的卡片，將其放逐。寫法:banish_follower + chosen_opp_card、target_mode=opp_card。[Step102]護符指定機制:戰場實體(從者+護符)合併索引,出牌指定槽位 t=2..6 對應敵方實體 0..4,不動 ACTION_SIZE;放逐動作依目標實體類型分派,護符走單體放逐路徑(移出 amulet_entities、不進墓地、不觸發謝幕曲)。官方原文:official_cht/ja 10701310。",
    "source": "Step102 官方原文"
   },
-  {
+{
    "card_ids": [
     10702110
    ],
+   "identity": {"type": "follower", "cost": 3, "atk": 3, "hp": 2, "tribes": [], "class_id": 0},
    "effects": {
     "branches": [
      {
@@ -6080,7 +6604,7 @@
    "reading_notes": "謝幕曲：由自己的牌堆中抽取1張卡片。超進化時：召喚2張「神事記者」(3/2)到自己的戰場上。[Step98 重寫：Step96 版與官方不符]",
    "source": "Step98 重寫（官方原文）"
   },
-  {
+{
    "card_ids": [
     10703110
    ],
@@ -6113,7 +6637,7 @@
    "reading_notes": "入場曲：指定1張自己手牌中的卡片。將其捨棄。給予敵方戰場上全部的從者卡2點傷害。[Step98 重寫：Step96 版與官方不符]",
    "source": "Step98 重寫（官方原文）"
   },
-  {
+{
    "card_ids": [
     10703210
    ],
@@ -6192,10 +6716,11 @@
    "reading_notes": "逐段理解:倒數1護符頂層countdown=1;自己回合結束依序發動1個能力:sequential_end_of_turn sequence_index1隨機1敵從者2傷、2回復主戰者2、3敵主戰者2傷並破壞此卡。消費1策動指定捨棄1張手牌(sim近似選擇)並使自身倒數+1延長存續以推進序號。Step87補完:依序觸發與倒數調整皆已表達,無partial。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10704110
    ],
+   "identity": {"type": "follower", "cost": 6, "atk": 1, "hp": 4, "tribes": [], "class_id": 0},
    "effects": {
     "branches": [
      {
@@ -6258,7 +6783,7 @@
    "reading_notes": "逐段理解:[攻擊時]若攻擊對象為從者卡才發動,條件 strike_vs_follower(對主戰者攻擊或非 strike 脈絡皆不發動);自身獲得障壁 gain_keyword barrier target=self;交戰對象 mark_vanish target=attacker,同時獲得無法攻擊與自己回合結束時消失,消失時不進墓地、不觸發謝幕曲。[謝幕曲]使自己獲得[紋章:特別註記目標‧赫萊哈妮]。紋章[倒數_2][謝幕曲]:召喚1張[特別註記目標‧赫萊哈妮](本體1/4)到自己的戰場上,並使其進化。Step103補完(非 27 筆 gain_emblem 原列,為對照表有定義而本筆缺寫之漏件):紋章定義見 Game8 紋章一覽 https://game8.jp/shadowverse-beyond/698642 [カウントダウン_2][ラストワード]『特記標的・ヘイレムハニィ』1枚を自分の場に出す。それは進化する;官方原文 official_cht/ja 10704110 確認卡名與謝幕曲獲得紋章。召喚身材沿用本體1/4,進化沿用 10864120 同型寫法。",
    "source": "Step100 官方原文 + Step103 紋章補完(Game8 紋章一覽)"
   },
-  {
+{
    "card_ids": [
     10704120
    ],
@@ -6289,10 +6814,11 @@
    "reading_notes": "潛行常駐。自己的回合結束時抽1張牌。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10711110
    ],
+   "identity": {"type": "follower", "cost": 8, "atk": 6, "hp": 6, "tribes": [], "class_id": 1},
    "effects": {
     "branches": [
      {
@@ -6326,7 +6852,7 @@
    "reading_notes": "[近似解除 Step154] 突進、守護。入場曲：將巨化熊複製1張召喚到戰場(6/6，複本經 token_stats 帶突進/守護/傷害上限)。受到4點以上傷害時轉變為3點：Step154 新增 effects_v2.damage_cap_threshold=4/damage_cap_value=3，sim _damage_follower 統一攔截（每次皆然、戰鬥與能力傷害皆然；障壁先歸零、沉默清除）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10711120
    ],
@@ -6362,7 +6888,7 @@
    "reading_notes": "逐段理解:入場曲指定自己手牌1張返回牌堆(sim近似捨費用最高者返回),再加2張妖精入手。Step87補完:移除partial,採spec近似。 Step101：生成的妖精官方90011110為1/1突進，補keyword=rush。 [近似]入場曲指定手牌返回牌堆由玩家選擇，shuffle_hand_to_deck在sim為近似選擇，無法表達指定。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10712110
    ],
@@ -6398,7 +6924,7 @@
    "reading_notes": "入場曲連擊3時自身獲得疾馳。進化文同，不重複。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10712120
    ],
@@ -6447,10 +6973,11 @@
    "reading_notes": "入場曲：對1張敵方從者造成4點傷害，連擊+1。進化時：發動與入場曲相同的能力。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10712310
    ],
+   "identity": {"type": "spell", "cost": 1, "atk": 0, "hp": 0, "tribes": [20], "class_id": 1},
    "effects": {
     "branches": [
      {
@@ -6503,7 +7030,7 @@
    "reading_notes": "逐段理解:法術。回復自己的主戰者1點生命值。[連擊_3]使自己獲得紋章:縮小憂慮。紋章[倒數_1][謝幕曲]:將1張[擴大惡意]加入手牌。Step103補完:紋章定義見 Game8 紋章一覽 https://game8.jp/shadowverse-beyond/698642 [カウントダウン_1][ラストワード]『害意の拡大』1枚を自分の手札に加える;官方原文 official_cht/ja 10712310 確認卡名與[連擊_3]獲得紋章。生成入手的擴大惡意為1費法術(filter_type=spell);sim 生成卡不帶原卡效果,入手後打出時其入場曲與[連擊_3]紋章不觸發(生成卡近似,全檔 add_to_hand 通例)。",
    "source": "Step96 官方原文 + Step103 紋章補完(Game8 紋章一覽)"
   },
-  {
+{
    "card_ids": [
     10713110
    ],
@@ -6545,10 +7072,11 @@
    "reading_notes": "入場曲：對1張敵方從者造成等同自己攻擊力的傷害。自己的回合結束時，連擊3以上則抽1張牌。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10713310
    ],
+   "identity": {"type": "spell", "cost": 1, "atk": 0, "hp": 0, "tribes": [20], "class_id": 1},
    "effects": {
     "branches": [
      {
@@ -6602,7 +7130,7 @@
    "reading_notes": "逐段理解:法術。隨機給予1張敵方戰場上的從者卡2點傷害。[連擊_3]使自己獲得紋章:擴大惡意。紋章[倒數_1][謝幕曲]:將1張[縮小憂慮]加入手牌。Step103補完:紋章定義見 Game8 紋章一覽 https://game8.jp/shadowverse-beyond/698642 [カウントダウン_1][ラストワード]『憂慮の縮小』1枚を自分の手札に加える;官方原文 official_cht/ja 10713310 確認卡名與[連擊_3]獲得紋章。生成入手的縮小憂慮為1費法術(filter_type=spell);sim 生成卡不帶原卡效果,入手後打出時其入場曲與[連擊_3]紋章不觸發(生成卡近似,全檔 add_to_hand 通例)。",
    "source": "Step96 官方原文 + Step103 紋章補完(Game8 紋章一覽)"
   },
-  {
+{
    "card_ids": [
     10714110
    ],
@@ -6665,7 +7193,7 @@
    "reading_notes": "入場曲指定1張敵從者-0/-X,X=此卡攻擊力,且自己連擊+1。進化時獲得紋章:控質的弒滅者‧坦斯特黛茲。Step87補完:-X以secondary_value=-1乘secondary_source=self_atk,連擊以gain_combo;紋章倒數3,回合結束連擊3時牌堆從者+1/+1(buff_deck_followers),去除partial。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10714120
    ],
@@ -6740,7 +7268,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10721110
    ],
@@ -6780,7 +7308,7 @@
    "reading_notes": "[近似解除 Step141] 入場曲：對1張敵方從者造成3點傷害。手牌中效果：自己的從者超進化時消費變為1，無法表達（sim 無 hand_ally_evolved 觸發，手牌分支僅在 hand_spellboost/hand_earth_rite/hand_amulet_act/hand_evidence_act/hand_end_of_turn/hand_fusion 時觸發），終驗待 schema 擴充。 Step141 手牌觸發落地。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10721120
    ],
@@ -6821,7 +7349,7 @@
    "reading_notes": "入場曲：召喚1張『騎士』（0費1/1，official_cht 90021110）到自己的戰場上；增加1張『鐵甲騎士』（1費2/2，official_cht 90021120）到自己的手牌中。[Step101 重核：Step96 版整筆錯置（寫成消費-2／超進化時召喚2張傳調聯絡兵／突進，與官方原文完全不符），依 official_cht/ja 10721120 全筆重寫。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10721310
    ],
@@ -6864,7 +7392,7 @@
     "target_mode": "opp_follower"
    }
   },
-  {
+{
    "card_ids": [
     10722110
    ],
@@ -6919,7 +7447,7 @@
    "reading_notes": "謝幕曲召喚騎士1張（官方90021110：1/1，Step101修正筆記；召喚身材1/1已正確）。進化時指定1敵從者3傷。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10722310
    ],
@@ -6965,7 +7493,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10723110
    ],
@@ -7051,7 +7579,7 @@
    "reading_notes": "入場曲召喚騎士3張（官方90021110：1/1，Step101修正筆記；召喚身材1/1已正確），再二選一：其他全體+1/+0得突進，或+0/+1得守護。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10723310
    ],
@@ -7093,7 +7621,7 @@
    "reading_notes": "入場曲：對1張敵方從者造成6點傷害。連携10：對敵方戰場上的所有從者造成等同自己戰場從者數量的傷害。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10724110
    ],
@@ -7162,7 +7690,8 @@
        }
       ],
       "condition_type": "none",
-      "trigger": "evolve"
+      "event_self": true,
+      "trigger": "ally_evolved"
      }
     ],
     "evo_keywords": [],
@@ -7170,7 +7699,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10724120
    ],
@@ -7230,7 +7759,7 @@
    "reading_notes": "逐段理解:常駐守護;入場曲先召喚2張鐵甲騎士(沿用2/2),再使自己全部其他皇家護衛從者+1/+3並獲得守護(剛召喚騎士亦為其他皇家護衛,同branch順序確保含入;filter_trait=皇家護衛限定,all_other排除自身);超進化時指定1敵從者破壞。Step87補完:filter_trait表達皇家護衛限定,無partial。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10731120
    ],
@@ -7295,7 +7824,7 @@
    "reading_notes": "逐段理解:入場曲指定1敵從者給1傷,且自己場上土之印+1;進化時重複入場曲相同能力(指定1敵從者1傷+土印+1)。打出需指定目標故target_mode opp_follower。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10731310
    ],
@@ -7338,10 +7867,11 @@
    "reading_notes": "手牌中土之印發動時消費-1。入場曲：抽2張牌，獲得1個土之印。[Step101 重核：官方原文「當自己發動【土之秘術】時，使這張卡片的消費-1」，原 cost_reduce_self value=2 誤寫，改為 1。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10732110
    ],
+   "identity": {"type": "follower", "cost": 3, "atk": 4, "hp": 2, "tribes": [], "class_id": 3},
    "effects": {
     "branches": [
      {
@@ -7388,7 +7918,7 @@
    "reading_notes": "常駐突進。謝幕曲土之印+2。超進化時(<sev>)土之秘術2召喚2張魅力飛怪;衍生物即本卡身材4/2,填value=4 hp_value=2 secondary=2。 Step101：召喚的魅力飛怪即本體4/2突進，補keyword=rush。 [近似解除 Step156]召喚的複製體經 token_stats 查表帶 effects_v2（謝幕曲土之印+2、超進化土之秘術2再召喚，Step156 補）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10732310
    ],
@@ -7432,7 +7962,7 @@
    "reading_notes": "逐段理解:法術指定1個模式擇一,兩分支choose_group=1同群。模式1:自己土之印+4。模式2:土之秘術2(消耗2土印為條件)敵全體從者2傷。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10733110
    ],
@@ -7501,7 +8031,7 @@
    "reading_notes": "入場曲土之秘術1後二選一:(1)敵全體3傷;(2)抽2。進化時(<ev>)發動與入場曲相同能力,故複製為evolve分支choose_group=2,同樣需土之秘術1。注意同群兩branch皆帶earth_rite,sim消耗次數需驗證。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10733310
    ],
@@ -7547,10 +8077,11 @@
    "reading_notes": "逐段理解:手牌中自己發動土之秘術時此卡消費-1(累積)。法術指定敵從者破壞,自己土之印+2。Step87補完:hand_earth_rite觸發。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10734110
    ],
+   "identity": {"type": "follower", "cost": 6, "atk": 4, "hp": 4, "tribes": [20], "class_id": 3},
    "effects": {
     "branches": [
      {
@@ -7618,10 +8149,11 @@
    "reading_notes": "入場曲土之秘術1才獲得紋章:萬食的弒滅者‧菈菈安瑟姆;常駐光紋;進化時土之秘術1指定1敵從者破壞。Step87補完:keywords/light_rune填光紋;紋章倒數1,敵方回合結束召喚同名4/4並使其進化(summon+evolve just_summoned),去除partial。 Step101：紋章召喚的同名體官方為4/4光紋，補keyword=light_rune（召喚不觸發入場曲，正確省略）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10734120
    ],
+   "identity": {"type": "follower", "cost": 8, "atk": 4, "hp": 8, "tribes": [], "class_id": 3},
    "effects": {
     "branches": [
      {
@@ -7695,10 +8227,11 @@
    "reading_notes": "逐段理解:入場曲敵方全體從者6傷;常駐守護;謝幕曲土之秘術2(消耗土印2)給敵主戰者3傷,條件不滿足不發;超進化時召喚1張迷人的傑作(本體4/8,故value4 hp8數量1)。進化文同含守護/謝幕曲。 Step101：召喚的迷人的傑作即本體4/8守護，補keyword=ward。 [近似解除 Step156]召喚的複製體經 token_stats 查表帶 effects_v2（謝幕曲土之秘術2敵主戰者3傷、超進化再召喚，Step156 補）。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10741110
    ],
+   "identity": {"type": "follower", "cost": 2, "atk": 2, "hp": 1, "tribes": [], "class_id": 4},
    "effects": {
     "branches": [
      {
@@ -7730,7 +8263,7 @@
    "reading_notes": "突進常駐。入場曲：強化4，召喚2張傳播的龍人(2/1)到戰場。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10741120
    ],
@@ -7774,6 +8307,40 @@
    "reading_notes": "逐段理解:入場曲指定自己場上其他1張從者+2/+2;進化時指定手牌1張從者+2/+2。Step87補完:chosen_other_my_follower排除自身,手牌增益用buff_hand_follower(target_count=1)。Step150：sim 改尊重 target_count 上限（指定 1 張，啟發式選攻血合計最高者，同 buff_hand_follower_single），不再全手牌一併增益。",
    "source": "Step101 重核（官方原文）"
   },
+{
+   "card_ids": [
+    10741310
+   ],
+   "names": [
+    "厭倦的睥睨"
+   ],
+   "mode": "replace",
+   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JT255B逐張核對 10741310",
+   "reading_notes": "4費法術。使自己的PP最大值+1。使自己手牌中與自己牌堆中全部的『厭倦的睥睨』變身為『焦龍的午睡』（transform_same_name_hand_deck，執行中卡除外）。",
+   "effects": {
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "ramp",
+        "value": 1
+       },
+       {
+        "action_type": "transform_same_name_hand_deck",
+        "token_name": "焦龍的午睡",
+        "filter_name": "厭倦的睥睨",
+        "filter_type": "spell"
+       }
+      ]
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
   {
    "card_ids": [
     10742110
@@ -7805,7 +8372,7 @@
    "reading_notes": "守護。入場曲：破壞1張敵方戰場上的從者卡。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10742120
    ],
@@ -7863,6 +8430,56 @@
    "reading_notes": "入場曲：自己PP最大值10以上時，使自己進化。自己的回合結束時：若自己未進化回復主戰者1點；若已進化回復2點。[Step101 重核：回復1點分支補 condition_threshold 0（與 10642120 前例一致；sim 預設即為 0，行為不變，僅明文化）。]",
    "source": "Step101 重核（官方原文）"
   },
+{
+   "card_ids": [
+    10742310
+   ],
+   "names": [
+    "焦龍的午睡"
+   ],
+   "mode": "replace",
+   "identity": {
+    "type": "spell",
+    "cost": 3,
+    "atk": 0,
+    "hp": 0,
+    "tribes": [
+     20
+    ],
+    "class_id": 4
+   },
+   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JT255B逐張核對 10742310",
+   "reading_notes": "3費法術。回復自己的主戰者3點生命值。如果【覺醒】已發動，則會由自己的牌堆中抽取1張卡片。identity供變身/生成身分。",
+   "effects": {
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "heal",
+        "target": "my_leader",
+        "value": 3
+       }
+      ]
+     },
+     {
+      "trigger": "fanfare",
+      "condition_type": "overflow",
+      "condition_threshold": 7,
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ]
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
   {
    "card_ids": [
     10743310
@@ -7897,7 +8514,7 @@
    "reading_notes": "入場曲：對敵方戰場上的所有從者造成5點傷害，並給予敵方主戰者3點傷害。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10744110
    ],
@@ -7965,7 +8582,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10744120
    ],
@@ -8031,7 +8648,7 @@
    "reading_notes": "逐段理解:[守護]。入場曲:召喚1張巨翼飛龍(5/5),獲得紋章:龍谷的古龍。超進化時:自己紋章倒數+2(分支已寫,現倒數2生效)。紋章[倒數_2][自己回合結束時]:召喚1張巨翼飛龍(5/5)到自己的戰場上。Step103補完:紋章定義見 Game8 紋章一覽 https://game8.jp/shadowverse-beyond/698642 [カウントダウン_2]自分のターン終了時、『大翼のドラゴン』1枚を自分の場に出す;官方原文 official_cht/ja 10744120 確認卡名、入場曲召喚與超進化倒數+2。",
    "source": "Step96 官方原文 + Step103 紋章補完(Game8 紋章一覽)"
   },
-  {
+{
    "card_ids": [
     10751110
    ],
@@ -8068,7 +8685,7 @@
    "reading_notes": "突進。謝幕曲：將1張蝙蝠(1/1)加入手牌。[Step101 重核：add_to_hand 補 filter_cost=1／filter_type=follower／generated_cost=1（怨靈為1費從者，official_cht 90051120），與 10651120 同 token 寫法對齊。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10751120
    ],
@@ -8118,7 +8735,7 @@
    "reading_notes": "謝幕曲召喚1張骷髏士兵（官方90051110：1/1，Step101修正筆記；召喚身材1/1已正確）。進化時(<ev>)指定敵從者3傷;打出不需指定故target_mode=none。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10752110
    ],
@@ -8181,7 +8798,7 @@
    "reading_notes": "入場曲指定敵從者3傷,召喚1張骷髏士兵（官方90051110：1/1，Step101修正筆記；召喚身材1/1已正確）。進化時(<ev>)發動與入場曲相同能力,複製evolve分支。target_mode=opp_follower。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10752310
    ],
@@ -8232,7 +8849,7 @@
    "reading_notes": "入場曲：召喚怨靈(1/1)、蝙蝠(1/1)、骷髏士兵(1/1)各1張到戰場，並使其進化。日文原文「ゴースト1枚、バット1枚、スケルトン1枚を自分の場に出し、それらは進化する」（それら=三張全部，Step159 查證），寫法 evolve_follower target=just_summoned_all target_count=3；舊寫法 just_summoned 只指最後召喚批次，僅骷髏士兵進化（Step159 實跑證實並修正）。",
    "source": "Step96 官方原文；Step159 日文原文查證進化範圍"
   },
-  {
+{
    "card_ids": [
     10753110
    ],
@@ -8297,7 +8914,7 @@
    "reading_notes": "入場曲：召喚腐臭的殭屍(2/2)與骷髏士兵(1/1)各1張。自己的死者從者進場時，使其獲得疾馳。超進化時：指定1張自己戰場上的其他從者並破壞，隨機破壞1張敵方戰場上的從者。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10753310
    ],
@@ -8339,7 +8956,7 @@
    "reading_notes": "逐段理解:法術對敵方全部從者分配6點傷害總量,非每隻各6點。死靈術6滿足時再給敵主戰者2點傷害。Step87補完:distribute_damage value=6 target=all_opp_followers。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10754110
    ],
@@ -8401,7 +9018,7 @@
    "reading_notes": "逐段理解:入場曲隨機將2種自己牌堆消費2以下夜魔從者召喚(summon_from_deck distinct_name+filter_cost_max=2+filter_trait=夜魔);自己其他夜魔從者進場時使其獲得突進(ally_follower_entered event_filter_trait=夜魔 event_other,entered_follower為剛進場者);超進化時自己全部其他夜魔+2/+2(filter_trait限定)。Step87補完:特徵過濾與進場者目標皆已表達,無partial。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10754120
    ],
@@ -8467,10 +9084,11 @@
    "reading_notes": "逐段理解:入場曲死靈術10召喚3張腐臭的殭屍2/2(沿用身材)。自己死者從者進場且為自己回合時,使其+1/+0並獲得突進與守護,給敵主戰者1傷。Step87補完:event_filter_trait死者+event_own_turn+entered_follower。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10761110
    ],
+   "identity": {"type": "follower", "cost": 4, "atk": 3, "hp": 2, "tribes": [], "class_id": 6},
    "effects": {
     "branches": [
      {
@@ -8514,7 +9132,7 @@
    "reading_notes": "突進。入場曲：自己戰場上的護符卡為3張以上時，召喚1張營利的支援者(3/2)。謝幕曲：抽1張牌。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10761120
    ],
@@ -8556,7 +9174,7 @@
    "reading_notes": "入場曲：從牌庫中抽出2張護符卡。進化時：對敵方戰場上的所有從者造成等同自己手牌護符卡張數的傷害（dmg_all_opp value_source=my_hand_amulet_count）。[Step101 重核：Step96 誤以為無 my_hand_amulet_count 來源而漏寫進化分支；AST 抽取 ValueSource 列舉確認 my_amulet_count 在列舉內（沿用 10773310 value_source 前例），分支補寫；Step111E 更正：原以 my_amulet_count（戰場護符＋土之印）計數與官方「手牌護符數」不符，已改 my_hand_amulet_count。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10761210
    ],
@@ -8609,7 +9227,7 @@
    "reading_notes": "[近似] 入場曲：將1張手牌放回牌庫，抽1張牌。策動（0費，不可重複）：破壞這張卡片，發動與入場曲相同的能力。歸還手牌為 sim 選最高消費卡，非玩家自選，終驗複查。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10762110
    ],
@@ -8642,7 +9260,7 @@
    "reading_notes": "入場曲：自己戰場上的護符卡為3張以上時，對1張敵方從者造成5點傷害。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10762120
    ],
@@ -8686,7 +9304,7 @@
    "reading_notes": "疾馳。入場曲：放逐1張敵方戰場上的從者卡；自己戰場上的護符卡為3張以上時，回復主戰者3點生命。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10762210
    ],
@@ -8732,7 +9350,7 @@
    "reading_notes": "入場曲：強化4，對敵方戰場上的所有從者造成1點傷害。策動（0費，不可重複）：破壞這張卡片，對敵方戰場上的所有從者造成1點傷害。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10763110
    ],
@@ -8743,11 +9361,6 @@
        {
         "action_type": "evolve_follower",
         "target": "self"
-       },
-       {
-        "action_type": "gain_keyword",
-        "keyword": "barrier",
-        "target": "self"
        }
       ],
       "condition_type": "threshold",
@@ -8755,6 +9368,17 @@
       "condition_threshold": 3,
       "condition_metric": "my_amulet_count",
       "condition_op": ">="
+     },
+     {
+      "actions": [
+       {
+        "action_type": "gain_keyword",
+        "keyword": "barrier",
+        "target": "self"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
      },
      {
       "actions": [
@@ -8778,10 +9402,10 @@
     "審理的護衛",
     "審理の守衛"
    ],
-   "reading_notes": "守護。入場曲：自己戰場上的護符卡為3張以上時，使自己進化並獲得障壁。謝幕曲：回復主戰者3點生命。",
+   "reading_notes": "守護。入場曲：自己戰場上的護符卡為3張以上時，使這張卡片進化。使這張卡片獲得【障壁】（障壁無條件，線JT255B拆分支；原誤綁護符>=3）。謝幕曲：回復自己的主戰者3點生命值。官方CardList API cht 10763110原文逐字核對。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10763210
    ],
@@ -8828,7 +9452,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10764110
    ],
@@ -8873,7 +9497,7 @@
    "reading_notes": "[近似解除 Step154] 入場曲：召喚1張月影指環（護符，倒數1）。進化時：隨機使1張自己戰場上的月影指環倒數+1（Step154 adjust_countdown 明文 target_count=1 隨機指定1張，此前全部同名一併+1）。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10764120
    ],
@@ -8942,7 +9566,7 @@
    "reading_notes": "守護、光紋。入場曲：放逐1張敵方戰場上的從者卡；自己戰場上的護符卡為3張以上時，回復主戰者3點生命。超進化時：發動與入場曲相同的能力（放逐1張敵方從者，回復主戰者3點）。[Step101 重核：超進化分支原將放逐與回復3點寫在同一無條件分支，護符不足3張時亦誤發回復；依 official_cht/ja 10764120（超進化時發動與入場曲相同的能力）拆為放逐分支＋護符 3 張以上回復分支，與入場曲對齊。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10771110
    ],
@@ -8988,10 +9612,11 @@
    "reading_notes": "常駐:自己創造物從者進場時回復主戰者1。進化時召喚1張神祕的創造物4/5。Step87補完:ally_follower_entered加event_filter_trait=創造物,去除partial/unsupported。 Step101：召喚的神祕的創造物官方為4/5守護，補keyword=ward。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10771120
    ],
+   "identity": {"type": "follower", "cost": 7, "atk": 5, "hp": 4, "tribes": [], "class_id": 7},
    "effects": {
     "branches": [
      {
@@ -9043,7 +9668,7 @@
    "reading_notes": "突進。入場曲：召喚1張『酷炫舞者』（7費5/4）到自己的戰場上；如果本次對戰中自己已進入戰場的創造物‧從者卡種類為3以上，則由原本的1張轉變為2張（兩分支以 artifact_kinds_entered <3／>=3 互斥，沿用 10771310 前例）。[Step101 重核：Step96 版整筆錯置（寫成消費減少合計的疾馳／抽牌，與官方原文完全不符），依 official_cht/ja 10771120 全筆重寫。自我複製召喚不帶 keyword 欄位，沿用 10711110／10761110 同類自我複製前例。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10771310
    ],
@@ -9121,7 +9746,7 @@
    "reading_notes": "逐段理解:二選一加解析/古老的創造物1張入手;本局已進場創造物從者種類>=3改全部模式兩張都加。Step87補完:artifact_kinds_entered<3二選一、>=3雙加,互斥不重複。 Step101：生成的古老的創造物官方90071140為3/1突進，補身材（secondary_value=3/hp_value=1）與keyword=rush（TOKEN_STAT_MAP無此條目，sim原以1/1佔位且無關鍵字）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10772110
    ],
@@ -9174,7 +9799,7 @@
    "reading_notes": "入場曲加1張古老的創造物到手牌。進化時(<ev>)發動與入場曲相同能力,再加1張。 Step101：生成的古老的創造物官方90071140為3/1突進，兩段生成皆補身材（secondary_value=3/hp_value=1）與keyword=rush（TOKEN_STAT_MAP無此條目，sim原以1/1佔位且無關鍵字）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10772120
    ],
@@ -9230,7 +9855,7 @@
    "reading_notes": "入場曲：破壞1張敵方戰場上的從者卡。本場對戰中自己已進入戰場的創造物‧從者卡種類為3以上時，召喚1張『古老的創造物』（1費3/1突進，official_cht 90071140）與1張『神祕的創造物』（3費4/5守護，official_cht 90071150）到自己的戰場上。兩衍生物皆不在 token_stats.py 內，故突進／守護以 summon_follower 的 keyword 欄位攜帶（沿用 10951120 前例）。[Step101 重核：Step96 版條件分支誤寫為召喚2張大膽的噴漆繪手，依 official_cht/ja 10772120 修正。]",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10772310
    ],
@@ -9275,7 +9900,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10773110
    ],
@@ -9337,7 +9962,7 @@
    "reading_notes": "逐段理解:入場曲召喚解析的創造物1;爆能強化5額外召喚神祕的創造物1;常駐當自己創造物從者進場時使其獲得突進。Step87補完:ally_follower_entered加event_filter_trait=創造物,gain_keyword rush target=entered_follower精確作用於剛進場的創造物。 Step101：爆能召喚的神祕的創造物官方為4/5守護，補keyword=ward。 [近似解除 Step156]召喚的解析的創造物（官方90071130）經 token_stats 查表帶 self_entered 抽1（Step156 補）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10773310
    ],
@@ -9372,7 +9997,7 @@
    "reading_notes": "入場曲：對敵方戰場上的所有從者造成等同本場對戰中進入戰場的機械族從者種類數量的傷害，並給予敵方主戰者1點傷害。",
    "source": "Step96 官方原文"
   },
-  {
+{
    "card_ids": [
     10774110
    ],
@@ -9407,7 +10032,7 @@
    "reading_notes": "逐段理解:常駐疾馳守護。入場曲對敵全體從者X傷,X=本局自己已進場創造物從者種類數。Step87補完:dmg_all_opp value_source=artifact_kinds_entered倍率1。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10774120
    ],
@@ -9469,7 +10094,7 @@
    "reading_notes": "逐段理解:自己創造物從者進場時隨機1敵從者3傷(ally_follower_entered event_filter_trait=創造物);進化時召喚1張古老的創造物(沿用3/1);超進化時隨後若本局已進場創造物種類>=3自身獲得疾馳(threshold metric=artifact_kinds_entered)。Step87補完:特徵過濾與種類計數metric皆已表達,無partial。 Step101：進化召喚的古老的創造物官方為3/1突進，補keyword=rush。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10801120
    ],
@@ -9498,7 +10123,7 @@
    "reading_notes": "入場曲：回復自己的EP 1點。官方原文：入場曲 回復自己的EP 1點。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10803110
    ],
@@ -9539,7 +10164,7 @@
    "reading_notes": "逐段理解:[入場曲]隨機將 1 張與本次對戰中自己已被破壞的從者卡同名的卡片以非公開形式增加到自己的手牌中,寫為 copy_from_destroyed value=1 filter_type=follower,從自己已破壞池隨機選符合者複製入手,不移除墓地真卡、不扣墓地計數;[進化時]發動與[入場曲]相同的能力,故 evolve 分支寫法相同。無其他效果。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     10803310
    ],
@@ -9596,7 +10221,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10804110
    ],
@@ -9649,7 +10274,7 @@
    "reading_notes": "逐段理解:入場曲三選一:(1)場上全部其他從者消失;(2)全部護符消失(雙方);(3)全部紋章消失(雙方)。Step87補完:banish_amulet全部+remove_emblems全部取代partial近似。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10804120
    ],
@@ -9680,7 +10305,7 @@
    "reading_notes": "守護。入場曲：回復自己的超進化點 2點。官方原文：入場曲 回復自己的超進化點 2點。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10811110
    ],
@@ -9710,7 +10335,7 @@
    "reading_notes": "逐段理解:[入場曲]隨機破壞 X 張敵方戰場上的從者卡,X 為敵方戰場上的從者卡張數減去自己戰場上的從者卡張數,寫為 destroy_follower target=random_opp_follower target_count_source=board_count_diff(target_count 預設 1 會被 metric 覆寫);入場曲發動時出牌者已在場上,官網 Q&A:敵 5、己 0 時 X=4;X<=0 時不破壞(Step 99 已修 _resolve_targets 的 max(1,…)→max(0,…))。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     10811120
    ],
@@ -9757,7 +10382,7 @@
    "reading_notes": "入場曲與進化時皆召喚1/1妖精2張。妖精身材1費1/1以 official_cht 90011110 查證。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10811130
    ],
@@ -9793,7 +10418,7 @@
    "reading_notes": "常駐守護。入場曲指定手牌1張返回牌堆,抽1張。Step87補完:shuffle_hand_to_deck指定返回近似(捨費用最高者返回)後接draw,去除partial。 [近似]入場曲指定手牌返回牌堆由玩家選擇，shuffle_hand_to_deck在sim為近似選擇，無法表達指定（原筆記已註明，Step101補[近似]標記）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10812110
    ],
@@ -9841,7 +10466,7 @@
    "reading_notes": "當自身攻擊力或生命值在戰場上因「+」而增加時，每個自己的回合僅限1次召喚1/1妖精1張，寫為 self_buffed + once_per_turn。謝幕曲：使妖精1張加入手牌。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10812120
    ],
@@ -9877,7 +10502,7 @@
    "reading_notes": "突進、必殺。入場曲召喚6費1/1溫柔讀心者‧米榭兒。身材以 official_cht 90012120 查證。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10814110
    ],
@@ -9922,7 +10547,7 @@
    "reading_notes": "常駐疾馳守護。入場曲指定1敵從者破壞，自己其他全體從者+1/+1。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10814120
    ],
@@ -9968,7 +10593,7 @@
    "reading_notes": "逐段理解:常駐突進;爆能強化4自己全部從者+1/+1(含自身);此卡攻/血因+增加時每自己回合限1次加凍劍冰晶‧伊芙入手。Step87補完:self_buffed觸發+once_per_turn,enhance全體增益亦觸發。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10821110
    ],
@@ -10023,7 +10648,7 @@
    "reading_notes": "入場曲：召喚3費4/4娜哈特的私兵1張，對敵方全部從者造成3點傷害。超進化時：發動與入場曲相同的能力。依 10974120 等前例，超進化分支原樣複製入場曲動作。Step101 重核修正：召喚動作 value 由 1 改為 4（value 為攻擊力；官方原文娜哈特的私兵 3費4/4，見 official_cht；原值 1/4 誤寫），入場曲與超進化時兩分支皆改。官方原文：official_cht/ja 10821110。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10821120
    ],
@@ -10056,7 +10681,7 @@
    "reading_notes": "[已解除近似] 潛行已寫。進化時：指定1張敵方戰場上的從者卡，到敵方的回合結束為止使其獲得「無法攻擊從者或主戰者」——Step103 A1 以 gain_keyword + keyword=cannot_attack + target=chosen_opp_follower + duration=until_end_of_opponent_turn 寫入；sim 以 temp_keywords_opp_end 記錄，只在目標持有者回合結束時到期（進化當回合結束不清，否則敵方回合仍可攻擊；超進化時 evolve 分支亦觸發）。無指定索引時 sim 以最佳目標（攻+血最高）近似玩家選擇。官方原文：official_cht/ja 10821120。",
    "source": "Step103 A1（官方原文）"
   },
-  {
+{
    "card_ids": [
     10822110
    ],
@@ -10101,7 +10726,7 @@
    "reading_notes": "每當自己使用法術時，每個自己的回合僅限1次，對敵方隨機從者造成2點傷害，寫為 spell_played + once_per_turn。進化時：使0費法術閃耀的金幣1張加入手牌。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10822120
    ],
@@ -10132,7 +10757,7 @@
    "reading_notes": "威嚇。入場曲：對敵方全部從者造成6點傷害。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10822310
    ],
@@ -10178,7 +10803,7 @@
    "reading_notes": "使攻擊力最高的敵方從者-10/-10。爆能強化 6：召喚4/1異形3張。異形身材以 official_cht 90022310 查證。基本與爆能分支並存，爆能傷害具冪等性，故基本分支不會多扣。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10823110
    ],
@@ -10240,7 +10865,7 @@
    "reading_notes": "[近似解除 Step149] 突進已寫。入場曲「如果為已超進化解禁的回合，使這張卡片進化」改用 super_evolve_unlocked metric（先攻T7/後攻T6），不再以 turn>=6 近似。交戰時對交戰對象造成3點傷害寫為 strike + target attacker；已進化時再追加2次（共3次），依 Step75 F2 規則，基本與 evolved_only 分支互斥。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10823310
    ],
@@ -10317,7 +10942,7 @@
    "reading_notes": "逐段理解:法術模式二選一:(1)隨機1敵從者4傷(2)回復主戰者2;若自己戰場卡片>=2則改為全部發動。故choose_group1兩branch加my_board<=1條件,另my_board>=2 branch同時執行兩效果,避免重複。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10824110
    ],
@@ -10381,7 +11006,7 @@
    "reading_notes": "逐段理解:常駐突進。入場曲召喚同名天命子彈‧峇妮＆峇儂1張,依本體身材4/4填;召喚體的突進以summon keyword=rush補上（Step101修正）；召喚不觸發入場曲，故複製體的入場曲不重複。 [近似解除 Step157]召喚的複製體經 token_stats 查表帶 effects_v2（進化時加亡命者的槍擊入手）。協作20滿足時額外給敵主戰者4點,condition=rally threshold=20。進化時增加亡命者的槍擊1張到手牌。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10824120
    ],
@@ -10457,7 +11082,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10831110
    ],
@@ -10506,7 +11131,7 @@
    "reading_notes": "入場曲：對1張敵方從者造成1點傷害，使自己手牌中全部的卡片發動1次魔力增幅。進化時：發動與入場曲相同的能力。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10831120
    ],
@@ -10539,7 +11164,7 @@
    "reading_notes": "入場曲：使1費法術馬納歷亞魔彈1張加入手牌。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10832110
    ],
@@ -10586,7 +11211,7 @@
    "reading_notes": "逐段理解:手牌中魔力增幅時此卡消費-1(每次增幅觸發累積);入場曲自己抽2、敵方抽1。Step87補完:hand_spellboost trigger cost_reduce_self 1。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10832310
    ],
@@ -10620,7 +11245,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10832320
    ],
@@ -10669,7 +11294,7 @@
    "reading_notes": "對攻擊力最高的敵方從者造成8點傷害，對敵方主戰者造成2點傷害。土之秘術2：使伏地雷擊1張加入手牌，寫為 earth_rite threshold 2 的 fanfare 分支。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10833110
    ],
@@ -10741,7 +11366,7 @@
    "reading_notes": "逐段理解:入場曲加2張馬納歷亞魔彈入手;進化時手牌全部馬納歷亞法術消費-1(cost_reduce_hand filter_type=spell+filter_trait=馬納歷亞);超進化時獲得永續紋章:馬納歷亞記錄者‧琪可。紋章:使用馬納歷亞法術時敵主戰者1傷(spell_played event_filter_trait=馬納歷亞)。Step87補完:特徵減費與紋章皆已表達,無partial。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10833310
    ],
@@ -10810,7 +11435,7 @@
    "reading_notes": "法術X由0起、魔力增幅時X+1（以spellboost次數對應）。抽2；X>=5回復主戰者2並回復PP2（Step101修正：PP回復2為獨立無條件句，見JA「自分のPPを2回復」與CHT「回復自己的PP 2點」，自spellboost>=5條件分支拆出為無條件分支；抽2與X>=5回復主戰者仍照原文）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10834110
    ],
@@ -10864,7 +11489,7 @@
    "reading_notes": "逐段理解:常駐疾馳。X由0起,魔力增幅時X+1,以spellboost計數近似X。入場曲:X>=10加1張蒼奏之四入手;X>=20再加1張宏大的回歸入手(兩門檻可同時成立,非擇一)。生成卡身材/效果不在原文。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10834120
    ],
@@ -10927,7 +11552,7 @@
    "reading_notes": "入場曲召喚3費3/3守護者巨像2張；當自己的其他從者卡進入戰場時，使其獲得突進，並使自己手牌中全部的卡片發動1次魔力增幅，寫為 ally_follower_entered + event_other；進化時召喚守護者巨像1張。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10841120
    ],
@@ -10958,7 +11583,7 @@
    "reading_notes": "守護。謝幕曲：由自己的牌堆中抽取3張卡片。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10841130
    ],
@@ -11018,7 +11643,7 @@
    "reading_notes": "逐段理解：入場曲使2費2/2滄海虎鯨1張加入手牌。進化時獲得『紋章：掌海精靈』（永續，無倒數）。紋章效果：自己的海洋從者進場時，使其+1/+1——GameWith／Game8／svlabo 三邊一致（日文：自分の海洋・フォロワーが場に出たとき、それは+1/+1する）。寫法：gain_emblem + ally_follower_entered 分支，event_filter_trait=海洋（sim _TRAIT_TRIBES 海洋={17}，10544120 波搖花‧遊夜前例），buff_follower target=entered_follower 永久+1/+1。sim 須將進場觸發分派到紋章（Step103B：_fire_entered_triggers 原只分派場上從者，紋章分支永不發動，見 REPORT_B.md）。官方原文：official_cht/ja 10841130。",
    "source": "Step103 官方原文＋紋章對照表（GameWith/Game8/svlabo）"
   },
-  {
+{
    "card_ids": [
     10842110
    ],
@@ -11067,7 +11692,7 @@
    "reading_notes": "突進。入場曲：召喚1張與這張卡片同名的從者。自己的回合結束時：使2費2/2滄海虎鯨1張加入手牌。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10842120
    ],
@@ -11125,7 +11750,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10842310
    ],
@@ -11159,7 +11784,7 @@
    "reading_notes": "對敵方隨機從者造成4點傷害，對敵方主戰者造成4點傷害。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10843110
    ],
@@ -11169,7 +11794,6 @@
       "actions": [
        {
         "action_type": "gain_keyword",
-        "duration": "until_end_of_turn",
         "keyword": "barrier",
         "target": "self"
        }
@@ -11202,10 +11826,10 @@
     "天頂戰火‧潔安達",
     "天頂の戦火・ジェアーダ"
    ],
-   "reading_notes": "突進、威嚇。攻擊時：獲得障壁，寫為 strike 分支。「對從者攻擊時獲得二回攻擊」寫為 clash 分支：sim 的 strike 無法分辨攻擊對象是否為從者，clash 只在有交戰對象時發動。被攻擊時 clash 也會觸發，但授予的二回攻擊在對方回合結束時因 until_end_of_turn 到期而失效，無法使用，故無實質影響。",
+   "reading_notes": "突進、威嚇。攻擊時：獲得障壁（原文無期間，線JU255Ab 移除誤加 until_end_of_turn，障壁留待受傷消耗），寫為 strike 分支。「對從者攻擊時獲得二回攻擊」寫為 clash 分支：sim 的 strike 無法分辨攻擊對象是否為從者，clash 只在有交戰對象時發動。被攻擊時 clash 也會觸發，但授予的二回攻擊在對方回合結束時因 until_end_of_turn 到期而失效，無法使用，故無實質影響。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10843310
    ],
@@ -11252,7 +11876,7 @@
     "target_mode": "opp_follower"
    }
   },
-  {
+{
    "card_ids": [
     10844110
    ],
@@ -11264,46 +11888,12 @@
         "action_type": "buff_self",
         "target": "self",
         "value": 1,
-        "secondary_value": 1
+        "secondary_value": 1,
+        "value_source": "my_other_same_name_entered_count",
+        "secondary_source": "my_other_same_name_entered_count"
        }
       ],
-      "condition_threshold": 1,
-      "condition_type": "threshold",
-      "condition_metric": "my_other_same_name_entered_count",
-      "condition_op": ">=",
-      "condition_card_name": "返照的赤紅‧德萊克＆亞瑞札特",
-      "trigger": "fanfare"
-     },
-     {
-      "actions": [
-       {
-        "action_type": "buff_self",
-        "target": "self",
-        "value": 1,
-        "secondary_value": 1
-       }
-      ],
-      "condition_threshold": 2,
-      "condition_type": "threshold",
-      "condition_metric": "my_other_same_name_entered_count",
-      "condition_op": ">=",
-      "condition_card_name": "返照的赤紅‧德萊克＆亞瑞札特",
-      "trigger": "fanfare"
-     },
-     {
-      "actions": [
-       {
-        "action_type": "buff_self",
-        "target": "self",
-        "value": 1,
-        "secondary_value": 1
-       }
-      ],
-      "condition_threshold": 3,
-      "condition_type": "threshold",
-      "condition_metric": "my_other_same_name_entered_count",
-      "condition_op": ">=",
-      "condition_card_name": "返照的赤紅‧德萊克＆亞瑞札特",
+      "condition_type": "none",
       "trigger": "fanfare"
      },
      {
@@ -11359,10 +11949,10 @@
     "返照的赤紅‧德萊克＆亞瑞札特",
     "反照の赤紅・ドラーク＆アルザード"
    ],
-   "reading_notes": "[守護]已寫。入場曲:X 為先前進入戰場的同名卡片張數(不計自身),+X/+X 拆成三段門檻累加(>=1、>=2、>=3 各 +1/+1,X 最高為3),且 X>=2 時使這張卡片進化;多分支同時發動成立。[謝幕曲]使自己獲得[紋章:返照的赤紅‧德萊克＆亞瑞札特]。紋章[倒數_2][謝幕曲]:將1張自己加入手牌,費用變為2。Step103補完(非 27 筆 gain_emblem 原列,為對照表有定義而本筆缺寫之漏件):紋章定義見 Game8 紋章一覽 https://game8.jp/shadowverse-beyond/698642 [カウントダウン_2][ラストワード]『反照の赤紅・ドラーク＆アルザード』1枚を自分の手札に加える。それのコストを2にする;官方原文 official_cht/ja 10844110 確認卡名與謝幕曲獲得紋章。生成入手費用以 generated_cost=2 覆寫;sim 生成卡不帶原卡效果,入手後打出時其入場曲不觸發(生成卡近似,全檔 add_to_hand 通例)。",
+   "reading_notes": "[守護]已寫。入場曲:X 為先前進入戰場的同名卡片張數(不計自身),+X/+X 以 value_source/secondary_source=my_other_same_name_entered_count 單段承載（線JU255Ab：原三段門檻封頂3，紋章循環下 X 可超過3）,且 X>=2 時使這張卡片進化;多分支同時發動成立。[謝幕曲]使自己獲得[紋章:返照的赤紅‧德萊克＆亞瑞札特]。紋章[倒數_2][謝幕曲]:將1張自己加入手牌,費用變為2。Step103補完(非 27 筆 gain_emblem 原列,為對照表有定義而本筆缺寫之漏件):紋章定義見 Game8 紋章一覽 https://game8.jp/shadowverse-beyond/698642 [カウントダウン_2][ラストワード]『反照の赤紅・ドラーク＆アルザード』1枚を自分の手札に加える。それのコストを2にする;官方原文 official_cht/ja 10844110 確認卡名與謝幕曲獲得紋章。生成入手費用以 generated_cost=2 覆寫;sim 生成卡不帶原卡效果,入手後打出時其入場曲不觸發(生成卡近似,全檔 add_to_hand 通例)。",
    "source": "Step95 官方原文 + Step103 紋章補完(Game8 紋章一覽)"
   },
-  {
+{
    "card_ids": [
     10844120
    ],
@@ -11425,7 +12015,7 @@
    "reading_notes": "入場曲指定捨棄手牌2張（sim啟發式捨最高費近似指定（Step161）），敵全體從者與敵主戰者各4傷。超進化時抽3。 [近似]入場曲指定捨棄2張由玩家選擇，discard_hand在sim為啟發式捨最高費（Step161），無法表達玩家指定（原筆記已註明，Step101補[近似]標記）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10851110
    ],
@@ -11446,7 +12036,7 @@
    "reading_notes": "疾馳。攻擊不受守護影響，寫為頂層 ignore_ward 旗標（10664110 前例）。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10851120
    ],
@@ -11490,7 +12080,7 @@
    "reading_notes": "攻擊時：對雙方主戰者各造成1點傷害，寫為 strike + dmg_face target both_leaders。謝幕曲：使1費1/1蝙蝠1張加入手牌。Step101 重核修正：原 notes 誤寫『對雙方的隨機1名主戰者』，官方原文為『給予全部的主戰者1點傷害』（雙方各 1 點），動作原已正確，僅更正 notes。官方原文：official_cht/ja 10851120。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10851130
    ],
@@ -11543,7 +12133,7 @@
    "reading_notes": "逐段理解:[入場曲]如果自己主戰者的生命值大於敵方主戰者的生命值,則召喚 2 張『蝙蝠』到自己的戰場上,寫為 threshold + condition_metric=hp_lead + condition_op='>' + condition_threshold=0(平手或落後不發動);召喚寫為 summon_follower value=1 hp_value=1 secondary_value=2 token_name=蝙蝠 side=my,蝙蝠為 1費1/1(Step 99 已補 token_stats);[進化時]發動與[入場曲]相同的能力,故 evolve 分支寫法相同。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     10852110
    ],
@@ -11589,7 +12179,7 @@
    "reading_notes": "入場曲召喚1費1/1蝙蝠3張。當自己的蝙蝠進入戰場時，使其獲得突進，寫為 ally_follower_entered + event_filter_name 蝙蝠 + event_other。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10852120
    ],
@@ -11638,7 +12228,7 @@
    "reading_notes": "入場曲：對敵方全部從者造成1點傷害，對雙方主戰者各造成1點傷害。進化時：發動與入場曲相同的能力。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10852310
    ],
@@ -11707,7 +12297,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10853110
    ],
@@ -11750,7 +12340,7 @@
    "reading_notes": "入場曲：指定1張敵方從者，使其-0/-3。進化時：指定1張自己手牌中的從者卡，使其+3/+0。Step103A2：新增 buff_hand_follower_single（target chosen_my_hand_follower）寫進化分支；手牌指定無 ACTION_SIZE 槽位，sim 以啟發式選取最佳手牌從者（攻血合計最高，次高印刷費用）近似玩家選擇，非全體生效。官方原文：official_cht/ja 10853110。",
    "source": "Step103 官方原文"
   },
-  {
+{
    "card_ids": [
     10853310
    ],
@@ -11797,7 +12387,7 @@
    "reading_notes": "法術2費。使自己手牌中的1張卡片返回牌堆並抽取2張卡片；如果為已超進化解禁的回合，抽到的2張卡片消費-1（日文原文「それらのコスト-1」指抽到的卡，非返回牌堆者，Step158 更正舊筆記誤讀）。寫法：fanfare 分支 shuffle_hand_to_deck 1 + draw 2（draw 登記 _last_added_hand），第二分支 condition threshold super_evolve_unlocked>=1（先攻T7/後攻T6）+ cost_reduce_hand target=just_added_hand value=1，只減剛抽到的卡。[近似] 返回牌堆的卡片由玩家指定，sim 以費用最高者近似選擇。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10854110
    ],
@@ -11895,7 +12485,7 @@
    "reading_notes": "逐段理解:入場曲模式二選一choose_group1:(1)敵主戰者4傷+回復自己4(2)敵全體從者5傷+回復EP1;進化時模式二選一choose_group2:(1)抽2(2)回復PP2。兩組選擇獨立。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10854120
    ],
@@ -11949,7 +12539,7 @@
    "reading_notes": "逐段理解:入場曲死靈術20使手牌全部夜魔卡消費-2(filter_trait夜魔,取代舊filter_class_id近似)。交戰時給交戰對象4傷(clash的context即交戰對象,以entered_follower作用之)。自己回合結束回復主戰者4。Step87補完:clash觸發。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10861110
    ],
@@ -11997,7 +12587,7 @@
    "reading_notes": "逐段理解:謝幕曲抽1。進化時指定1張敵從者,先使其失去全部能力再給予其2點傷害;指定目標寫chosen_opp_follower,打出時無入場指定故target_mode=none。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     10861120
    ],
@@ -12046,7 +12636,7 @@
    "reading_notes": "入場曲召喚1張治癒的修女3/5,使其+2/-2並獲得疾馳。Step87補完:增益與疾馳目標改just_summoned精確指向剛召喚者,去除partial。 Step101：召喚的治癒的修女官方為3/5守護，補keyword=ward（召喚不觸發入場曲，回復5段正確省略；+2/-2與疾馳授予已另有分支）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10861130
    ],
@@ -12085,7 +12675,7 @@
    "reading_notes": "入場曲：破壞1張敵方從者。進化時：發動與入場曲相同的能力。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10862110
    ],
@@ -12133,7 +12723,7 @@
    "reading_notes": "守護、光紋，keywords 放 [ward, light_rune]，另設頂層 light_rune。謝幕曲：召喚與這張卡片同名的從者（6/7，移除謝幕曲避免無限循環）。超進化時：破壞1張敵方從者。Step101 重核修正：evo_keywords 由 [ward, light_rune] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例；sim _apply_evo_form 重授已有關鍵字無效果，故 [] 正確）。官方原文：official_cht/ja 10862110。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10862120
    ],
@@ -12165,7 +12755,7 @@
    "reading_notes": "[近似解除 Step141] 突進、必殺已寫。缺件：手牌中發動，當自己的從者卡超進化時，使這張卡片的消費-3，sim 無手牌超進化觸發與手牌減費的組合，留待終驗複查。 Step141 手牌觸發落地。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10862310
    ],
@@ -12208,7 +12798,7 @@
    "reading_notes": "指定1張生命值為3以下的敵方從者，使其消失（放逐）。爆能強化 5：改為放逐（線F254：基礎段enhance_below5互斥，不再先放逐指定者再放逐全部）生命值為3以下的全部敵方從者。Step101 重核修正：原 notes 誤寫『破壞』，官方原文為『使其消失』，動作 banish_follower 原已正確，僅更正 notes。官方原文：official_cht/ja 10862310。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10863110
    ],
@@ -12263,7 +12853,7 @@
    "reading_notes": "逐段理解:常駐守護;入場曲若自己場上有已進化從者則此卡進化;進化時2次隨機敵從者1傷(可重複命中)。Step87補完:my_evolved_board_count>=1條件+evolve_follower自身。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10863210
    ],
@@ -12319,7 +12909,7 @@
    "reading_notes": "倒數2。自己的回合結束時抽取1張卡片。當戰場上有自己已進化的從者時，回復自己的主戰者生命值1點；當戰場上有自己已超進化的從者時，回復自己的主戰者生命值1點。超進化者同時計為已進化（f.evolved=True），故兩分支同發時共回復2點，符合「由原本的回復1點轉變為回復2點」。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10864110
    ],
@@ -12380,7 +12970,7 @@
    "reading_notes": "逐段理解：入場曲使消費為2以下的從者卡1張由牌堆隨機召喚至戰場，並使其超進化，寫為 summon_from_deck filter_cost_max=2 + super_evolve_follower just_summoned。超進化時獲得『紋章：躍進的姊妹‧貝爾迪儷亞＆卡詩黛兒』（永續，無倒數）。紋章效果：自己已超進化的從者對從者攻擊時，到回合結束為止，使其獲得「1回合中可進行2次攻擊」（官方卡表截圖＋Game8 一致；日文：自分の超進化後のフォロワーがフォロワーを攻撃するとき、ターン終了まで、それは「1ターンに2回攻撃できる。」を持つ）。寫法：gain_emblem + ally_attack 分支，event_filter_super_evolved + event_target_is_follower（Step103B 新增分支過濾欄位），gain_keyword double_attack target=entered_follower（攻擊者）duration=until_end_of_turn（90034350 宏大的回歸前例）。與阿爾梅斯互動：官方 Q&A 已驗證，已超進化的枯渴的神魔‧阿爾梅斯（自身超進化 3 次攻擊）打從者時總共 3 次——sim gain_keyword double_attack 取 attack_count=max(2, 現值)，臨時到期只在 attack_count==2 時還原，故 3 次不被降為 2、亦不疊加為 4。官方原文：official_cht/ja 10864110。",
    "source": "Step103 官方原文＋紋章對照表（官方卡表截圖／Game8）"
   },
-  {
+{
    "card_ids": [
     10864120
    ],
@@ -12481,7 +13071,7 @@
    "reading_notes": "逐段理解:入場曲指定1個模式發動,同時給予這張卡片3點傷害;自傷無條件獨立段,三模式choose_group=1三選一:(1)敵全部從者3點(2)敵主戰者3點(3)自己主戰者回復3;進化時獲得紋章:希望的光彩‧莉迪耶爾。Step87補完:gain_emblem emblem_countdown=1;紋章謝幕曲召喚同名希望的光彩‧莉迪耶爾(本體身材2/4)並使剛召喚者進化(evolve_follower target=just_summoned)。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10871110
    ],
@@ -12517,7 +13107,7 @@
    "reading_notes": "守護。謝幕曲：召喚與這張卡片同名的從者（7/7，移除謝幕曲避免無限循環）。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10871120
    ],
@@ -12549,7 +13139,7 @@
    "reading_notes": "守護。超進化時：使1張自己戰場上的其他從者獲得潛行。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10871130
    ],
@@ -12580,7 +13170,7 @@
    "reading_notes": "逐段理解:[入場曲]隨機將 1 張與本次對戰中自己已被破壞的創造物‧從者卡同名的卡片以非公開形式增加到自己的手牌中,寫為 copy_from_destroyed value=1 filter_type=follower filter_trait=創造物(日文原文為アーティファクト・フォロワー,Step 99 A 組驗證 filter_trait=創造物以 tribe 14 判定);從自己已破壞池隨機選符合者複製入手,不移除墓地真卡、不扣墓地計數。無其他效果。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     10872110
    ],
@@ -12615,7 +13205,7 @@
    "reading_notes": "突進。謝幕曲：使1費3/1古老的創造物1張加入手牌，身材以 official_cht 90073110 查證。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10872120
    ],
@@ -12657,7 +13247,7 @@
    "reading_notes": "逐段理解:入場曲無條件增加1張絢爛的創造物到手牌。進化文相同。無關鍵字/指定/代價。 Step101：生成的絢爛的創造物官方90071160為2/2疾馳，補身材（secondary_value=2/hp_value=2）與keyword=storm（TOKEN_STAT_MAP無此條目，sim原以1/1佔位且無關鍵字）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10873110
    ],
@@ -12694,7 +13284,7 @@
    "reading_notes": "入場曲：破壞1張敵方從者，召喚3費2/2絢爛的創造物1張。身材以 official_cht 90073310 查證。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10873310
    ],
@@ -12737,7 +13327,7 @@
    "reading_notes": "對1張敵方從者造成6點傷害。如果「開闢未來」以外的、3種類以上不同的創造物卡片在本局對戰中已進入過戰場，回復自己的EP 1點。3種類判定寫為 artifact_kinds_entered threshold 3，依 10603120 前例。",
    "source": "Step95 官方原文"
   },
-  {
+{
    "card_ids": [
     10874110
    ],
@@ -12796,7 +13386,7 @@
     "target_mode": "opp_follower"
    }
   },
-  {
+{
    "card_ids": [
     10874120
    ],
@@ -12842,6 +13432,105 @@
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
   {
+   "card_ids": [
+    10901110
+   ],
+   "names": [
+    "邃古的獄卒"
+   ],
+   "mode": "replace",
+   "source": "official_cht CardList API https://shadowverse-wb.com/web/CardList/cardList 線JU255B逐張核對",
+   "reading_notes": "線JU255B新增(原無覆寫,compile漏隨機段且target_mode=none):入場曲指定1敵從者6傷,隨機給予1張未指定敵從者2傷(exclude_chosen以指定實體身分排除,指定者死亡位移不誤排);常駐守護。官方ja核對「選んでいないフォロワーからランダム1枚に2ダメージ」。",
+   "effects": {
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 6
+       },
+       {
+        "action_type": "dmg_follower",
+        "target": "random_opp_follower",
+        "target_count": 1,
+        "exclude_chosen": true,
+        "value": 2
+       }
+      ]
+     }
+    ],
+    "keywords": [
+     "ward"
+    ],
+    "target_mode": "opp_follower"
+   }
+  },
+  {
+   "card_ids": [
+    10901310
+   ],
+   "names": [
+    "輪迴轉衝"
+   ],
+   "mode": "replace",
+   "source": "official_cht CardList API https://shadowverse-wb.com/web/CardList/cardList 線JU255B逐張核對",
+   "reading_notes": "線JU255B新增(原無覆寫,compile漏洗回段只剩抽1):隨機將1張與「本次對戰中自己已被破壞且原始消費最高的從者卡」同名的卡片以非公開形式洗入牌堆(add_to_deck source=destroyed_highest_cost,同費隨機,無已破壞從者不生成),再抽1。",
+   "effects": {
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "add_to_deck",
+        "source": "destroyed_highest_cost",
+        "value": 1
+       },
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ]
+     }
+    ],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
+  {
+   "card_ids": [
+    10902110
+   ],
+   "names": [
+    "劍刃天使"
+   ],
+   "mode": "replace",
+   "source": "official_cht CardList API https://shadowverse-wb.com/web/CardList/cardList 線JU255B逐張核對",
+   "reading_notes": "線JU255B新增(原無覆寫,compile只給1張且含自身):入場曲指定自己其他2張從者+3/+3(chosen_other_my_follower target_count=2)。官方ja「自分の場の他のフォロワー2枚を選ぶ」。",
+   "effects": {
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "buff_ally",
+        "target": "chosen_other_my_follower",
+        "target_count": 2,
+        "value": 3,
+        "secondary_value": 3
+       }
+      ]
+     }
+    ],
+    "keywords": [],
+    "target_mode": "my_follower"
+   }
+  },
+{
    "card_ids": [
     10903110
    ],
@@ -12894,7 +13583,7 @@
    "reading_notes": "[近似解除 Step140] 逐段理解：入場曲：將1張邃古的獄卒（6費6/6從者，官方10901110）加入手牌；X=自己手牌中的中立卡張數，隨機給予2張敵方從者X點傷害：sim 無中立手牌計數，以 my_hand_count 近似（無我看守為中立卡，主牌組多為中立卡時接近；混職業手牌會高估），終驗須覆核。進化時：回復自己的PP 1點。Step101 重核修正：(1)邃古的獄卒加入手牌補 filter_cost=6、filter_type=follower、generated_cost=6（原筆無 generated_cost，sim _generated_card 遇 hp_value 內嵌身材時跳過費用查表，生成卡費用會落為 1 費；官方費用 6 費）；hp_value=6、secondary_value=6 保留，內嵌 6/6 身材。(2)進化時原文為「回復自己的PP 1點」，原 notes 誤寫「回復PP上限1點」已更正；動作 restore_pp 原已正確。官方原文：official_cht/ja 10903110。 Step140 中立手牌計數落地。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10903210
    ],
@@ -12941,7 +13630,7 @@
    "reading_notes": "護符，cost 8。回合結束條件：本次對戰中自己已使用的卡片之原始消費包含1～8全部數值時破壞自身，寫法為 end_of_turn 分支加 condition_type=used_costs_cover_1_to_8，condition_threshold=1 為慣例填值無實義；used_costs 只記出牌路徑的印刷費用，融合素材、召喚複本、策動不計。[謝幕曲]：隨機召喚4種與本次對戰中自己已被破壞的從者卡同名的卡片各1張到自己戰場上，再使自己戰場上全部從者卡+3/+3；同一分支內先 summon_from_destroyed（value=4、distinct_name=true、filter_type=follower，不移除墓地真卡）再 buff_all_ally（value=3、secondary_value=3、target=all_my_followers），順序保證新召喚者也吃+3/+3。自毀走既有實體路徑，[謝幕曲]照常發動。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     10904110
    ],
@@ -12985,7 +13674,7 @@
    "reading_notes": "逐段理解：常駐威懾。入場曲：給予1張敵方從者9點傷害。『於牌堆中發動：自己的回合結束時，如果本次對戰中自己已使用的卡片之原始消費包含1～8的全部數值，則會【瞬念召喚】這張卡片』Step163 補寫：deck_end_of_turn 分支＋condition used_costs_cover_1_to_8＋summon_self_from_deck（身分比對移除牌堆真卡、場滿留牌堆、召喚不觸發入場曲；used_costs 只記出牌印刷費用，融合素材/召喚複本/策動不計，同 10903210）。Step101 重核修正：(1)evo_keywords 由 [intimidate] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例）。(2)原 notes 所稱『破壞1張與自己墳場中擁有最高費用的從者卡同名的牌組中從者卡』並不存在於官方原文（official_cht/ja 10904110 全文僅牌堆瞬念召喚、入場曲 9 點、威懾三段），已刪除該虛構缺件。官方原文：official_cht/ja 10904110。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10911110
    ],
@@ -13017,7 +13706,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10911210
    ],
@@ -13050,7 +13739,7 @@
    "reading_notes": "[已解除近似] 逐段理解:護符。當敵方從者卡進入戰場時:破壞該從者卡,並破壞這張護符(自身)。Step103B：sim _fire_entered_triggers 已擴充為護符／紋章同收進場觸發，本分支現可發動（見 REPORT_B.md）；終驗須覆核。官方原文:official_cht/ja 10911210。",
    "source": "Step97 官方原文"
   },
-  {
+{
    "card_ids": [
     10912110
    ],
@@ -13066,20 +13755,26 @@
         "keyword": "rush"
        }
       ],
-      "condition_threshold": 0,
-      "condition_type": "none",
+      "condition_metric": "combo_count",
+      "condition_op": "<",
+      "condition_threshold": 3,
+      "condition_type": "threshold",
       "trigger": "fanfare"
      },
      {
       "actions": [
        {
-        "action_type": "gain_keyword",
-        "keyword": "bane",
-        "target": "self"
+        "action_type": "add_to_hand",
+        "source": "generated",
+        "token_name": "妖精",
+        "value": 1,
+        "keyword": "bane"
        }
       ],
+      "condition_metric": "combo_count",
+      "condition_op": ">=",
       "condition_threshold": 3,
-      "condition_type": "combo",
+      "condition_type": "threshold",
       "trigger": "fanfare"
      }
     ],
@@ -13092,10 +13787,10 @@
     "深根刺客",
     "根差の刺客"
    ],
-   "reading_notes": "逐段理解:入場曲增加1張妖精入手。連擊3時使其(此卡)獲得必殺,另分支condition=combo3。 Step101：生成的妖精官方90011110為1/1突進，補keyword=rush。",
+   "reading_notes": "逐段理解:入場曲增加1張妖精入手。連擊3時使其獲得必殺。線JU255B修正:「其」指妖精(官方ja「それは【必殺】を持つ」,cht「使其獲得」;舊寫gain_keyword self誤給本體),改互斥兩段:combo<3加妖精(rush),combo>=3加妖精(keyword=bane(token表補rush,合計突進+必殺)。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10912120
    ],
@@ -13132,7 +13827,7 @@
    "reading_notes": "從者，cost 3、3/3。[入場曲]隨機複製1張敵方手牌中的卡片並以非公開形式增加到自己手牌中，寫法為 fanfare 分支 copy_opp_hand_to_hand value=1，來源為敵方手牌、不移除真卡，敵手牌為空或自己手牌滿時不發動。[進化時]發動與[入場曲]相同的能力，故 evolve 分支寫同一動作一次。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     10912310
    ],
@@ -13211,7 +13906,7 @@
    "reading_notes": "逐段理解:入場曲擇一:(1)隨機給予1張敵方從者4點傷害;(2)將1張森林的奧祕(法術,0費)與1張妖精加入手牌;連擊3以上時可同時獲得兩者(以同一 choose_group 內附 combo 條件的第三分支實現)。妖精為 1/1 衍生物。官方原文:official_cht/ja 10912310。",
    "source": "Step97 官方原文"
   },
-  {
+{
    "card_ids": [
     10913110
    ],
@@ -13259,7 +13954,7 @@
    "reading_notes": "逐段理解:入場曲連擊3抽2。進化時指定自己其他1從者+1/+1並獲得突進。Step87補完:chosen_other_my_follower排除自身。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10913310
    ],
@@ -13305,7 +14000,7 @@
    "reading_notes": "法術。手牌中自己回合結束時連擊3則此卡消費-1。使用時指定1敵從者破壞,抽1。Step87補完:手牌觸發改trigger=hand_end_of_turn加combo條件3,cost_reduce_self累積減費,去除partial/unsupported。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10914110
    ],
@@ -13366,7 +14061,7 @@
     "target_mode": "opp_follower"
    }
   },
-  {
+{
    "card_ids": [
     10914120
    ],
@@ -13402,6 +14097,7 @@
       "actions": [
        {
         "action_type": "cost_reduce_self",
+        "duration": "until_end_of_turn",
         "value": 1
        }
       ]
@@ -13416,10 +14112,10 @@
     "香風的轉變‧希硯",
     "香風の変貌・ヒエン"
    ],
-   "reading_notes": "[近似解除 Step141] 逐段理解：入場曲：給予1張敵方從者4點傷害。遺言：召喚1張與這張卡片同名的從者卡（4/4）。另有『在手牌中時每當自己使用卡片，這張卡費用-1』：sim 無手牌內 card_played 觸發（card_played 只對場上卡片發動），無法寫入，本筆只寫入場曲與遺言，終驗須覆核。Step101 重核修正：原 notes『費用依牌池為4』有誤（4 為攻擊力，非費用），已刪除。官方原文：official_cht/ja 10914120。 Step141 手牌觸發落地。",
+   "reading_notes": "[近似解除 Step141] 逐段理解：入場曲：給予1張敵方從者4點傷害。遺言：召喚1張與這張卡片同名的從者卡（4/4）。另有『在手牌中時每當自己使用卡片，這張卡費用-1』：sim 無手牌內 card_played 觸發（card_played 只對場上卡片發動），無法寫入，本筆只寫入場曲與遺言，終驗須覆核。Step101 重核修正：原 notes『費用依牌池為4』有誤（4 為攻擊力，非費用），已刪除。官方原文：official_cht/ja 10914120。 Step141 手牌觸發落地。線JU255B:原文「到回合結束為止」減費,補duration=until_end_of_turn(舊無duration變永久累積)。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10921110
    ],
@@ -13468,7 +14164,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10921120
    ],
@@ -13488,6 +14184,63 @@
    ],
    "reading_notes": "逐段理解：常駐突進、守護，進化文亦同。無其他效果。Step101 重核修正：evo_keywords 由 [rush, ward] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例；sim _apply_evo_form 重授已有關鍵字無效果，故 [] 正確）。官方原文：official_cht/ja 10921120。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
+  },
+{
+   "card_ids": [
+    10921310
+   ],
+   "names": [
+    "堅槍方陣"
+   ],
+   "mode": "replace",
+   "source": "official_cht CardList API https://shadowverse-wb.com/web/CardList/cardList 線JU255B逐張核對",
+   "reading_notes": "線JU255B新增(原無覆寫,compile整段誤編:無爆能不召喚、爆能只召1):召喚1張鐵甲騎士(2/2)使其獲得守護;爆能強化6改為5張(單段互斥enhance_below6/enhance6,非追加),守護給全部召喚者(just_summoned_all;ja「それは【守護】を持つ」)。",
+   "effects": {
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "enhance_below",
+      "condition_threshold": 6,
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "token_name": "鐵甲騎士",
+        "value": 2,
+        "hp_value": 2,
+        "secondary_value": 1,
+        "side": "my"
+       },
+       {
+        "action_type": "gain_keyword",
+        "keyword": "ward",
+        "target": "just_summoned_all"
+       }
+      ]
+     },
+     {
+      "trigger": "fanfare",
+      "condition_type": "enhance",
+      "condition_threshold": 6,
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "token_name": "鐵甲騎士",
+        "value": 2,
+        "hp_value": 2,
+        "secondary_value": 5,
+        "side": "my"
+       },
+       {
+        "action_type": "gain_keyword",
+        "keyword": "ward",
+        "target": "just_summoned_all"
+       }
+      ]
+     }
+    ],
+    "keywords": [],
+    "target_mode": "none"
+   }
   },
   {
    "card_ids": [
@@ -13532,6 +14285,75 @@
       ]
      }
     ]
+   }
+  },
+{
+   "card_ids": [
+    10922120
+   ],
+   "names": [
+    "猛戾指揮官"
+   ],
+   "mode": "replace",
+   "source": "official_cht CardList API https://shadowverse-wb.com/web/CardList/cardList 線JU255B逐張核對",
+   "reading_notes": "線JU255B新增(原無覆寫,compile整段誤編:無爆能不召喚、增益打指定友方、突進只給本體):入場曲召喚2張鐵甲騎士;爆能強化7使其(騎士)與這張卡片+3/+0並獲得突進(ja「それとこれは+3/+0して【突進】を持つ」),互斥兩段單次結算。",
+   "effects": {
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "enhance_below",
+      "condition_threshold": 7,
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "token_name": "鐵甲騎士",
+        "value": 2,
+        "hp_value": 2,
+        "secondary_value": 2,
+        "side": "my"
+       }
+      ]
+     },
+     {
+      "trigger": "fanfare",
+      "condition_type": "enhance",
+      "condition_threshold": 7,
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "token_name": "鐵甲騎士",
+        "value": 2,
+        "hp_value": 2,
+        "secondary_value": 2,
+        "side": "my"
+       },
+       {
+        "action_type": "buff_ally",
+        "target": "just_summoned_all",
+        "value": 3,
+        "secondary_value": 0
+       },
+       {
+        "action_type": "buff_self",
+        "target": "self",
+        "value": 3,
+        "secondary_value": 0
+       },
+       {
+        "action_type": "gain_keyword",
+        "keyword": "rush",
+        "target": "just_summoned_all"
+       },
+       {
+        "action_type": "gain_keyword",
+        "keyword": "rush",
+        "target": "self"
+       }
+      ]
+     }
+    ],
+    "keywords": [],
+    "target_mode": "none"
    }
   },
   {
@@ -13580,7 +14402,7 @@
     "target_mode": "opp_follower"
    }
   },
-  {
+{
    "card_ids": [
     10923110
    ],
@@ -13663,7 +14485,7 @@
     "target_mode": "opp_follower"
    }
   },
-  {
+{
    "card_ids": [
     10923310
    ],
@@ -13726,7 +14548,7 @@
    "reading_notes": "法術:召喚1張戰慄的海賊旗(護符衍生物,身材不知填0)並給敵全體從者2傷。爆能強化6:改為召喚2張、4傷;線F254單段化:基礎段enhance_below6與爆能段互斥,爆能段召喚2張+全體4傷一次結算(屏障/傷害上限/致死後續以全量判定,不再2+2分段)。 Step101：兩段召喚的戰慄的海賊旗皆補filter_type=amulet（原缺，sim會誤建成1/1從者）。 [近似解除 Step149]海賊旗倒數7/法術減倒數/謝幕曲2傷已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地、筆記未同步）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10924110
    ],
@@ -13768,7 +14590,7 @@
    "reading_notes": "逐段理解:常駐疾馳;入場曲召喚1張戰慄的海賊旗(護符衍生物filter_type=amulet,身材0/0沿用),再使自己全部戰慄的海賊旗倒數-5(adjust_countdown value=-5 filter_name=戰慄的海賊旗同名全體,含剛召喚者,同branch順序)。Step87補完:護符召喚與同名倒數調整皆已表達,無partial。 [近似解除 Step149]海賊旗倒數7/法術減倒數/謝幕曲2傷已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地、筆記未同步）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10924120
    ],
@@ -13794,7 +14616,7 @@
    "reading_notes": "逐段理解:常駐疾馳/必殺/守護/光紋,1回合可進行3次攻擊。Step87補完:attack_count3+light_rune(頂層與keyword)。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10931110
    ],
@@ -13831,7 +14653,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10931120
    ],
@@ -13877,7 +14699,7 @@
    "reading_notes": "入場曲：給予1張敵方從者7點傷害，並給予敵方主戰者4點傷害。進化時：指定1張自己手牌中擁有【魔力增幅時】的卡片，使其發動4次魔力增幅。Step103A2：新增 spellboost_hand_single（target chosen_my_hand_spellboost，value=4）寫進化分支；僅指定卡 spellboost_count +4 且僅其【魔力增幅時】分支觸發 4 次，其餘手牌不受影響；手牌指定無 ACTION_SIZE 槽位，sim 以啟發式選取最佳目標（印刷費用最高，次高攻血合計）近似玩家選擇。Step101 重核修正：原 notes 誤述進化效果為『將1張自己手牌中的卡片增幅1次』（次數與限定條件皆錯），已按官方原文更正為『擁有【魔力增幅時】的卡片、4次』。官方原文：official_cht/ja 10931120。",
    "source": "Step103 官方原文"
   },
-  {
+{
    "card_ids": [
     10931310
    ],
@@ -13915,7 +14737,7 @@
    "reading_notes": "法術增加召喚真理3張到手牌。Step136：召喚真理為2費法術（召喚泥塵巨像2/2），補filter_type=spell/filter_cost=2，sim生成卡身分同步修正（舊版誤生成1費1/1從者）。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step136 Nai指正"
   },
-  {
+{
    "card_ids": [
     10932110
    ],
@@ -13982,7 +14804,7 @@
    "reading_notes": "入場曲召喚2張入神的實驗體2/2。爆能強化8改為3張且召喚的實驗體獲得守護（Step101修正：官方「それは【守護】を持つ」之「其」指召喚的實驗體，舊寫target=self誤給研究者本體；以額外召喚1張建模總數3。Step153：gain_keyword 改 target=just_summoned_all（本次結算全部進場者），基礎段2張與爆能段1張共3張皆獲得守護，實跑驗證解除近似。進化時指定自己1張入神的實驗體獲得必殺。Step87補完:進化授予加filter_name=入神的實驗體限定目標,去除partial。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10932120
    ],
@@ -14016,7 +14838,7 @@
    "reading_notes": "從者，cost 3、2/3。[入場曲]使自己手牌中全部卡片返回牌堆，再由牌堆抽取X張，X為因這張卡片而返回牌堆的卡片張數。寫法為 fanfare 單分支依序兩動作：shuffle_hand_to_deck value=99 表全部（出牌時此卡已離手，洗的是其餘手牌不含自身；手牌不足時以實際數為準），接 draw value=1、value_source=last_shuffled_count，抽牌數等於實際洗回張數。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     10932310
    ],
@@ -14059,7 +14881,7 @@
    "reading_notes": "逐段理解:召喚1張入神的實驗體(2/2)並使其+1/+0;加1張入神的實驗體到手牌並使其+1/+0。Step87補完:summon/add_to_hand皆帶bonus_atk1精確作用於剛召喚/剛入手者。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "identity": {"type": "follower"},
    "card_ids": [
     10933110
@@ -14114,7 +14936,7 @@
    "reading_notes": "逐段理解:融合卡片;入場曲抽2+召喚1張入神的實驗體;超進化時若已融合過,指定自己1張入神的實驗體獲得吸血。Step87補完:頂層fusion_target=卡片;超進化condition threshold metric=fused_count>=1,gain_keyword drain target=chosen_my_follower加filter_name=入神的實驗體限定目標。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10933310
    ],
@@ -14159,7 +14981,7 @@
     ]
    }
   },
-  {
+{
    "identity": {"type": "follower"},
    "card_ids": [
     10934110
@@ -14239,7 +15061,7 @@
    "reading_notes": "逐段理解:融合卡(融合對象=卡片);與此卡融合時消耗PP2召喚入神的實驗體1張2/2。入場曲召喚入神的實驗體2張。超進化時獲得紋章:永續,每回合1次實驗體進場使其疾馳。Step87補完:fusion_target=卡片;hand_fusion restore_pp -2+召喚;gain_emblem emblem_countdown=-1內含ally_follower_entered event_filter_name=入神的實驗體 once_per_turn gain_keyword storm entered_follower。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10934120
    ],
@@ -14273,7 +15095,7 @@
    "reading_notes": "逐段理解：常駐必殺、守護、光紋（進化文亦同）。增幅觸發（手牌中被增幅時）：這張卡費用-1。Step101 重核修正：evo_keywords 由 [bane, ward, light_rune] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例；sim _apply_evo_form 重授已有關鍵字無效果，故 [] 正確）。官方原文：official_cht/ja 10934120。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10941110
    ],
@@ -14319,7 +15141,7 @@
    "reading_notes": "逐段理解:入場曲若上個自己回合自己從者已攻擊主戰者,自身獲得疾馳(threshold metric=prev_turn_attacked_leader>=1);謝幕曲加1張寸裂的盜匪入手並使其失去謝幕曲(add_to_hand remove_last_words=true,避免無限遞迴)。Step87補完:歷史攻擊metric與移除謝幕曲皆已表達,無partial。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10941310
    ],
@@ -14368,7 +15190,7 @@
    "reading_notes": "逐段理解:法術召喚熾炎幼龍1張（官方90041110：1/1威懾，Step101修正筆記；召喚身材1/1已正確，補keyword=intimidate）。爆能強化3時額外隨機給予1張敵從者3點傷害,condition=enhance threshold=3。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10942110
    ],
@@ -14404,6 +15226,50 @@
    ],
    "reading_notes": "逐段理解:常駐疾馳。攻擊時若上個自己回合中自己的從者曾攻擊主戰者,回合結束前自身+1/+0。Step87補完:prev_turn_attacked_leader metric條件。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
+  },
+{
+   "card_ids": [
+    10942120
+   ],
+   "names": [
+    "龍人執事"
+   ],
+   "mode": "replace",
+   "source": "official_cht CardList API https://shadowverse-wb.com/web/CardList/cardList 線JU255B逐張核對",
+   "reading_notes": "線JU255B新增(原無覆寫,compile進化目標含自身):入場曲回復主戰者3、回復PP3;進化時指定自己其他1張從者+3/+3(chosen_other_my_follower)。",
+   "effects": {
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "heal",
+        "target": "my_leader",
+        "value": 3
+       },
+       {
+        "action_type": "restore_pp",
+        "value": 3
+       }
+      ]
+     },
+     {
+      "trigger": "evolve",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "buff_ally",
+        "target": "chosen_other_my_follower",
+        "value": 3,
+        "secondary_value": 3
+       }
+      ]
+     }
+    ],
+    "keywords": [],
+    "target_mode": "none"
+   }
   },
   {
    "card_ids": [
@@ -14444,7 +15310,7 @@
    "reading_notes": "[近似] 逐段理解：入場曲：捨棄2張手牌（sim 為啟發式捨最高費（Step161），原文為指定捨棄，近似）；隨機給予1張敵方從者3點傷害；給予敵方主戰者3點傷害。Step101 重核：補 [近似] 標記（隨機捨棄 vs 指定捨棄為已知近似）。官方原文：official_cht/ja 10942310。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10943110
    ],
@@ -14505,7 +15371,7 @@
    "reading_notes": "入場曲隨機給予1張敵從者4點傷害1次;若上個自己回合自己的從者已攻擊主戰者則改為2次。進化時召喚狂樂的襲擊者1/2。Step87補完:第二次以condition threshold metric=prev_turn_attacked_leader>=1的額外分支建模,去除partial/unsupported。 Step101：進化召喚的狂樂的襲擊者官方為1/2疾馳，補keyword=storm。 [近似解除 Step157]召喚的狂樂的襲擊者經 token_stats 查表帶 effects_v2（攻擊時條件+1/+0）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10943310
    ],
@@ -14552,7 +15418,7 @@
    "reading_notes": "逐段理解:對敵全部從者分配總計3傷;上個自己回合自己從者曾攻擊主戰者則改分配6傷。Step87補完:prev_turn_attacked_leader互斥兩段distribute_damage 3/6。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10944110
    ],
@@ -14590,7 +15456,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     10944120
    ],
@@ -14670,7 +15536,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10951110
    ],
@@ -14700,7 +15566,7 @@
    "reading_notes": "逐段理解:入場曲:給予雙方主戰者各2點傷害。官方原文:official_cht/ja 10951110。",
    "source": "Step97 官方原文"
   },
-  {
+{
    "card_ids": [
     10951120
    ],
@@ -14736,7 +15602,7 @@
    "reading_notes": "逐段理解:謝幕曲召喚幽冥中尉1張,使其+1/+0並獲得突進,使其失去謝幕曲。Step87補完:召喚本體身材1/1+bonus_atk=1(合計2/1,與舊填值一致不重複加成),keyword=rush,remove_last_words=true防遞迴。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10951310
    ],
@@ -14775,7 +15641,7 @@
    "reading_notes": "逐段理解:入場曲:召喚1張怨靈(1/1)與1張腐臭的殭屍(2/2)。官方原文:official_cht/ja 10951310。",
    "source": "Step97 官方原文"
   },
-  {
+{
    "card_ids": [
     10952110
    ],
@@ -14812,7 +15678,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10952120
    ],
@@ -14846,7 +15712,7 @@
    "reading_notes": "逐段理解:入場曲:破壞1張敵方從者卡,並給予敵方主戰者2點傷害。官方原文:official_cht/ja 10952120。",
    "source": "Step97 官方原文"
   },
-  {
+{
    "card_ids": [
     10952310
    ],
@@ -14898,7 +15764,7 @@
    "reading_notes": "逐段理解:入場曲:隨機給予1張敵方從者3點傷害,並給予雙方主戰者各1點傷害。強化4:再發動與上述相同的能力(以強化條件分支重複相同動作實現,強化時合計隨機6點傷害、雙方主戰者各2點)。官方原文:official_cht/ja 10952310。",
    "source": "Step97 官方原文"
   },
-  {
+{
    "card_ids": [
     10953110
    ],
@@ -14947,7 +15813,7 @@
    "reading_notes": "逐段理解:入場曲:給予敵方戰場上的所有從者卡3點傷害,並給予雙方主戰者各3點傷害。超進化時:抽取2張卡片,並給予雙方主戰者各1點傷害。官方原文:official_cht/ja 10953110。",
    "source": "Step97 官方原文"
   },
-  {
+{
    "card_ids": [
     10953310
    ],
@@ -14976,7 +15842,7 @@
    "reading_notes": "法術，cost 2。指定1張自己戰場上的從者卡，使其獲得[謝幕曲]召喚1張與這張卡片同名的卡片到自己戰場上。寫法為 target_mode=my_follower，fanfare 分支 grant_last_words value=1、target=chosen_my_follower；授予存於從者實體的 granted_branches，死亡時在原卡[謝幕曲]之後執行召喚全新複本（印刷身材與效果，不繼承 buff、進化與授予本身）。沉默會清除授予；變身、返回手牌、放逐皆失去授予。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     10954110
    ],
@@ -15007,7 +15873,7 @@
       "actions": [
        {
         "action_type": "gain_emblem",
-        "token_name": "夷蘇丹忒VS茉爾契坎妲",
+        "token_name": "紋章：夷蘇丹忒VS茉爾契坎妲",
         "emblem_countdown": -1,
         "emblem_branches": [
          {
@@ -15041,10 +15907,10 @@
     "夷蘇丹忒VS茉爾契坎妲",
     "イステンデッドVSマルチルゲート"
    ],
-   "reading_notes": "逐段理解:入場曲發動3次亡者召還2(reanimate value=2 secondary=3)再給敵全體從者2傷;超進化時獲得永續紋章:夷蘇丹忒VS茉爾契坎妲。紋章:自己回合結束若場上有謝幕曲卡(threshold metric=my_last_words_board_count>=1),隨機破壞自己1張謝幕曲卡(destroy_follower random_my_follower filter_keyword=last_words)與隨機敵方1張。Step87補完:紋章與謝幕曲計數/過濾皆已表達,無partial。",
+   "reading_notes": "逐段理解:入場曲發動3次亡者召還2(reanimate value=2 secondary=3)再給敵全體從者2傷;超進化時獲得永續紋章:夷蘇丹忒VS茉爾契坎妲(線JU255B:token_name補「紋章：」前綴與官方名一致;紋章原文official specific 10954112核對一致)。紋章:自己回合結束若場上有謝幕曲卡(threshold metric=my_last_words_board_count>=1),隨機破壞自己1張謝幕曲卡(destroy_follower random_my_follower filter_keyword=last_words)與隨機敵方1張。Step87補完:紋章與謝幕曲計數/過濾皆已表達,無partial。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10954120
    ],
@@ -15113,7 +15979,7 @@
    "reading_notes": "逐段理解:手牌中自己回合結束時若主戰者生命12以下此卡消費-1(累積)。入場曲二選一:(1)自身疾馳+自己主戰者受2傷;(2)自身守護+敵全體從者8傷。Step87補完:hand_end_of_turn觸發。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     10961110
    ],
@@ -15145,7 +16011,7 @@
    "reading_notes": "逐段理解：常駐守護。當自己的主戰者回復生命值時，如果是自己的回合：使這張卡片進化（自動進化，不耗EP，不觸發進化效果）。Step101 重核修正：evo_keywords 由 [ward] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例；sim _apply_evo_form 重授已有關鍵字無效果，故 [] 正確）。官方原文：official_cht/ja 10961110。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10961120
    ],
@@ -15157,6 +16023,7 @@
       "actions": [
        {
         "action_type": "summon_follower",
+        "keyword": "rush",
         "token_name": "鹿鷹獸",
         "value": 3,
         "hp_value": 4,
@@ -15176,10 +16043,10 @@
     "鹿鷹獸",
     "ペリュトン"
    ],
-   "reading_notes": "逐段理解：常駐突進。入場曲：召喚2張鹿鷹獸（3/4，官方同名衍生物）。Step101 重核修正：evo_keywords 由 [rush] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例；sim _apply_evo_form 重授已有關鍵字無效果，故 [] 正確）。官方原文：official_cht/ja 10961120。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "逐段理解：常駐突進。入場曲：召喚2張鹿鷹獸（3/4，官方同名衍生物；線JU255B:召喚體補keyword=rush,原缺突進;召喚不觸發入場曲故不帶fanfare）。Step101 重核修正：evo_keywords 由 [rush] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例；sim _apply_evo_form 重授已有關鍵字無效果，故 [] 正確）。官方原文：official_cht/ja 10961120。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10961210
    ],
@@ -15229,6 +16096,46 @@
    "reading_notes": "逐段理解:倒數3的護符。遺言:召喚1張聖炎猛虎(4/4),並隨機給予1張敵方從者4點傷害。策動(消費3):使這張卡片的倒數回合數-3(倒數歸零時遺言發動)。官方原文:official_cht/ja 10961210。",
    "source": "Step97 官方原文"
   },
+{
+   "card_ids": [
+    10962110
+   ],
+   "names": [
+    "紀律間諜"
+   ],
+   "mode": "replace",
+   "source": "official_cht CardList API https://shadowverse-wb.com/web/CardList/cardList 線JU255B逐張核對",
+   "reading_notes": "線JU255B新增(原無覆寫,compile潛行無期限變永久):入場曲到敵方回合結束為止獲得潛行(duration=until_opp_end_of_turn);自己回合結束時回復主戰者1。",
+   "effects": {
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "gain_keyword",
+        "keyword": "ambush",
+        "target": "self",
+        "duration": "until_opp_end_of_turn"
+       }
+      ]
+     },
+     {
+      "trigger": "end_of_turn",
+      "condition_type": "none",
+      "actions": [
+       {
+        "action_type": "heal",
+        "target": "my_leader",
+        "value": 1
+       }
+      ]
+     }
+    ],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
   {
    "card_ids": [
     10962120
@@ -15249,7 +16156,7 @@
    "reading_notes": "逐段理解:常駐疾馳storm,進化文亦疾馳。無其他效果。【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10962310
    ],
@@ -15309,7 +16216,7 @@
    "reading_notes": "逐段理解：入場曲擇一：(1)隨機給予1張敵方從者3點傷害；(2)回復自己的主戰者2點生命。如果自己戰場上有費用6以上的卡片，則同時獲得兩者（以同一 choose_group 內附 threshold 條件的第三分支實現；注意 sim 的 my_board_original_cost_ge6_count 只計戰場上的從者，不計護符，原文條件為『自己戰場上』時會有落差，終驗須覆核）。Step101 重核：補 標記（上述 metric 落差為已知近似）。官方原文：official_cht/ja 10962310。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10963110
    ],
@@ -15361,7 +16268,7 @@
    "reading_notes": "逐段理解：常駐守護。入場曲：回復自己的主戰者2點生命。主戰者回血觸發（自己的回合）：隨機破壞1張敵方從者卡（自己的入場曲回血亦會觸發）。超進化時：發動與入場曲相同的能力（回復2點）。Step101 重核修正：evo_keywords 由 [ward] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例；sim _apply_evo_form 重授已有關鍵字無效果，故 [] 正確）。官方原文：official_cht/ja 10963110。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10963210
    ],
@@ -15411,7 +16318,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     10964110
    ],
@@ -15472,7 +16379,7 @@
    "reading_notes": "逐段理解:入場曲:破壞1張敵方從者卡。進化時:獲得紋章:神紋的罪人‧艾路拉戴(無倒數)。紋章[自己回合結束時]:若自己場上有原本費用6以上的卡,給予敵方主戰者1點傷害,並回復自己主戰者1點生命值。Step103補完:紋章定義見 Game8 紋章一覽 https://game8.jp/shadowverse-beyond/698642 自分のターン終了時、自分の場に元のコスト6以上のカードがあるなら、相手のリーダーに1ダメージ。自分のリーダーを1回復;官方原文 official_cht/ja 10964110 確認卡名與進化時獲得紋章。Step151：my_board_original_cost_ge6_count 自 Step139 起計入護符實體（實跑驗證），清除過時近似標記。",
    "source": "Step97 官方原文 + Step103 紋章補完(Game8 紋章一覽)"
   },
-  {
+{
    "card_ids": [
     10964120
    ],
@@ -15536,7 +16443,7 @@
    "reading_notes": "從者，cost 6、3/5。當自己的護符卡被破壞時，由下列能力中依序發動1個能力：(1)隨機給予2張敵方戰場上的從者卡3點傷害，(2)回復自己的主戰者2點生命值，(3)召喚1張[神聖獵鷹]到自己戰場上。寫法為 ally_amulet_destroyed 三分支 sequence_index 1/2/3；序列取完後循環（官方 Q&A：能力(3)發動後再有護符被破壞仍發動能力(1)）。神聖獵鷹為 2/2、cost 3、疾走（storm，Step159 查證 Game8 WB ホーリーファルコン 3費2/2【疾走】，token_stats 原已正確），Step 99 已補 token_stats。[進化時]破壞自己戰場上全部護符卡，寫 evolve 分支 destroy_amulet target=all_my_followers；每破壞1張護符即分派一次，N 張護符依序觸發 N 步。Step159：無身分護符（amulet_count 超出實體數）被 destroy_amulet 破壞時亦逐張分派 ally_amulet_destroyed 並進墓地計數；土之印護符免疫能力破壞（Step137）不被此效果破壞，官方一致。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     10971110
    ],
@@ -15571,7 +16478,7 @@
    "reading_notes": "逐段理解：常駐突進。【入場曲】如果自己的牌堆中沒有重複的卡片，則會指定1張敵方戰場上的從者卡，給予其5點傷害。條件「牌堆中沒有重複的卡片」無對應 condition/metric（ConditionType 20 種、ValueSource 42 種經 AST 核對皆無牌堆重複計數），分支已補寫（Step111E：新增 deck_no_duplicates metric 判定牌堆無重複；近似標記解除）。Step101 重核修正：(1)原 notes 誤述為『在攻擊時給予被攻擊的從者卡5點傷害』，已按官方原文更正為入場曲、指定1張敵方從者、5點傷害；條件亦非戰場創造物張數。(2)evo_keywords 由 [rush] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例）。官方原文：official_cht/ja 10971110。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10971120
    ],
@@ -15616,7 +16523,7 @@
    "reading_notes": "逐段理解:入場曲:召喚1張解析的創造物(1/1)。進化時:發動與入場曲相同的能力(再召喚1張解析的創造物)。官方原文:official_cht/ja 10971120。",
    "source": "Step97 官方原文"
   },
-  {
+{
    "card_ids": [
     10971310
    ],
@@ -15660,7 +16567,7 @@
    "reading_notes": "逐段理解:入場曲擇一:(1)給予敵方戰場上的所有從者卡5點傷害;(2)召喚2張神祕的創造物(4/5)。官方原文:official_cht/ja 10971310。",
    "source": "Step97 官方原文"
   },
-  {
+{
    "card_ids": [
     10972110
    ],
@@ -15700,7 +16607,7 @@
    "reading_notes": "[近似解除 Step140] 逐段理解：常駐守護。【入場曲】如果自己的牌堆中沒有重複的卡片，則會指定1張敵方戰場上的從者卡，給予其4點傷害，並回復自己的主戰者4點生命值。條件「牌堆中沒有重複的卡片」無對應 condition/metric（ConditionType 20 種、ValueSource 42 種經 AST 核對皆無牌堆重複計數），分支無法寫入（無條件寫入會每次皆發動，嚴重高估），本筆只寫常駐守護，終驗須覆核。Step101 重核修正：(1)原 notes 誤述條件為『自己戰場上有2張以上的創造物‧從者卡』且觸發時機未明，已按官方原文更正：入場曲、牌堆無重複條件。(2)evo_keywords 由 [ward] 改為 []（官方進化文與本體文相同、無獨立進化文常駐關鍵字，依 compile_effects_llm.py:454；Step100 90034120 前例）。官方原文：official_cht/ja 10972110。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。 Step140 deck_no_duplicates 分支補寫。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10972120
    ],
@@ -15751,7 +16658,7 @@
    "reading_notes": "逐段理解:入場曲:召喚1張改良型‧懸絲人偶(3/3)與1張懸絲人偶(1/1)。當自己的人偶‧從者卡進入戰場時:給予敵方主戰者1點傷害(入場曲召喚的兩張人偶亦各觸發1次)。官方原文:official_cht/ja 10972120。",
    "source": "Step97 官方原文"
   },
-  {
+{
    "card_ids": [
     10972310
    ],
@@ -15800,7 +16707,7 @@
    "reading_notes": "[近似] 逐段理解：入場曲：捨棄1張手牌（sim 為啟發式捨最高費（Step161），原文為指定捨棄，近似）；從牌組中將1張擁有【必殺】的復仇者‧從者卡加入手牌（原文限定必殺從者，但 Step148 已修：tutor 過濾檢查 filter_keyword，必殺條件強制）。隨後『如果自己的牌堆中沒有重複的卡片，則會由自己的牌堆中抽取2張卡片』：條件「牌堆中沒有重複的卡片」無對應 condition/metric，無法寫入，終驗須覆核。Step101 重核修正：原 notes 誤述第二段條件為『如果自己戰場上有3張以上的復仇者‧從者卡，則抽取2張卡片』，已按官方原文更正為牌堆無重複。官方原文：official_cht/ja 10972310。 Step140 無重複抽2分支補寫；指定捨棄仍近似。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10973110
    ],
@@ -15844,7 +16751,7 @@
    "reading_notes": "[近似解除 Step140] 逐段理解：入場曲：破壞1張敵方從者卡。如果自己的牌堆中沒有重複的卡片，則會使這張卡片獲得【疾馳】：條件「牌堆中沒有重複的卡片」無對應 condition/metric，分支無法寫入（無條件寫入會每次皆獲得疾馳，嚴重高估），本筆只寫入場曲破壞，終驗須覆核。Step101 重核修正：原 notes 誤述條件為『如果自己戰場上有3張以上的創造物‧從者卡，則獲得疾馳』，已按官方原文更正為牌堆無重複。官方原文：official_cht/ja 10973110。 Step140 無重複疾馳分支補寫。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10973310
    ],
@@ -15889,7 +16796,7 @@
    "reading_notes": "[近似解除 Step140] 逐段理解：入場曲：破壞1張敵方從者卡。如果自己的牌堆中沒有重複的卡片，則會由原本的指定1張轉變為全部：條件「牌堆中沒有重複的卡片」無對應 condition/metric，分支無法寫入（無條件寫入會每次皆破壞全部，嚴重高估），本筆只寫入場曲單體破壞，終驗須覆核。Step101 重核修正：原 notes 誤述條件為『如果自己戰場上有3張以上的創造物‧從者卡，則破壞所有敵方從者卡』，已按官方原文更正為牌堆無重複。官方原文：official_cht/ja 10973310。 Step140 無重複改全體破壞（互斥分支）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     10974110
    ],
@@ -15952,7 +16859,7 @@
    "reading_notes": "逐段理解（Nai 提供官方截圖 2026-12-14）：常駐必殺。【進化時】抽取1張擁有必殺的復仇者從者（tutor filter_keyword bane）；隨後牌堆無重複卡片時獲得紋章：束刃的罪人‧卡托司瑞德——當自己使用從者卡時，每個自己的回合僅限發動1次，使其進化（card_played follower once_per_turn evolve entered_follower，永續）。",
    "source": "Nai 提供官方卡圖截圖 2026-12-14 逐張人工編寫"
   },
-  {
+{
    "card_ids": [
     10974120
    ],
@@ -16015,7 +16922,7 @@
    "reading_notes": "入場曲召喚擊針看守3/3。常駐:自己創造物從者進場時隨機破壞1張敵從者。超進化時發動與入場曲相同能力,即再召喚擊針看守1張。Step87補完:ally_follower_entered加event_filter_trait=創造物,去除partial/unsupported。 Step101：召喚的擊針看守官方為3/3守護，補keyword=ward。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11001110
    ],
@@ -16051,7 +16958,7 @@
    "reading_notes": "逐段理解:常駐突進。入場曲增加1張神域的物證到手牌。無條件/代價。 Step101：生成的神域的物證為護符（官方90001210 type=2），補filter_type=amulet（原缺，sim會以1/1從者佔位生成，無法作為證據護符）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11002110
    ],
@@ -16123,7 +17030,7 @@
    "reading_notes": "逐段理解:入場曲指定1敵從者2傷,增加1神域的物證到手牌;進化時重複入場曲。打出指定故target_mode opp_follower。 Step101：生成的神域的物證為護符（官方90001210 type=2），補filter_type=amulet（原缺，sim會以1/1從者佔位生成，無法作為證據護符）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11002210
    ],
@@ -16163,7 +17070,7 @@
    "reading_notes": "護符，倒數3。自己回合結束時：隨機放逐1張敵方戰場上的從者卡，並在敵方戰場上召喚1張『神域的物證』（護符）。召喚寫法參照11023310前例（filter_type=amulet、value 0、hp_value 0、secondary_value 1）；sim 的 summon_follower 護符分支支援 side=opp（module_2_simulator.py 2988行），故可召喚至敵方戰場。放逐與召喚為同一回合結束效果的兩段，先放逐再召喚。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11003110
    ],
@@ -16201,7 +17108,7 @@
    "reading_notes": "入場曲：給予敵方戰場上全部的從者卡2點傷害，並將2張『神域的物證』加入手牌。關鍵字：守護。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11003210
    ],
@@ -16248,7 +17155,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     11004110
    ],
@@ -16309,7 +17216,7 @@
    "reading_notes": "入場曲:指定1張敵方戰場上的從者卡,對其造成9點傷害。超進化時:獲得紋章:理想鄉之神‧勒澤爾(無倒數)。紋章[自己使用從者卡時]:使其獲得[謝幕曲]召喚1張與這張卡片同名的卡片到自己的戰場上;到回合結束為止,使其獲得[無法攻擊從者或主戰者]。Step103補完:紋章定義來源為使用者提供的官方卡表該卡詳細頁截圖(shadowverse-wb.com,card_id=11004110),與 Step101 重核官網 Q&A 片段一致([無法攻擊]之[其]指自己所使用的從者卡)。寫法:card_played + event_filter_type=follower(僅從者卡使用時觸發,法術/護符不觸發);grant_last_words target=entered_follower(召喚同名,沿用 10953310 機制);gain_keyword cannot_attack target=entered_follower duration=until_end_of_turn。Step103 sim 擴充:event_filter_type 新分支欄位(編譯器/validator/sim 三處),以及出牌路徑紋章 card_played 執行時傳入 context_follower=剛使用從者(否則 entered_follower 無從解析)。另:官網超進化時段落另含[將自己PP最大值+1、回復自己PP1點],未寫入——歷來 super_evolve 分支皆不寫PP效果,依慣例視為超進化通用規則而非本卡特有效果,故不寫。",
    "source": "Step101 重核(官方原文) + Step103 紋章補完(使用者官方卡表截圖)"
   },
-  {
+{
    "card_ids": [
     11011110
    ],
@@ -16357,7 +17264,7 @@
    "reading_notes": "入場曲：召喚1張『神域的物證』（護符，寫法同11002210）。進化時：若自己戰場上有2張以上原始消費為1的卡片，回復自己主戰者2點生命值——以 my_board_original_cost_1_count ≥2 為條件（heal 帶 target my_leader，前例11032110）。Step153實跑驗證：該 metric 自 Step139 起計入護符實體（1費證據護符計1），解除近似。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11011120
    ],
@@ -16406,7 +17313,7 @@
    "reading_notes": "疾馳。入場曲：召喚2張『與這張卡片相同』的從者（4/3，寫法參照10632120自我召喚前例：value 4、hp_value 3、secondary_value 2）。進化時：效果與入場曲相同，再召喚2張。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11011310
    ],
@@ -16462,7 +17369,7 @@
    "reading_notes": "入場曲：召喚1張『妖精』（1/1），並使之進化（evolve_follower target=just_summoned 前例10653110）。爆能強化6：額外再召喚2張『妖精』並使之進化——enhance 分支為增量寫法（condition_type=enhance、condition_threshold=6，前例10523310/10624110；sim 依 thresh-印刷費扣差額 PP），與基礎入場曲疊加，合計召喚3張妖精且皆進化。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11012110
    ],
@@ -16500,7 +17407,7 @@
    "reading_notes": "逐段理解:常駐突進。觸發=此卡進場(召喚亦觸發,故self_entered非fanfare)。條件=戰場上其他原始消費1卡片>=2,排除自身,用metric=my_other_board_original_cost_1_count。效果自身+2/+1。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     11012120
    ],
@@ -16540,7 +17447,7 @@
    "reading_notes": "自己回合結束時：將1張『森林的奧祕』（衍生物法術，消費0，90011310）與1張『妖精』（1/1）加入手牌。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11012310
    ],
@@ -16596,7 +17503,7 @@
    "reading_notes": "逐段理解:召喚1張神域的物證(證據護符)到戰場,獲得倒數2紋章:回合開始召喚探鼠(好奇的探鼠1/1突進)。Step87補完:summon filter_type=amulet自動證據策動,gain_emblem countdown2+start_of_turn召喚探鼠。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11013110
    ],
@@ -16661,7 +17568,7 @@
    "reading_notes": "逐段理解:入場曲召喚神域的物證1張;常駐疾馳;進化時若自己戰場原始消費1卡片>=2(本體4費故以other metric等值)召喚好奇的探鼠1張（官方11012110：1/1突進，Step101補keyword=rush；召喚身材1/1已正確）。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11013310
    ],
@@ -16713,7 +17620,7 @@
    "reading_notes": "逐段理解:法術隨機給予1張敵方從者5點傷害;增加1張好奇的探鼠到手牌;若自己戰場上原始消費1卡片>=2,則使該張加入手牌的探鼠獲得疾馳。Step87補完:條件段保留threshold metric=my_other_board_original_cost_1_count>=2,action改gain_keyword_hand keyword=storm target=just_added_hand精確作用於剛入手的探鼠。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11014110
    ],
@@ -16768,7 +17675,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     11014120
    ],
@@ -16817,7 +17724,7 @@
    "reading_notes": "從者，cost 8、6/6。[入場曲]發動2次[由自己的牌堆中抽取1張卡片，將其中全部的精靈‧從者卡召喚到自己的戰場上]。寫法為 fanfare 與 super_evolve 各寫2次 draw_then_summon_drawn value=1、filter_class_id=1；每次是獨立的抽牌加獨立判定，逐次狀態（牌庫、手牌、戰場）皆不同，故不用 value=2 迴圈寫法。抽到精靈從者才召喚（不觸發入場曲，觸發進場類能力），非精靈或法術留手牌；手牌滿時抽不到卡故不召喚，牌庫空不發動，戰場滿時精靈從者留手牌。[超進化時]發動與[入場曲]相同的能力，故 super_evolve 分支寫同樣的2次動作。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     11021110
    ],
@@ -16881,7 +17788,7 @@
     "target_mode": "none"
    }
   },
-  {
+{
    "card_ids": [
     11021120
    ],
@@ -16931,7 +17838,7 @@
    "reading_notes": "入場曲：將1張『黃金首飾』（衍生物法術，消費1，90021340）加入手牌。當自己使用法術卡時，每個自己的回合僅限發動1次：給予敵方戰場上全部從者2點傷害，並給予敵方主戰者2點傷害（spell_played + once_per_turn 前例10822110；once_per_turn 由 sim 的 once_per_turn_used 集合強制）。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11022110
    ],
@@ -17003,7 +17910,7 @@
    "reading_notes": "逐段理解:手牌中自己進行證據護符策動時,此卡攻血互換後+1/+0(hand_evidence_act,swap_atk_hp先行再buff_self,順序不可換);入場曲指定1敵從者給X傷,X=此卡攻擊力(value_source=self_atk倍率1,含手牌增益後攻擊力),並召喚1張神域的物證(護符filter_type=amulet);進化時召喚1張純真的報童(沿用2/1)。target_mode=opp_follower。Step87補完:手牌證據策動觸發/互換/self_atk皆已表達,無partial。 Step101：進化召喚的純真的報童官方為2/1突進，補keyword=rush。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11022120
    ],
@@ -17050,7 +17957,7 @@
    "reading_notes": "守護。入場曲：若自己戰場上有護符（my_amulet_count ≥1），放逐1張敵方從者。超進化時：放逐1張敵方從者（超進化段落無護符條件，故無條件，僅複製入場曲的放逐部分）。 【Step101 重核：協調員修正】超進化時發動與入場曲相同的能力，須含入場曲的護符條件（my_amulet_count>=1）；前例 10733110／11032120 的進化分支皆保留入場曲條件，10764120 亦已拆分。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11022310
    ],
@@ -17097,7 +18004,7 @@
    "reading_notes": "入場曲：若這個回合尚未發動過『證據』（evidence_acted_this_turn ≤0），指定1張敵方從者造成5點傷害；若這個回合已發動過『證據』（≥1），則造成10點傷害。兩分支以 threshold 互斥；evidence_acted_this_turn 為每回合計數器（sim 每回合重置）。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11023110
    ],
@@ -17175,7 +18082,7 @@
    "reading_notes": "逐段理解:手牌中自己策動證據護符時本卡攻防互換再+1/+0。入場曲召喚2張純真的報童(基礎2/1沿用)並使其攻防變為本卡當下攻防X/Y:先buff攻(X-2,以base_value-2+self_atk)與血(+Y)再血-1,淨身材=X/Y。進化時自己全部其他從者獲得必殺。Step87補完:hand_evidence_act+swap_atk_hp+just_summoned動態身材。 Step101：召喚的2張純真的報童官方皆為2/1突進，補keyword=rush。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11023310
    ],
@@ -17227,7 +18134,7 @@
    "reading_notes": "法術召喚1張神域的物證;若本回合已進行證據護符卡策動,額外召喚1張純真的報童2/1。Step87補完:神域的物證以filter_type=amulet召喚護符衍生物;第二段以condition threshold metric=evidence_acted_this_turn>=1建模,去除partial/unsupported。 Step101：召喚的純真的報童官方為2/1突進，補keyword=rush。 Step151：召喚複本經 token_stats 查表帶 effects_v2（報童謝幕曲召喚物證/探鼠進場條件+2/+1/擊針看守謝幕曲回復2，Step139/111E 已補），實跑驗證觸發，清除過時近似標記。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11024110
    ],
@@ -17320,7 +18227,7 @@
    "reading_notes": "逐段理解:常駐突進;手牌中證據策動時攻防互換再+1/+0;入場曲複製自身召喚1張,攻<防時複製體必殺、自身吸血,攻>防時複製體守護、自身疾馳。Step87補完:hand_evidence_act+swap_atk_hp+buff_self,copy後just_summoned/self分工;[近似解除 Step157]攻防比較改 self_atk_minus_hp metric（<0 攻<防、>0 攻>防、=0 皆不觸發），多次互換後仍精確。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11024120
    ],
@@ -17413,7 +18320,7 @@
    "reading_notes": "逐段理解:入場曲增加閃耀的金幣1張到手牌;進化時獲得紋章:千金大參謀‧愛梅莉婕;超進化時該紋章倒數+2。Step87補完:gain_emblem emblem_countdown=2;紋章自己回合結束依序發動:sequence_index=1加1張0費黃金短劍入手、sequence_index=2加1張0費黃金之杯入手(generated_cost=0);超進化adjust_countdown filter_name=愛梅莉婕 value=+2。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11031120
    ],
@@ -17458,7 +18365,7 @@
    "reading_notes": "入場曲二選一:(1)土之秘術1隨機給1張敵從者2傷(隨機非指定);(2)土之印+2。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     11032110
    ],
@@ -17514,7 +18421,7 @@
    "reading_notes": "逐段理解:手牌中自己進行護符策動時此卡消費-1;入場曲召喚1神域的物證;場上時自己進行護符策動回復主戰者1。Step87補完:hand_amulet_act cost_reduce_self;amulet_act heal 1;物證summon filter_type=amulet。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11032120
    ],
@@ -17575,7 +18482,7 @@
    "reading_notes": "入場曲：土之印1（earth_rite 條件，sim 檢查 earth_sigils ≥1 並消耗1個；前例10732310/10832320），召喚1張『守護者巨像』（衍生物，3/3，90031120）。當持有『巨像』特徵的從者進場時（event_filter_trait 巨像）：隨機給予1張敵方從者3點傷害。進化時：與入場曲相同（土之印1，召喚守護者巨像）。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11032310
    ],
@@ -17624,7 +18531,7 @@
    "reading_notes": "逐段理解:法術召喚1張神域的物證(護符filter_type=amulet,自動證據策動);若本回合已進行護符策動,隨機1敵從者3傷(threshold metric=amulet_acted_this_turn>=1;原文為護符策動非僅證據,故用amulet而非evidence metric)。Step87補完:策動歷史metric已表達,無partial。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11033110
    ],
@@ -17678,7 +18585,7 @@
    "reading_notes": "入場曲：召喚1張『費心的雜役』（主卡11031110，從者3/3）。當自己進行護符卡的策動時（amulet_act，前例10833110）：隨機給予1張敵方從者5點傷害。進化時：回復自己PP1點。【Step101 重核】reading_notes 用詞修正：官方為「進行護符卡的【策動】」（JA：アミュレットを【アクト】したとき），非「使用護符卡」；trigger=amulet_act、隨機 5 點傷害皆正確。入場曲召喚『費心的雜役』（主卡 11031110，3/3、守護；該卡尚未寫入 overrides，為 8 張未寫 110* 卡之一，見報告）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11033310
    ],
@@ -17759,7 +18666,7 @@
    "reading_notes": "逐段理解:法術加1張神域的物證入手,並獲得紋章:奈茵赫倫的審問(無倒數永續)。紋章依序:護符策動時(1)隨機敵從者3傷;(2)回復主戰者2;(3)回復EP1並破壞此紋章(無倒數故以remove_emblems filter_name移除自己同名紋章)。Step87補完:gain_emblem+sequence_index依序。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11034110
    ],
@@ -17830,7 +18737,7 @@
    "reading_notes": "入場曲召喚神域的物證1張。自己策動護符時隨機1敵從者3傷。進化時獲得紋章:迷歌偵探‧奈茵赫倫。Step87補完:物證以filter_type=amulet召喚;策動觸發改trigger=amulet_act;紋章永續(emblem_countdown=-1),每回合1次護符策動時回復PP1(once_per_turn+restore_pp),去除partial/unsupported。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11034120
    ],
@@ -17861,7 +18768,7 @@
    "reading_notes": "逐段理解:入場曲對敵全部從者與敵主戰者分配X總傷,X=自己場上土之印數(不消耗)。Step87補完:distribute_damage+earth_sigils+all_opp_followers_and_leader。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11041110
    ],
@@ -17897,7 +18804,7 @@
    "reading_notes": "逐段理解:常駐突進。謝幕曲增加神域的物證1張到手牌。 Step101：生成的神域的物證為護符（官方90001210 type=2），補filter_type=amulet（原缺，sim會以1/1從者佔位生成，無法作為證據護符）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11042110
    ],
@@ -17934,7 +18841,7 @@
    "reading_notes": "入場曲：破壞最多2張敵方從者（destroy_follower target_count 2，前例90004130），並將2張『神域的物證』加入手牌。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11042120
    ],
@@ -17968,7 +18875,7 @@
    "reading_notes": "逐段理解:常駐潛行;攻擊時隨機使1張自己其他進化前從者進化。Step87補完:strike分支evolve_follower target=random_other_my_follower排除自身,filter_evolved=0限定進化前者。【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11042310
    ],
@@ -18010,7 +18917,7 @@
    "reading_notes": "[近似解除：Step101 重核]入場曲：隨機給予1張敵方從者4點傷害；若手牌有證據‧護符，從中隨機捨棄1張（無則 sim 空池 no-op）；由牌庫抽取1張原始消費5以上卡片。官方依據：official_cht/ja 三句為獨立句，第三句抽取無「如果」條件（JA：自分のデッキから元のコスト5以上のカード1枚を引く），故捨棄與抽取皆無條件執行、現寫法（discard_hand filter_trait 證據 filter_type amulet + tutor filter_cost_min 5）正確，Step98 的「抽取應以成功捨棄為條件」判斷有誤，近似標記解除。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11043110
    ],
@@ -18061,7 +18968,7 @@
    "reading_notes": "逐段理解:入場曲若手牌有證據護符卡,從中隨機捨棄1張;PP最大值+1為獨立無條件句分開branch。進化時指定1張敵從者4點傷害。Step87補完:discard_hand filter_trait=證據(無證據時自然不捨)。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11044110
    ],
@@ -18107,7 +19014,7 @@
    "reading_notes": "逐段理解:常駐疾馳;入場曲依序:自己牌堆原始消費4以下全部卡消失(banish_deck_cards filter_cost_max=4)、捨棄手牌全部證據護符卡(discard_hand filter_type=amulet+filter_trait=證據,value_source=my_hand_count捨至無符合者)、發動X次隨機1敵從者8傷,X=因本卡捨棄張數(dmg_follower target_count_source=last_discarded_count)。Step87補完:牌堆放逐/特徵全捨/捨棄數決定次數皆已表達,無partial。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11044120
    ],
@@ -18157,7 +19064,7 @@
    "reading_notes": "逐段理解:入場曲對敵全體從者分配X傷,X=敵主戰者生命最大值減目前生命(opp_hp_missing)。超進化時自身獲得疾馳與守護。Step87補完:distribute_damage+opp_hp_missing。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11051110
    ],
@@ -18198,7 +19105,7 @@
    "reading_notes": "謝幕曲：召喚1張『神域的物證』（護符，寫法同11002210），並將1張『神域的物證』加入手牌。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11051310
    ],
@@ -18229,7 +19136,7 @@
    "reading_notes": "入場曲：將1張『怨靈』（衍生物從者1/1，90051130）加入手牌。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11052110
    ],
@@ -18301,7 +19208,7 @@
    "reading_notes": "[近似解除 Step156]入場曲：召喚1張『腐臭的殭屍』（衍生物從者2/2，90051140）。當自己場上的卡片消失時（ally_card_vanished，前例11054110），在自己的回合中：使1張隨機的『死者』特徵從者獲得+2/+2與突進，同一張（gain_keyword 標 same_target_as_previous 沿用前一隨機選取，Step156 落地）。進化時：召喚1張『神域的物證』。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11052120
    ],
@@ -18333,7 +19240,7 @@
    "reading_notes": "疾馳。攻擊時：死靈術4（necromancy 條件，sim 檢查墓地 ≥4 並消耗4張；前例10852120），給予敵方戰場上全部從者4點傷害。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "identity": {"type": "spell", "cost": 1, "atk": 0, "hp": 0},
    "card_ids": [
     11052310
@@ -18375,7 +19282,7 @@
    "reading_notes": "入場曲：召喚1張『神域的物證』（護符），並將1張『神域的物證』加入手牌（與11051110告別之入殮師的謝幕曲同寫法，此為入場曲）。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11053110
    ],
@@ -18448,7 +19355,7 @@
    "reading_notes": "入場曲：召喚1張『怨靈』（1/1），並使其獲得（gain_keyword target=just_summoned，前例11054110）。當自己場上的卡片消失時，在自己的回合中：回復自己主戰者2點生命值（heal 帶 target my_leader，前例11032110）。超進化時：與入場曲相同（召喚怨靈並使其獲得必殺）。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11053310
    ],
@@ -18483,7 +19390,7 @@
    "reading_notes": "入場曲：給予敵方戰場上全部從者等同『證據』數量的傷害（dmg_all_opp value 1 × value_source evidence_count，Step136 起為場上證據護符攜帶數），並使自己戰場上全部的『證據』護符消失（banish_amulet side my filter_trait 證據；Step136 sim 依 filter 精確消失、觸發 banished 分支，非證據護符不受影響，證據數歸零）。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11054110
    ],
@@ -18567,7 +19474,7 @@
    "reading_notes": "入場曲召喚1張怨靈1/1並使其獲得必殺。當自己卡片在戰場消失且為自己回合,召喚1張骷髏士兵1/1使其+2/+4並獲得守護。進化時加1張聽取遺言入手。Step87補完:授予/增益目標改just_summoned;消失觸發改trigger=ally_card_vanished加event_own_turn,去除partial/unsupported。 Step101：召喚的怨靈官方90051130為1/1疾馳，補keyword=storm。 [近似解除 Step156]召喚的怨靈經 token_stats 查表帶 effects_v2（vanish_on_leave＋回合結束消失，Step156 補）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11054120
    ],
@@ -18623,7 +19530,7 @@
    "reading_notes": "逐段理解:常駐守護;謝幕曲死靈術2抽1;進化時獲得永續紋章,回合結束墓地+2。Step87補完:gain_emblem永續+end_of_turn gain_graveyard2。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11061110
    ],
@@ -18657,7 +19564,7 @@
    "reading_notes": "逐段理解:僅謝幕曲,增加神域的物證2張到手牌,無其他條件或關鍵字。 Step101：生成的神域的物證為護符（官方90001210 type=2），補filter_type=amulet（原缺，sim會以1/1從者佔位生成，無法作為證據護符）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11061120
    ],
@@ -18698,7 +19605,7 @@
    "reading_notes": "疾馳，可攻擊2次（attack_count 2，前例10614110/10924120）。攻擊時：使這張卡片獲得+2/+2（buff_self value 2、secondary_value 2，前例10501110），並獲得（gain_keyword barrier target self）。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11062110
    ],
@@ -18741,7 +19648,7 @@
    "reading_notes": "逐段理解:入場曲增加地害之兔1張到手牌(非召喚)。進化時回復自己PP1點,是當回合PP回復而非PP最大值,故restore_pp。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
   },
-  {
+{
    "card_ids": [
     11062120
    ],
@@ -18786,7 +19693,7 @@
    "reading_notes": "入場曲：召喚1張『神聖獵鷹』（衍生物從者2/2，90061110）。進化時：使其他全部的己方從者獲得+1/+1（buff_all_ally target all_other_my_followers，前例10624110）。",
    "source": "Step98 官方原文"
   },
-  {
+{
    "card_ids": [
     11062310
    ],
@@ -18844,7 +19751,7 @@
    "reading_notes": "法術召喚地害之兔2張（官方90061140：1/1，Step101修正筆記；召喚身材1/1已正確）；爆能強化8改為4張，以enhance分支再召2張達成總數4。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11063110
    ],
@@ -18899,7 +19806,7 @@
    "reading_notes": "逐段理解:入場曲指定1張敵從者使其消失(放逐),召喚地害之兔2張（官方90061140：1/1，Step101修正筆記；召喚身材1/1已正確）。超進化時抽2並回復自己主戰者2點。超進化同時觸發evolve分支之規則不影響本卡,本卡無一般進化時段落。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11063310
    ],
@@ -18981,7 +19888,7 @@
    "reading_notes": "逐段理解（Nai 提供官方截圖 2026-12-14）：模式二選一 choose_group1：(1)隨機1敵從者4傷，獲得紋章：無果的證詞【倒數2】自己的回合開始時回復主戰者1點、增加1張神域的物證到手牌；(2)召喚地害之兔1張。",
    "source": "Nai 提供官方卡圖截圖 2026-12-14 逐張人工編寫"
   },
-  {
+{
    "card_ids": [
     11064110
    ],
@@ -19060,7 +19967,7 @@
    "reading_notes": "逐段理解:入場曲指定1張敵從者使其消失(放逐,非破壞),再召喚地害之兔1張;進化時獲得紋章:地害三惡‧菈佩妲亨特;超進化時紋章倒數+1。Step87補完:gain_emblem emblem_countdown=1;紋章自己回合開始(start_of_turn)召喚地害之兔1張(1/1沿用既有);超進化adjust_countdown filter_name=菈佩妲 value=+1。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11064120
    ],
@@ -19101,7 +20008,7 @@
    "reading_notes": "從者，cost 6、0/4。[威懾][光紋]無法攻擊從者或主戰者：頂層 keywords=[intimidate]、light_rune=true、cannot_attack=true。當敵方的從者卡在戰場上消失時，如果是自己的回合，則會將其複製1張並召喚到自己戰場上：寫法為 opp_card_vanished 分支加 event_own_turn=true，動作 summon_last_vanished。[近似]複製體以消失當下快照為準：現時攻血（含場上 buff 與進化加值）與關鍵字跟隨，新實例未進化、未沉默；被沉默的消失者複製後能力恢復。[進化時]指定1張敵方戰場上的從者卡使其消失：寫 evolve 分支 banish_follower target=chosen_opp_follower；進化必在自己回合，故 event_own_turn 通過，立即觸發複製。[近似]進化指定無目標選擇時以最佳目標（攻加血最高）近似玩家選擇。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     11071110
    ],
@@ -19142,7 +20049,7 @@
    "reading_notes": "逐段理解:常駐守護;謝幕曲增加2張神域的物證到手牌。進化文相同。 Step101：生成的神域的物證為護符（官方90001210 type=2），補filter_type=amulet（原缺，sim會以1/1從者佔位生成，無法作為證據護符）。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11071120
    ],
@@ -19164,7 +20071,7 @@
    "reading_notes": "疾馳，擁有（light_rune: true 頂層欄位；keywords 與 evo_keywords 皆含 light_rune，前例10654110）。無效果分支（branches 為空；空 branches 前例10021110等5筆）。【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11071310
    ],
@@ -19223,7 +20130,7 @@
    "reading_notes": "[近似解除：Step101 重核]入場曲：將1張『改良型‧懸絲人偶』（衍生物從者 3/3，突進，90071120）加入手牌，並使其由必殺、守護中隨機獲得1個能力。寫法：fanfare 先 add_to_hand（sim 登記 _last_added_hand），再以 random_group=1、random_pick=1 的兩個 fanfare 分支各寫 gain_keyword_hand（keyword=bane / ward，target=just_added_hand），sim 依 random_group 機制無放回隨機抽 1 個執行。機制依據皆為既有寫法：random_group 前例 10604110、gain_keyword_hand + just_added_hand 前例 11013310；gain_random_keywords 僅能作用於場上從者（sim 3992 行），故不用。官方依據：official_cht/ja 11071310。角落：手牌滿致加入失敗時不授予（Step182：add_to_hand 加入失敗清空 _last_added_hand，授予不落舊登記卡）。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     11072110
    ],
@@ -19279,7 +20186,7 @@
    "reading_notes": "逐段理解:入場曲增加2神域的物證到手牌;當自己將護符卡融合時敵全體從者1傷;進化時從牌堆抽1張擁有融合的卡。Step87補完:物證add_to_hand filter_type=amulet;amulet_fusion trigger dmg_all_opp 1;tutor filter_fusion=true。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11072120
    ],
@@ -19331,7 +20238,7 @@
    "reading_notes": "逐段理解:入場曲召喚進攻的創造物1與古老的創造物1（身材皆已查證：進攻的創造物官方5/1突進、古老的創造物官方3/1突進，Step101修正筆記；召喚身材皆已正確，古老的創造物補keyword=rush，進攻的創造物突進由TOKEN_STAT_MAP提供）;常駐突進rush,進化文相同。 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "identity": {"type": "spell"},
    "card_ids": [
     11072310
@@ -19395,7 +20302,7 @@
     ]
    }
   },
-  {
+{
    "card_ids": [
     11073110
    ],
@@ -19446,7 +20353,7 @@
    "reading_notes": "逐段理解:入場曲加2張神域的物證入手;常駐守護;自己將護符卡融合時隨機破壞1敵從者並回復主戰者2。Step87補完:amulet_fusion觸發。【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "identity": {"type": "spell"},
    "card_ids": [
     11073310
@@ -19509,7 +20416,7 @@
    "reading_notes": "融合護符卡;與此卡融合時召喚1張神域的物證（進場與舊證據護符合併、證據+1）。使用時回復自己主戰者2;證據-2(需場上證據護符攜帶數>=2，消耗後歸零則該護符破壞)並隨機破壞1張敵方攻擊力最高從者。Step87補完:頂層fusion_target=護符卡,融合觸發改trigger=hand_fusion,物證以filter_type=amulet召喚,破壞目標改highest_atk_opp_follower,去除partial/unsupported。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "identity": {"type": "follower"},
    "card_ids": [
     11074110
@@ -19571,7 +20478,7 @@
    "reading_notes": "逐段理解:融合護符卡;與此卡融合時召喚1張神域的物證;入場曲指定1敵從者,破壞敵方與其同名全部從者,若已有卡與此卡融合敵主戰者生命最大值減半。Step87補完:fusion_target護符卡+hand_fusion召喚證據護符,destroy_same_name_opp,fused_count>=1 halve_opp_max_hp。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     11074120
    ],
@@ -19652,7 +20559,7 @@
    "reading_notes": "逐段理解:常駐自己進行融合時此卡獲得突進(不寫成常駐rush);謝幕曲獲得紋章:次元漂泊者;超進化時自身獲得疾馳。Step87補完:fusion_performed分支gain_keyword rush target=self;謝幕曲gain_emblem emblem_countdown=2,紋章分支:自己進行融合時(fusion_performed)倒數-1(adjust_countdown target=self value=-1)、謝幕曲召喚同名次元漂泊者(本體身材2/1)。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
-  {
+{
    "card_ids": [
     90004130
    ],
@@ -19688,7 +20595,7 @@
    "reading_notes": "逐段理解:入場曲指定2張敵方戰場上的從者卡各給予6點傷害，敵方主戰者亦給予6點傷害；target_count=2 其餘名額依 sim 選最佳合法目標不重複。官方原文：official_cht/ja 90004130，技能『指定2張敵方戰場上的從者卡。給予其與敵方的主戰者6點傷害。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
-  {
+{
    "card_ids": [
     90004310
    ],
@@ -19718,7 +20625,7 @@
    "reading_notes": "逐段理解:法術，使敵方主戰者生命值的最大值轉變為1（set_leader_max_hp side=opp value=1 為絕對值設定，目前生命值同步下修至上限）。官方原文：official_cht/ja 90004310，技能『使敵方主戰者生命值的最大值轉變為1。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
-  {
+{
    "card_ids": [
     90004320
    ],
@@ -19747,7 +20654,7 @@
    "reading_notes": "逐段理解:法術，指定1張敵方戰場上的從者卡，將其破壞。官方原文：official_cht/ja 90004320，技能『指定1張敵方戰場上的從者卡。將其破壞。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
-  {
+{
    "card_ids": [
     90004330
    ],
@@ -19782,7 +20689,7 @@
    "reading_notes": "逐段理解:法術，隨機給予1張敵方戰場上的從者卡與敵方的主戰者各5點傷害。官方原文：official_cht/ja 90004330，技能『給予隨機1張敵方戰場上的從者卡與敵方的主戰者各5點傷害。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
-  {
+{
    "card_ids": [
     90011120
    ],
@@ -19836,10 +20743,7 @@
     "keywords": [],
     "target_mode": "none"
    },
-   "identity": {
-    "cost": 0,
-    "type": "spell"
-   },
+   "identity": {"type": "spell", "cost": 0, "atk": 0, "hp": 0, "tribes": [], "class_id": 1},
    "mode": "replace",
    "names": [
     "森林的奧祕",
@@ -19848,7 +20752,7 @@
    "reading_notes": "逐段理解:0費法術，回復自己主戰者1點生命值。生成端既有註記90011310、消費0。",
    "source": "repo生成端official_cht註記90011310；GameWith/Gamerch相關卡頁森の神秘效果交叉核對 https://gamerch.com/shadowverse-wb/927282"
   },
-  {
+{
    "card_ids": [
     90014110
    ],
@@ -19869,7 +20773,7 @@
    "reading_notes": "逐段理解:常駐疾馳storm、守護ward，進化文亦同。無其他效果。官方原文：official_cht/ja 90014110，技能『【疾馳】/【守護】』。【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90014320
    ],
@@ -19927,7 +20831,7 @@
    "reading_notes": "逐段理解:於手牌中發動，自己的回合結束時消費-1(hand_end_of_turn cost_reduce_self，累積減費)；使用時給予敵方主戰者6點傷害。[Step111E 修復]戰場上有『絕命的顯現‧艾茲迪亞』時 20 點傷害分支已補寫（新增 named_on_board_<卡名>_count metric）；無該卡時 6 點（反向條件互斥）。近似標記解除。官方原文：official_cht/ja 90014320，技能『於手牌中發動。自己的回合結束時，使這張卡片的消費-1。/給予敵方的主戰者6點傷害。如果自己戰場上有『絕命的顯現‧艾茲迪亞』，則會由原本的6點傷害轉變為20點傷害。』",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90014330
@@ -19958,7 +20862,7 @@
    "reading_notes": "逐段理解:法術，指定自己戰場上1張進化前的從者卡使其進化（效果進化+2/+2，不耗EP，不觸發進化時分支）。filter_evolved=0限定進化前。官方原文：official_cht/ja 90014330，技能『指定1張自己戰場上進化前的從者卡。使其進化。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step90"
   },
-  {
+{
    "card_ids": [
     90021210
    ],
@@ -20000,7 +20904,130 @@
    "reading_notes": "逐段理解:倒數護符，頂層countdown=7；自己使用法術卡時自身倒數-1（spell_played分支adjust_countdown target=self value=-1，歸零時觸發謝幕曲）；謝幕曲給予敵方主戰者2點傷害。官方原文：official_cht/ja 90021210，技能『【倒數_7】/當自己使用法術卡時，使這張卡片的倒數回合數-1。/【謝幕曲】給予敵方的主戰者2點傷害。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step90"
   },
+{
+   "card_ids": [
+    90021310
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 1
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_face",
+        "target": "opp_leader",
+        "value": 1
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "opp_follower"
+   },
+   "identity": {
+    "cost": 1,
+    "type": "spell"
+   },
+   "mode": "replace",
+   "names": [
+    "黃金短劍",
+    "黄金の小剣"
+   ],
+   "reading_notes": "逐段理解:1費財寶法術，指定敵方從者或敵方主戰者給予1點傷害。以choose_group=1兩分支建模(指定從者/打主戰)，sim模式選擇為啟發式近似。",
+   "source": "GameWith/AppMedia/Gamer黄金の小剣1費效果交叉核對 https://gamewith.net/shadowverse-wb/69744 https://www.gamer.ne.jp/news/202508220005/"
+  },
+{
+   "card_ids": [
+    90021320
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "target": "my_leader",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "identity": {
+    "cost": 1,
+    "type": "spell"
+   },
+   "mode": "replace",
+   "names": [
+    "黃金之杯",
+    "黄金の杯"
+   ],
+   "reading_notes": "逐段理解:1費財寶法術，回復自己主戰者2點生命值。",
+   "source": "GameWith Gilded Goblet效果與AppMedia黄金の杯交叉核對 https://gamewith.net/shadowverse-wb/69741 https://appmedia.jp/shadowverse-wb/79228982"
+  },
+{
+   "card_ids": [
+    90021330
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "buff_follower",
+        "secondary_value": 0,
+        "target": "chosen_my_follower",
+        "value": 1
+       },
+       {
+        "action_type": "gain_keyword",
+        "keyword": "rush",
+        "target": "chosen_my_follower",
+        "value": 0
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "my_follower"
+   },
+   "identity": {
+    "cost": 1,
+    "type": "spell"
+   },
+   "mode": "replace",
+   "names": [
+    "黃金之靴",
+    "黄金の靴"
+   ],
+   "reading_notes": "逐段理解:1費財寶法術，指定自己戰場上1張從者，使其+1/+0並獲得突進。",
+   "source": "GameWith/AppMedia黄金の靴效果交叉核對 https://gamewith.net/shadowverse-wb/70039 https://appmedia.jp/shadowverse-wb/79228982"
+  },
   {
+   "identity": {"cost": 1, "type": "spell"},
    "card_ids": [
     90021340
    ],
@@ -20041,7 +21068,53 @@
    "reading_notes": "逐段理解:1費財寶法術，指定自己戰場上1張從者，使其+0/+1並獲得守護。生成端既有註記90021340、消費1。",
    "source": "repo生成端official_cht註記90021340；GameWith/AppMedia黄金の首飾り交叉核對 https://gamewith.net/shadowverse-wb/69744"
   },
-  {
+{
+   "card_ids": [
+    90021350
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "random_opp_follower",
+        "value": 2
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "identity": {
+    "cost": 0,
+    "type": "spell"
+   },
+   "mode": "replace",
+   "names": [
+    "閃耀的金幣",
+    "輝く金貨"
+   ],
+   "reading_notes": "逐段理解:0費法術，模式二選一:(1)抽1張牌;(2)隨機給予1張敵方從者2點傷害。以choose_group=1兩分支建模，sim模式選擇為啟發式近似。",
+   "source": "GameWith/GAME Watch輝く金貨0費抽1或隨機2傷交叉核對 https://game.watch.impress.co.jp/docs/kikaku/2086138.html"
+  },
+{
    "card_ids": [
     90023110
    ],
@@ -20082,7 +21155,7 @@
    "reading_notes": "逐段理解:常駐守護，進化文亦同。[Step111E 修復]入場曲分支已補寫（新增 named_on_board_<卡名>_count metric：戰場上有『休憩的王女‧普莉姆』時 +1/+1 並獲得必殺）。近似標記解除。另 Step101 修復原 reading_notes 引文缺字(原引文漏【必殺】)。官方原文：official_cht/ja 90023110，技能『【入場曲】如果自己戰場上有『休憩的王女‧普莉姆』，則會使這張卡片+1/+1並獲得【必殺】。/【守護】』 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90024310
    ],
@@ -20112,8 +21185,54 @@
    "reading_notes": "逐段理解:法術，對敵方戰場上全部的從者卡與敵方的主戰者分配總計4點傷害（distribute_damage value=4 target=all_opp_followers_and_leader，貪婪最優近似：先擊殺可擊殺者，餘量打主戰者）。官方原文：official_cht/ja 90024310，技能『對敵方戰場上全部的從者卡與敵方的主戰者分配4點傷害。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
-  {
-   "identity": {"type": "spell"},
+{
+   "identity": {"type": "spell", "cost": 0},
+   "card_ids": [
+    90024320
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "target_count": 1,
+        "value": 1
+       }
+      ],
+      "condition_type": "enhance_below",
+      "condition_threshold": 1,
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "target_count": 1,
+        "value": 3
+       }
+      ],
+      "condition_type": "enhance",
+      "condition_threshold": 1,
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "opp_follower"
+   },
+   "mode": "replace",
+   "names": [
+    "天劍的深淵",
+    "天剣の深淵"
+   ],
+   "reading_notes": "逐段理解:0費法術（皇家護衛傳說token，古老天劍‧伊朵梅塔入場曲生成），指定1張敵方戰場上的從者卡給予1點傷害；爆能強化1改為3點傷害。爆能門檻為總付PP（基礎費0、爆能總付1，非額外+1後總付2）；「改為」單段編碼（線JR255，Nai截圖實證分段誤殺）：基礎段enhance_below1給1傷、爆能段enhance1給3傷，互斥單段同目標。card_id=90024320（線JV255官方CardList API cht實抓核對）。查證：GameWith JP https://gamewith.jp/shadowverse-wb/546144 與 Game8 https://game8.jp/shadowverse-beyond/764095 原文「相手の場のフォロワー1枚を選ぶ。それに1ダメージ。【エンハンス_1】1ダメージではなく3ダメージ」、コスト0・スペル、GameWith EN Depths of the Eld Sword（Stats 0、Enhance_1 deal 3 instead；其 1-Cost 說法指爆能總付1）。官方原文：指定1張敵方戰場上的從者卡。給予其1點傷害。【爆能強化_1】由原本的1點傷害轉變為3點傷害（90024320）。",
+   "source": "GameWith JP/Game8 查證 2026-12-15（Nai 截圖指正，線A253）"
+  },
+{
+   "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90024330
    ],
@@ -20145,10 +21264,10 @@
     "亡命者的槍擊",
     "デスペラードショット"
    ],
-   "reading_notes": "逐段理解:法術，發動2次隨機給予1張敵方戰場上的從者卡4點傷害；寫成同一fanfare分支內兩個dmg_follower隨機目標動作，各自獨立隨機。官方原文：official_cht/ja 90024330，技能『發動2次「隨機給予1張敵方戰場上的從者卡4點傷害」。』",
+   "reading_notes": "逐段理解:1費法術（線JV255官方API核費用，原identity缺cost），發動2次隨機給予1張敵方戰場上的從者卡4點傷害；寫成同一fanfare分支內兩個dmg_follower隨機目標動作，各自獨立隨機。官方原文：official_cht/ja 90024330，技能『發動2次「隨機給予1張敵方戰場上的從者卡4點傷害」。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step90"
   },
-  {
+{
    "card_ids": [
     90031130
    ],
@@ -20179,7 +21298,7 @@
    "reading_notes": "逐段理解:常駐突進，進化文亦同；謝幕曲使自己手牌中全部的卡片發動1次魔力增幅。官方原文：official_cht/ja 90031130，技能『/使自己手牌中全部的卡片發動1次魔力增幅。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90031140
    ],
@@ -20210,7 +21329,7 @@
    "reading_notes": "逐段理解:常駐突進，進化文亦同；謝幕曲使自己手牌中全部的卡片發動1次魔力增幅。官方原文：official_cht/ja 90031140，技能『/使自己手牌中全部的卡片發動1次魔力增幅。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90031310
@@ -20241,7 +21360,7 @@
    "reading_notes": "逐段理解:法術，隨機給予1張敵方戰場上的從者卡3點傷害。官方原文：official_cht/ja 90031310，技能『隨機給予1張敵方戰場上的從者卡3點傷害。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step90"
   },
-  {
+{
    "card_ids": [
     90032110
    ],
@@ -20272,7 +21391,7 @@
    "reading_notes": "逐段理解:常駐突進，進化文亦同；攻擊時使自己手牌中全部的卡片發動1次魔力增幅（strike 觸發，攻擊主戰者或從者皆發動，符合「攻擊時」）。官方原文：official_cht/ja 90032110，技能『/使自己手牌中全部的卡片發動1次魔力增幅。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90034110
    ],
@@ -20303,7 +21422,7 @@
    "reading_notes": "逐段理解:常駐守護，進化文亦同；謝幕曲使自己手牌中全部的卡片發動3次魔力增幅。官方原文：official_cht/ja 90034110，技能『/使自己手牌中全部的卡片發動3次魔力增幅。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90034120
    ],
@@ -20340,7 +21459,7 @@
    "reading_notes": "逐段理解:10費1/1從者,常駐守護與光紋(keywords 放 ward/light_rune,另設頂層 light_rune=true;evo_keywords 為 [],因此卡無進化文)。進場時(self_entered)使自身+X/+Y:X 為本回合中自己已被破壞的式神從者卡原始攻擊力合計(value_source=destroyed_shikigami_atk_sum_turn),Y 為原始生命值合計(secondary_source=destroyed_shikigami_hp_sum_turn);value 與 secondary_value 皆填 1 作倍率。官方原文:official_cht/ja 90034120。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     90034130
    ],
@@ -20372,7 +21491,7 @@
    "reading_notes": "逐段理解:常駐突進、守護，進化文亦同；敵方的回合結束時破壞這張卡片（opp_end_of_turn destroy_follower target=self，破壞進墓地；本卡無謝幕曲）。官方原文：official_cht/ja 90034130，技能『//敵方的回合結束時，破壞這張卡片。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90034310
    ],
@@ -20407,7 +21526,7 @@
    "reading_notes": "逐段理解:法術，使自己手牌中全部的從者卡消費+1（cost_increase_hand target=my_leader filter_type=follower value=1，永久）；破壞敵方戰場上全部的從者卡（destroy_follower target=all_opp_followers；超進化者依 sim 既有規則不受能力破壞）。官方原文：official_cht/ja 90034310，技能『使自己手牌中全部的從者卡消費+1。破壞敵方戰場上全部的從者卡。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
-  {
+{
    "identity": {"type": "spell", "cost": 6},
    "card_ids": [
     90034330
@@ -20444,7 +21563,7 @@
    "reading_notes": "逐段理解:6費法術,fanfare 單分支依序執行:先召喚 1 張天晶的魔手(1/1,value 1、hp_value 1、secondary_value 1;Step99 已補 token_stats 1/1/1 突進),再由 faith_random_split 將當前信仰值隨機拆為 X/Y/Z,合計等於信仰值:剛召喚者(just_summoned)+X/+X、回復自己主戰者 Y、敵方主戰者受 Z 傷;不消耗信仰值。Step146 已改官方 Q&A 每點信仰獨立均勻分配至三項，Step151 清除過時近似標記。官方原文:official_cht/ja 90034330。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90034340
@@ -20475,7 +21594,7 @@
    "reading_notes": "逐段理解:法術，給予敵方戰場上全部的從者卡5點傷害。官方原文：official_cht/ja 90034340，技能『給予敵方戰場上全部的從者卡5點傷害。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step90"
   },
-  {
+{
    "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90034350
@@ -20507,7 +21626,35 @@
    "reading_notes": "逐段理解:指定1張自己戰場上的從者卡，使其獲得「1回合中可進行2次攻擊」。Step91 擴充:double_attack 納入 _KEYWORDS，以 gain_keyword + duration=until_end_of_turn 授予指定從者，回合結束到期還原 attack_count。官方原文：official_cht/ja 90034350，技能『指定1張自己戰場上的從者卡。使其獲得「1回合中可進行2次攻擊」。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step92"
   },
-  {
+{
+   "card_ids": [
+    90041130
+   ],
+   "effects": {
+    "branches": [],
+    "evo_keywords": [],
+    "keywords": [
+     "rush"
+    ],
+    "target_mode": "none"
+   },
+   "identity": {
+    "atk": 2,
+    "cost": 2,
+    "hp": 2,
+    "tribes": [
+     17
+    ],
+    "type": "follower"
+   },
+   "mode": "replace",
+   "names": [
+    "滄海虎鯨"
+   ],
+   "reading_notes": "2費2/2突進海洋token,生成身分identity補齊。",
+   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對 token90041130"
+  },
+{
    "card_ids": [
     90043110
    ],
@@ -20528,7 +21675,7 @@
    "reading_notes": "逐段理解:常駐疾馳、守護，進化文亦同，無其他效果。官方原文：official_cht/ja 90043110，技能『/』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90044310
    ],
@@ -20572,7 +21719,7 @@
    "reading_notes": "逐段理解:3費法術,指定 1 個[模式]並發動該能力,choose_group=1 兩分支擇一:(1)破壞敵方戰場上已受到傷害的全部從者卡(destroy_follower + target=all_opp_followers + filter_damaged=true);(2)到敵方的回合結束為止,使敵方手牌中全部的卡片消費+1(cost_increase_hand value=1 target=opp_leader duration=until_opp_end_of_turn,Step99C 新費用軌,施放者回合結束不提前到期)。choose_group 由 sim 依局面擇優選一。官方原文:official_cht/ja 90044310。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     90044320
    ],
@@ -20602,7 +21749,7 @@
    "reading_notes": "逐段理解:法術，給予戰場上全部的從者卡1點傷害（雙方皆含，dmg_follower target=all_followers）。官方原文：official_cht/ja 90044320，技能『給予戰場上全部的從者卡1點傷害。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
-  {
+{
    "identity": {"type": "spell", "cost": 2},
    "card_ids": [
     90044330
@@ -20654,7 +21801,7 @@
    "reading_notes": "逐段理解:官網卡文以<hr>分隔兩個段落。Step101重核結論:後段為獨立的使用時主效果，非進化文重複——(1)本卡為法術(type 4)，evo 欄位為空，無法為進化文重複；(2)法術 <hr> 通例皆為前段手牌/前置條件、後段使用時主效果，如 10131320/10831310 暴風噴射、10134310 飛越次元；(3)同型法術 10641310 授予天刀、10643310 斷頭的天刀皆為「被捨棄時」前段 + <hr> 後使用時主效果，並以 discarded + fanfare 雙分支寫入。故寫成 discarded 與 fanfare 兩個分支，各給予敵方主戰者1點傷害、回復自己主戰者1點生命值。官方原文：official_cht/ja 90044330，技能『當這張卡片被捨棄時，給予敵方的主戰者1點傷害。回復自己的主戰者1點生命值。<hr>給予敵方的主戰者1點傷害。回復自己的主戰者1點生命值。』",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90051130
    ],
@@ -20686,7 +21833,7 @@
    "reading_notes": "逐段理解:常駐疾馳storm，進化文亦同；自己的回合結束時使這張卡片消失(end_of_turn分支banish_follower target=self，消失不進墓地、不觸發謝幕曲)。[近似解除 Step156] 『離開戰場時消失』以頂層 vanish_on_leave=true 建模：被破壞/返回手牌改為消失（不進墓地、不入亡者召還池、不觸發謝幕曲，改發消失觸發）；沉默清除此旗標。官方原文：official_cht/ja 90051130，技能『【疾馳】/離開戰場時，使這張卡片消失。/自己的回合結束時，使這張卡片消失。』 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90051140
    ],
@@ -20720,7 +21867,7 @@
    "reading_notes": "逐段理解:謝幕曲召喚1張腐臭的殭屍(本體身材2/2)到自己的戰場上，使其失去謝幕曲(remove_last_words=true防遞迴；召喚複本經 _token_template 查表失敗故本就無謝幕曲，與官方一致)。Step150 實跑確認：token_stats 已補「腐臭的殭屍」3費2/2，召喚複本費用正確（Step111E 補表後筆記未同步）。官方原文：official_cht/ja 90051140，技能『【謝幕曲】召喚1張『腐臭的殭屍』到自己的戰場上。使其失去【謝幕曲】。』",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90054110
    ],
@@ -20752,7 +21899,7 @@
    "reading_notes": "逐段理解:常駐突進，進化文亦同；謝幕曲給予敵方的主戰者2點傷害。官方原文：official_cht/ja 90054110，技能『/給予敵方的主戰者2點傷害。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90054120
    ],
@@ -20784,7 +21931,7 @@
    "reading_notes": "逐段理解:常駐突進，進化文亦同；謝幕曲回復自己的主戰者2點生命值。官方原文：official_cht/ja 90054120，技能『/回復自己的主戰者2點生命值。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90054130
    ],
@@ -20819,7 +21966,7 @@
    "reading_notes": "逐段理解:常駐突進、守護，進化文亦同；謝幕曲隨機使1張自己戰場上的『雙禍夜行‧吟雪＆夕月』+1/+0（buff_follower target=random_my_follower filter_name 限定同名；場上無該卡時無效果）。官方原文：official_cht/ja 90054130，技能『//隨機使1張自己戰場上的『雙禍夜行‧吟雪＆夕月』+1/+0。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90054330
@@ -20849,7 +21996,7 @@
    "reading_notes": "逐段理解:1費法術，抽2張卡。線B253補本體條目（此前僅生成端 filter spell/cost1，生成卡 branches=[] 打出無效果）；古老天眼‧畢巴笛 10654120 進化時加入手牌。來源:official_cht 90054330（生成端註記）+GameWith/shadowverse.gg Depths of the Eld Sight 交叉核對（1費法術 Draw 2）。",
    "source": "線B253 GameWith/shadowverse.gg 90054330 核對"
   },
-  {
+{
    "card_ids": [
     90061140
    ],
@@ -20893,10 +22040,11 @@
    "reading_notes": "逐段理解:進場時(self_entered)隨機使1張手牌中消費最低的卡片消失(消失非捨棄，不進墓地不觸發捨棄效果)，使這張卡片進化(+2/+2不耗EP)；謝幕曲打臉2。Step101重核修正:官方原文為「當這張卡片進入戰場時」(非【入場曲】)，原寫 trigger=fanfare 只在打出時發動；地害之兔多由 11062310 荒廢的繁殖、11063110 地害矯正者、11064110 地害三惡‧菈佩妲亨特、11063310 無果的證詞召喚進場，召喚不觸發 fanfare，效果等同失效。改為 self_entered(打出/召喚/拉牌/復活/複製皆觸發，見 module_2_simulator.py _record_follower_entered)，與同文 90034120 式神‧貴人、10931110 入神的實驗體一致。官方原文：official_cht/ja 90061140，技能『當這張卡片進入戰場時，隨機使1張自己手牌中消費最低的卡片消失。使這張卡片進化。/【謝幕曲】給予敵方的主戰者2點傷害。』",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90064210
    ],
+   "identity": {"type": "amulet", "cost": 8, "atk": 0, "hp": 0, "tribes": [20], "class_id": 6},
    "effects": {
     "branches": [
      {
@@ -20935,7 +22083,7 @@
    "reading_notes": "逐段理解:倒數護符，頂層countdown=1；常駐光紋(keywords 與頂層 light_rune 皆填，沿用 10734110 前例)；自己的回合結束時，如果自己戰場上的護符卡張數為3以上，則會給予敵方戰場上全部的從者卡與敵方的主戰者3點傷害。Step150 實跑確認：Step137 後 my_amulet_count 計護符實體張數（土之印/證據各為一張護符卡、攜帶數量不重複計），與官方「護符卡張數」一致。官方原文：official_cht/ja 90064210，技能『//自己的回合結束時，如果自己戰場上的護符卡張數為3以上，則會給予敵方戰場上全部的從者卡與敵方的主戰者3點傷害。』",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90064310
    ],
@@ -20970,7 +22118,7 @@
    "reading_notes": "逐段理解:法術，隨機使1張敵方戰場上的從者卡消失（banish_follower target=random_opp_follower，不進墓地）；使自己全部紋章的倒數回合數+1（adjust_countdown target=all_my_followers value=1 filter_name=\"紋章\"：紋章名皆含「紋章：」前綴，僅紋章被調整，倒數護符不受影響）。官方原文：official_cht/ja 90064310，技能『隨機使1張敵方戰場上的從者卡消失。使自己全部紋章的倒數回合數+1。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
-  {
+{
    "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90064320
@@ -21021,6 +22169,7 @@
    "source": "Step102 官方原文"
   },
   {
+   "identity": {"type": "follower", "cost": 0, "atk": 1, "hp": 1, "tribes": [15], "class_id": 7},
    "card_ids": [
     90071110
    ],
@@ -21052,7 +22201,7 @@
    "source": "Step101 重核（官方原文）"
   },
   {
-   "identity": {"type": "follower", "cost": 1, "atk": 3, "hp": 3},
+   "identity": {"type": "follower", "cost": 1, "atk": 3, "hp": 3, "tribes": [15], "class_id": 7},
    "card_ids": [
     90071120
    ],
@@ -21083,7 +22232,7 @@
    "reading_notes": "逐段理解:常駐突進，進化文亦同；敵方的回合結束時，破壞這張卡片（opp_end_of_turn destroy_follower target=self，破壞進墓地；本卡無謝幕曲）。官方原文：official_cht/ja 90071120，技能『/敵方的回合結束時，破壞這張卡片。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "identity": {"type": "amulet", "cost": 1, "tribes": [14], "class_id": 7},
    "card_ids": [
     90071210
@@ -21118,7 +22267,7 @@
    "reading_notes": "逐段理解:1費護符,[融合]創造物‧護符卡(頂層 fusion_target=創造物‧護符卡);無法使用(unusable=true,AI 不會打出,step 出牌守衛亦擋下)。被當作融合素材消耗時(hand_fused_as_material)變身為進攻的創造物(transform_self_in_hand,value 5、hp_value 1),留在手牌、可正常打出。無其他分支。官方原文:official_cht/ja 90071210。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "identity": {"type": "amulet", "cost": 1, "tribes": [14], "class_id": 7},
    "card_ids": [
     90071220
@@ -21153,7 +22302,7 @@
    "reading_notes": "逐段理解:1費護符,[融合]創造物‧護符卡(頂層 fusion_target=創造物‧護符卡);無法使用(unusable=true,AI 不會打出,step 出牌守衛亦擋下)。被當作融合素材消耗時(hand_fused_as_material)變身為堡壘的創造物(transform_self_in_hand,value 1、hp_value 5),留在手牌、可正常打出。無其他分支。官方原文:official_cht/ja 90071220。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "identity": {"type": "follower", "cost": 3, "tribes": [14], "class_id": 7},
    "card_ids": [
     90072110
@@ -21224,7 +22373,7 @@
    "reading_notes": "逐段理解:融合創造物卡片，依融合卡片消費合計變身(1→α 3/5、2→β 4/4、3以上→γ 5/3)；突進。Step91 擴充:fusion_cost_sum / self_fusion_cost_sum metric，變身以 threshold 條件分支；α/β/γ 回合結束效果由 token_stats 靜態表帶入。無素材時不變身。已知限制:破滅 α 自身「融合種類為 2 時變身為卓絕的創造物Ω」未建模，不寫。官方原文：official_cht/ja 90072110，技能『【融合】創造物‧卡片/依「與這張卡片【融合】的卡片消費之合計」變身為特定卡片。/1→『破滅的創造物α』/2→『破滅的創造物β』/3以上→『破滅的創造物γ』/【突進】』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "identity": {"type": "follower", "cost": 3, "tribes": [14], "class_id": 7},
    "card_ids": [
     90072120
@@ -21295,7 +22444,7 @@
    "reading_notes": "逐段理解:融合創造物卡片，依融合卡片消費合計變身（1→α 3/5、2→β 4/4、3以上→γ 5/3）；守護。Step91 擴充：fusion_cost_sum / self_fusion_cost_sum metric，變身以 threshold 條件分支；α/β/γ 回合結束效果由 token_stats 靜態表帶入。無素材時不變身。已知限制：破滅 α 自身「融合種類為 2 時變身為卓絕的創造物Ω」未建模，不寫。官方原文：official_cht/ja 90072120，技能『創造物‧卡片/依「與這張卡片的卡片消費之合計」變身為特定卡片。/1→『破滅的創造物α』/2→『破滅的創造物β』/3以上→『破滅的創造物γ』/』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90072130
    ],
@@ -21331,7 +22480,7 @@
    "reading_notes": "逐段理解:常駐潛行，進化文亦同；謝幕曲召喚1張『無心虐殺者‧菲亞』(官方 10272110，2費1/1)到自己的戰場上。Step101重核修正:召喚動作補 keyword=bane——菲亞官方具【必殺】，但 token_stats.py 無「無心虐殺者‧菲亞」條目，_token_template 查表失敗時關鍵字為空，召喚複本會遺失必殺；以 summon 動作 keyword 欄位補(前例 11012310 召喚好奇的探鼠 keyword=rush)。召喚不觸發入場曲，故菲亞的入場曲(手牌人偶變身為虐殺人偶)於召喚路徑無損失。Step150 實跑確認：token_stats 已補「無心虐殺者‧菲亞」2費1/1【必殺】，召喚複本費用/必殺正確（Step111E 補表後筆記未同步）。官方原文：official_cht/ja 90072130，技能『/召喚1張『無心虐殺者‧菲亞』到自己的戰場上。』 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "identity": {"type": "follower", "cost": 5, "tribes": [14], "class_id": 7},
    "card_ids": [
     90073110
@@ -21383,7 +22532,7 @@
    "reading_notes": "逐段理解:5費3/5從者,[融合]破滅的創造物β或γ(頂層 fusion_target=破滅的創造物，fusion_target_names=[破滅的創造物β, 破滅的創造物γ]精確列出素材);與此卡進行[融合]時,若融合種類數為 2(hand_fusion + threshold self_fusion_kind_count==2),變身為卓絕的創造物Ω(transform_self_in_hand,value 10、hp_value 10),出牌前變身故 Ω 入場曲照常發動;自己的回合結束時回復自己主戰者 3 點生命(end_of_turn + heal 3 target=my_leader)。Step102B 已解除近似缺件一:多素材自動融合擴充完成，單次出牌可融 β+γ 兩種素材，種類數==2 單次出牌可達（每種至多 1 張；跨回合已登記種類不再重融，官方 Q&A 跨回合累積語意不變）；其餘融合卡無 fusion_target_names，自動融合維持只融第 1 張，行為不變。Step102B 已解除近似缺件二:fusion_target_names 精確卡名比對，α 自身不再被誤當成可融合對象，只允許 β 或 γ 為素材。Step206 融合自選後殘留近似解除：可不融合以 α 5 費打出、逐張自選融 β/γ 變身 Ω（線H8實跑），近似清除。官方原文:official_cht/ja 90073110。",
    "source": "Step100 官方原文"
   },
-  {
+{
    "card_ids": [
     90073120
    ],
@@ -21413,7 +22562,7 @@
    "reading_notes": "逐段理解:自己的回合結束時，給予敵方的主戰者3點傷害。官方原文：official_cht/ja 90073120，技能『自己的回合結束時，給予敵方的主戰者3點傷害。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
-  {
+{
    "card_ids": [
     90073130
    ],
@@ -21443,7 +22592,7 @@
    "reading_notes": "逐段理解:自己的回合結束時，給予敵方戰場上全部的從者卡3點傷害。官方原文：official_cht/ja 90073130，技能『自己的回合結束時，給予敵方戰場上全部的從者卡3點傷害。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
-  {
+{
    "card_ids": [
     90074120
    ],
@@ -21464,7 +22613,7 @@
    "reading_notes": "逐段理解:常駐守護，進化文亦同；敵方的能力只能指定這張卡片（頂層 must_be_targeted=true，sim 以此旗標限制敵方能力指定，見 module_2_simulator.py Follower.apply_keyword 與 _resolve_targets 的 must 檢查）。官方原文：official_cht/ja 90074120，技能『/敵方的能力只能指定這張卡片。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90074130
    ],
@@ -21497,7 +22646,7 @@
    "reading_notes": "逐段理解:常駐突進，進化文亦同；攻擊時如果對從者卡進行攻擊，則會給予交戰對象X點傷害，X為這張卡片的攻擊力（strike 觸發 + target=attacker：攻擊主戰者時 context 為空不發動，僅攻擊從者時命中交戰對象；value=1、value_source=self_atk 表 X=自身攻擊力；攻擊時能力於戰鬥傷害前結算，符合 strike 時序）。官方原文：official_cht/ja 90074130，技能『/如果對從者卡進行攻擊，則會給予交戰對象X點傷害。X為「這張卡片的攻擊力」。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90074150
    ],
@@ -21529,7 +22678,7 @@
    "reading_notes": "逐段理解:常駐守護ward，進化文亦同；謝幕曲回復自己的主戰者2點生命值。官方原文：official_cht/ja 90074150，技能『【守護】/【謝幕曲】回復自己的主戰者2點生命值。』【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90074210
    ],
@@ -21569,7 +22718,7 @@
    "reading_notes": "逐段理解:倒數護符，頂層countdown=1；謝幕曲回復自己的主戰者1點生命值，召喚1張『新約‧黑之章』到自己的戰場上(summon_follower filter_type=amulet，沿用神域的物證前例)。[近似解除 Step149] 被召喚的黑/白之章倒數1、謝幕曲鏈條與官方3費已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地倒數/效果、Step149 補費用，筆記未同步）。官方原文：official_cht/ja 90074210，技能『/回復自己的主戰者1點生命值。召喚1張『新約‧黑之章』到自己的戰場上。』",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90074220
    ],
@@ -21609,7 +22758,7 @@
    "reading_notes": "逐段理解:倒數護符，頂層countdown=1；謝幕曲給予敵方的主戰者1點傷害，召喚1張『新約‧白之章』到自己的戰場上(summon_follower filter_type=amulet，沿用神域的物證前例)。[近似解除 Step149] 被召喚的黑/白之章倒數1、謝幕曲鏈條與官方3費已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地倒數/效果、Step149 補費用，筆記未同步）。官方原文：official_cht/ja 90074220，技能『/給予敵方的主戰者1點傷害。召喚1張『新約‧白之章』到自己的戰場上。』",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "card_ids": [
     90074310
    ],
@@ -21643,7 +22792,7 @@
    "reading_notes": "逐段理解:法術，指定1張自己戰場上的卡片破壞(destroy_follower target=chosen_my_card)；隨機給予1張敵方戰場上的從者卡4點傷害。[近似解除 Step155] 官方指定對象為「自己戰場上的卡片」(含護符)，Step155 改 chosen_my_card＋target_mode=my_card（Step102A 合併實體索引），明確索引可指定自己護符破壞、隨機4傷照常，實跑驗證。官方 Q&A:指定『奏絕的顯現‧里榭娜』後 4 點傷害仍發動，本筆兩動作同分支依序執行，符合。官方原文：official_cht/ja 90074310，技能『指定1張自己戰場上的卡片。將其破壞。隨機給予1張敵方戰場上的從者卡4點傷害。』",
    "source": "Step101 重核（官方原文）"
   },
-  {
+{
    "identity": {"type": "spell", "cost": 0},
    "card_ids": [
     90074320
@@ -21679,277 +22828,6 @@
    ],
    "reading_notes": "逐段理解:指定1張自己戰場上原始消費5以上的從者卡，將1張同名卡以非公開形式加入手牌，使其消費-3。Step91 擴充:copy_to_hand 登記 _last_added_hand，使同分支 cost_reduce_hand target=just_added_hand 命中複製卡；filter_cost_min=5 以印刷費用過濾指定目標。官方原文：official_cht/ja 90074320，技能『指定1張自己戰場上原始消費為5以上的從者卡。將1張與其同名的卡片以非公開形式增加到自己的手牌中。使其消費-3。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step92"
-  },
-  {
-   "identity": {"type": "spell", "cost": 0},
-   "card_ids": [],
-   "effects": {
-    "branches": [
-     {
-      "actions": [
-       {
-        "action_type": "dmg_follower",
-        "target": "chosen_opp_follower",
-        "target_count": 1,
-        "value": 1
-       }
-      ],
-      "condition_type": "enhance_below",
-      "condition_threshold": 1,
-      "trigger": "fanfare"
-     },
-     {
-      "actions": [
-       {
-        "action_type": "dmg_follower",
-        "target": "chosen_opp_follower",
-        "target_count": 1,
-        "value": 3
-       }
-      ],
-      "condition_type": "enhance",
-      "condition_threshold": 1,
-      "trigger": "fanfare"
-     }
-    ],
-    "evo_keywords": [],
-    "keywords": [],
-    "target_mode": "opp_follower"
-   },
-   "mode": "replace",
-   "names": [
-    "天劍的深淵",
-    "天剣の深淵"
-   ],
-   "reading_notes": "逐段理解:0費法術（皇家護衛傳說token，古老天劍‧伊朵梅塔入場曲生成），指定1張敵方戰場上的從者卡給予1點傷害；爆能強化1改為3點傷害。爆能門檻為總付PP（基礎費0、爆能總付1，非額外+1後總付2）；「改為」單段編碼（線JR255，Nai截圖實證分段誤殺）：基礎段enhance_below1給1傷、爆能段enhance1給3傷，互斥單段同目標。card_id 未查證（90024330 為別張卡），以名稱比對，不猜編號。查證：GameWith JP https://gamewith.jp/shadowverse-wb/546144 與 Game8 https://game8.jp/shadowverse-beyond/764095 原文「相手の場のフォロワー1枚を選ぶ。それに1ダメージ。【エンハンス_1】1ダメージではなく3ダメージ」、コスト0・スペル、GameWith EN Depths of the Eld Sword（Stats 0、Enhance_1 deal 3 instead；其 1-Cost 說法指爆能總付1）。官方原文未取得。",
-   "source": "GameWith JP/Game8 查證 2026-12-15（Nai 截圖指正，線A253）"
-  },
-  {
-   "card_ids": [],
-   "effects": {
-    "branches": [
-     {
-      "actions": [
-       {
-        "action_type": "draw",
-        "value": 1
-       }
-      ],
-      "choose_group": 1,
-      "condition_type": "none",
-      "trigger": "fanfare"
-     },
-     {
-      "actions": [
-       {
-        "action_type": "dmg_follower",
-        "target": "random_opp_follower",
-        "value": 2
-       }
-      ],
-      "choose_group": 1,
-      "condition_type": "none",
-      "trigger": "fanfare"
-     }
-    ],
-    "evo_keywords": [],
-    "keywords": [],
-    "target_mode": "none"
-   },
-   "identity": {
-    "cost": 0,
-    "type": "spell"
-   },
-   "mode": "replace",
-   "names": [
-    "閃耀的金幣",
-    "輝く金貨"
-   ],
-   "reading_notes": "逐段理解:0費法術，模式二選一:(1)抽1張牌;(2)隨機給予1張敵方從者2點傷害。以choose_group=1兩分支建模，sim模式選擇為啟發式近似。",
-   "source": "GameWith/GAME Watch輝く金貨0費抽1或隨機2傷交叉核對 https://game.watch.impress.co.jp/docs/kikaku/2086138.html"
-  },
-  {
-   "card_ids": [],
-   "effects": {
-    "branches": [
-     {
-      "actions": [
-       {
-        "action_type": "heal",
-        "target": "my_leader",
-        "value": 2
-       }
-      ],
-      "condition_type": "none",
-      "trigger": "fanfare"
-     }
-    ],
-    "evo_keywords": [],
-    "keywords": [],
-    "target_mode": "none"
-   },
-   "identity": {
-    "cost": 1,
-    "type": "spell"
-   },
-   "mode": "replace",
-   "names": [
-    "黃金之杯",
-    "黄金の杯"
-   ],
-   "reading_notes": "逐段理解:1費財寶法術，回復自己主戰者2點生命值。",
-   "source": "GameWith Gilded Goblet效果與AppMedia黄金の杯交叉核對 https://gamewith.net/shadowverse-wb/69741 https://appmedia.jp/shadowverse-wb/79228982"
-  },
-  {
-   "card_ids": [],
-   "effects": {
-    "branches": [
-     {
-      "actions": [
-       {
-        "action_type": "buff_follower",
-        "secondary_value": 0,
-        "target": "chosen_my_follower",
-        "value": 1
-       },
-       {
-        "action_type": "gain_keyword",
-        "keyword": "rush",
-        "target": "chosen_my_follower",
-        "value": 0
-       }
-      ],
-      "condition_type": "none",
-      "trigger": "fanfare"
-     }
-    ],
-    "evo_keywords": [],
-    "keywords": [],
-    "target_mode": "my_follower"
-   },
-   "identity": {
-    "cost": 1,
-    "type": "spell"
-   },
-   "mode": "replace",
-   "names": [
-    "黃金之靴",
-    "黄金の靴"
-   ],
-   "reading_notes": "逐段理解:1費財寶法術，指定自己戰場上1張從者，使其+1/+0並獲得突進。",
-   "source": "GameWith/AppMedia黄金の靴效果交叉核對 https://gamewith.net/shadowverse-wb/70039 https://appmedia.jp/shadowverse-wb/79228982"
-  },
-  {
-   "card_ids": [],
-   "effects": {
-    "branches": [
-     {
-      "actions": [
-       {
-        "action_type": "dmg_follower",
-        "target": "chosen_opp_follower",
-        "value": 1
-       }
-      ],
-      "choose_group": 1,
-      "condition_type": "none",
-      "trigger": "fanfare"
-     },
-     {
-      "actions": [
-       {
-        "action_type": "dmg_face",
-        "target": "opp_leader",
-        "value": 1
-       }
-      ],
-      "choose_group": 1,
-      "condition_type": "none",
-      "trigger": "fanfare"
-     }
-    ],
-    "evo_keywords": [],
-    "keywords": [],
-    "target_mode": "opp_follower"
-   },
-   "identity": {
-    "cost": 1,
-    "type": "spell"
-   },
-   "mode": "replace",
-   "names": [
-    "黃金短劍",
-    "黄金の小剣"
-   ],
-   "reading_notes": "逐段理解:1費財寶法術，指定敵方從者或敵方主戰者給予1點傷害。以choose_group=1兩分支建模(指定從者/打主戰)，sim模式選擇為啟發式近似。",
-   "source": "GameWith/AppMedia/Gamer黄金の小剣1費效果交叉核對 https://gamewith.net/shadowverse-wb/69744 https://www.gamer.ne.jp/news/202508220005/"
-  },
-  {
-   "card_ids": [],
-   "effects": {
-    "branches": [
-     {
-      "actions": [
-       {
-        "action_type": "draw",
-        "value": 1
-       }
-      ],
-      "choose_group": 1,
-      "condition_type": "none",
-      "trigger": "fanfare"
-     },
-     {
-      "actions": [
-       {
-        "action_type": "dmg_follower",
-        "target": "random_opp_follower",
-        "value": 2
-       }
-      ],
-      "choose_group": 1,
-      "condition_type": "none",
-      "trigger": "fanfare"
-     }
-    ],
-    "evo_keywords": [],
-    "keywords": [],
-    "target_mode": "none"
-   },
-   "identity": {
-    "cost": 0,
-    "type": "spell"
-   },
-   "mode": "replace",
-   "names": [
-    "閃耀的金幣"
-   ],
-   "reading_notes": "0費法術模式二選一:抽1/隨機敵從者2傷。生成身分identity補齊。",
-   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對 token90021350"
-  },
-  {
-   "card_ids": [],
-   "effects": {
-    "branches": [],
-    "evo_keywords": [],
-    "keywords": [
-     "rush"
-    ],
-    "target_mode": "none"
-   },
-   "identity": {
-    "cost": 2,
-    "tribes": [
-     17
-    ],
-    "type": "follower"
-   },
-   "mode": "replace",
-   "names": [
-    "滄海虎鯨"
-   ],
-   "reading_notes": "2費2/2突進海洋token,生成身分identity補齊。",
-   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對 token90041130"
   }
  ]
 }

@@ -1601,6 +1601,7 @@ _KNOWN_METRICS = frozenset({
     # 線JQ255：同消費最大張數/最近抽牌費用/最近捨法術數/牌堆消失數
     "hand_same_cost_max_count", "last_drawn_cost",
     "last_discarded_spell_count", "last_banished_deck_count",
+    "hand_top3_original_cost_diff",  # 線JS2b
 })
 
 
@@ -2486,6 +2487,20 @@ class SVHeadlessEnv:
         if name == "last_discarded_count":
             return int(getattr(
                 self, "last_discarded_count", [0, 0])[p])
+        if name.startswith("hand_top") and name.endswith(
+                "_original_cost_diff"):
+            # 線JS2b：自己-敵方手牌原始消費（印刷cost，減費另存
+            # 不計）由大至小前N合計差；手牌不足N以全部計。
+            _n_txt = name[len("hand_top"):-len("_original_cost_diff")]
+            if _n_txt.isdigit():
+                _n = int(_n_txt)
+                def _top(side):
+                    return sum(sorted(
+                        (int(c.get("cost", 0) or 0)
+                         for c in self.hands[side]
+                         if isinstance(c, dict)),
+                        reverse=True)[:_n])
+                return _top(p) - _top(opp)
         if name == "hand_same_cost_max_count":  # 線JQ255/GE255
             _costs = {}
             for c in self.hands[p]:
@@ -2690,6 +2705,10 @@ class SVHeadlessEnv:
         if name.startswith("named_on_board_") \
                 and name.endswith("_count"):
             return bool(name[len("named_on_board_"):-6])
+        if name.startswith("hand_top") and name.endswith(
+                "_original_cost_diff"):
+            return name[len("hand_top"):-len(
+                "_original_cost_diff")].isdigit()
         return False
 
     def _condition_met(self, br: dict, p: int, card: dict,
@@ -4883,7 +4902,8 @@ class SVHeadlessEnv:
 
     def _resolve_targets(self, act, p, t_idx, chosen_opp, chosen_my,
                          self_follower, context_follower, default_target,
-                         executing_card=None, trigger=None):
+                         executing_card=None, trigger=None,
+                         exclude_follower=None):
         """action target → [(side, Follower)]（Step22）。
 
         target 空字串 = 舊 cards.json：嚴格依出牌 t_idx（無指定即
@@ -5418,7 +5438,18 @@ class SVHeadlessEnv:
         if target in ("random_opp_follower", "random_my_follower",
                       "random_follower", "random_other_any_follower"):
             if target == "random_opp_follower":
-                pool = [(opp, f) for f in self.boards[opp] if eligible(f)]
+                # 線JU255B：exclude_chosen＝隨機未指定者
+                # （10901110 邃古的獄卒）。排除實體由呼叫端
+                # 以身分傳入（指定者可能已被前段傷害破壞
+                # 離場，索引已位移不可再用）；無身分時退回
+                # chosen_opp 索引（板面尚未變動的情形）。
+                _excl = exclude_follower
+                if _excl is None and act.get("exclude_chosen") \
+                        and isinstance(chosen_opp, int) \
+                        and 0 <= chosen_opp < len(self.boards[opp]):
+                    _excl = self.boards[opp][chosen_opp]
+                pool = [(opp, f) for f in self.boards[opp]
+                        if eligible(f) and f is not _excl]
             elif target == "random_my_follower":
                 pool = [(p, f) for f in self.boards[p] if eligible(f)]
             else:
@@ -7515,6 +7546,7 @@ class SVHeadlessEnv:
 
         chosen_choose = {}  # group -> 選中 branch id（Step25B）
         chosen_random = {}  # Step99C：random_group -> 選中 branch id 集合
+        _group_cond_paid = set()  # 線JS2b 同群組消耗條件只付一次
         _seq_snapshot = dict(getattr(self, "_seq_state", {}))
         # Step99 D2：此 trigger 的依序分支總數（循環上限；
         # 無依序分支時為 0，不影響舊行為）
@@ -7641,6 +7673,7 @@ class SVHeadlessEnv:
                     or self._filter_int(
                         br.get("event_filter_class_id")) >= 0
                     or br.get("event_other")
+                    or br.get("event_self")
                     or br.get("event_own_turn")
                     # Step103B：10864110 躍進的姊妹紋章過濾
                     or br.get("event_filter_super_evolved")
@@ -7682,6 +7715,7 @@ class SVHeadlessEnv:
                             or self._filter_int(br.get(
                                 "event_filter_class_id")) >= 0
                             or br.get("event_other")
+                            or br.get("event_self")
                             or br.get("event_filter_super_evolved")
                             or br.get("event_target_is_follower")):
                         continue
@@ -7700,6 +7734,14 @@ class SVHeadlessEnv:
                     if not self._card_filter_ok(_ev_act, _ctx_card):
                         continue
                     if br.get("event_other") and (
+                            (context_follower is not None
+                             and context_follower is self_follower)
+                            or _ctx_card is card):
+                        continue
+                    # 線JT255B：event_self=事件對象須為自身
+                    # （10724110 當這張卡片進化時 ally_evolved；
+                    # 他人進化不召喚鐵甲騎士，自身進化才召喚）。
+                    if br.get("event_self") and not (
                             (context_follower is not None
                              and context_follower is self_follower)
                             or _ctx_card is card):
@@ -7880,12 +7922,22 @@ class SVHeadlessEnv:
                         _pool.pop(i)
                 if not _ok:
                     continue
+            # 線JS2b：random/choose 群組多分支共用同一消耗條件
+            # （土秘_2隨機2項）只付一次；原逐分支扣，第二項
+            # 土印不足被跳過或雙倍消耗。
+            _grp_id = int(br.get("random_group", 0) or 0) or \
+                int(br.get("choose_group", 0) or 0)
+            _grp_key = (_grp_id, ctype, thresh) if _grp_id else None
+            _grp_paid = _grp_key in _group_cond_paid \
+                if _grp_key else False
             if ctype in ("earth_rite", "necromancy"):
-                if not self._condition_met(
+                if not _grp_paid and not self._condition_met(
                         br, p, card, self_follower=self_follower,
                         strike_vs_follower=_strike_vs_follower):
                     continue
-                if ctype == "earth_rite":
+                if _grp_paid:
+                    pass
+                elif ctype == "earth_rite":
                     self._adjust_earth_sigils(p, -thresh)
                     self._fire_hand_triggers(p, "hand_earth_rite")
                 elif ctype == "necromancy":
@@ -7895,6 +7947,8 @@ class SVHeadlessEnv:
                     # 墓地中的卡片身分不消失（亡者召還/複製
                     # 類效果仍可參照）；舊版刪除最舊身分錯誤。
                     # destroyed_followers 歷史亦不動。
+                if _grp_key:
+                    _group_cond_paid.add(_grp_key)
             elif not ((ctype == "enhance" and (
                       _fanfare_refire
                       or _chosen_enhance is not None))
@@ -7927,8 +7981,11 @@ class SVHeadlessEnv:
             # gain_graveyard 負值段，避免雙重消耗（同信仰）。
             _necro_credit = thresh if ctype == "necromancy" else 0
             if ctype == "faith":
-                self.faith_count[p] = max(
-                    0, min(10, self.faith_count[p] - thresh))
+                if not _grp_paid:
+                    self.faith_count[p] = max(
+                        0, min(10, self.faith_count[p] - thresh))
+                    if _grp_key:
+                        _group_cond_paid.add(_grp_key)
                 # 線B8：條件已消耗者抵扣同分支 gain_faith
                 # 負值段，避免雙重消耗（條件+動作同寫 -N）。
                 _faith_credit = thresh
@@ -8023,7 +8080,13 @@ class SVHeadlessEnv:
                         # Step102A：chosen_*_card 需執行中卡片身分
                         # （排除自身「其他卡片」）與 trigger（同
                         # trigger 獎勵分支啟發式用）。
-                        executing_card=card, trigger=trigger)
+                        executing_card=card, trigger=trigger,
+                        # 線JU255B：exclude_chosen 以同分支前一
+                        # 指定實體身分排除（死亡位移不誤排）。
+                        exclude_follower=(
+                            _prev_random_targets[0][1]
+                            if act.get("exclude_chosen")
+                            and _prev_random_targets else None))
                     # 線H28：chosen 目標亦快取（進化並給予其
                     # 【X】進化後攻防改變，啟發式重選可能換人）
                     if str(act.get("target", "")).startswith(
@@ -8206,7 +8269,14 @@ class SVHeadlessEnv:
                                 and c is not card]
                         if not pool:
                             break
-                        idx = self._pick_hand_sacrifice(p, pool)
+                        # 線JS3：random_choice（卡文明示隨機
+                        # 返回，如 10561310/10563210/10564120）
+                        # 以 rng 真隨機選牌；原一律選費用最高
+                        # 者，隨機語意遺失。指定返回維持啟發式。
+                        idx = (pool[self.rng.randrange(len(pool))]
+                               if act.get("random_choice")
+                               else self._pick_hand_sacrifice(
+                                   p, pool))
                         _shuf = dict(self.hands[p].pop(idx))
                         _shuf["_restore_buff_base"] = True
                         self.decks[p].append(
@@ -8649,6 +8719,32 @@ class SVHeadlessEnv:
                             # cost_reduce_hand just_added_hand 命中）
                             _transformed.append(_nc)
                     self._last_added_hand = _transformed
+                elif atype == "transform_same_name_hand_deck":
+                    # 線JT255B（10741310 厭倦的睥睨）：自己手牌與
+                    # 牌堆中全部 filter_name（缺省=執行中卡名）同名
+                    # 卡變身為 token_name 新形態（焦龍的午睡 3費
+                    # 法術，identity/effects 由 _generated_card 依
+                    # override 承載）。執行中卡本身除外（打出中的
+                    # 那張不變身）；每張獨立生成不共享 dict；手牌
+                    # 變身者登記 _last_added_hand 供同分支後續作用。
+                    _src_name = (act.get("filter_name")
+                                 or card.get("name"))
+                    _transformed = []
+                    for _zone in (self.hands[p], self.decks[p]):
+                        for _i, _c in enumerate(_zone):
+                            if _c is card or \
+                                    _c.get("name") != _src_name:
+                                continue
+                            _nc = self._generated_card(
+                                {"token_name":
+                                 act.get("token_name"),
+                                 "filter_type":
+                                 act.get("filter_type")
+                                 or "spell"}, card)
+                            _zone[_i] = _nc
+                            if _zone is self.hands[p]:
+                                _transformed.append(_nc)
+                    self._last_added_hand = _transformed
                 elif atype == "transform_self_in_hand":
                     # Step99B：手牌/出牌前變身（90073110 破滅α
                     # 的 hand_fusion、90071210/20 核的
@@ -8879,6 +8975,32 @@ class SVHeadlessEnv:
                         _tn = list(act["token_names"])
                         act["token_name"] = _tn[self.rng.randrange(len(_tn))]
                     tpl = self._token_template(act, val, kw, "衍生物")
+                    if act.get("token_name") and card.get("name") \
+                            and act["token_name"] == card["name"]:
+                        # 線JS3：召喚同名複本保留來源身分
+                        # （10562110 聖騎士 8費/主教/守護/
+                        # 入場曲；原 token 模板缺費用/職業/
+                        # 效果，回手重打落佔位）。比照
+                        # _generated_card 同名自複製；明文
+                        # 身材（value/hp_value）仍優先於
+                        # 來源攻防，費用修正重置。
+                        _src = self._reset_cost_mods(
+                            self._copy_card_dict(card))
+                        for _k in ("id", "card_id", "cost",
+                                   "class_id", "clan", "class",
+                                   "tribes", "effects_v2",
+                                   "keywords", "target"):
+                            if _src.get(_k) is not None:
+                                tpl[_k] = _src[_k]
+                        if val == 0 and not act.get("hp_value"):
+                            tpl["atk"] = int(_src.get("atk", 1)
+                                             or 0)
+                            tpl["hp"] = int(_src.get("hp", 1)
+                                            or 1)
+                        for _k in ("evolved", "super_evolved",
+                                   "silenced", "_entered_field",
+                                   "_instance_uid"):
+                            tpl.pop(_k, None)
                     if act.get("remove_last_words") and tpl.get(
                             "effects_v2"):
                         tpl = {**tpl, "effects_v2": {
@@ -9187,6 +9309,23 @@ class SVHeadlessEnv:
                     # Step182：複製失敗（滿手/池空）亦清空，
                     # 後續 just_added_hand 不誤作用於舊登記卡
                     self._last_added_hand = _copied
+                elif atype == "copy_leftmost_hand":
+                    # 線JS2b：自己手牌由左數來 value 張各複製1張
+                    # 入手。先快照來源（複本加在右側不遞迴複製），
+                    # 手牌上限截斷；複本為新實例（_fresh_hand_copy
+                    # 重置費用修正，同 copy_to_hand）。
+                    _srcs = list(self.hands[p][:max(0, val)])
+                    _copied = []
+                    for _src in _srcs:
+                        if len(self.hands[p]) >= MAX_HAND:
+                            break
+                        _nc = self._fresh_hand_copy(_src, p)
+                        for _k in ("evolved", "super_evolved",
+                                   "silenced", "_entered_field"):
+                            _nc.pop(_k, None)
+                        self.hands[p].append(_nc)
+                        _copied.append(_nc)
+                    self._last_added_hand = _copied
                 elif atype == "copy_from_destroyed":
                     # Step99A：已破壞池複製入手（10803110 遺忘的
                     # 純潔‧雅卡、10871130 器械操縱者‧吉爾克）。
@@ -9434,6 +9573,13 @@ class SVHeadlessEnv:
                         # drawn_this_turn、觸發 card_drawn；
                         # 「加入手牌」者滿手不取、不計、不觸發。
                         _as_draw = bool(act.get("counts_as_draw"))
+                        if _as_draw:
+                            # 線JS3：抽取型檢索未抽到（如
+                            # 10541310 牌堆無從者）X 須為 0；
+                            # 原 _last_drawn 殘留上次抽牌，
+                            # last_drawn_cost 誤用舊費用。先清
+                            # 除，抽到再登記。
+                            self._last_drawn = []
                         for _ in range(max(0, val)):
                             if len(self.hands[p]) >= MAX_HAND \
                                     and not _as_draw:
@@ -9462,6 +9608,18 @@ class SVHeadlessEnv:
                             if _as_draw:
                                 # 線JP255：抽取型檢索登記 last_drawn_cost
                                 self._last_drawn = [_hit_card]
+                                # 線JS3：同步 last_drawn_cost
+                                # 陣列（紋章奇偶等讀陣列者），
+                                # 原只登記 _last_drawn。
+                                if not hasattr(
+                                        self, "last_drawn_cost"):
+                                    self.last_drawn_cost = [0, 0]
+                                try:
+                                    self.last_drawn_cost[p] = int(
+                                        _hit_card.get("cost", 0)
+                                        or 0)
+                                except (TypeError, ValueError):
+                                    self.last_drawn_cost[p] = 0
                             if len(self.hands[p]) >= MAX_HAND:
                                 self.burned_cards[p].append(
                                     _hit_card)
@@ -10495,11 +10653,48 @@ class SVHeadlessEnv:
                             int(card.get("atk", 0) or 0))
                 elif atype == "add_to_deck":
                     # 線B11：value<=0 不生成、不洗牌
-                    for _ in range(max(0, val)):
-                        gen = self._generated_card(act, card)
-                        self.decks[p].append(gen)
-                    if val > 0:
-                        self.rng.shuffle(self.decks[p])
+                    # 線JU255B：source=destroyed_highest_cost
+                    # （10901310 輪迴轉衝）隨機將1張與「本次
+                    # 對戰中自己已被破壞且原始消費最高的從者
+                    # 卡」同名的卡片洗入牌堆：已破壞池從者中
+                    # 取印刷費用最高者，同費隨機；複本為原卡
+                    # 身分（重置費用/增益修正），不移除池中
+                    # 真卡；無已破壞從者時不生成、不洗牌。
+                    if act.get("source") == \
+                            "destroyed_highest_cost":
+                        self._ensure_state()
+                        _pool = [
+                            c for c in self.destroyed_cards[p]
+                            if c.get("_entered_field")
+                            and self._normalized_card_type(c)
+                            == "follower"]
+                        if _pool and val > 0:
+                            _top = max(
+                                _cost_int(c.get("cost", 0))
+                                for c in _pool)
+                            _cand = [
+                                c for c in _pool
+                                if _cost_int(c.get("cost", 0))
+                                == _top]
+                            for _ in range(val):
+                                _pick = _cand[
+                                    self.rng.randrange(
+                                        len(_cand))]
+                                gen = self._reset_cost_mods(
+                                    dict(_pick))
+                                gen.pop("_entered_field", None)
+                                for _k in ("evolved",
+                                           "super_evolved",
+                                           "silenced"):
+                                    gen.pop(_k, None)
+                                self.decks[p].append(gen)
+                            self.rng.shuffle(self.decks[p])
+                    else:
+                        for _ in range(max(0, val)):
+                            gen = self._generated_card(act, card)
+                            self.decks[p].append(gen)
+                        if val > 0:
+                            self.rng.shuffle(self.decks[p])
                 elif atype == "buff_hand_follower":
                     # Step150：target_count>0 為指定 N 張（運載翼龍
                     # 進化時指定手牌 1 張 +2/+2），此前忽略上限

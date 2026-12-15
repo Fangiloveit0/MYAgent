@@ -382,7 +382,7 @@ class ApproxRecheckTest(unittest.TestCase):
         data = json.load(open(path, encoding="utf-8"))
         n = sum(1 for e in data["overrides"]
                 if "[近似]" in (e.get("reading_notes") or ""))
-        self.assertEqual(n, 11)  # Step200 束刃/無果紋章補完清2筆  # Step163 再清1筆；原 Step159 再清3筆；原 Step157 再清3筆；原 Step156 再清7筆；原 Step155 再清3筆；原 Step154 解除2筆
+        self.assertEqual(n, 17)  # 線JT255 指定捨棄3筆+渴命可選指定1筆明標[近似] +4  # Step200 束刃/無果紋章補完清2筆  # Step163 再清1筆；原 Step159 再清3筆；原 Step157 再清3筆；原 Step156 再清7筆；原 Step155 再清3筆；原 Step154 解除2筆
 
 
 if __name__ == "__main__":
