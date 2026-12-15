@@ -484,6 +484,18 @@ class TestReplayFilterPure(unittest.TestCase):
             cp.ControlPanel._emblem_text(
                 {"short_name": "威武行軍", "countdown": 2}),
             "威武行軍（倒數 2）")
+        # 線F253：sim name 含單層前綴、舊回放雙層，顯示裸名
+        # （呼叫端組「紋章：」標籤，不出現雙重前綴）
+        self.assertEqual(
+            cp.ControlPanel._emblem_text(
+                {"name": "紋章：扭轉厄運‧格莫瑞",
+                 "countdown": None}),
+            "扭轉厄運‧格莫瑞")
+        self.assertEqual(
+            cp.ControlPanel._emblem_text(
+                {"short_name": "紋章：紋章：扭轉厄運‧格莫瑞",
+                 "countdown": 1}),
+            "扭轉厄運‧格莫瑞（倒數 1）")
         self.assertEqual(
             cp.ControlPanel._emblem_text({}), "紋章")
         self.assertEqual(

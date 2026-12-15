@@ -7,6 +7,7 @@ from config import (ACTION_SIZE, ENGAGE_ACTION_BASE,
                     ROI_MAP, board_slot_boxes)
 from module_1_database import CardDatabase
 from token_stats import lookup_token
+from effect_overrides import apply_override, find_override_by_name
 from mulligan import mulligan_replace_indices
 
 # Step111E：回合上限（訓練用人工上限，非官方規則——官方無回合
@@ -5492,6 +5493,58 @@ class SVHeadlessEnv:
             for token_kw in hit.get("keywords") or []:
                 if token_kw not in generated["keywords"]:
                     generated["keywords"].append(token_kw)
+        # 線C253 通用具名生成卡身分（天劍的深淵實例）：
+        # 覆寫條目 effects 不含 type/cost，舊版查不到 token
+        # 表就落入 1費1/1 從者佔位（法術被當從者進場）。
+        # 通用修法：條目帶結構化 identity 時以 identity+
+        # effects 為準；無 identity 但動作明示 filter_type
+        # 時至少套用覆寫 effects（天晶/天書的深淵原為空效
+        # 果法術），法術/護符攻血歸零。兩者皆無不臆測身分，
+        # 維持佔位並標 generated_identity_unknown 供稽核。
+        # 特例（召喚真理/神域的物證）與同名自複製在下方，
+        # 優先序高於本段，不受影響。
+        _gname = act.get("token_name")
+        _entry = find_override_by_name(_gname) if _gname else None
+        _identity = (_entry or {}).get("identity")
+        _explicit_type = act.get("filter_type") in (
+            "follower", "spell", "amulet", "countdown_amulet")
+        if _entry and _entry.get("mode", "replace") == "replace" \
+                and (_identity or _explicit_type):
+            _fx = apply_override({}, _entry)
+            generated["effects_v2"] = _fx
+            generated["keywords"] = list(_fx.get("keywords") or [])
+            if act.get("keyword") and \
+                    act["keyword"] not in generated["keywords"]:
+                generated["keywords"].append(act["keyword"])
+            generated["target"] = _fx.get("target_mode", "none")
+            if _fx.get("countdown") is not None:
+                generated["countdown"] = _fx["countdown"]
+            if _identity:
+                generated["type"] = _identity["type"]
+                if _identity.get("cost") is not None:
+                    generated["cost"] = int(_identity["cost"])
+                _is_follower = _identity["type"] == "follower"
+                generated["atk"] = int(
+                    _identity.get("atk", 1 if _is_follower else 0))
+                generated["hp"] = int(
+                    _identity.get("hp", 1 if _is_follower else 0))
+                if _identity.get("tribes") is not None:
+                    generated["tribes"] = list(_identity["tribes"])
+                if _identity.get("class_id") is not None:
+                    generated["class_id"] = int(
+                        _identity["class_id"])
+                if _entry.get("card_ids"):
+                    generated["card_id"] = _entry["card_ids"][0]
+            elif act.get("filter_type") in (
+                    "spell", "amulet", "countdown_amulet"):
+                generated["atk"] = 0
+                generated["hp"] = 0
+        elif _gname and not hit and not embedded_hp \
+                and not _explicit_type \
+                and _gname not in ("召喚真理", "神域的物證") \
+                and not (source_card
+                         and _gname == source_card.get("name")):
+            generated["generated_identity_unknown"] = True
         # Step136 具名生成卡身分修正（Nai 截圖指正）：
         # 召喚真理是 2 費法術「召喚1張泥塵巨像（2/2）」，
         # 不是 1 費 1/1 從者（舊版查無 token 表，落入預設

@@ -6784,10 +6784,18 @@ class ControlPanel(QWidget):
     @staticmethod
     def _emblem_text(emblem) -> str:
         """紋章顯示文字（Step112B，A 線 view model 欄位）：
-        倒數為 None 表示無倒數，不顯示、不捏造。"""
+        倒數為 None 表示無倒數，不顯示、不捏造。
+
+        線F253：回傳裸名（呼叫端組「紋章：」標籤）；sim
+        name 已含單層前綴、舊回放甚至雙層，重複去除，
+        否則畫面出現「紋章：紋章：X」。"""
         emblem = emblem or {}
-        text = (emblem.get("short_name") or emblem.get("name")
-                or "紋章")
+        text = str(emblem.get("short_name")
+                   or emblem.get("name") or "紋章").strip()
+        while text.startswith("紋章："):
+            text = text[len("紋章："):].strip()
+        if not text:
+            text = "紋章"
         countdown = emblem.get("countdown")
         if countdown is not None:
             text += f"（倒數 {countdown}）"
@@ -6859,8 +6867,11 @@ class ControlPanel(QWidget):
         if emblems:
             extra_row = QHBoxLayout()
             for emblem in emblems:
+                _etext = self._emblem_text(emblem)
                 extra_row.addWidget(self._board_label(
-                    "紋章：" + self._emblem_text(emblem),
+                    # 線F253：無名紋章只顯示「紋章」，不組雙標籤
+                    _etext if _etext == "紋章"
+                    else "紋章：" + _etext,
                     "emblemCard", tooltip=emblem.get("name"), collect=collect))
             try:
                 extra_row.addStretch(1)

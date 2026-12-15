@@ -76,6 +76,34 @@ def load_overrides(path=None) -> list:
         if entry.get("mode", "replace") not in ("replace", "merge"):
             raise ValueError(
                 f"effect_overrides[{i}] mode 須為 replace/merge")
+        # 線C253：可選 identity（具名生成卡身分：type/cost/
+        # atk/hp/tribes/class_id）。覆寫 effects 本身不含
+        # type/cost，sim 生成具名卡時靠此取得正確身分，
+        # 不再落入 1費1/1 從者佔位。寫錯直接報錯不靜默。
+        ident = entry.get("identity")
+        if ident is not None:
+            if not isinstance(ident, dict) or ident.get("type") not in (
+                    "follower", "spell", "amulet",
+                    "countdown_amulet"):
+                raise ValueError(
+                    f"effect_overrides[{i}] identity.type 須為 "
+                    "follower/spell/amulet/countdown_amulet")
+            for _k in ("cost", "atk", "hp", "class_id"):
+                _v = ident.get(_k)
+                if _v is not None and (
+                        not isinstance(_v, int)
+                        or isinstance(_v, bool) or _v < 0):
+                    raise ValueError(
+                        f"effect_overrides[{i}] identity.{_k} "
+                        "須為非負整數")
+            _tribes = ident.get("tribes")
+            if _tribes is not None and (
+                    not isinstance(_tribes, list) or any(
+                        not isinstance(t, int)
+                        or isinstance(t, bool) for t in _tribes)):
+                raise ValueError(
+                    f"effect_overrides[{i}] identity.tribes "
+                    "須為整數 list")
     if path == OVERRIDES_PATH:
         _cache["mtime"] = mtime
         _cache["entries"] = copy.deepcopy(entries)
@@ -98,6 +126,31 @@ def find_override(card: dict, entries: list):
         if names & entry_names:
             return entry
     return None
+
+
+# 線C253：名稱索引快取（sim 生成具名卡熱路徑用；
+# load_overrides 每次 deepcopy 全表約 16ms，不可逐張呼叫）。
+_name_index_cache = {"mtime": None, "index": None}
+
+
+def find_override_by_name(name):
+    """依卡名查覆寫 entry（mtime 快取索引），無則 None。
+
+    回傳快取內的 entry 本體（唯讀，呼叫端須 deepcopy 後
+    才可改寫）。檔案不存在回 None；格式錯誤照 load_overrides
+    拋 ValueError，不靜默吞掉人工牌效錯誤。
+    """
+    key = normalize_name(name)
+    if not key or not os.path.exists(OVERRIDES_PATH):
+        return None
+    mtime = os.path.getmtime(OVERRIDES_PATH)
+    if _name_index_cache["mtime"] != mtime:
+        index = {}
+        for entry in load_overrides():
+            for n in entry.get("names") or []:
+                index.setdefault(normalize_name(n), entry)
+        _name_index_cache.update(mtime=mtime, index=index)
+    return _name_index_cache["index"].get(key)
 
 
 _DEFAULTS = {

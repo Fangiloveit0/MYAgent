@@ -25,11 +25,11 @@ class TestStep86ManualCore(unittest.TestCase):
 
     def test_core_162_distinct_cards_covered(self):
         # Step 90–103 補寫 token／各 set 主卡後，覆寫已擴充至
-        # 398 筆、399 張 distinct card_id（Step124 護符主教補3筆），不再等於 162；
+        # 400 筆、400 張 distinct card_id（Step124 護符主教補3筆），不再等於 162；
         # 改為子集檢查：162 張核心卡皆被覆寫覆蓋。
         all_ids = {cid for e in self.entries
                    for cid in e["card_ids"]}
-        self.assertEqual(len(all_ids), 399)
+        self.assertEqual(len(all_ids), 400)
         # 主流 14 套共 183 個卡名（Step124 護符主教新增14名）
         self.assertEqual(len(core_card_names()), 183)
         def _key(n):

@@ -292,8 +292,8 @@ class TestMightyMarch(unittest.TestCase):
 
     def test_entry_shape_and_order(self):
         entries = _load_entries()
-        self.assertEqual(len(entries), 398)  # Step124 +3
-        ids = [e["card_ids"][0] for e in entries]
+        self.assertEqual(len(entries), 400)  # Step124 +3, Step253 +2
+        ids = [e["card_ids"][0] for e in entries if e.get("card_ids")]  # Step253 天劍的深淵無card_id以名稱比對
         self.assertEqual(ids, sorted(ids))
         pos = ids.index(10622310)
         self.assertEqual((ids[pos - 1], ids[pos + 1]),
