@@ -6224,19 +6224,41 @@ class SVHeadlessEnv:
         # cost_reduction 表達（線J254，保留印刷費用）。
         if source_card and _gname and \
                 _gname == source_card.get("name"):
-            for _k in ("id", "card_id", "cost", "class_id",
-                       "atk", "hp", "type", "tribes",
-                       "target"):
-                if source_card.get(_k) is not None:
-                    generated[_k] = source_card[_k]
-            generated["keywords"] = list(
-                source_card.get("keywords") or [])
-            _sv2 = source_card.get("effects_v2")
-            if _sv2:
-                generated["effects_v2"] = {
-                    **_sv2,
-                    "keywords": list(_sv2.get("keywords") or []),
-                    "branches": list(_sv2.get("branches") or [])}
+            if source_card.get("alt_form"):
+                # 線KK255：替代形態來源（結晶護符/激奏法術）
+                # effects 已換替代分支，同名生成不得複製，
+                # 否則本體繼承護符謝幕曲召喚自己無限重生。
+                # 身分照來源、費用回印刷費、效果以覆寫為準。
+                for _k in ("id", "card_id", "class_id",
+                           "tribes", "target"):
+                    if source_card.get(_k) is not None:
+                        generated[_k] = source_card[_k]
+                if source_card.get("original_cost") is not None:
+                    generated["cost"] = source_card[
+                        "original_cost"]
+                generated["type"] = "follower"
+                _entry = find_override_by_name(_gname)
+                if _entry:
+                    _fx = apply_override({}, _entry)
+                    generated["effects_v2"] = _fx
+                    generated["keywords"] = list(
+                        _fx.get("keywords") or [])
+            else:
+                for _k in ("id", "card_id", "cost", "class_id",
+                           "atk", "hp", "type", "tribes",
+                           "target"):
+                    if source_card.get(_k) is not None:
+                        generated[_k] = source_card[_k]
+                generated["keywords"] = list(
+                    source_card.get("keywords") or [])
+                _sv2 = source_card.get("effects_v2")
+                if _sv2:
+                    generated["effects_v2"] = {
+                        **_sv2,
+                        "keywords": list(
+                            _sv2.get("keywords") or []),
+                        "branches": list(
+                            _sv2.get("branches") or [])}
         if _gname == "召喚真理":
             generated.update({
                 "type": "spell", "cost": 2, "atk": 0, "hp": 0,
@@ -9147,17 +9169,49 @@ class SVHeadlessEnv:
                         # 來源攻防，費用修正重置。
                         _src = self._reset_cost_mods(
                             self._copy_card_dict(card))
-                        for _k in ("id", "card_id", "cost",
-                                   "class_id", "clan", "class",
-                                   "tribes", "effects_v2",
-                                   "keywords", "target"):
-                            if _src.get(_k) is not None:
-                                tpl[_k] = _src[_k]
-                        if val == 0 and not act.get("hp_value"):
-                            tpl["atk"] = int(_src.get("atk", 1)
-                                             or 0)
-                            tpl["hp"] = int(_src.get("hp", 1)
-                                            or 1)
+                        if card.get("alt_form"):
+                            # 線KK255：結晶護符謝幕曲召喚本體
+                            # ——來源 effects_v2 已換成替代
+                            # 分支（謝幕曲召喚自己），整份複
+                            # 製使本體繼承護符謝幕曲無限重
+                            # 生（月兔妖連攻四次，Nai 回放）。
+                            # 身分欄位照來源、費用回印刷費、
+                            # 效果/關鍵字以覆寫本體為準（無
+                            # 覆寫維持 token 模板，不臆測）。
+                            for _k in ("id", "card_id",
+                                       "class_id", "clan",
+                                       "class", "tribes",
+                                       "target"):
+                                if _src.get(_k) is not None:
+                                    tpl[_k] = _src[_k]
+                            if _src.get("original_cost") \
+                                    is not None:
+                                tpl["cost"] = _src[
+                                    "original_cost"]
+                            tpl["type"] = "follower"
+                            _entry = find_override_by_name(
+                                act["token_name"])
+                            if _entry:
+                                _fx = apply_override(
+                                    {}, _entry)
+                                tpl["effects_v2"] = _fx
+                                tpl["keywords"] = list(
+                                    _fx.get("keywords")
+                                    or [])
+                        else:
+                            for _k in ("id", "card_id", "cost",
+                                       "class_id", "clan",
+                                       "class", "tribes",
+                                       "effects_v2",
+                                       "keywords", "target"):
+                                if _src.get(_k) is not None:
+                                    tpl[_k] = _src[_k]
+                            if val == 0 and not act.get(
+                                    "hp_value"):
+                                tpl["atk"] = int(
+                                    _src.get("atk", 1) or 0)
+                                tpl["hp"] = int(
+                                    _src.get("hp", 1) or 1)
                         for _k in ("evolved", "super_evolved",
                                    "silenced", "_entered_field",
                                    "_instance_uid"):
