@@ -187,6 +187,12 @@ TOKEN_STAT_MAP = {
     # keywords 誤為 ["rush"]，官方為【疾馳】，改為 ["storm"]。
     "神聖獵鷹": {"atk": 2, "hp": 2, "cost": 3, "keywords": ["storm"],
              "source": "official_cht/ja 90061110; GameWith JP ホーリーファルコン Type=-", "tribes": []},
+    # 線JQ255：純淨白狐 10061120 2費1/3守護；滄海虎鯨
+    # 90041130 2費2/2突進海洋[17]（官方 cht 2026-12-15）。
+    "純淨白狐": {"atk": 1, "hp": 3, "cost": 2, "keywords": ["ward"],
+             "source": "official_cht 10061120", "tribes": []},
+    "滄海虎鯨": {"atk": 2, "hp": 2, "cost": 2, "keywords": ["rush"],
+             "source": "official_cht 90041130", "tribes": [17]},
     # Step102C：補 7 筆 token 靜態表（Step101 §1 缺條目）。
     # 全部身材／費用／關鍵字皆以 official_cht/ja 核對一致；
     # 條目只補身材與關鍵字，不寫效果（effects_v2 闕如者見註記）。
@@ -237,7 +243,31 @@ TOKEN_STAT_MAP = {
                 "tribes": [2],
                 "source": "official_cht 90021120; GameWith "
                           "Steelclad Knight Type=Officer (BH255)"},
+    # 線JO255 官方 CardList API cht：騎士90021110 0費1/1士兵[2]；
+    # 巨翼飛龍90041120 5費5/5威懾。原騎士列 ambiguous 待卡池
+    # 確認，官方唯一身材已確認移出。
+    "騎士": {"atk": 1, "hp": 1, "cost": 0, "keywords": [],
+            "tribes": [2], "source": "official_cht 90021110 JO255"},
+    "巨翼飛龍": {"atk": 5, "hp": 5, "cost": 5,
+                "keywords": ["intimidate"], "tribes": [],
+                "source": "official_cht 90041120 JO255"},
     # 守護者巨像（90031120，3費3/3守護）。
+    # 滄海虎鯨（90041130，2費2/2突進海洋，線JP255官方cht）。
+    "滄海虎鯨": {"atk": 2, "hp": 2, "cost": 2,
+                "keywords": ["rush"], "tribes": [17],
+                "source": "official_cht 90041130 JP255"},
+    # 線JR255整合：同名召喚身分（官方 CardList API cht 2026-12-15）
+    "新銳搭檔": {"atk": 2, "hp": 2, "cost": 2, "keywords": [],
+            "tribes": [], "source": "official_cht 10512110"},
+    "情念毒棘‧莉柯瑞絲": {"atk": 3, "hp": 4, "cost": 4,
+            "keywords": ["rush", "bane"], "tribes": [],
+            "source": "official_cht 10812120"},
+    "拙劣的人偶": {"atk": 2, "hp": 1, "cost": 5, "keywords": [],
+            "tribes": [], "source": "official_cht 10672110"},
+    "愚劣的兵器": {"atk": 3, "hp": 4, "cost": 8, "keywords": [],
+            "tribes": [], "source": "official_cht 10673110"},
+    "粗劣的玩具": {"atk": 1, "hp": 3, "cost": 6, "keywords": ["ward"],
+            "tribes": [], "source": "official_cht 10671110"},
     "守護者巨像": {"atk": 3, "hp": 3, "cost": 3,
                   "keywords": ["ward"],
                   "tribes": [12], "source": "official_cht/ja 90031120"},
@@ -587,8 +617,6 @@ TOKEN_STAT_MAP = {
 
 # 語料出現但身材衝突/未知，不收表（動態卡池若唯一可覆蓋）。
 AMBIGUOUS_TOKEN_NAMES = {
-    "騎士": "語料衝突：3/2、2/2守護、3/2守護並存，無法判定具名"
-            "召喚指何者；待 cards.json 卡池唯一身材確認",
     "鋼鐵巨像": "語料僅具名召喚、無身材資訊（合成範例），維持 needs_llm",
     "土之印": "護符而非從者，土印計數另行處理，不入從者身材表",
 }
@@ -602,6 +630,9 @@ AMBIGUOUS_TOKEN_NAMES = {
 # 神域的物證 1費證據護符）。
 AMULET_TOKEN_NAMES = {
     "神域的物證", "戰慄的海賊旗", "月影指環",
+    # 線JO255：官方 90071210/90071220 type2 護符，原不在表
+    # 使增加到手牌誤標 needs_llm
+    "未來之核", "過往之核",
     "新約‧黑之章", "新約‧白之章",
 }
 

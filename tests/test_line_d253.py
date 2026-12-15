@@ -72,8 +72,8 @@ class TestD253(unittest.TestCase):
                 self.assertEqual(gen["cost"], want_cost,
                                  f"{src} -> {name} 費用")
             seen += 1
-        # 本線修正25處 + 既有正確寫法(森林2/閃耀1/魔彈1/物證9)
-        self.assertEqual(seen, 38)
+        # 本線修正25處 + 既有正確寫法 + 線JP255煙管玉女1 + 線JQ255吉祥蛙閃耀1
+        self.assertEqual(seen, 40)
 
     def test_evidence_amulet_keeps_act_branch(self):
         env = SVHeadlessEnv.__new__(SVHeadlessEnv)

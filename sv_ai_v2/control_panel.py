@@ -7306,7 +7306,12 @@ class ControlPanel(QWidget):
 
     @staticmethod
     def _hand_card_text(card) -> str:
-        text = f"{card.get('cost')}費 {card.get('short_name')}"
+        # 線JR255：有爆能分支標門檻（0費・爆能1），不只標基礎費
+        _tiers = card.get("enhance_tiers") or []
+        _cost = f"{card.get('cost')}費"
+        if _tiers:
+            _cost += "・爆能" + "/".join(str(t) for t in _tiers)
+        text = f"{_cost} {card.get('short_name')}"
         # Step162：從者手牌必標體質（攻/血）；stats_text 缺席
         # 時以 atk/hp 欄位補（舊 view model 相容）。
         # 線L254：體值只認從者——法術/護符即使舊 view 帶

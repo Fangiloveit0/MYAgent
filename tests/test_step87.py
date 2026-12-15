@@ -67,7 +67,7 @@ class TestOverridesComplete(unittest.TestCase):
         # Step 90 單獨合併時此處應為 173；Step90+91+92 合併時為 177；
         # Step90+91+92+93 合併時為 209；Step90+91+92+93+94 合併時為 246；
         # Step90+91+92+93+94+95 合併時為 284。
-        self.assertEqual(len(entries), 406)  # Step124 +3，線A254 +6
+        self.assertEqual(len(entries), 453)  # Step124 +3，線A254 +6，線JO/JP/JQ255 指定修復
         for e in entries:
             validate_override_effects(e["effects"], str(e["names"]))
             self.assertFalse(e["effects"].get("needs_llm"), e["names"])
