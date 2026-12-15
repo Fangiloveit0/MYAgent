@@ -856,6 +856,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "pp_util_n":0,"end_turns":[],"pass_with_play":0,
                "full_pp_pass":0,"aggression_sum":0.0,
                "aggression_n":0,"face_damage":0.0,
+               "lethal_opportunities":0,"lethal_taken":0,
+               "lethal_missed":0,"two_turn_windows":0,
+               "two_turn_progress":0,"two_turn_missed":0,
                "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
         return {"results": results, "samples": samples,
@@ -891,7 +894,16 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     is not None
                     else match.get("sample_weight")),
                 "weak_a": bool(match.get("weak_a")),
-                "weak_b": bool(match.get("weak_b"))}
+                "weak_b": bool(match.get("weak_b")),
+                # 線LE255：對手牌型構築（已知套牌）供
+                # 跨回合斬殺回復估計逐卡計算
+                "deck_cards_a": [cards[c] for c in
+                                 match.get("deck_ids_a") or []
+                                 if c in cards],
+                "deck_cards_b": [cards[c] for c in
+                                 match.get("deck_ids_b") or []
+                                 if c in cards],
+                "two_turn_rewarded": set()}
         if index < len(flags) and flags[index]:
             from sandbox_replay import snapshot_env
             names = list(match.get("player_names")
@@ -942,11 +954,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 _act = _t[5] if len(_t) > 5 else int(
                     np.argmax(pi))
                 _agg = _t[6] if len(_t) > 6 else 0.0
+                _lethal_adj = _t[7] if len(_t) > 7 else 0.0
                 samples.append((
                     state_tuple, pi,
                     value_target(env.winner, player, shaping,
                                  env.turn, pass_penalty=_pen,
-                                 aggression=_agg),
+                                 aggression=_agg,
+                                 lethal_adjust=_lethal_adj),
                     int(_act)))
                 # 線KW255-A：權重/弱套標記依決策方歸屬
                 # （player 為 env 玩家索引，a_player 對照）
@@ -1002,6 +1016,85 @@ def play_model_games_batched(matches, cards, db, evaluator,
                       sample_model_action(logits, mask, guard=guard,
                                           rng=game["rng"], explore=explore,
                                           total_steps=total_steps))
+            # 線LE255 算斬殺：估計閘門通過才跑精確搜尋。
+            # 有斬殺線時 pi 一熱教首招；回放/推演局直接
+            # 選斬殺首招，訓練局保留採樣動作並以把握/
+            # 錯過獎勵調整學習（不覆蓋探索）。
+            _lethal_adj = 0.0
+            _opp_deck = (game.get("deck_cards_b")
+                         if actor == game["a_player"]
+                         else game.get("deck_cards_a"))
+            try:
+                from lethal import (assess_two_turn_action,
+                                    lethal_estimate,
+                                    maybe_lethal_line,
+                                    two_turn_lethal_plan)
+                _line = maybe_lethal_line(env, side=actor)
+            except Exception:
+                _line = None
+            if _line:
+                metrics["lethal_opportunities"] += 1
+                pi = np.zeros_like(pi)
+                pi[_line[0]] = 1.0
+                if game["replay"] is not None:
+                    action = _line[0]
+                if collect_training:
+                    from reward_system import (
+                        LETHAL_BONUS, LETHAL_MISS_PENALTY)
+                    if action in _line:
+                        _lethal_adj = LETHAL_BONUS
+                        metrics["lethal_taken"] += 1
+                    else:
+                        _lethal_adj = LETHAL_MISS_PENALTY
+                        metrics["lethal_missed"] += 1
+            elif collect_training or game["replay"] is not None:
+                # 跨回合斬殺窗口（7費打7、8費再打8型）：
+                # 便宜上界閘門通過才做兩回合分配規劃，
+                # 扣對手牌型預估回復；推進/錯過每回合
+                # 只獎懲一次，防逐招刷分。
+                try:
+                    _est = lethal_estimate(env, side=actor,
+                                           fast=True)
+                    _board_next = sum(
+                        max(0, int(f.atk)) for f in
+                        env.boards[actor][:5] if f.hp > 0)
+                    _hand_pot = sum(
+                        max(0, int(c.get("atk", 0) or 0))
+                        + max(0, int((c.get("effects") or {})
+                                     .get("dmg_face", 0) or 0))
+                        for c in env.hands[actor][:9]
+                        if isinstance(c, dict))
+                    _upper = (_est["potential"] + _board_next
+                              + _hand_pot)
+                    if _upper >= env.hp[1 - actor] and env.turn >= 5:
+                        _plan = two_turn_lethal_plan(
+                            env, side=actor,
+                            opp_deck_cards=_opp_deck)
+                        if _plan["feasible"]:
+                            metrics["two_turn_windows"] += 1
+                            _key = (int(env.turn), actor)
+                            if _key not in game.get(
+                                    "two_turn_rewarded", set()):
+                                _assess = assess_two_turn_action(
+                                    env, action, side=actor,
+                                    opp_deck_cards=_opp_deck,
+                                    plan=_plan)
+                                if _assess["adjust"]:
+                                    _lethal_adj = _assess[
+                                        "adjust"]
+                                    game.setdefault(
+                                        "two_turn_rewarded",
+                                        set()).add(_key)
+                                    if _assess["progress"]:
+                                        metrics[
+                                            "two_turn_progress"
+                                        ] += 1
+                                    if _assess["miss"]:
+                                        metrics[
+                                            "two_turn_missed"
+                                        ] += 1
+                except Exception:
+                    pass
             _p=np.asarray(pi,dtype=np.float64); _p=_p[_p>0]
             metrics['entropy_sum']+=float(-(_p*np.log(_p)).sum()); metrics['entropy_n']+=1; metrics['decisions']+=1
             if action==END_TURN_ACTION and meaningful_actions(mask):
@@ -1034,7 +1127,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 game["traj"].append((
                     state_tuple, pi, actor,
                     _state_shaping(env, actor, total_steps), _pen,
-                    int(action), 0.0))
+                    int(action), 0.0, float(_lethal_adj)))
             replay = game["replay"]
             label = None
             if replay is not None:
@@ -1068,7 +1161,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 if collect_training and game["traj"]:
                     _last = game["traj"][-1]
                     game["traj"][-1] = _last[:5] + (
-                        END_TURN_ACTION, _agg_val)
+                        END_TURN_ACTION, _agg_val,
+                        _last[7] if len(_last) > 7 else 0.0)
                 if replay is not None:
                     append_step(action, label + "（非法，未執行）",
                                 illegal=True)
@@ -1088,7 +1182,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     - _agg_after.get("opp_hp", 0))
                 if collect_training and game["traj"]:
                     _last = game["traj"][-1]
-                    game["traj"][-1] = _last[:6] + (_agg_val,)
+                    game["traj"][-1] = _last[:6] + (_agg_val, _last[7] if len(_last) > 7 else 0.0)
                 if replay is not None:
                     append_step(action, label)
             game["steps"] += 1
@@ -1106,6 +1200,12 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "full_pp_pass_rate": round(metrics["full_pp_pass"]/metrics["decisions"],4) if metrics["decisions"] else None,
            "avg_aggression": round(metrics["aggression_sum"]/metrics["aggression_n"],4) if metrics["aggression_n"] else None,
            "face_damage_per_game": round(metrics["face_damage"]/len(metrics["end_turns"]),2) if metrics["end_turns"] else None,
+           "lethal_opportunities": metrics["lethal_opportunities"],
+           "lethal_taken": metrics["lethal_taken"],
+           "lethal_missed": metrics["lethal_missed"],
+           "two_turn_windows": metrics["two_turn_windows"],
+           "two_turn_progress": metrics["two_turn_progress"],
+           "two_turn_missed": metrics["two_turn_missed"],
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
     return {"results": results, "samples": samples,
@@ -1116,8 +1216,49 @@ def play_model_games_batched(matches, cards, db, evaluator,
 
 
 def make_model_greedy_policy(db, evaluator):
-    """單局模型貪婪 policy（現場推演展示用，batch=1）。"""
+    """單局模型貪婪 policy（現場推演展示用，batch=1）。
+
+    線LE255：有已證明斬殺線優先選斬殺首招；否則若
+    兩回合斬殺窗口存在，選推進窗口的動作（打臉/鋪場/
+    直傷），其餘維持模型貪婪。
+    """
     def policy(env, player):
+        try:
+            from lethal import (assess_two_turn_action,
+                                maybe_lethal_line,
+                                two_turn_lethal_plan)
+            line = maybe_lethal_line(env, side=player)
+            if line:
+                return int(line[0])
+            from lethal import lethal_estimate
+            _est = lethal_estimate(env, side=player, fast=True)
+            _upper = (_est["potential"]
+                      + sum(max(0, int(f.atk)) for f in
+                            env.boards[player][:5] if f.hp > 0)
+                      + sum(max(0, int(c.get("atk", 0) or 0))
+                            for c in env.hands[player][:9]
+                            if isinstance(c, dict)))
+            plan = (two_turn_lethal_plan(env, side=player)
+                    if _upper >= env.hp[1 - player]
+                    else {"feasible": False})
+            if plan["feasible"]:
+                mask = np.asarray(env.get_legal_mask())
+                best, best_key = None, None
+                for a in range(len(mask)):
+                    if mask[a] <= 0 or a in (158, 159):
+                        continue
+                    assess = assess_two_turn_action(
+                        env, a, side=player, plan=plan)
+                    if not assess["progress"]:
+                        continue
+                    key = (assess["damage_dealt"]
+                           + assess["setup_gain"], -a)
+                    if best_key is None or key > best_key:
+                        best, best_key = a, key
+                if best is not None:
+                    return int(best)
+        except Exception:
+            pass
         mask = np.asarray(env.get_legal_mask())
         logits, _ = evaluator([env.encode_structured_state(db)])
         return choose_model_action(logits[0], mask)
