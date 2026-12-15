@@ -50,7 +50,7 @@ class TestWorkerParsing(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ls.parse_sandbox_workers(bad)
         auto = ls.resolve_sandbox_workers(-1, cpu_count=16)
-        self.assertEqual(auto["effective"], 8)  # 上限 8
+        self.assertEqual(auto["effective"], 15)  # Step249 上限16保留1核
         self.assertEqual(
             ls.resolve_sandbox_workers(4, cpu_count=16)["effective"], 4)
         self.assertEqual(

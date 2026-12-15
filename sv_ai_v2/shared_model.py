@@ -321,7 +321,7 @@ def weighted_sample_indices(weights, k, rng=None) -> list:
 # buffer 且寫檔過大；抽樣保留跨輪多樣性）。
 DEFAULT_SAMPLES_PER_ROUND = 4096
 MAX_MODEL_BATCH_SIZE = 128
-DEFAULT_MODEL_BATCH_SIZE = 64
+DEFAULT_MODEL_BATCH_SIZE = 128  # Step249: 64->128 吃滿 GPU
 END_TURN_ACTION = 158
 MAX_MODEL_GAME_STEPS = 600
 
