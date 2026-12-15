@@ -7,8 +7,10 @@ Nai 要求建立驗證目前模型訓練進度的方法，不要只看沙盒 CR
 - 固定 seed（BENCH_SEED）、14 套主流牌組確定性輪替配對，
   同一配對連打兩局交換先後手，牌組強弱與先手優勢不混淆。
 - 對手三種：隨機合法動作、啟發式貪婪（一步前瞻）、
-  凍結舊快照（model_backups 最新備份，若有；沒有明示跳過，
-  可用 freeze_snapshot 先凍結目前模型供日後比對）。
+  對手快照模型（預設 model_backups 最新備份，可由下拉選單
+  指定任一舊模型、也可選不比；沒有備份明示跳過，可用
+  freeze_snapshot 先凍結目前模型供日後比對）。被評估主體
+  預設現役模型，亦可指定任一備份模型。
 - 每對手局數可選（預設 200），三對手共用同一 seed 序列
   （paired 比較，洗牌/效果隨機一致）。
 - 指標：勝-敗-和、勝率（和局計 0.5）、95% Wilson 信賴區間、
@@ -353,24 +355,92 @@ def collect_context(base_dir=None, weights_path=None):
     }
 
 
-def find_snapshot(base_dir=None):
-    """最新凍結備份（model_backups/ 或舊 .bak 慣例）；無回 None。
-    回 {path, label, mtime_str, fingerprint}。"""
+def list_model_choices(base_dir=None):
+    """線KP255：可選模型清單（現役在前、備份新到舊）。
+
+    每筆 {label, path, is_current, size_bytes, size_mb, mtime,
+    mtime_str}，label 含名稱/時間/大小供下拉選單辨識。
+    來源 model_registry.list_model_options（model_backups 全部
+    備份 + 舊 .bak 慣例）；無模型回 [] 不捏造。
+    """
     base = _base(base_dir)
+    choices = []
     try:
         from model_registry import list_model_options
-        from shared_model import weights_fingerprint
-        for option in list_model_options(base):
-            if not option.get("is_current"):
-                info = _file_info(option["path"])
-                return {"path": option["path"],
-                        "label": option.get("label")
-                        or os.path.basename(option["path"]),
-                        "mtime_str": info["mtime_str"],
-                        "fingerprint": weights_fingerprint(
-                            option["path"])}
+        options = list_model_options(base)
     except Exception:
-        pass
+        options = []
+    for option in options or []:
+        path = option.get("path")
+        if not path:
+            continue
+        info = _file_info(path)
+        if not info["exists"]:
+            continue
+        choices.append({
+            "label": option.get("label")
+            or os.path.basename(path),
+            "path": path,
+            "is_current": bool(option.get("is_current")),
+            "size_bytes": option.get("size_bytes",
+                                     info["size_bytes"]),
+            "size_mb": option.get("size_mb"),
+            "mtime": option.get("mtime"),
+            "mtime_str": info["mtime_str"],
+        })
+    return choices
+
+
+def _choice_info(base, path):
+    """指定模型檔資訊（label 優先用清單標籤）；缺檔回 None。"""
+    if not path:
+        return None
+    info = _file_info(path)
+    if not info["exists"] or not info["size_bytes"]:
+        return None
+    label = os.path.basename(path)
+    is_current = False
+    for choice in list_model_choices(base):
+        if os.path.normcase(os.path.realpath(choice["path"])) == \
+                os.path.normcase(os.path.realpath(path)):
+            label = choice["label"]
+            is_current = choice["is_current"]
+            break
+    try:
+        from shared_model import weights_fingerprint
+        fingerprint = weights_fingerprint(path)
+    except Exception:
+        fingerprint = None
+    return {"path": path, "label": label,
+            "is_current": is_current,
+            "size_bytes": info["size_bytes"],
+            "mtime_str": info["mtime_str"],
+            "fingerprint": fingerprint}
+
+
+def find_snapshot(base_dir=None, snapshot_path=None,
+                  exclude_path=None):
+    """對手快照模型資訊；回 {path, label, mtime_str, fingerprint}。
+
+    snapshot_path 指定任一舊模型（下拉選單）優先；空字串 =
+    明確不比快照回 None；未指定（None）取最新備份，排除
+    exclude_path（被評估主體本身，避免預設自己打自己）。
+    指定檔不存在回 None（呼叫端明示錯誤）。
+    """
+    base = _base(base_dir)
+    if snapshot_path is not None:
+        if not str(snapshot_path).strip():
+            return None
+        return _choice_info(base, str(snapshot_path))
+    exclude = os.path.normcase(os.path.realpath(exclude_path)) \
+        if exclude_path else None
+    for choice in list_model_choices(base):
+        if choice.get("is_current"):
+            continue
+        if exclude and os.path.normcase(
+                os.path.realpath(choice["path"])) == exclude:
+            continue
+        return _choice_info(base, choice["path"])
     return None
 
 
@@ -422,12 +492,15 @@ def run_model_progress(base_dir=None, games=DEFAULT_GAMES,
                        seed=BENCH_SEED, decks=None, deck_names=None,
                        model_policy=None, opponent_factories=None,
                        snapshot_policy=None, db=None,
-                       progress_callback=None, save=True, now=None):
+                       progress_callback=None, save=True, now=None,
+                       model_path=None, snapshot_path=None):
     """一鍵基準評估：模型 vs 隨機/啟發式/凍結快照。
 
     注入點（測試）：decks、model_policy、opponent_factories
     （dict key->factory(game_seed)->policy，取代預設對手）、
-    snapshot_policy。未注入時走真卡庫 14 套 + 現役權重；
+    snapshot_policy。model_path 指定被評估主體（None=現役）、
+    snapshot_path 指定對手快照模型（None=最新備份、""=不比
+    快照、路徑=任一舊模型）。未注入時走真卡庫 14 套 + 指定權重；
     模型載入失敗回 ok=False 明示原因，不以啟發式冒充模型。
     成功回 record dict（並 append 歷史，save=False 不寫）。
     progress_callback(done, total, label)。
@@ -436,8 +509,28 @@ def run_model_progress(base_dir=None, games=DEFAULT_GAMES,
     games = games if isinstance(games, int) \
         and not isinstance(games, bool) and games > 0 \
         else DEFAULT_GAMES
-    context = collect_context(base)
     notes = []
+    # 線KP255：指定主體/對手檔先驗證存在，缺檔明示不默默換模型
+    if model_path is not None and not str(model_path).strip():
+        model_path = None
+    if model_path is not None and _choice_info(base, model_path) \
+            is None:
+        return {"ok": False,
+                "error": f"指定的被評估模型不存在或為空檔："
+                         f"{os.path.basename(str(model_path))}",
+                "notes": notes}
+    if snapshot_path is not None and str(snapshot_path).strip() \
+            and _choice_info(base, str(snapshot_path)) is None:
+        return {"ok": False,
+                "error": f"指定的對手快照模型不存在或為空檔："
+                         f"{os.path.basename(str(snapshot_path))}",
+                "notes": notes}
+    context = collect_context(base, weights_path=model_path)
+    subject_info = _choice_info(
+        base, context["model"].get("path"))
+    if subject_info:
+        context["model"]["label"] = subject_info["label"]
+        context["model"]["is_current"] = subject_info["is_current"]
 
     if decks is None:
         try:
@@ -453,7 +546,9 @@ def run_model_progress(base_dir=None, games=DEFAULT_GAMES,
     deck_names = list(deck_names or
                       [f"牌組{i + 1}" for i in range(len(decks))])
 
-    snapshot_info = find_snapshot(base)
+    snapshot_info = find_snapshot(
+        base, snapshot_path=snapshot_path,
+        exclude_path=context["model"].get("path"))
     if model_policy is None:
         # 真模型路徑：載入現役權重（+快照權重）
         try:
@@ -462,7 +557,8 @@ def run_model_progress(base_dir=None, games=DEFAULT_GAMES,
                 db = CardDatabase()
             from shared_model import load_shared_evaluator, \
                 make_model_greedy_policy
-            loaded = load_shared_evaluator(db, base_dir=base)
+            loaded = load_shared_evaluator(
+                db, base_dir=base, weights_path=model_path)
             if not loaded.get("ok"):
                 return {"ok": False,
                         "error": "模型載入失敗："
@@ -480,7 +576,7 @@ def run_model_progress(base_dir=None, games=DEFAULT_GAMES,
                         db, snap_loaded["evaluator"])
                 else:
                     notes.append(
-                        "凍結快照載入失敗，略過 vs 快照："
+                        "對手快照模型載入失敗，略過 vs 快照："
                         + str(snap_loaded.get("fallback_reason")
                               or "原因未明"))
                     snapshot_info = None
@@ -506,9 +602,23 @@ def run_model_progress(base_dir=None, games=DEFAULT_GAMES,
         opponent_factories["snapshot"] = lambda s: snapshot_policy
 
     if "snapshot" not in opponent_factories:
-        notes.append("尚無凍結舊快照（model_backups 無備份），"
-                     "本次只比隨機/啟發式；可先按「凍結目前模型"
-                     "為基準快照」，之後訓練再回來比對。")
+        if snapshot_path is not None \
+                and not str(snapshot_path).strip():
+            notes.append("已選「不比快照」，本次只比隨機/啟發式。")
+        elif snapshot_info is not None:
+            notes.append(
+                f"對手快照模型「{snapshot_info.get('label')}」"
+                "未能載入為對手，本次只比隨機/啟發式。")
+        else:
+            notes.append("尚無舊模型備份（model_backups 無備份），"
+                         "本次只比隨機/啟發式；可先按「凍結目前模型"
+                         "為基準快照」，之後訓練再回來比對。")
+    elif snapshot_info is not None and subject_info is not None \
+            and snapshot_info.get("fingerprint") \
+            and snapshot_info["fingerprint"] == \
+            subject_info.get("fingerprint"):
+        notes.append("被評估模型與對手快照為同一權重（鏡像對打），"
+                     "vs 快照勝率應約 50%，僅供管線 sanity check。")
 
     order = [k for k in ("random", "heuristic", "snapshot")
              if k in opponent_factories]
@@ -590,7 +700,7 @@ def format_progress_record(record):
            else "（無上次紀錄）"))
     model = record.get("model") or {}
     lines.append(
-        f"模型：{os.path.basename(model.get('path') or '?')}，"
+        f"被評估模型：{model.get('label') or os.path.basename(model.get('path') or '?')}，"
         f"更新 {model.get('mtime_str') or '未知'}，"
         f"指紋 {model.get('fingerprint') or '未知'}")
     buffer = record.get("buffer") or {}
@@ -624,7 +734,7 @@ def format_progress_record(record):
             f"後攻 {_pct((entry.get('second') or {}).get('winrate'))}")
     snapshot = record.get("snapshot")
     if snapshot:
-        lines.append(f"凍結快照：{snapshot.get('label')}，"
+        lines.append(f"對手快照模型：{snapshot.get('label')}，"
                      f"指紋 {snapshot.get('fingerprint') or '未知'}")
     for note in record.get("notes") or []:
         lines.append(f"註：{note}")
