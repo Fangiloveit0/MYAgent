@@ -58,6 +58,27 @@ TURN_LIMIT = 60
 END_TURN = 158
 
 
+def _branch_card_gain(card, triggers):
+    """指定 trigger 分支合法淨增牌庫+手牌量（add_to_deck/
+    add_to_hand/複製入入手；draw/tutor 牌庫→手牌淨增0不計）。
+    線KN255：琳庫露超進化 add_to_deck 10 張同名為官方效果，
+    稽核門檻須扣除此合法量，否則真卡庫58筆全誤報。"""
+    total = 0
+    for br in ((card or {}).get("effects_v2") or {}).get(
+            "branches", []):
+        if br.get("trigger") not in triggers:
+            continue
+        for a in br.get("actions", []):
+            if a.get("action_type") in (
+                    "add_to_deck", "add_to_hand",
+                    "copy_opp_deck_to_hand",
+                    "copy_opp_hand_to_hand"):
+                v = a.get("value", 1)
+                if isinstance(v, int) and 0 < v <= 20:
+                    total += v
+    return total
+
+
 def _follower_snap(f):
     return {
         "key": id(f), "name": getattr(f, "name", "?"),
@@ -83,6 +104,19 @@ def _follower_snap(f):
                             .get("branches", [])} - {None}),
         "cannot_be_destroyed": bool(getattr(
             f, "cannot_be_destroyed_by_effects", False)),
+        # 線KN255：進化/超進化合法加牌量（超進化同時觸發
+        # 進化時+超進化時；監視分支供雙方進化事件扣除）
+        "evolve_card_gain": _branch_card_gain(
+            getattr(f, "card_data", None), ("evolve",)),
+        "super_evolve_card_gain": _branch_card_gain(
+            getattr(f, "card_data", None),
+            ("evolve", "super_evolve")),
+        "ally_evolved_card_gain": _branch_card_gain(
+            getattr(f, "card_data", None),
+            ("ally_evolved", "ally_super_evolved")),
+        "opp_evolved_card_gain": _branch_card_gain(
+            getattr(f, "card_data", None),
+            ("opp_evolved", "opp_super_evolved")),
     }
 
 
@@ -260,15 +294,33 @@ class Auditor:
             # 提高門檻並帶出牌卡名供判讀，仍抓憑空暴增。
             gain = (post["deck"][s] + post["hand"][s]) - \
                 (pre["deck"][s] + pre["hand"][s])
-            if gain > 6:
+            # 線KN255：進化/超進化合法加牌扣除——琳庫露
+            # （10534110）超進化官方效果加10張同名入牌堆，
+            # 真卡庫殘留58筆全此型（動作122/123淨增恰10）。
+            _allow = 6
+            _actor = f"出牌{self._played_name(pre, action, p)}"
+            if 117 <= action <= 126:
+                _slot = action - 117 if action <= 121 \
+                    else action - 122
+                if _slot < len(pre["boards"][p]):
+                    _f = pre["boards"][p][_slot]
+                    _actor = (f"{'超進化' if action >= 122 else '進化'}"
+                              f"{_f['name']}")
+                    if s == p:
+                        _allow += _f[
+                            "super_evolve_card_gain"
+                            if action >= 122
+                            else "evolve_card_gain"]
+                _watch = ("ally_evolved_card_gain" if s == p
+                          else "opp_evolved_card_gain")
+                _allow += sum(f[_watch] for f in pre["boards"][s])
+            if gain > _allow:
                 self._add("suspicious", "cards_created_many", step, action,
-                          f"side{s} 出牌"
-                          f"{self._played_name(pre, action, p)} "
+                          f"side{s} {_actor} "
                           f"牌庫+手牌淨增{gain}", pre, post)
-            if post["deck"][s] > pre["deck"][s] + 10:
+            if post["deck"][s] > pre["deck"][s] + 10 + (_allow - 6):
                 self._add("suspicious", "deck_gain_many", step, action,
-                          f"side{s} 出牌"
-                          f"{self._played_name(pre, action, p)} "
+                          f"side{s} {_actor} "
                           f"牌庫{pre['deck'][s]}->"
                           f"{post['deck'][s]}", pre, post)
 

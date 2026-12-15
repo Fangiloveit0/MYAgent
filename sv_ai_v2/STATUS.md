@@ -452,3 +452,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step271
 稽核可疑判讀（線KM255）：Nai 本機真卡庫2000局硬異常0、和局0、可疑1366，逐類判讀全屬稽核誤報/門檻，無真 sim bug 證據——combo_delta292=gain_combo效果（弓兵指揮者等出牌+2/進化+1合法）、pp_spent664=融合165-245 hand_fusion付費段合法扣PP（原排除漏融合）、leader_hp_swing49=後期OTK、no_counter80=clash/strike交戰觸發先殺防禦者不反擊（賽蕾絲交戰4傷殺1/1實跑驗證）、cards_created105/deck_gain58=生成洗回合法量、combat_mismatch105=交戰觸發降攻回血/buff max_hp抵銷、pp_gain11=restore_pp回復至3、bane_not_kill1=抗能力破壞者必殺不破（Step203）、same_repeat1=出牌/融合同槽位位移後新卡。修 invariant_audit 排除條件與門檻（快照加 triggers/cannot_be_destroyed/hand_names，攻擊檢查計交換時攻力與buff抵銷，repeat只追蹤攻擊/策動同實體），真異常偵測保留（無clash無反擊、combo不增、攻擊扣PP、早期血量巨變、必殺未破普通從者、同實體連攻仍抓）。新測試 test_line_km255 14項 OK，synthetic 500局硬異常0可疑0，test_line_* 全量1900項失敗2（a3/c_countdown既有基準）。核心契約246/32/24未動。待 Nai 本機真卡庫重跑確認可疑大幅下降。
+
+## Step272
+稽核殘留判讀（線KN255）：Nai 真卡庫重跑2000局硬異常0、和局0、可疑58全 cards_created_many，動作122/123超進化牌庫+手牌淨增恰10。根因非 sim bug：步履《愚者》‧琳庫露（10534110）官方超進化效果增加10張同名到牌堆（override 官網原文逐張核對、既有 test_line_d2 驗證 add_to_deck 10；外部攻略亦載「デッキに10枚入れ込んだリンクル」），稽核門檻6未扣除合法加牌。修 invariant_audit：快照帶進化/超進化/監視分支合法加牌量（add_to_deck/add_to_hand/複製入手，draw/tutor淨增0不計），淨增與牌庫增門檻扣除，detail 帶進化者名；超量、一般進化誤用超進化分支、其他從者超進化淨增10仍抓。新測試 test_line_kn255 4項 OK（含真 sim 超進化牌庫+10零異常），synthetic 500局硬異常0可疑0，test_line_* 全量1904項失敗2（a3/c_countdown既有基準）。核心契約246/32/24未動。待 Nai 本機真卡庫重跑預期可疑0。
