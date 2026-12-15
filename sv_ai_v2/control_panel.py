@@ -2278,10 +2278,17 @@ def load_sandbox_leaderboard(base_dir=None,
             "cr_distribution_text":
                 format_cr_class_distribution(
                     distribution=distribution),
-            "champions": class_champions(state),
-            "user_rows": user_deck_rankings(state, filter_user_decks(
-                load_user_decks(base_dir),
-                load_selected_user_decks(base_dir))),
+            # 線KX255：冠軍依模式挑（meta_only 僅主流代表）；
+            # 匯入牌組不入主流專用名單，該模式不顯示匯入
+            # 排名（原顯示未進名單金色列，易誤認混入訓練）
+            "champions": class_champions(
+                state, sandbox_mode=sandbox_mode),
+            "user_rows": ([] if sandbox_mode == "meta_only"
+                          else user_deck_rankings(
+                              state, filter_user_decks(
+                                  load_user_decks(base_dir),
+                                  load_selected_user_decks(
+                                      base_dir)))),
             "text": format_leaderboard(state)}
 
 def reset_ladder_sandbox(base_dir=None,
@@ -2308,11 +2315,29 @@ def reset_ladder_sandbox(base_dir=None,
             "message": "，".join(parts) + "，下次啟動將重新建立族群"}
 
 
-def load_sandbox_replays(base_dir=None) -> dict:
-    """讀冠軍/精選對局回放清單（Step60，不建立新回放）。"""
+def load_sandbox_replays(base_dir=None,
+                         sandbox_mode="general") -> dict:
+    """讀冠軍/精選對局回放清單（Step60，不建立新回放）。
+
+    線KX255：回放檔兩模式共用，主流專用清單過濾含
+    新變體的舊一般模式回放，不洩漏變體對局；一般
+    模式維持全清單。
+    """
+    from ladder_sandbox import parse_sandbox_mode
     from sandbox_replay import (format_replay_list, load_replays,
                                 replay_summary)
     replays = load_replays(base_dir)
+    if parse_sandbox_mode(sandbox_mode) == "meta_only":
+        def _is_variant_replay(replay):
+            meta = replay.get("meta") or {}
+            names = list(replay.get("player_names") or []) + [
+                meta.get("agent_a_name"),
+                meta.get("agent_b_name")]
+            return any("新變體" in str(name or "")
+                       for name in names)
+        replays = [r for r in replays
+                   if isinstance(r, dict)
+                   and not _is_variant_replay(r)]
     return {"exists": bool(replays), "replays": replays,
             "summaries": [replay_summary(r) for r in replays],
             "text": format_replay_list(replays)}
@@ -7271,6 +7296,7 @@ class ControlPanel(QWidget):
         layout.addWidget(self.sandbox_table)
         user_title = QLabel("★ 匯入牌組排名（金色）")
         user_title.setObjectName("sectionLabel")
+        self.sandbox_user_title = user_title
         layout.addWidget(user_title)
         self.sandbox_user_table = QTableWidget()
         self.sandbox_user_table.setColumnCount(8)
@@ -7326,6 +7352,7 @@ class ControlPanel(QWidget):
         # Step64 冠軍構築專用大框（不再塞進 log 被截斷）
         champions_title = QLabel("各職業第 1 名構築")
         champions_title.setObjectName("sectionLabel")
+        self.sandbox_champions_title = champions_title
         layout.addWidget(champions_title)
         self.sandbox_champions_box = self._result_box(
             "按「展示各職業第1名構築」後，冠軍構築"
@@ -7828,7 +7855,8 @@ class ControlPanel(QWidget):
         顯示清單 _sandbox_replays 套用目前篩選條件。
         """
         try:
-            info = load_sandbox_replays(self.base_dir)
+            info = load_sandbox_replays(
+                self.base_dir, self._selected_sandbox_mode())
         except Exception as e:
             info = {"exists": False, "replays": [],
                     "text": f"對局回放讀取失敗：{e}"}
@@ -8950,6 +8978,18 @@ class ControlPanel(QWidget):
             self._sandbox_detail_filter = None
             self._set_leaderboard_view(
                 "meta" if mode == "meta_only" else "detail")
+            # 線KX255：模式切換不殘留舊模式冠軍構築
+            cbox = getattr(self, "sandbox_champions_box", None)
+            if cbox is not None:
+                try:
+                    cbox.setPlainText(
+                        "按「展示各職業第1名構築」後，"
+                        + ("主流專用僅 14 套主流代表構築"
+                           if mode == "meta_only"
+                           else "冠軍構築")
+                        + "將清楚顯示在這裡")
+                except Exception:
+                    pass
         meta_rows = [r for r in (info.get("meta_rows") or [])
                      if isinstance(r, dict)] \
             if isinstance(info.get("meta_rows"),
@@ -8993,7 +9033,32 @@ class ControlPanel(QWidget):
             except Exception:
                 pass
         # Step131 匯入排名區塊
+        # 線KX255：主流專用不納入匯入牌組，隱藏排名表並
+        # 明示；冠軍標題同步明示僅主流代表、無變體
+        meta_only = mode == "meta_only"
+        utitle = getattr(self, "sandbox_user_title", None)
+        if utitle is not None:
+            try:
+                utitle.setText(
+                    "★ 匯入牌組排名（主流專用不納入匯入牌組）"
+                    if meta_only else "★ 匯入牌組排名（金色）")
+            except Exception:
+                pass
+        ctitle = getattr(self, "sandbox_champions_title", None)
+        if ctitle is not None:
+            try:
+                ctitle.setText(
+                    "各職業第 1 名構築（主流專用：僅14套主流，"
+                    "無變體）" if meta_only
+                    else "各職業第 1 名構築")
+            except Exception:
+                pass
         utable = getattr(self, "sandbox_user_table", None)
+        if utable is not None:
+            try:
+                utable.setVisible(not meta_only)
+            except Exception:
+                pass
         if utable is not None:
             urows = [r for r in (info.get("user_rows") or [])
                      if isinstance(r, dict)] \
@@ -9026,7 +9091,11 @@ class ControlPanel(QWidget):
                         utable.setItem(i, j, item)
                 empty = getattr(self, "sandbox_user_empty", None)
                 if empty is not None:
-                    empty.setVisible(not urows)
+                    if meta_only:
+                        empty.setText(
+                            "主流專用模式僅 14 套主流構築對打，"
+                            "匯入牌組不納入訓練與排名。")
+                    empty.setVisible(meta_only or not urows)
             except Exception:
                 pass
         if signature is not None:
@@ -9407,20 +9476,28 @@ class ControlPanel(QWidget):
         return info
 
     def _on_show_sandbox_champions(self):
-        """展示各職業第 1 名構築（卡名清單/勝率/CR）。"""
+        """展示各職業第 1 名構築（卡名清單/勝率/CR）。
+
+        線KX255：依目前訓練環境讀對應狀態檔（原固定讀
+        一般狀態，主流專用下仍顯示變體構築，Nai 截圖）。
+        """
         from ladder_sandbox import (format_class_champions,
-                                    load_state)
-        state = load_state(self.base_dir)
+                                    load_state,
+                                    sandbox_mode_label)
+        mode = self._selected_sandbox_mode()
+        state = load_state(self.base_dir, mode)
         box = getattr(self, "sandbox_champions_box",
                       self.sandbox_log_box)
         if state is None or not state.get("agents"):
             box.setPlainText(
-                "尚無天梯沙盒紀錄：先啟動沙盒推演，"
-                "結束後即可展示各職業第1名構築。")
+                f"尚無{sandbox_mode_label(mode)}天梯沙盒紀錄："
+                "先啟動沙盒推演，結束後即可展示"
+                "各職業第1名構築。")
             return None
         mgr = self._deck_manager
         text = format_class_champions(
-            state, db=getattr(mgr, "db", None))
+            state, db=getattr(mgr, "db", None),
+            sandbox_mode=mode)
         box.setPlainText(text)
         return text
 
@@ -10595,7 +10672,9 @@ class ControlPanel(QWidget):
                         format_class_champions(
                             (payload or {}).get("state"),
                             champions=(payload or {}).get(
-                                "champions")))
+                                "champions"),
+                            sandbox_mode=(payload or {}).get(
+                                "sandbox_mode")))
                 self.sandbox_btn.setEnabled(True)
                 if getattr(self, 'sandbox_mode_widget', None) is not None:
                     try:
