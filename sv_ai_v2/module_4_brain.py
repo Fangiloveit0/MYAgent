@@ -3717,10 +3717,53 @@ class TacticalBrainV2:
                     self, "weights_loaded", True))
         return getattr(self, "calibration", None)
 
+    def plan_win_path(self, live_env, preset: str = "standard",
+                      depth_turns: int = None,
+                      simulations: int = None,
+                      time_budget_ms: float = None,
+                      opp_heal_estimate: float = 0.0,
+                      policy=None) -> dict:
+        """線LG255：蒙地卡羅推演預測怎麼贏（Alt+S/沙盒共用）。
+
+        preset shallow/standard/deep 可選深度/次數/時間預算，
+        個別參數可覆寫；policy 缺省用模型貪婪（權重已載入）
+        否則啟發式。結果存 last_win_plan 並回傳，含候選動作
+        勝率排名、關鍵因素、路徑摘要與實際耗時/截斷明示。
+        """
+        from win_planning import DEPTH_PRESETS, plan_win_path
+        cfg = dict(DEPTH_PRESETS.get(preset)
+                   or DEPTH_PRESETS["standard"])
+        if depth_turns is not None:
+            cfg["depth_turns"] = depth_turns
+        if simulations is not None:
+            cfg["simulations"] = simulations
+        if time_budget_ms is not None:
+            cfg["time_budget_ms"] = time_budget_ms
+        if policy is None and getattr(self, "weights_loaded", False):
+            try:
+                from shared_model import make_model_greedy_policy
+                policy = make_model_greedy_policy(
+                    self.db, make_torch_evaluator(
+                        self.model, self.device))
+            except Exception:
+                policy = None
+        result = plan_win_path(
+            live_env, policy=policy,
+            depth_turns=cfg["depth_turns"],
+            simulations=cfg["simulations"],
+            time_budget_ms=cfg["time_budget_ms"],
+            opp_heal_estimate=opp_heal_estimate)
+        result["preset"] = preset if preset in DEPTH_PRESETS \
+            else "standard"
+        self.last_win_plan = result
+        return result
+
     def plan_turn_safe(
         self, live_env: SVHeadlessEnv, belief: OpponentBeliefTracker,
         dynamic_hand_boxes: list[tuple] = None, num_trees: int = 8,
         dynamic_board_boxes=None, evaluator=None, sims: int = None,
+        rollout_preset: str = None,
+        opp_heal_estimate: float = 0.0,
     ) -> tuple:
         """規劃本回合動作序列；抽牌動作截斷、8 樹投票語意不變。
 
@@ -4043,4 +4086,31 @@ class TacticalBrainV2:
                 use_sims, self.last_plan_ms,
                 getattr(self, "target_ms", 1000.0),
                 planned_steps=len(actions_ui))
+        # 線LG255：可選蒙地卡羅推演（rollout_preset 指定才跑，
+        # 預設不增加 Alt+S 耗時）；融合勝率與路徑摘要附首步。
+        self.last_win_plan = None
+        if rollout_preset:
+            try:
+                plan = self.plan_win_path(
+                    live_env, preset=rollout_preset,
+                    opp_heal_estimate=opp_heal_estimate)
+                from win_planning import combine_win_probability
+                fused = combine_win_probability(
+                    model_value=win_prob / 50.0 - 1.0,
+                    rollout_win_rate=plan.get("best_win_rate"),
+                    heuristic_prob=plan.get("heuristic_prob"),
+                    calibration=getattr(self, "calibration", None))
+                plan["fused"] = fused
+                self.last_win_plan = plan
+                if actions_ui:
+                    actions_ui[0]["win_plan"] = plan
+                    actions_ui[0]["reason"] += (
+                        f"；{plan['path_summary']}"
+                        f"（推演勝率{plan['best_win_rate']:.0%}，"
+                        f"{plan['elapsed_ms']:.0f}ms"
+                        f"{'，逾時截斷' if plan['truncated'] else ''}）"
+                        if plan.get("best_win_rate") is not None
+                        else f"；{plan['path_summary']}")
+            except Exception as exc:
+                self.last_win_plan = {"error": str(exc)}
         return actions_ui, win_prob
