@@ -7472,6 +7472,25 @@ class SVHeadlessEnv:
                 "max_hp": int(getattr(
                     f, "max_hp", tpl.get("hp", 1)) or 1)}
 
+    def _dispatch_enhance_played(self, side, card):
+        """線LA255（Nai定版）：一張爆能卡只觸發一次
+        enhance_played（信仰+1/張，不依爆能金額/段數）。
+        同一卡實例同一步入場曲重發/複製體共用 card_data
+        重入不得重複分派（截圖32-33步純真報童爆能4信仰
+        2->4 +2 bug）；不同卡實例各自+1。標記隨 deepcopy
+        複製，擋複製體；回手後重打回合/連擊已變，
+        可再觸發。"""
+        if isinstance(card, dict):
+            _mark = (getattr(self, "turn", 0),
+                     self.combo_count[side]
+                     if getattr(self, "combo_count", None)
+                     else 0)
+            if card.get("_enhance_played_mark") == _mark:
+                return
+            card["_enhance_played_mark"] = _mark
+        self._fire_board_triggers(
+            side, "enhance_played", context_card=card)
+
     def _fire_board_triggers(self, side, trigger,
                              context_follower=None,
                              context_card=None):
@@ -8236,8 +8255,7 @@ class SVHeadlessEnv:
                                  else self._effective_cost(card))
                 self.cur_pp[p] -= diff
                 _enhance_paid = True
-                self._fire_board_triggers(
-                    p, "enhance_played", context_card=card)
+                self._dispatch_enhance_played(p, card)
             _faith_credit = 0
             # 線D15：死靈術條件已消耗影子，抵扣同分支
             # gain_graveyard 負值段，避免雙重消耗（同信仰）。
@@ -11296,6 +11314,24 @@ class SVHeadlessEnv:
                                 _fanfare_refire=True)
                         finally:
                             self._trigger_depth -= 1
+        # 線LA255：爆能費已於出牌預覽總付（_play_cost_preview
+        # 取最高可付段），但 enhance_played 原只在爆能分支
+        # 實際執行時分派；分支因融合素材不足/evolved_only/
+        # sequence 未輪到等被跳過時，信仰（天劍）與爆能監視
+        # 紋章漏觸發。分支未分派者於結算末補分派一次（補扣
+        # 差額同分支路徑；出牌路徑差額為 0）。重發入場曲
+        # （_fanfare_refire，_enhance_paid=True）不重複分派。
+        if trigger == "fanfare" and not _fanfare_refire \
+                and _chosen_enhance is not None \
+                and not _enhance_paid:
+            _diff = _chosen_enhance - (
+                _enhance_base_cost
+                if _enhance_base_cost is not None
+                else self._effective_cost(card))
+            if _diff > 0:
+                self.cur_pp[p] -= _diff
+            _enhance_paid = True
+            self._dispatch_enhance_played(p, card)
         self._last_target_is_my_amulet[p] = _saved_target_flag[p]
         self._summoned_this_resolution = _saved_resolution
         return executed_count
