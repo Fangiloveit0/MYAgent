@@ -2796,19 +2796,28 @@ def format_leaderboard(state, top_n=20, per_class_top=3) -> str:
 
 
 
-def class_champions(state, db=None) -> list:
+def class_champions(state, db=None, sandbox_mode=None) -> list:
     """各職業第 1 名構築（CR 最高）：含勝率/CR 與卡名清單。
 
     deck_content 依費用->卡名排序、同卡合併張數，卡名
     中文優先（name/card_name/name_ja），卡池查無明示
     card_id 不捏造卡名。無 AI 的職業不列（不假裝冠軍）。
+    線KX255：meta_only 只在 14 套主流代表中挑冠軍，
+    狀態混入變體/匯入亦排除（Nai 截圖主流專用下
+    第1名構築仍顯示新變體）；模式未給時讀 state 欄位。
     """
+    mode = parse_sandbox_mode(
+        sandbox_mode if sandbox_mode is not None
+        else (state or {}).get("sandbox_mode"))
     cards = getattr(db, "cards", db) or {}
     champions = []
     agents = {(a.get("id")): a
               for a in (state or {}).get("agents") or []}
     for class_id in CLASS_IDS:
-        rows = leaderboard(state, class_id=class_id, limit=1)
+        rows = leaderboard(state, class_id=class_id)
+        if mode == SANDBOX_MODE_META_ONLY:
+            rows = [r for r in rows
+                    if r.get("origin") == "representative"]
         if not rows:
             continue
         row = rows[0]
@@ -2834,15 +2843,30 @@ def class_champions(state, db=None) -> list:
 
 
 def format_class_champions(state=None, db=None,
-                           champions=None) -> str:
+                           champions=None,
+                           sandbox_mode=None) -> str:
     """各職業第 1 名構築展示（好讀版：分段標題、依費用合併）。
 
     每職業一段：標題列（構築名/來源）、成績列（CR/段位/
     勝率/勝敗）、母體（若有）、構築依費用分組列出卡名×張數。
+    線KX255：meta_only 標題明示僅 14 套主流代表、無變體，
+    傳入的 champions 混入非代表亦過濾，不顯示變體構築。
     """
+    mode = parse_sandbox_mode(
+        sandbox_mode if sandbox_mode is not None
+        else (state or {}).get("sandbox_mode"))
     if champions is None:
-        champions = class_champions(state, db=db)
-    lines = ["各職業第 1 名構築（依目前 CR 排名）"]
+        champions = class_champions(state, db=db,
+                                    sandbox_mode=mode)
+    elif mode == SANDBOX_MODE_META_ONLY:
+        champions = [c for c in champions
+                     if isinstance(c, dict)
+                     and c.get("origin") == "representative"]
+    if mode == SANDBOX_MODE_META_ONLY:
+        lines = ["各職業第 1 名構築（主流專用：僅 14 套"
+                 "主流代表，無變體；依目前 CR 排名）"]
+    else:
+        lines = ["各職業第 1 名構築（依目前 CR 排名）"]
     if not champions:
         lines.append("尚無沙盒 AI，無冠軍構築可展示。")
         return "\n".join(lines)
@@ -2859,11 +2883,13 @@ def format_class_champions(state=None, db=None,
             f"勝率 {wr}｜{champion['wins']} 勝 "
             f"{champion['losses']} 敗 {champion['draws']} 和"
             f"（共 {champion['games']} 局）")
-        if champion.get("parent_names"):
-            lines.append("  母體：" + "、".join(
-                champion["parent_names"]))
-        lines.append("  差異：" + format_deck_diff_vs_baseline(
-            champion, db=db))
+        if mode != SANDBOX_MODE_META_ONLY:
+            if champion.get("parent_names"):
+                lines.append("  母體：" + "、".join(
+                    champion["parent_names"]))
+            lines.append(
+                "  差異：" + format_deck_diff_vs_baseline(
+                    champion, db=db))
         content = champion.get("deck_content") or []
         total_cards = sum(int(e.get("count") or 0) for e in content)
         lines.append(f"  構築（{total_cards} 張）：")
@@ -2953,15 +2979,20 @@ def format_sandbox_summary(result) -> str:
         state, distribution=result.get("cr_distribution")))
     # 推演結束展示各職業第 1 名構築（卡名清單/勝率/CR）
     lines.append(format_class_champions(
-        state, champions=result.get("champions")))
+        state, champions=result.get("champions"),
+        sandbox_mode=result.get("sandbox_mode")))
     if result.get("replays_recorded"):
         lines.append(
             f"本段記錄冠軍/精選對局回放 "
             f"{result['replays_recorded']} 局："
             "在 UI「6 天梯沙盒」分頁選對局逐步回放"
             "（手牌/場面/血量/PP 變化）。")
+    state_rel = (META_ONLY_STATE_REL
+                 if parse_sandbox_mode(
+                     result.get("sandbox_mode"))
+                 == SANDBOX_MODE_META_ONLY else STATE_REL)
     lines.append("詳細 log 見 data/ladder_sandbox_log.txt；"
-                 "狀態存 data/ladder_sandbox.json，中斷可續跑。")
+                 f"狀態存 {state_rel}，中斷可續跑。")
     return "\n".join(lines)
 
 
@@ -3731,7 +3762,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
     result["elapsed_hours"] = round(
         max(0.0, clock() - start) / 3600.0, 4)
     result["leaderboard"] = leaderboard(state)
-    result["champions"] = class_champions(state, db=db)
+    result["champions"] = class_champions(
+        state, db=db, sandbox_mode=sandbox_mode)
     result["cr_distribution"] = cr_class_distribution(state)
     result["agents_per_class"] = (
         state.get("agents_per_class")
