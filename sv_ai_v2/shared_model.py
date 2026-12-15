@@ -884,10 +884,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                else replay["initial"])
         metrics["end_turns"].append(int(getattr(env,"turn",0) or 0))
         results[game["index"]] = (outcome, replay)
-        # 模型A2：步數上限截斷局無勝負，樣本不入訓練
-        # （原以和局 target 污染 value）。
-        if collect_training and env.done \
-                and env.winner in (0, 1):
+        # 模型A2：步數上限截斷局（env.done=False）無勝負，
+        # 樣本不入訓練（原以和局 target 污染 value）。
+        # 線KG255：真和局（env.done 且 winner=-1，回合上限
+        # 同血）樣本必須入訓練，value_target 給雙方 -0.3
+        # 和局懲罰；原 winner in (0,1) 條件把和局樣本全丟，
+        # 沙盒模型從未學到拖和懲罰（Nai 截圖大量和局）。
+        if collect_training and env.done:
             for _t in game["traj"]:
                 state_tuple, pi, player, shaping = _t[:4]
                 _pen = _t[4] if len(_t) > 4 else 0.0
