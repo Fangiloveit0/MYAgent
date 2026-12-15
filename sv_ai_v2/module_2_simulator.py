@@ -1,4 +1,5 @@
 import copy
+import zlib
 import random
 import re
 import numpy as np
@@ -1710,6 +1711,47 @@ _KNOWN_METRICS = frozenset({
     "last_discarded_spell_count", "last_banished_deck_count",
     "hand_top3_original_cost_diff",  # 線JS2b
 })
+
+
+def _amulet_identity_features(card) -> tuple:
+    """護符身分/謝幕預覽/策動可用度（線KW255，不擴 ITEM24）。
+
+    21: 卡id（缺則卡名）crc32 雜湊正規化，同卡恆同值。
+    22: 謝幕曲預覽類別 召喚.8/抽牌.6/其他.5/傷害.4/回復.2/無0。
+    23: 策動分支可用度，有策動 1/(1+費用)（費用未知 .5），無 0。
+    """
+    card = card or {}
+    key = str(card.get("id") or card.get("card_id")
+              or card.get("name") or "")
+    ident = (zlib.crc32(key.encode("utf-8")) % 1000) / 1000.0 if key else 0.0
+    preview = 0.0
+    engage = 0.0
+    branches = ((card.get("effects_v2") or {}).get("branches") or [])
+    for b in branches:
+        if not isinstance(b, dict):
+            continue
+        trig = b.get("trigger")
+        if trig == "act":
+            try:
+                c = float(b.get("cost", b.get("engage_cost", 1)) or 0)
+            except (TypeError, ValueError):
+                c = 1.0
+            engage = max(engage, 1.0 / (1.0 + max(0.0, c)))
+        elif trig == "last_words":
+            acts = b.get("actions") or []
+            kinds = {a.get("type") or a.get("action") or ""
+                     for a in acts if isinstance(a, dict)}
+            if kinds & {"summon", "summon_follower", "summon_amulet"}:
+                preview = max(preview, 0.8)
+            elif kinds & {"draw", "draw_cards"}:
+                preview = max(preview, 0.6)
+            elif kinds & {"damage", "deal_damage"}:
+                preview = max(preview, 0.4)
+            elif kinds & {"heal", "restore_hp"}:
+                preview = max(preview, 0.2)
+            elif acts:
+                preview = max(preview, 0.5)
+    return (ident, preview, engage)
 
 
 class SVHeadlessEnv:
@@ -12404,6 +12446,11 @@ class SVHeadlessEnv:
                         e.get("earth_sigils", 0) or 0) / 15.0),
                     float(e.get("acted_this_turn", False)),
                 )
+                # 線KW255 護符身分編碼（不擴維度）：board 護符列
+                # 21-23 原閒置（從者列為光紋/沉默/進場，手牌列
+                # 為策動/倒數/中立，皆以列型態區分）。
+                # 21 身分雜湊、22 謝幕預覽類別、23 策動可用度。
+                mat[row, 21:24] = _amulet_identity_features(card)
                 row += 1
 
         my_b_mat = np.zeros((MAX_BOARD, ITEM_DIM), dtype=np.float32)
