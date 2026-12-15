@@ -80,6 +80,31 @@ except Exception:
 
 STATE_REL = os.path.join("data", "ladder_sandbox.json")
 LOG_REL = os.path.join("data", "ladder_sandbox_log.txt")
+# 線KQ255：主流牌組專用訓練環境。與一般模式（主流+變體
+# 演化淘汰）分開狀態檔，兩邊名單/CR/輪次互不污染，可
+# 各自續跑後用第5頁固定 seed 評估比對兩種模型。
+META_ONLY_STATE_REL = os.path.join(
+    "data", "ladder_sandbox_meta_only.json")
+SANDBOX_MODE_GENERAL = "general"
+SANDBOX_MODE_META_ONLY = "meta_only"
+SANDBOX_MODE_LABELS = {
+    SANDBOX_MODE_GENERAL: "一般（主流+變體演化）",
+    SANDBOX_MODE_META_ONLY: "主流專用（僅14套主流）",
+}
+
+
+def parse_sandbox_mode(value) -> str:
+    """沙盒模式正規化：meta_only/主流專用 -> meta_only，
+    其餘（含 None/未知）-> general，不亂猜新模式。"""
+    text = str(value or "").strip().lower()
+    if text in (SANDBOX_MODE_META_ONLY, "meta-only", "meta") \
+            or "主流專用" in str(value or ""):
+        return SANDBOX_MODE_META_ONLY
+    return SANDBOX_MODE_GENERAL
+
+
+def sandbox_mode_label(mode) -> str:
+    return SANDBOX_MODE_LABELS[parse_sandbox_mode(mode)]
 
 AGENTS_PER_CLASS = 10
 # Step64/66/69：每職業 AI 數量可調整（UI/CLI，上限 100，
@@ -276,7 +301,10 @@ SANDBOX_HINT = (
     "同時打牌 worker 數可選自動/1/2/4/8/12/16（平行打局）；"
     "填 100 即共 700 名、每輪每名 6 局共 2100 局。"
     "啟動前請把 Windows 電源改為「永不睡眠」。"
-    "CR/勝率為自我對局相對指標，非實戰。")
+    "CR/勝率為自我對局相對指標，非實戰。"
+    "模式可選一般（主流+變體演化）或主流專用"
+    "（僅14套主流代表、無變體/無淘汰，獨立狀態檔，"
+    "樣本照入 buffer；兩種模型用第5頁固定 seed 比對）。")
 
 
 def parse_agents_per_class(value, default=AGENTS_PER_CLASS) -> int:
@@ -547,16 +575,20 @@ def origin_label(agent) -> str:
 # 狀態持久化
 # ------------------------------------------------------------------
 
-def state_path(base_dir=None) -> str:
-    return os.path.join(base_dir or _CONFIG_BASE_DIR, STATE_REL)
+def state_path(base_dir=None, sandbox_mode=None) -> str:
+    rel = (META_ONLY_STATE_REL
+           if parse_sandbox_mode(sandbox_mode)
+           == SANDBOX_MODE_META_ONLY else STATE_REL)
+    return os.path.join(base_dir or _CONFIG_BASE_DIR, rel)
 
 
 def log_path(base_dir=None) -> str:
     return os.path.join(base_dir or _CONFIG_BASE_DIR, LOG_REL)
 
 
-def default_state() -> dict:
+def default_state(sandbox_mode=None) -> dict:
     return {"version": 1, "cr_scale_version": CR_SCALE_VERSION,
+            "sandbox_mode": parse_sandbox_mode(sandbox_mode),
             "agents_per_class": AGENTS_PER_CLASS,
             "round": 0, "total_games": 0,
             "next_agent_seq": 1, "agents": [], "eliminated": [],
@@ -566,17 +598,22 @@ def default_state() -> dict:
             "shared_model": None}
 
 
-def load_state(base_dir=None):
-    """讀沙盒狀態；不存在/損壞回 None（呼叫端決定新建）。"""
+def load_state(base_dir=None, sandbox_mode=None):
+    """讀沙盒狀態；不存在/損壞回 None（呼叫端決定新建）。
+
+    線KQ255：sandbox_mode=meta_only 讀主流專用獨立狀態檔，
+    與一般模式互不污染。"""
+    mode = parse_sandbox_mode(sandbox_mode)
     try:
-        with open(state_path(base_dir), encoding="utf-8-sig") as f:
+        with open(state_path(base_dir, mode),
+                  encoding="utf-8-sig") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or not isinstance(
             data.get("agents"), list):
         return None
-    state = default_state()
+    state = default_state(mode)
     for key in state:
         if key in data:
             state[key] = data[key]
@@ -666,6 +703,8 @@ def load_state(base_dir=None):
             max(MIN_AGENTS_PER_CLASS, inferred or AGENTS_PER_CLASS))
     # 指紋去重：舊狀態若有相同牌組只保留 CR 最高一名
     deduplicate_agents(state)
+    # 線KQ255：模式以讀取的狀態檔為準，不被檔內舊值帶偏
+    state["sandbox_mode"] = mode
     return state
 
 
@@ -741,8 +780,12 @@ def _compact_state_for_save(state) -> dict:
     return compact
 
 
-def save_state(state, base_dir=None) -> str:
-    path = state_path(base_dir)
+def save_state(state, base_dir=None, sandbox_mode=None) -> str:
+    mode = parse_sandbox_mode(
+        sandbox_mode if sandbox_mode is not None
+        else (state or {}).get("sandbox_mode"))
+    state["sandbox_mode"] = mode
+    path = state_path(base_dir, mode)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     compact = _compact_state_for_save(state)
@@ -765,9 +808,11 @@ def save_state(state, base_dir=None) -> str:
     return path
 
 
-def archive_state(base_dir=None):
-    """封存既有沙盒狀態（改名 .bak-時間戳，不刪除）；無狀態回 None。"""
-    path = state_path(base_dir)
+def archive_state(base_dir=None, sandbox_mode=None):
+    """封存既有沙盒狀態（改名 .bak-時間戳，不刪除）；無狀態回 None。
+
+    線KQ255：只封存指定模式的狀態檔，不動另一模式。"""
+    path = state_path(base_dir, sandbox_mode)
     if not os.path.exists(path):
         return None
     stamp = time.strftime("%Y%m%d%H%M%S")
@@ -1007,10 +1052,82 @@ def _generate_variant_deck(state, db, class_id, parents, rng,
     return None
 
 
+def _ensure_meta_only_roster(state, db, meta_pool=None,
+                             created_round=0) -> dict:
+    """線KQ255 主流專用名單：只有主流代表構築（14 套）。
+
+    不納入變體/生成/匯入牌組、不受主流勾選子集影響
+    （實驗環境固定全主流），agents_per_class 不適用。
+    既有名單混入非代表者修剪（封存紀錄 reason=
+    meta_only_prune，不刪牌表），缺的代表補齊；同 slug
+    重複只留 CR 最高者。CR/戰績保留，照常統計。
+    """
+    from evolution import deck_rotation_violations
+    candidates = _candidates_by_class(meta_pool, [])
+    reps = [c for cid in CLASS_IDS
+            for c in candidates.get(cid) or []
+            if c["origin"] == "representative"]
+    warnings, added, pruned = [], [], []
+    rep_by_fp = {}
+    for cand in reps:
+        if deck_rotation_violations(cand.get("deck_ids"), db):
+            warnings.append(
+                f"[{cand['name']}] 含非輪替卡，主流專用"
+                "模式跳過（沙盒限定官方輪替環境）")
+            continue
+        rep_by_fp[cand["fingerprint"]] = cand
+    kept, seen_slug = [], set()
+    for agent in sorted(
+            state.get("agents") or [],
+            key=lambda a: _safe_float(a.get("cr"), INITIAL_CR),
+            reverse=True):
+        slug = agent.get("slug")
+        if agent.get("origin") != "representative" or \
+                agent.get("fingerprint") not in rep_by_fp or \
+                (slug and slug in seen_slug):
+            record = _agent_summary(agent)
+            record.update({"reason": "meta_only_prune",
+                           "eliminated_round": created_round})
+            state.setdefault("eliminated", []).append(record)
+            pruned.append(record)
+            continue
+        if slug:
+            seen_slug.add(slug)
+        kept.append(agent)
+    state["agents"] = kept
+    existing_fps = {a.get("fingerprint") for a in kept}
+    existing_names = {a.get("name") for a in kept}
+    for cand in reps:
+        fp = cand["fingerprint"]
+        if fp not in rep_by_fp or fp in existing_fps:
+            continue
+        name, seq = cand["name"], 2
+        while name in existing_names:
+            name = f"{cand['name']}#{seq}"; seq += 1
+        agent = _new_agent(
+            state, name=name, class_id=cand["class_id"],
+            archetype=cand["archetype"], slug=cand["slug"],
+            deck_ids=cand["deck_ids"], origin="representative",
+            created_round=created_round,
+            baseline_name=cand.get("baseline_name"),
+            baseline_deck_ids=cand.get("baseline_deck_ids"))
+        state["agents"].append(agent)
+        existing_fps.add(fp); existing_names.add(name)
+        added.append(_agent_summary(agent))
+    counts = roster_counts(state)
+    state["agents_per_class"] = max(counts.values() or [0]) or 1
+    if pruned:
+        warnings.append(
+            f"主流專用模式修剪 {len(pruned)} 名非主流代表"
+            "AI（變體/生成/匯入不進此環境，紀錄已封存）")
+    return {"added": added, "pruned": pruned,
+            "warnings": warnings, "roster_counts": counts}
+
+
 def ensure_roster(state, db, meta_pool=None,
                   agents_per_class=AGENTS_PER_CLASS, rng=None,
                   created_round=None, base_dir=None,
-                  user_decks=None) -> dict:
+                  user_decks=None, sandbox_mode=None) -> dict:
     """補滿每職業 agents_per_class 名（初始建立與淘汰填補共用）。
 
     填補優先序：未上場既有變體/代表表（已淘汰指紋冷卻
@@ -1022,6 +1139,15 @@ def ensure_roster(state, db, meta_pool=None,
     if created_round is None:
         created_round = int(state.get("round") or 0)
     deduplicate_agents(state)
+    # 線KQ255：主流專用只留代表構築，不走變體/匯入填補
+    mode = parse_sandbox_mode(
+        sandbox_mode if sandbox_mode is not None
+        else state.get("sandbox_mode"))
+    state["sandbox_mode"] = mode
+    if mode == SANDBOX_MODE_META_ONLY:
+        return _ensure_meta_only_roster(
+            state, db, meta_pool=meta_pool,
+            created_round=created_round)
     if user_decks is None:
         user_decks = load_user_decks(base_dir, db)
     # Step130：只納入勾選的匯入牌組（無設定=全選）
@@ -1194,7 +1320,8 @@ def roster_counts(state) -> dict:
 
 def resize_roster(state, db, meta_pool=None,
                   agents_per_class=AGENTS_PER_CLASS,
-                  rng=None, base_dir=None, user_decks=None) -> dict:
+                  rng=None, base_dir=None, user_decks=None,
+                  sandbox_mode=None) -> dict:
     """調整每職業 AI 數量（Step64）。
 
     調大：沿用 ensure_roster 補新 AI（既有變體優先、其次
@@ -1202,7 +1329,20 @@ def resize_roster(state, db, meta_pool=None,
     現役並以 reason=roster_resize 封存紀錄（不刪牌表、
     不算淘汰，之後調大可重新入選）。回傳 added/retired/
     warnings/roster_counts/agents_per_class。
+    線KQ255：主流專用名單固定為代表構築，忽略名額調整。
     """
+    mode = parse_sandbox_mode(
+        sandbox_mode if sandbox_mode is not None
+        else state.get("sandbox_mode"))
+    state["sandbox_mode"] = mode
+    if mode == SANDBOX_MODE_META_ONLY:
+        info = ensure_roster(state, db, meta_pool=meta_pool,
+                             rng=rng, base_dir=base_dir,
+                             sandbox_mode=mode)
+        return {"added": info["added"], "retired": [],
+                "warnings": info["warnings"],
+                "roster_counts": info["roster_counts"],
+                "agents_per_class": state["agents_per_class"]}
     target = parse_agents_per_class(agents_per_class)
     state["agents_per_class"] = target
     retired = []
@@ -1250,16 +1390,20 @@ def resize_roster(state, db, meta_pool=None,
 def create_sandbox_state(db, meta_pool=None,
                          agents_per_class=AGENTS_PER_CLASS,
                          rng=None, base_dir=None,
-                         user_decks=None) -> tuple:
-    """新建沙盒族群：每職業指定名額（主流+變體+生成補滿）。"""
+                         user_decks=None,
+                         sandbox_mode=None) -> tuple:
+    """新建沙盒族群：每職業指定名額（主流+變體+生成補滿）。
+
+    線KQ255：sandbox_mode=meta_only 只建主流代表名單。"""
     agents_per_class = parse_agents_per_class(agents_per_class)
-    state = default_state()
+    mode = parse_sandbox_mode(sandbox_mode)
+    state = default_state(mode)
     state["agents_per_class"] = agents_per_class
     state["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     info = ensure_roster(state, db, meta_pool=meta_pool,
                          agents_per_class=agents_per_class, rng=rng,
                          created_round=0, base_dir=base_dir,
-                         user_decks=user_decks)
+                         user_decks=user_decks, sandbox_mode=mode)
     return state, info
 
 
@@ -1512,14 +1656,28 @@ def eliminate_and_refill(state, db, meta_pool=None,
                          elimination_cr=ELIMINATION_CR,
                          min_games=MIN_GAMES_BEFORE_ELIMINATION,
                          max_per_class=None,
-                         rng=None, base_dir=None) -> dict:
+                         rng=None, base_dir=None,
+                         sandbox_mode=None) -> dict:
     """淘汰 CR<門檻者並自動填補，維持每職業 agents_per_class。
 
     淘汰條件：cr < elimination_cr 且 games >= min_games；
     每職業依 CR 由低到高最多 max_per_class 名（None 依名額
     比例預設，見 default_max_eliminations）。
     淘汰者移入封存紀錄，隨後 ensure_roster 補新 AI。
+    線KQ255：主流專用無淘汰/無變體生成，只確保代表齊全。
     """
+    mode = parse_sandbox_mode(
+        sandbox_mode if sandbox_mode is not None
+        else state.get("sandbox_mode"))
+    state["sandbox_mode"] = mode
+    if mode == SANDBOX_MODE_META_ONLY:
+        refill = ensure_roster(
+            state, db, meta_pool=meta_pool, rng=rng,
+            created_round=_safe_int(state.get("round")),
+            base_dir=base_dir, sandbox_mode=mode)
+        return {"eliminated": [], "refilled": refill["added"],
+                "warnings": refill["warnings"],
+                "roster_counts": refill["roster_counts"]}
     rng = rng or random.Random()
     if max_per_class is None:
         # Step69：未指定時依名額比例（100 名/職業 -> 10 名）
@@ -1584,8 +1742,11 @@ def run_round(state, db, meta_pool=None,
               collect_training=True,
               training_samples_per_round=8192,
               shared_model_info=None,
-              weights_path=None) -> dict:
+              weights_path=None, sandbox_mode=None) -> dict:
     """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
+
+    線KQ255：sandbox_mode=meta_only 只有主流代表對打，
+    無淘汰/無變體生成，樣本照入 buffer、CR 照常統計。
 
     play_fn(agent_a, agent_b, a_is_first, seed) -> 1/0/-1
     或 (outcome, replay) 可注入測試；未注入用貪婪/brain
@@ -1612,20 +1773,29 @@ def run_round(state, db, meta_pool=None,
     """
     rng = rng or random.Random()
     round_no = int(state.get("round") or 0) + 1
+    mode = parse_sandbox_mode(
+        sandbox_mode if sandbox_mode is not None
+        else state.get("sandbox_mode"))
+    state["sandbox_mode"] = mode
 
     def log(message):
         if log_callback is not None:
             log_callback(str(message))
 
+    log(f"[天梯沙盒] 模式：{sandbox_mode_label(mode)}"
+        + ("（無變體生成/無淘汰，樣本照入 buffer）"
+           if mode == SANDBOX_MODE_META_ONLY else ""))
     pre_refill = ensure_roster(
         state, db, meta_pool=meta_pool,
         agents_per_class=agents_per_class, rng=rng,
         created_round=int(state.get("round") or 0),
-        base_dir=base_dir)
+        base_dir=base_dir, sandbox_mode=mode)
     for warning in pre_refill["warnings"]:
         log(f"[天梯沙盒] 警告：{warning}")
     if len(state["agents"]) < 2:
         return {"ok": False, "round": round_no, "games": 0,
+                "sandbox_mode": mode,
+                "sandbox_mode_label": sandbox_mode_label(mode),
                 "error": "沙盒 AI 不足 2 名，無法配對",
                 "guidance": "請先 crawl + build-meta 填滿主流構築",
                 "warnings": pre_refill["warnings"]}
@@ -2064,6 +2234,8 @@ def run_round(state, db, meta_pool=None,
             "last_round": round_no}
     from sandbox_replay import replay_summary
     summary = {"ok": True, "round": round_no,
+               "sandbox_mode": mode,
+               "sandbox_mode_label": sandbox_mode_label(mode),
                "games": games_played,
                "scheduled_games": len(schedule),
                "stopped": stopped,
@@ -2117,7 +2289,7 @@ def run_round(state, db, meta_pool=None,
             agents_per_class=agents_per_class,
             elimination_cr=elimination_cr, min_games=min_games,
             max_per_class=max_eliminations_per_class, rng=rng,
-            base_dir=base_dir)
+            base_dir=base_dir, sandbox_mode=mode)
         summary["eliminated"] = outcome["eliminated"]
         summary["refilled"] = outcome["refilled"]
         summary["warnings"] += outcome["warnings"]
@@ -2131,7 +2303,8 @@ def run_round(state, db, meta_pool=None,
             "refilled": [r["name"] for r in outcome["refilled"]],
             "top_agent": (top[0]["name"] if top else None),
             "top_cr": (top[0]["cr"] if top else None)})
-        log(f"[天梯沙盒] 第 {round_no} 輪完成：{games_played} 局，"
+        log(f"[天梯沙盒] 第 {round_no} 輪完成"
+            f"（{sandbox_mode_label(mode)}）：{games_played} 局，"
             f"淘汰 {len(outcome['eliminated'])} 名、"
             f"填補 {len(outcome['refilled'])} 名新 AI，"
             f"名單 {sum(outcome['roster_counts'].values())} 名")
@@ -2500,7 +2673,9 @@ def format_sandbox_summary(result) -> str:
                 if elapsed_value == elapsed_value
                 and abs(elapsed_value) != float("inf") else "—")
     lines = [
-        f"天梯沙盒結束（{result.get('stop_reason', '完成')}）："
+        f"天梯沙盒結束（模式："
+        f"{result.get('sandbox_mode_label') or sandbox_mode_label(result.get('sandbox_mode'))}，"
+        f"{result.get('stop_reason', '完成')}）："
         f"本段 {result.get('rounds_run', 0)} 輪、"
         f"{result.get('games_run', 0)} 局、"
         f"淘汰 {result.get('eliminated_total', 0)} 名、"
@@ -2910,7 +3085,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 sleeper=None, policy_mode="model",
                 weights_path=None,
                 model_batch_size=None, collect_training=True,
-                training_samples_per_round=8192) -> dict:
+                training_samples_per_round=8192,
+                sandbox_mode="general") -> dict:
     """天梯沙盒整夜推演（同步，UI 放背景執行緒）。
 
     hours 為時長上限（預設 8 小時，睡覺運行）；max_rounds
@@ -2926,7 +3102,11 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
     不算完成、不回報（UI 輪詢仍為備援）。
     """
     clock = clock or time.time
+    # 線KQ255：模式決定狀態檔與名單規則，log/result 明示
+    sandbox_mode = parse_sandbox_mode(sandbox_mode)
     result = {"ok": False, "stop_reason": None, "rounds_run": 0,
+              "sandbox_mode": sandbox_mode,
+              "sandbox_mode_label": sandbox_mode_label(sandbox_mode),
               "games_run": 0, "eliminated_total": 0,
               "refilled_total": 0, "replays_recorded": 0,
               "replay_summaries": [],
@@ -3036,7 +3216,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         return result
 
     if reset:
-        backup = archive_state(base_dir)
+        backup = archive_state(base_dir, sandbox_mode)
         if backup:
             log(f"[天梯沙盒] 舊狀態已封存為 {backup}，重新建立族群")
         try:
@@ -3046,29 +3226,34 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 log(f"[天梯沙盒] 舊對局回放已封存為 {replay_backup}")
         except Exception:
             pass
-    state = None if reset else load_state(base_dir)
+    state = None if reset else load_state(
+            base_dir, sandbox_mode)
     if state is None or not state.get("agents"):
         state, info = create_sandbox_state(
             db, meta_pool=meta_pool,
             agents_per_class=agents_per_class, rng=rng,
-            base_dir=base_dir)
+            base_dir=base_dir, sandbox_mode=sandbox_mode)
         result["warnings"].extend(info["warnings"])
         result["refilled_total"] += len(info["added"])
         counts = info["roster_counts"]
-        log("[天梯沙盒] 族群建立："
+        log(f"[天梯沙盒] 族群建立（{sandbox_mode_label(sandbox_mode)}）："
             + "、".join(f"{CLASS_NAMES_ZH[cid]} {counts[cid]} 名"
                         for cid in CLASS_IDS)
             + f"，共 {sum(counts.values())} 名 AI"
-            "（主流代表+變體，不足者交叉/突變新變體補滿）")
+            + ("（僅主流代表，無變體/無淘汰）"
+               if sandbox_mode == SANDBOX_MODE_META_ONLY else
+               "（主流代表+變體，不足者交叉/突變新變體補滿）"))
     else:
-        log(f"[天梯沙盒] 續跑既有沙盒：第 {state['round']} 輪，"
+        log(f"[天梯沙盒] 續跑既有沙盒"
+            f"（{sandbox_mode_label(sandbox_mode)}）："
+            f"第 {state['round']} 輪，"
             f"現役 {len(state['agents'])} 名，"
             f"累計 {state['total_games']} 局")
         # Step64：依 UI/CLI 設定調整每職業 AI 數量
         adjustment = resize_roster(
             state, db, meta_pool=meta_pool,
             agents_per_class=agents_per_class, rng=rng,
-            base_dir=base_dir)
+            base_dir=base_dir, sandbox_mode=sandbox_mode)
         result["roster_adjustment"] = adjustment
         result["warnings"].extend(adjustment["warnings"])
         result["refilled_total"] += len(adjustment["added"])
@@ -3083,20 +3268,24 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                             for cid in CLASS_IDS))
     result["state"] = state
     try:
-        save_state(state, base_dir)
+        save_state(state, base_dir, sandbox_mode)
     except OSError as e:
         log(f"[天梯沙盒] 警告：checkpoint 存檔失敗：{e}")
 
     start = clock()
     deadline = (start + hours_value * 3600.0
                 if hours_value and hours_value > 0 else None)
-    log("[天梯沙盒] 啟動推演："
+    log(f"[天梯沙盒] 啟動推演（模式："
+        f"{sandbox_mode_label(sandbox_mode)}）："
         + (f"上限 {hours_value} 小時" if deadline else "依輪數")
         + (f"/{max_rounds} 輪" if max_rounds else "")
         + f"，每輪每名 {games_per_agent} 局，"
         f"同時打牌 worker {format_sandbox_workers(workers)}，"
-        f"CR<{float(elimination_cr):.0f} 且打滿 {min_games} 局淘汰"
-        "並自動填補新 AI")
+        + ("僅主流代表對打、無淘汰/無變體生成，"
+           "樣本照入 buffer、CR 照常統計"
+           if sandbox_mode == SANDBOX_MODE_META_ONLY else
+           f"CR<{float(elimination_cr):.0f} 且打滿 {min_games} 局淘汰"
+           "並自動填補新 AI"))
     # Step78：共用模型整夜只載入一次；每輪比對權重指紋，
     # 訓練更新權重後自動重載（CR 同步壓縮由訓練端負責）。
     # Step127：沙盒選定訓練模型（未指定讀持久化選擇）；
@@ -3185,7 +3374,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 training_samples_per_round=(
                     training_samples_per_round),
                 shared_model_info=shared_info,
-                weights_path=weights_path)
+                weights_path=weights_path,
+                sandbox_mode=sandbox_mode)
         except Exception as e:
             summary = {"ok": False,
                        "error": f"{type(e).__name__}: {e}",
@@ -3248,7 +3438,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         if not summary.get("stopped"):
             result["rounds_run"] += 1
         try:
-            save_state(state, base_dir)
+            save_state(state, base_dir, sandbox_mode)
         except OSError as e:
             log(f"[天梯沙盒] 警告：checkpoint 存檔失敗：{e}")
         # Step114 C：逐輪即時回報（checkpoint 已存檔才報，
@@ -3264,7 +3454,10 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
     result["leaderboard"] = leaderboard(state)
     result["champions"] = class_champions(state, db=db)
     result["cr_distribution"] = cr_class_distribution(state)
-    result["agents_per_class"] = agents_per_class
+    result["agents_per_class"] = (
+        state.get("agents_per_class")
+        if sandbox_mode == SANDBOX_MODE_META_ONLY
+        else agents_per_class)
     result["ok"] = result["error"] is None and bool(state["agents"])
     log(f"[天梯沙盒] 結束：{result['stop_reason']}，"
         f"本段 {result['rounds_run']} 輪/{result['games_run']} 局，"
@@ -3291,7 +3484,7 @@ RESET_DELETED = ("沙盒狀態（所有 AI 名單/CR/拿的牌）",
 def _reset_targets(base):
     """待刪路徑清單（存在才列）。"""
     targets = []
-    for rel in (STATE_REL, LOG_REL,
+    for rel in (STATE_REL, META_ONLY_STATE_REL, LOG_REL,
                 os.path.join("data", "sandbox_replays.json"),
                 os.path.join("data", "sandbox_training_buffer.npz")):
         path = os.path.join(base, rel)

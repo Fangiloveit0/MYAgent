@@ -2132,7 +2132,8 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
                          policy_mode="model",
                          model_batch_size=None,
                          progress_callback=None,
-                         weights_path=None) -> dict:
+                         weights_path=None,
+                         sandbox_mode="general") -> dict:
     """天梯沙盒（Step59/64/66）：每職業 AI 數量與同時
     打牌 worker 數可調整、CR 配對。
 
@@ -2142,8 +2143,10 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
     明示降級）。不需使用中牌組；manager 有 db 時共用
     卡池，否則 ladder_sandbox 自行載入。
     """
-    from ladder_sandbox import parse_agents_per_class, run_sandbox
+    from ladder_sandbox import (parse_agents_per_class,
+                                parse_sandbox_mode, run_sandbox)
     agents_per_class = parse_agents_per_class(agents_per_class)
+    sandbox_mode = parse_sandbox_mode(sandbox_mode)
     workers = parse_workers(workers)
     db = getattr(manager, "db", None) if manager is not None else None
     return run_sandbox(
@@ -2155,7 +2158,7 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
         workers=workers, policy_mode=policy_mode,
         model_batch_size=model_batch_size,
         progress_callback=progress_callback,
-        weights_path=weights_path)
+        weights_path=weights_path, sandbox_mode=sandbox_mode)
 
 def run_sandbox_showcase(manager=None, base_dir=None,
                          seed=None, policy_mode="model",
@@ -2184,17 +2187,23 @@ def list_imported_decks_for_replay(base_dir=None, cards=None) -> list:
             and not e.get("error")]
 
 
-def load_sandbox_leaderboard(base_dir=None) -> dict:
+def load_sandbox_leaderboard(base_dir=None,
+                             sandbox_mode="general") -> dict:
     """讀既有沙盒狀態供排行榜/圓餅圖/冠軍顯示（不建立新狀態）。"""
     from ladder_sandbox import (
         class_champions, cr_class_distribution,
         filter_user_decks, format_cr_class_distribution,
         format_leaderboard, leaderboard, load_selected_user_decks,
-        load_state, load_user_decks, user_deck_rankings)
-    state = load_state(base_dir)
+        load_state, load_user_decks, parse_sandbox_mode,
+        sandbox_mode_label, user_deck_rankings)
+    sandbox_mode = parse_sandbox_mode(sandbox_mode)
+    state = load_state(base_dir, sandbox_mode)
     if state is None:
         distribution = cr_class_distribution(None)
         return {"exists": False, "state": None, "rows": [],
+                "sandbox_mode": sandbox_mode,
+                "sandbox_mode_label":
+                    sandbox_mode_label(sandbox_mode),
                 "agents_per_class":
                     SANDBOX_AGENTS_PER_CLASS_DEFAULT,
                 "cr_distribution": distribution,
@@ -2208,6 +2217,8 @@ def load_sandbox_leaderboard(base_dir=None) -> dict:
                         "主流構築）。"}
     distribution = cr_class_distribution(state)
     return {"exists": True, "state": state,
+            "sandbox_mode": sandbox_mode,
+            "sandbox_mode_label": sandbox_mode_label(sandbox_mode),
             "rows": leaderboard(state),
             "agents_per_class": _sandbox_ui_int(
                 state.get("agents_per_class"),
@@ -2223,10 +2234,12 @@ def load_sandbox_leaderboard(base_dir=None) -> dict:
                 load_selected_user_decks(base_dir))),
             "text": format_leaderboard(state)}
 
-def reset_ladder_sandbox(base_dir=None) -> dict:
+def reset_ladder_sandbox(base_dir=None,
+                         sandbox_mode="general") -> dict:
     """重置沙盒：封存舊狀態與回放（不刪除），下次啟動重建。"""
-    from ladder_sandbox import archive_state
-    backup = archive_state(base_dir)
+    from ladder_sandbox import archive_state, parse_sandbox_mode
+    backup = archive_state(base_dir,
+                           parse_sandbox_mode(sandbox_mode))
     replay_backup = None
     try:
         from sandbox_replay import archive_replays
@@ -2623,6 +2636,7 @@ SANDBOX_PARAMS_DEFAULTS = {
     "agents_per_class": str(SANDBOX_AGENTS_PER_CLASS_DEFAULT),
     "workers": "自動",
     "policy": "模型（預設）",
+    "sandbox_mode": "一般（主流+變體演化）",
 }
 
 SANDBOX_PARAMS_SETTINGS_PREFIX = "sandbox/params/"
@@ -2662,6 +2676,11 @@ def sanitize_sandbox_params(raw) -> dict:
         out["policy"] = "模型（預設）"
     elif policy in ("貪婪", "heuristic"):
         out["policy"] = "貪婪"
+    mode = str(raw.get("sandbox_mode") or "").strip()
+    if mode in ("主流專用（僅14套主流）", "meta_only"):
+        out["sandbox_mode"] = "主流專用（僅14套主流）"
+    elif mode in ("一般（主流+變體演化）", "general"):
+        out["sandbox_mode"] = "一般（主流+變體演化）"
     return out
 
 
@@ -4898,6 +4917,50 @@ class ControlPanel(QWidget):
                 or text.strip().lower() == "heuristic" else "model")
 
     @staticmethod
+    def _sandbox_mode_selector(initial="一般（主流+變體演化）"):
+        """線KQ255 訓練環境選擇：一般（主流+變體演化）/
+        主流專用（僅14套主流、無變體/無淘汰、獨立狀態檔）。"""
+        if QComboBox is not None:
+            combo = QComboBox()
+            for label, value in (
+                    ("一般（主流+變體演化）", "general"),
+                    ("主流專用（僅14套主流）", "meta_only")):
+                try:
+                    combo.addItem(label, value)
+                except Exception:
+                    combo.addItem(label)
+            if "主流專用" in str(initial or ""):
+                try:
+                    combo.setCurrentIndex(1)
+                except Exception:
+                    pass
+            return combo
+        edit = QLineEdit()
+        edit.setText(initial or "一般（主流+變體演化）")
+        edit.setPlaceholderText(
+            "訓練環境：一般（主流+變體演化）/主流專用（僅14套主流）")
+        return edit
+
+    def _selected_sandbox_mode(self) -> str:
+        widget = getattr(self, "sandbox_mode_widget", None)
+        if widget is None:
+            return "general"
+        current_data = getattr(widget, "currentData", None)
+        if callable(current_data):
+            data = current_data()
+            if data in ("general", "meta_only"):
+                return data
+        text = ""
+        current_text = getattr(widget, "currentText", None)
+        if callable(current_text) and current_text():
+            text = str(current_text())
+        elif hasattr(widget, "text"):
+            text = str(widget.text() or "")
+        return ("meta_only" if "主流專用" in text
+                or text.strip().lower() == "meta_only"
+                else "general")
+
+    @staticmethod
     def _model_progress_games_selector():
         """線KO255：每對手局數下拉（50/100/200/400，預設 200）；
         QComboBox 缺席退回文字輸入。"""
@@ -5120,6 +5183,9 @@ class ControlPanel(QWidget):
             "policy": _selector(getattr(
                 self, "sandbox_policy_widget", None),
                 "模型（預設）"),
+            "sandbox_mode": _selector(getattr(
+                self, "sandbox_mode_widget", None),
+                "一般（主流+變體演化）"),
         }
 
     def _save_sandbox_params(self, params=None):
@@ -6737,7 +6803,11 @@ class ControlPanel(QWidget):
             "啟動前請把 Windows "
             "電源改為「永不睡眠」；與睡眠持續訓練擇一"
             "啟動，避免 CPU 互搶。CR/勝率為自我對局相對"
-            "指標，非實戰。")
+            "指標，非實戰。訓練環境可選一般（主流+變體"
+            "演化淘汰）或主流專用（僅14套主流代表對打、"
+            "無變體生成/無淘汰、獨立狀態檔不污染一般族群，"
+            "樣本照入 buffer；兩種模型強弱用第5頁固定 "
+            "seed 評估比對）。")
         hint.setObjectName("hintLabel")
         try:
             hint.setWordWrap(True)
@@ -6797,6 +6867,27 @@ class ControlPanel(QWidget):
             self._sandbox_policy_selector(_saved_params["policy"])
         control_row.addWidget(
             _compact(self.sandbox_policy_widget, 140))
+        mode_label = QLabel("訓練環境")
+        mode_label.setObjectName("hintLabel")
+        control_row.addWidget(mode_label)
+        self.sandbox_mode_widget = \
+            self._sandbox_mode_selector(
+                _saved_params.get("sandbox_mode"))
+        try:
+            self.sandbox_mode_widget.setToolTip(
+                "一般：主流+變體演化淘汰；主流專用：僅14套"
+                "主流代表、無變體/無淘汰、獨立狀態檔")
+        except Exception:
+            pass
+        control_row.addWidget(
+            _compact(self.sandbox_mode_widget, 220))
+        if hasattr(self.sandbox_mode_widget,
+                   "currentIndexChanged"):
+            try:
+                self.sandbox_mode_widget.currentIndexChanged.connect(
+                    lambda _i=0: self.refresh_sandbox())
+            except Exception:
+                pass
         try:
             control_row.addStretch(1)
         except Exception:
@@ -8547,7 +8638,9 @@ class ControlPanel(QWidget):
         if skip_if_unchanged:
             try:
                 from ladder_sandbox import state_path
-                stat = os.stat(state_path(self.base_dir))
+                stat = os.stat(state_path(
+                    self.base_dir,
+                    self._selected_sandbox_mode()))
                 signature = (stat.st_mtime_ns, stat.st_size)
             except Exception:
                 signature = None
@@ -8556,7 +8649,12 @@ class ControlPanel(QWidget):
                     getattr(self, "_sandbox_last_info", None):
                 return self._sandbox_last_info
         try:
-            info = load_sandbox_leaderboard(self.base_dir)
+            try:
+                info = load_sandbox_leaderboard(
+                    self.base_dir, self._selected_sandbox_mode())
+            except TypeError:
+                # 舊簽名 stub/外掛相容：退回單參數呼叫
+                info = load_sandbox_leaderboard(self.base_dir)
         except Exception as e:
             info = {"exists": False, "rows": [],
                     "text": f"沙盒狀態讀取失敗：{e}"}
@@ -8583,6 +8681,7 @@ class ControlPanel(QWidget):
         if info.get("exists"):
             eliminated = state.get("eliminated")
             self.sandbox_summary_label.setText(
+                f"模式：{info.get('sandbox_mode_label') or ''}；"
                 f"第 {max(0, _sandbox_ui_int(state.get('round')))} 輪，"
                 f"累計 {max(0, _sandbox_ui_int(state.get('total_games')))} 局，"
                 f"現役 {len(rows)} 名 AI"
@@ -8590,8 +8689,9 @@ class ControlPanel(QWidget):
                 f"累計淘汰 {len(eliminated) if isinstance(eliminated, (list, tuple)) else 0} 名")
         else:
             self.sandbox_summary_label.setText(
-                "尚無天梯沙盒紀錄（啟動後依每職業 AI 數量"
-                "建立族群，預設每職業 10 名）")
+                "尚無天梯沙盒紀錄（模式："
+                + str(info.get("sandbox_mode_label") or "")
+                + "；啟動後建立族群）")
         # Step64 圓餅圖與文字圖例同步刷新
         pie_chart = getattr(self, "sandbox_pie_chart", None)
         if pie_chart is not None:
@@ -8992,6 +9092,7 @@ class ControlPanel(QWidget):
                 is not None else None)
             workers = self._selected_sandbox_workers()
             policy_mode = self._selected_sandbox_policy()
+            sandbox_mode = self._selected_sandbox_mode()
             weights_path = self._selected_sandbox_weights()
         except ValueError as e:
             self.sandbox_log_box.setPlainText(
@@ -9008,14 +9109,18 @@ class ControlPanel(QWidget):
         scope = ("先跑一輪" if max_rounds == 1
                  else f"上限 {hours} 小時")
         self.sandbox_log_box.setPlainText(
-            f"天梯沙盒啟動（{scope}，每輪每名 {games} 局；"
+            f"天梯沙盒啟動（模式："
+            f"{'主流專用（僅14套主流）' if sandbox_mode == 'meta_only' else '一般（主流+變體演化）'}，"
+            f"{scope}，每輪每名 {games} 局；"
             f"每職業 {agents_per_class} 名 AI"
             f"（共 {agents_per_class * 7} 名）、同時打牌 "
             f"worker {format_workers(workers)}、策略 "
             f"{'共用模型' if policy_mode == 'model' else '貪婪'}、"
             "CR 配對、"
-            "CR<1500 淘汰填補）。"
-            "每輪結束即時刷新排行榜（每 5 秒輪詢為備援）。"
+            + ("無淘汰/無變體生成，樣本照入 buffer）。"
+               if sandbox_mode == "meta_only"
+               else "CR<1500 淘汰填補）。")
+            + "每輪結束即時刷新排行榜（每 5 秒輪詢為備援）。"
             "請確認 Windows 電源已設為永不睡眠。"
             # 線KE255：貪婪策略不產生訓練樣本、模型不會變強，
             # 啟動即明示，避免長跑後才發現白跑。
@@ -9023,6 +9128,11 @@ class ControlPanel(QWidget):
                "要訓練請改選「模型（預設）」。"
                if policy_mode != "model" else ""))
         self.sandbox_btn.setEnabled(False)
+        if getattr(self, 'sandbox_mode_widget', None) is not None:
+            try:
+                self.sandbox_mode_widget.setEnabled(False)
+            except Exception:
+                pass
         if getattr(self, 'sandbox_model_combo', None) is not None:
             self.sandbox_model_combo.setEnabled(False)
         self.sandbox_one_round_btn.setEnabled(False)
@@ -9047,6 +9157,7 @@ class ControlPanel(QWidget):
                     agents_per_class=agents_per_class,
                     workers=workers, policy_mode=policy_mode,
                     weights_path=weights_path,
+                    sandbox_mode=sandbox_mode,
                     record_replays=bool(getattr(
                         self, "_sandbox_record_replays", False)))
             except Exception as e:
@@ -9171,6 +9282,8 @@ class ControlPanel(QWidget):
                         defaults["workers"])
         _reset_selector(getattr(self, "sandbox_policy_widget", None),
                         defaults["policy"])
+        _reset_selector(getattr(self, "sandbox_mode_widget", None),
+                        defaults["sandbox_mode"])
         # 線AV254：重設亦保存，否則下次開啟又還原舊參數
         self._save_sandbox_params(defaults)
         message = (f"沙盒參數已重設為預設值（時長 {defaults['hours']} "
@@ -10124,6 +10237,11 @@ class ControlPanel(QWidget):
                             champions=(payload or {}).get(
                                 "champions")))
                 self.sandbox_btn.setEnabled(True)
+                if getattr(self, 'sandbox_mode_widget', None) is not None:
+                    try:
+                        self.sandbox_mode_widget.setEnabled(True)
+                    except Exception:
+                        pass
                 if getattr(self, 'sandbox_model_combo', None) is not None:
                     self.sandbox_model_combo.setEnabled(True)
                 self.sandbox_one_round_btn.setEnabled(True)
