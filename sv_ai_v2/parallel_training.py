@@ -38,7 +38,7 @@ import numpy as np
 # worker 上限：每 worker 持有完整卡池/牌組複本與模型，
 # 記憶體與 spawn 成本隨 worker 數線性成長；8 已涵蓋多數
 # 桌面 CPU（UI 選項亦至 8），再多邊際收益低且易過度訂閱。
-MAX_WORKERS = 8
+MAX_WORKERS = 16  # Step249: 8->16，多核機不浪費
 # 保留給主程序（梯度更新/IO）與系統的核心數。
 RESERVED_CORES = 1
 # 線B22：自我對局步數上限（同 train_eval/calibration 600）；

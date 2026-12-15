@@ -416,3 +416,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step248
 修復 Step247 平行批次合併遺失：c32/d33/d34/e30/g34 compile 修正與另一批聯集還原，g30 去重正規化。test_line_* 全量934項失敗2（a3/c_countdown 既有基準）。
+
+## Step249
+訓練速度：MAX_WORKERS 8->16、模型批次併發預設 64->128、UI worker 選項加 12/16。相關測試與乾淨 main 基準相同（既有失敗1+error8）。

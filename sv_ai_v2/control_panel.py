@@ -329,7 +329,7 @@ TAB_LABELS = ("1 匯入牌組", "2 針對性訓練", "3 變體演進",
               "7 打牌助手")
 FLOW_STEPS = ((1, "匯入牌組"), (2, "針對性訓練"), (3, "變體演進"))
 # 平行訓練 worker 數選擇（顯示文字, 傳入值）；-1 = 自動偵測
-WORKER_OPTIONS = (("自動", -1), ("1", 1), ("2", 2), ("4", 4), ("8", 8))
+WORKER_OPTIONS = (("自動", -1), ("1", 1), ("2", 2), ("4", 4), ("8", 8), ("12", 12), ("16", 16))
 DEFAULT_WORKERS = -1
 DEFAULT_EVOLUTION_GENERATIONS = 5
 DEFAULT_EVOLUTION_POPULATION = 16
@@ -5655,7 +5655,7 @@ class ControlPanel(QWidget):
             "700 名（7 職業，每輪每名 6 局共 2100 局），"
             "調大補新 AI、調小保留高 CR；同時打牌 worker "
             "「自動」依 CPU 偵測（保留 1 核），模型模式"
-            "映射批次併發 8-64 局吃 GPU，啟動/先跑"
+            "映射批次併發 8-128 局吃 GPU，啟動/先跑"
             "一輪時套用。")
         agents_hint.setObjectName("hintLabel")
         try:
