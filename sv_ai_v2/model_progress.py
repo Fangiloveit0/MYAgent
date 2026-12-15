@@ -1,0 +1,664 @@
+# -*- coding: utf-8 -*-
+"""線KO255：模型訓練進度驗證（固定 seed 基準評估）。
+
+Nai 要求建立驗證目前模型訓練進度的方法，不要只看沙盒 CR
+（對手與牌組一直在變，不可比）。本模組提供可重現的基準：
+
+- 固定 seed（BENCH_SEED）、14 套主流牌組確定性輪替配對，
+  同一配對連打兩局交換先後手，牌組強弱與先手優勢不混淆。
+- 對手三種：隨機合法動作、啟發式貪婪（一步前瞻）、
+  凍結舊快照（model_backups 最新備份，若有；沒有明示跳過，
+  可用 freeze_snapshot 先凍結目前模型供日後比對）。
+- 每對手局數可選（預設 200），三對手共用同一 seed 序列
+  （paired 比較，洗牌/效果隨機一致）。
+- 指標：勝-敗-和、勝率（和局計 0.5）、95% Wilson 信賴區間、
+  和局率、平均回合、先攻/後攻勝率。
+- 結果 append 至 data/model_progress_history.jsonl，含模型
+  指紋/時間、buffer 樣本數、train_state 步數；與上次紀錄
+  比對綜合分（vs 隨機+vs 啟發式平均，vs 快照不入綜合分，
+  因快照本身會換）給判讀：進步/停滯/退步/首次基準。
+- 判讀優先序：模型指紋與上次相同 -> 停滯（模型未更新）；
+  有 vs 快照且 95%CI 完全在 50% 上/下 -> 進步/退步；
+  否則看綜合分與上次差（>=+3pp 進步、<=-3pp 退步）。
+
+後端與 UI 分離、policy 可注入：無 torch 環境可用假模型/
+隨機 policy 驗證管線（tests/test_line_ko255.py）。
+契約 ACTION246/GLOBAL32/ITEM24 未動。
+"""
+import json
+import math
+import os
+import random
+import time
+
+try:
+    from config import BASE_DIR as _CONFIG_BASE_DIR
+except Exception:
+    _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+BENCH_SEED = 20261215
+DEFAULT_GAMES = 200
+GAME_OPTIONS = (50, 100, 200, 400)
+MAX_BENCH_STEPS = 1000
+HISTORY_REL = os.path.join("data", "model_progress_history.jsonl")
+HISTORY_MAX_LINES = 1000
+END_TURN = 158
+OPPONENT_LABELS = {
+    "random": "隨機",
+    "heuristic": "啟發式貪婪",
+    "snapshot": "凍結舊快照",
+}
+# 綜合分差判讀門檻（百分點）：200 局/對手時單項勝率
+# 95%CI 半寬約 7pp，綜合兩項半寬約 5pp；3pp 以下視為噪音。
+VERDICT_DELTA = 0.03
+
+
+def _base(base_dir=None):
+    return os.path.abspath(base_dir) if base_dir else _CONFIG_BASE_DIR
+
+
+def wilson_ci(wins, draws, games, z=1.96):
+    """勝率（和計 0.5）的 Wilson 95% 信賴區間；無局回 (None,None)。"""
+    if not games or games <= 0:
+        return None, None
+    p = (wins + 0.5 * draws) / games
+    denom = 1.0 + z * z / games
+    centre = (p + z * z / (2 * games)) / denom
+    half = (z * math.sqrt(p * (1 - p) / games
+                          + z * z / (4 * games * games)) / denom)
+    return round(max(0.0, centre - half), 4), \
+        round(min(1.0, centre + half), 4)
+
+
+def benchmark_pairing(game_index, deck_count):
+    """第 g 局配對（純函式）：回 (模型牌組索引, 對手牌組索引,
+    模型是否先攻)。同一配對連打兩局交換先後手；配對依
+    (i, i+1+offset) 輪替，2*n*(n-1) 局涵蓋全部有序配對。"""
+    n = max(1, int(deck_count))
+    pair = game_index // 2
+    i = pair % n
+    if n == 1:
+        j = i
+    else:
+        j = (i + 1 + (pair // n) % (n - 1)) % n
+    return i, j, (game_index % 2 == 0)
+
+
+def _play_one(deck_model, deck_opp, model_first, model_policy,
+              opp_policy, game_seed, max_steps=MAX_BENCH_STEPS):
+    """單局：回 (outcome, turns) outcome 以模型視角 win/lose/draw。
+    整局播種全域 random（洗牌+效果隨機），不污染呼叫端狀態。"""
+    from module_2_simulator import SVHeadlessEnv
+    deck_first, deck_second = (deck_model, deck_opp) if model_first \
+        else (deck_opp, deck_model)
+    policies = [model_policy, opp_policy] if model_first \
+        else [opp_policy, model_policy]
+    state = random.getstate()
+    random.seed(game_seed)
+    try:
+        env = SVHeadlessEnv(list(deck_first), list(deck_second))
+        steps = 0
+        while not env.done and steps < max_steps:
+            active = env.active
+            if active not in (0, 1):
+                break
+            try:
+                action = policies[active](env, active)
+            except Exception:
+                action = None
+            if not isinstance(action, int) or isinstance(action, bool) \
+                    or not 0 <= action < 246 or not env.step(action):
+                # 非法動作/例外：強制結束回合避免死循環
+                #（與 train_eval 評估約定一致）
+                if not env.step(END_TURN):
+                    break
+            steps += 1
+        turns = int(getattr(env, "turn", 0) or 0)
+        winner = env.winner if env.done else None
+    finally:
+        random.setstate(state)
+    if winner not in (0, 1):
+        return "draw", turns
+    model_won = (winner == 0) == model_first
+    return ("win" if model_won else "lose"), turns
+
+
+def run_matchup(decks, model_policy, opp_policy_factory,
+                games=DEFAULT_GAMES, seed=BENCH_SEED,
+                progress_callback=None):
+    """模型 vs 單一對手 games 局（固定 seed、14 套輪替）。
+
+    opp_policy_factory(game_seed) -> policy，逐局建立使隨機
+    對手逐局播種可重現；model_policy 為共用 callable。
+    回傳指標 dict（勝率和計 0.5，附 Wilson CI 與先後攻拆分）。
+    """
+    decks = [list(d) for d in (decks or []) if d]
+    games = int(games) if isinstance(games, int) \
+        and not isinstance(games, bool) else DEFAULT_GAMES
+    if not decks or games <= 0:
+        return {"games": 0, "wins": 0, "losses": 0, "draws": 0,
+                "winrate": None, "ci_low": None, "ci_high": None,
+                "draw_rate": None, "avg_turns": None,
+                "first": {"games": 0, "winrate": None},
+                "second": {"games": 0, "winrate": None}}
+    rng = random.Random(seed)
+    game_seeds = [rng.randrange(2 ** 31) for _ in range(games)]
+    wins = losses = draws = 0
+    turns_total = 0
+    split = {True: [0, 0, 0], False: [0, 0, 0]}  # 先攻? -> [w,l,d]
+    for g in range(games):
+        i, j, model_first = benchmark_pairing(g, len(decks))
+        opp_policy = opp_policy_factory(game_seeds[g])
+        outcome, turns = _play_one(
+            decks[i], decks[j], model_first, model_policy,
+            opp_policy, game_seeds[g])
+        turns_total += turns
+        bucket = split[model_first]
+        if outcome == "win":
+            wins += 1
+            bucket[0] += 1
+        elif outcome == "lose":
+            losses += 1
+            bucket[1] += 1
+        else:
+            draws += 1
+            bucket[2] += 1
+        if progress_callback is not None:
+            try:
+                progress_callback(g + 1, games)
+            except Exception:
+                pass
+    ci_low, ci_high = wilson_ci(wins, draws, games)
+
+    def _split(first):
+        w, l, d = split[first]
+        total = w + l + d
+        return {"games": total, "wins": w, "losses": l, "draws": d,
+                "winrate": round((w + 0.5 * d) / total, 4)
+                if total else None}
+
+    return {
+        "games": games, "wins": wins, "losses": losses,
+        "draws": draws,
+        "winrate": round((wins + 0.5 * draws) / games, 4),
+        "ci_low": ci_low, "ci_high": ci_high,
+        "draw_rate": round(draws / games, 4),
+        "avg_turns": round(turns_total / games, 2),
+        "first": _split(True), "second": _split(False),
+    }
+
+
+def composite_score(opponents):
+    """綜合分：vs 隨機與 vs 啟發式勝率平均（缺一用另一，
+    皆缺回 None）。vs 快照不入分（快照會換、不可跨期比）。"""
+    rates = []
+    for key in ("random", "heuristic"):
+        entry = (opponents or {}).get(key) or {}
+        rate = entry.get("winrate")
+        if isinstance(rate, (int, float)) \
+                and not isinstance(rate, bool) \
+                and math.isfinite(rate):
+            rates.append(float(rate))
+    if not rates:
+        return None
+    return round(sum(rates) / len(rates), 4)
+
+
+def verdict_for(record, previous):
+    """判讀（純函式）：回 {verdict, reason, delta}。
+    verdict: progress/stagnant/regress/baseline/unknown。"""
+    if not isinstance(record, dict) \
+            or record.get("composite") is None:
+        return {"verdict": "unknown",
+                "reason": "無有效評估結果，不判定", "delta": None}
+    if not isinstance(previous, dict) \
+            or previous.get("composite") is None:
+        snap = (record.get("opponents") or {}).get("snapshot") or {}
+        if snap.get("ci_low") is not None and snap["ci_low"] > 0.5:
+            return {"verdict": "progress", "delta": None,
+                    "reason": "首次基準；vs 凍結快照勝率 95%CI "
+                              "完全高於 50%，已強於快照"}
+        if snap.get("ci_high") is not None and snap["ci_high"] < 0.5:
+            return {"verdict": "regress", "delta": None,
+                    "reason": "首次基準；vs 凍結快照勝率 95%CI "
+                              "完全低於 50%，弱於快照"}
+        return {"verdict": "baseline", "delta": None,
+                "reason": "首次基準已建立，下次評估起可比對進步幅度"}
+    delta = round(record["composite"] - previous["composite"], 4)
+    cur_fp = (record.get("model") or {}).get("fingerprint")
+    prev_fp = (previous.get("model") or {}).get("fingerprint")
+    if cur_fp and prev_fp and cur_fp == prev_fp:
+        return {"verdict": "stagnant", "delta": delta,
+                "reason": "模型指紋與上次相同（權重未更新），"
+                          "勝率差異僅為噪音"}
+    snap = (record.get("opponents") or {}).get("snapshot") or {}
+    if snap.get("ci_low") is not None and snap["ci_low"] > 0.5:
+        return {"verdict": "progress", "delta": delta,
+                "reason": "vs 凍結快照勝率 95%CI 完全高於 50%，"
+                          "確定強於快照"}
+    if snap.get("ci_high") is not None and snap["ci_high"] < 0.5:
+        return {"verdict": "regress", "delta": delta,
+                "reason": "vs 凍結快照勝率 95%CI 完全低於 50%，"
+                          "確定弱於快照"}
+    if delta >= VERDICT_DELTA:
+        return {"verdict": "progress", "delta": delta,
+                "reason": f"綜合分較上次 +{delta * 100:.1f}pp"}
+    if delta <= -VERDICT_DELTA:
+        return {"verdict": "regress", "delta": delta,
+                "reason": f"綜合分較上次 {delta * 100:.1f}pp"}
+    return {"verdict": "stagnant", "delta": delta,
+            "reason": f"綜合分與上次差 {delta * 100:+.1f}pp，"
+                      "在噪音範圍內（門檻 ±3pp）"}
+
+
+VERDICT_LABELS = {
+    "progress": "進步", "stagnant": "停滯", "regress": "退步",
+    "baseline": "首次基準", "unknown": "無法判定",
+}
+
+
+# ---------- 歷史紀錄 ----------
+
+def history_path(base_dir=None):
+    return os.path.join(_base(base_dir), HISTORY_REL)
+
+
+def load_history(base_dir=None):
+    """讀歷史紀錄（舊到新）；缺檔回 []，壞行跳過不崩。"""
+    path = history_path(base_dir)
+    records = []
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and rec.get("opponents"):
+                    records.append(rec)
+    except OSError:
+        return []
+    return records
+
+
+def append_history(record, base_dir=None):
+    """append 一筆並保留最近 HISTORY_MAX_LINES 筆（原子重寫）。"""
+    path = history_path(base_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    records = load_history(base_dir)
+    records.append(record)
+    records = records[-HISTORY_MAX_LINES:]
+    tmp = path + f".tmp{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for rec in records:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    os.replace(tmp, path)
+    return path
+
+
+# ---------- 模型/buffer 上下文與快照 ----------
+
+def _file_info(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {"exists": False, "path": path, "size_bytes": None,
+                "mtime": None, "mtime_str": None}
+    return {"exists": True, "path": path, "size_bytes": st.st_size,
+            "mtime": st.st_mtime,
+            "mtime_str": time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))}
+
+
+def collect_context(base_dir=None, weights_path=None):
+    """模型檔/buffer/train_state 現況（只讀；缺檔明示不捏造）。"""
+    base = _base(base_dir)
+    try:
+        from shared_model import (buffer_path, load_buffer_arrays,
+                                  load_train_state,
+                                  weights_fingerprint, weights_path_for)
+        model_path = weights_path_for(base_dir=base,
+                                      weights_path=weights_path)
+        fingerprint = weights_fingerprint(model_path)
+        buf_path = buffer_path(base)
+        buffer_samples = None
+        buffer_cumulative = None
+        loaded = load_buffer_arrays(base_dir=base)
+        if loaded is not None:
+            _arrays, meta = loaded
+            buffer_samples = meta.get("samples")
+            buffer_cumulative = meta.get("cumulative_added")
+        train_state = load_train_state(base)
+    except Exception:
+        model_path = weights_path or os.path.join(
+            base, "data", "sv_eval_model_v2.pt")
+        fingerprint = None
+        buf_path = os.path.join(
+            base, "data", "sandbox_training_buffer.npz")
+        buffer_samples = buffer_cumulative = None
+        train_state = {}
+    model = _file_info(model_path)
+    model["fingerprint"] = fingerprint
+    buffer = _file_info(buf_path)
+    buffer["samples"] = buffer_samples
+    buffer["cumulative_added"] = buffer_cumulative
+    return {
+        "model": model,
+        "buffer": buffer,
+        "train_total_steps": train_state.get("total_steps")
+        if isinstance(train_state, dict) else None,
+    }
+
+
+def find_snapshot(base_dir=None):
+    """最新凍結備份（model_backups/ 或舊 .bak 慣例）；無回 None。
+    回 {path, label, mtime_str, fingerprint}。"""
+    base = _base(base_dir)
+    try:
+        from model_registry import list_model_options
+        from shared_model import weights_fingerprint
+        for option in list_model_options(base):
+            if not option.get("is_current"):
+                info = _file_info(option["path"])
+                return {"path": option["path"],
+                        "label": option.get("label")
+                        or os.path.basename(option["path"]),
+                        "mtime_str": info["mtime_str"],
+                        "fingerprint": weights_fingerprint(
+                            option["path"])}
+    except Exception:
+        pass
+    return None
+
+
+def freeze_snapshot(base_dir=None):
+    """把目前現役模型凍結為基準快照備份；回 {ok, path, error}。"""
+    base = _base(base_dir)
+    try:
+        from model_registry import backup_model_file, \
+            current_weights_path
+        src = current_weights_path(base)
+        if not os.path.isfile(src) or os.path.getsize(src) <= 0:
+            return {"ok": False, "path": None,
+                    "error": "尚無現役模型權重，無法凍結快照"}
+        path = backup_model_file(src, base_dir=base,
+                                 custom_name="基準快照")
+        if not path:
+            return {"ok": False, "path": None,
+                    "error": "快照備份失敗（來源檔不可讀）"}
+        return {"ok": True, "path": path, "error": None}
+    except Exception as e:
+        return {"ok": False, "path": None,
+                "error": f"凍結快照失敗：{e}"}
+
+
+def _dedupe_decks(named_decks, limit=14):
+    """14 套主流輪替：同 archetype 變體（名稱含 /）只取代表，
+    上限 14 套，固定順序供跨期可比。"""
+    seen = set()
+    decks, names = [], []
+    for name, cards in named_decks or []:
+        base_name = str(name).split("/")[0]
+        if base_name in seen or not cards:
+            continue
+        seen.add(base_name)
+        decks.append(list(cards))
+        names.append(str(name))
+        if len(decks) >= limit:
+            break
+    return decks, names
+
+
+def _load_benchmark_decks():
+    """真卡庫 14 套主流（Nai 本機）；失敗 raise 由呼叫端明示。"""
+    from invariant_audit import load_meta_decks
+    return _dedupe_decks(load_meta_decks())
+
+
+def run_model_progress(base_dir=None, games=DEFAULT_GAMES,
+                       seed=BENCH_SEED, decks=None, deck_names=None,
+                       model_policy=None, opponent_factories=None,
+                       snapshot_policy=None, db=None,
+                       progress_callback=None, save=True, now=None):
+    """一鍵基準評估：模型 vs 隨機/啟發式/凍結快照。
+
+    注入點（測試）：decks、model_policy、opponent_factories
+    （dict key->factory(game_seed)->policy，取代預設對手）、
+    snapshot_policy。未注入時走真卡庫 14 套 + 現役權重；
+    模型載入失敗回 ok=False 明示原因，不以啟發式冒充模型。
+    成功回 record dict（並 append 歷史，save=False 不寫）。
+    progress_callback(done, total, label)。
+    """
+    base = _base(base_dir)
+    games = games if isinstance(games, int) \
+        and not isinstance(games, bool) and games > 0 \
+        else DEFAULT_GAMES
+    context = collect_context(base)
+    notes = []
+
+    if decks is None:
+        try:
+            decks, deck_names = _load_benchmark_decks()
+        except Exception as e:
+            return {"ok": False,
+                    "error": f"主流牌組載入失敗：{e}（需真卡庫 "
+                             "cards.json）", "notes": notes}
+    decks = [list(d) for d in decks if d]
+    if not decks:
+        return {"ok": False, "error": "無可用牌組，不評估",
+                "notes": notes}
+    deck_names = list(deck_names or
+                      [f"牌組{i + 1}" for i in range(len(decks))])
+
+    snapshot_info = find_snapshot(base)
+    if model_policy is None:
+        # 真模型路徑：載入現役權重（+快照權重）
+        try:
+            if db is None:
+                from module_1_database import CardDatabase
+                db = CardDatabase()
+            from shared_model import load_shared_evaluator, \
+                make_model_greedy_policy
+            loaded = load_shared_evaluator(db, base_dir=base)
+            if not loaded.get("ok"):
+                return {"ok": False,
+                        "error": "模型載入失敗："
+                                 + str(loaded.get("fallback_reason")
+                                       or "原因未明"),
+                        "notes": notes}
+            model_policy = make_model_greedy_policy(
+                db, loaded["evaluator"])
+            if snapshot_info and snapshot_policy is None:
+                snap_loaded = load_shared_evaluator(
+                    db, base_dir=base,
+                    weights_path=snapshot_info["path"])
+                if snap_loaded.get("ok"):
+                    snapshot_policy = make_model_greedy_policy(
+                        db, snap_loaded["evaluator"])
+                else:
+                    notes.append(
+                        "凍結快照載入失敗，略過 vs 快照："
+                        + str(snap_loaded.get("fallback_reason")
+                              or "原因未明"))
+                    snapshot_info = None
+        except Exception as e:
+            return {"ok": False,
+                    "error": f"模型載入失敗：{e}", "notes": notes}
+
+    if opponent_factories is None:
+        from evolution import make_heuristic_greedy_policy
+        from train_eval import make_random_policy
+        heuristic = make_heuristic_greedy_policy()
+        opponent_factories = {
+            "random": lambda s: make_random_policy(
+                random.Random(s ^ 0x5EED)),
+            "heuristic": lambda s: heuristic,
+        }
+        if snapshot_policy is not None:
+            opponent_factories["snapshot"] = \
+                lambda s: snapshot_policy
+    elif snapshot_policy is not None \
+            and "snapshot" not in opponent_factories:
+        opponent_factories = dict(opponent_factories)
+        opponent_factories["snapshot"] = lambda s: snapshot_policy
+
+    if "snapshot" not in opponent_factories:
+        notes.append("尚無凍結舊快照（model_backups 無備份），"
+                     "本次只比隨機/啟發式；可先按「凍結目前模型"
+                     "為基準快照」，之後訓練再回來比對。")
+
+    order = [k for k in ("random", "heuristic", "snapshot")
+             if k in opponent_factories]
+    total_games = games * len(order)
+    done_games = [0]
+
+    def _progress(label):
+        def cb(done_in_matchup, _games):
+            if progress_callback is not None:
+                progress_callback(
+                    done_games[0] + done_in_matchup,
+                    total_games, label)
+        return cb
+
+    started = time.time()
+    opponents = {}
+    for key in order:
+        label = OPPONENT_LABELS.get(key, key)
+        opponents[key] = run_matchup(
+            decks, model_policy, opponent_factories[key],
+            games=games, seed=seed,
+            progress_callback=_progress(label))
+        done_games[0] += games
+
+    previous_list = load_history(base)
+    previous = previous_list[-1] if previous_list else None
+    record = {
+        "ok": True,
+        "time": time.strftime(
+            "%Y-%m-%d %H:%M:%S",
+            time.localtime(now if now is not None else time.time())),
+        "seed": seed,
+        "games_per_opponent": games,
+        "deck_count": len(decks),
+        "deck_names": deck_names,
+        "model": context["model"],
+        "buffer": context["buffer"],
+        "train_total_steps": context["train_total_steps"],
+        "snapshot": snapshot_info
+        if "snapshot" in opponents else None,
+        "opponents": opponents,
+        "composite": composite_score(opponents),
+        "elapsed_sec": round(time.time() - started, 1),
+        "notes": notes,
+    }
+    record["verdict"] = verdict_for(record, previous)
+    record["previous_time"] = previous.get("time") if previous \
+        else None
+    record["previous_composite"] = previous.get("composite") \
+        if previous else None
+    if save:
+        try:
+            append_history(record, base)
+        except Exception as e:
+            record["notes"] = notes + [f"歷史紀錄寫入失敗：{e}"]
+    return record
+
+
+# ---------- 顯示格式（純函式，UI 與測試共用） ----------
+
+def _pct(value):
+    return "—" if value is None else f"{value * 100:.1f}%"
+
+
+def format_progress_record(record):
+    """單次評估結果文字（表格列由 UI 另建，此為判讀摘要）。"""
+    if not isinstance(record, dict) or not record.get("ok"):
+        error = (record or {}).get("error") or "原因未明"
+        return f"模型進度評估未執行：{error}"
+    lines = []
+    verdict = record.get("verdict") or {}
+    label = VERDICT_LABELS.get(verdict.get("verdict"), "無法判定")
+    lines.append(f"判讀：{label}——{verdict.get('reason') or ''}")
+    lines.append(
+        f"綜合分（vs 隨機+啟發式平均）：{_pct(record.get('composite'))}"
+        + (f"（上次 {_pct(record.get('previous_composite'))}，"
+           f"{record.get('previous_time')}）"
+           if record.get("previous_composite") is not None
+           else "（無上次紀錄）"))
+    model = record.get("model") or {}
+    lines.append(
+        f"模型：{os.path.basename(model.get('path') or '?')}，"
+        f"更新 {model.get('mtime_str') or '未知'}，"
+        f"指紋 {model.get('fingerprint') or '未知'}")
+    buffer = record.get("buffer") or {}
+    samples = buffer.get("samples")
+    if samples is not None:
+        buffer_text = (f"buffer 樣本：{samples} 筆（累計加入 "
+                       f"{buffer.get('cumulative_added')} 筆）")
+    else:
+        buffer_text = "buffer 樣本：尚無/無法讀取（未跑沙盒或已隔離）"
+    if record.get("train_total_steps") is not None:
+        buffer_text += f"；訓練步數：{record['train_total_steps']}"
+    lines.append(buffer_text)
+    lines.append(
+        f"基準：seed {record.get('seed')}，每對手 "
+        f"{record.get('games_per_opponent')} 局，"
+        f"{record.get('deck_count')} 套牌組輪替，"
+        f"耗時 {record.get('elapsed_sec')} 秒")
+    for key in ("random", "heuristic", "snapshot"):
+        entry = (record.get("opponents") or {}).get(key)
+        if not entry:
+            continue
+        lines.append(
+            f"vs {OPPONENT_LABELS.get(key, key)}："
+            f"{entry.get('wins')}勝-{entry.get('losses')}敗-"
+            f"{entry.get('draws')}和，勝率 {_pct(entry.get('winrate'))}"
+            f"（95%CI {_pct(entry.get('ci_low'))}–"
+            f"{_pct(entry.get('ci_high'))}），"
+            f"和局率 {_pct(entry.get('draw_rate'))}，"
+            f"均 {entry.get('avg_turns')} 回合，"
+            f"先攻 {_pct((entry.get('first') or {}).get('winrate'))} / "
+            f"後攻 {_pct((entry.get('second') or {}).get('winrate'))}")
+    snapshot = record.get("snapshot")
+    if snapshot:
+        lines.append(f"凍結快照：{snapshot.get('label')}，"
+                     f"指紋 {snapshot.get('fingerprint') or '未知'}")
+    for note in record.get("notes") or []:
+        lines.append(f"註：{note}")
+    return "\n".join(lines)
+
+
+def format_progress_history(history, recent=20):
+    """歷史曲線文字：綜合分與 vs 啟發式勝率趨勢（舊到新）。"""
+    records = [r for r in (history or []) if isinstance(r, dict)]
+    if not records:
+        return ("尚無模型進度評估紀錄：按「一鍵評估模型進度」"
+                "建立首次基準，之後每次訓練後再評估比對。")
+    window = records[-recent:]
+    lines = [f"模型進度歷史（最近 {len(window)} 筆，"
+             f"共 {len(records)} 筆）："]
+    for rec in window:
+        verdict = (rec.get("verdict") or {}).get("verdict")
+        heur = ((rec.get("opponents") or {}).get("heuristic")
+                or {}).get("winrate")
+        lines.append(
+            f"  {rec.get('time')} 綜合 {_pct(rec.get('composite'))}"
+            f"／vs啟發式 {_pct(heur)}"
+            f"／{VERDICT_LABELS.get(verdict, '—')}"
+            f"（每對手 {rec.get('games_per_opponent')} 局）")
+    rates = [r.get("composite") for r in window]
+    blocks = "▁▂▃▄▅▆▇█"
+    valid = [r for r in rates if isinstance(r, (int, float))]
+    if len(valid) >= 2:
+        lo, hi = min(valid), max(valid)
+        span = (hi - lo) or 1.0
+        spark = "".join(
+            blocks[min(7, int((r - lo) / span * 8))]
+            if isinstance(r, (int, float)) else "·"
+            for r in rates)
+        lines.append(f"  綜合分趨勢：{spark}"
+                     f"（{_pct(valid[0])} → {_pct(valid[-1])}）")
+    return "\n".join(lines)
