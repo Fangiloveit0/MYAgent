@@ -11853,10 +11853,11 @@ class SVHeadlessEnv:
                     # leader_healed 監視 buff 可救活本應同歸
                     # 於盡的攻擊者，破壞同時結算。
                     self._heal_leader(p, attacker.atk)
-                if defender.drain and _def_dealt > 0:
-                    # 線E20：防禦者吸血同理（反擊傷害回復
-                    # 防禦方主戰者，量看防禦者攻擊力）
-                    self._heal_leader(opp, defender.atk)
+                # 線KZ255：吸血僅主動攻擊方觸發，防禦反擊
+                # 傷害不回復（官方術語表 Drain doesn't take
+                # effect when defending；Nai 2026-12-15 截圖
+                # 腐臭殭屍攻表裡偵探，防禦方誤回復）。推翻
+                # 線E20 防禦者吸血。能力傷害吸血 Step212 不動。
                 if defender_died and self._super_traits(attacker):
                     self._damage_leader(opp, 1)
                 self._cleanup_dead_both(p)
