@@ -267,9 +267,9 @@ class TestStep103A2SpellboostHandSingle(unittest.TestCase):
             _key_card(), trigger="evolve", owner=0)
         sb = _hand_card(env, "門檻增幅卡")
         self.assertEqual(sb.get("spellboost_count"), 4)
-        # 4 次基礎觸發 + 4 次門檻觸發（每次 +10）；
-        # 信仰上限 10 夾住（原斷言 44 為無上限舊行為）
-        self.assertEqual(env.faith_count[0], 10)
+        # 4 次基礎觸發（+1x4）+ 門檻分支 1 次（+10）=14；
+        # 線JZ255 Nai定版：信仰值無累計上限，不夾 10
+        self.assertEqual(env.faith_count[0], 14)
 
     def test_spellboost_single_no_target_noop(self):
         # 手牌無【魔力增幅時】卡時不發動、不報錯。

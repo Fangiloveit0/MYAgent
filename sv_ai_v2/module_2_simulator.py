@@ -1940,7 +1940,7 @@ class SVHeadlessEnv:
                         "is_faith": True,
                         "faith_source_id": _cid,
                         "type": "amulet", "cost": 0,
-                        "countdown": -1,
+                        "countdown": None,
                         "effects_v2": {
                             "target_mode": "none",
                             "keywords": [],
@@ -8138,8 +8138,10 @@ class SVHeadlessEnv:
             _necro_credit = thresh if ctype == "necromancy" else 0
             if ctype == "faith":
                 if not _grp_paid:
+                    # 線JZ255：信仰值無累計上限（Nai定版），
+                    # 消耗只夾下限0，不封頂。
                     self.faith_count[p] = max(
-                        0, min(10, self.faith_count[p] - thresh))
+                        0, self.faith_count[p] - thresh)
                     if _grp_key:
                         _group_cond_paid.add(_grp_key)
                 # 線B8：條件已消耗者抵扣同分支 gain_faith
@@ -10452,13 +10454,13 @@ class SVHeadlessEnv:
                     # Step217（Nai）：本回合連携只計入場
                     # 從者，連携數+N 不計入本回合。
                 elif atype == "gain_faith":
-                    # 信仰值範圍 0..10（覆寫 notes：信仰上限
-                    # 為10）；負值段（信仰值-10/-5）不足時
-                    # 夾在 0，不可為負。線B8：side=opp 作用
-                    # 於敵方信仰（原誤加自己）。
+                    # 線JZ255：信仰值無累計上限（Nai定版，
+                    # 可超過5/10持續累積；佔格計入領袖區
+                    # 上限5是另一件事）；負值段夾下限0。
+                    # 線B8：side=opp 作用於敵方信仰。
                     _fs = opp if act.get("side") == "opp" else p
                     self.faith_count[_fs] = max(
-                        0, min(10, self.faith_count[_fs] + val))
+                        0, self.faith_count[_fs] + val)
                 elif atype == "faith_random_split":
                     # Step99B：天晶的深淵（90034330）：將當前
                     # faith_count 隨機拆為 X+Y+Z。均勻隨機組合
@@ -10471,8 +10473,8 @@ class SVHeadlessEnv:
                     # 受 Z 傷。信仰值不消耗（原文未寫消耗）。
                     # rng 用 env.rng（determinized：clone 複製
                     # rng 狀態，同分支同拆分）。
-                    _faith = max(0, min(10, int(getattr(
-                        self, "faith_count", [0, 0])[p])))
+                    _faith = max(0, int(getattr(
+                        self, "faith_count", [0, 0])[p]))
                     # Step146：官方 Q&A 每點信仰獨立均勻分配
                     # 至三項（非 stars-and-bars 組合均勻）
                     _x = _y = _z = 0
@@ -10701,7 +10703,8 @@ class SVHeadlessEnv:
                                     "filter_name"] not in emblem.get(
                                     "name", ""):
                                 continue
-                            if emblem.get("countdown") is not None:
+                            if not emblem.get("is_faith") and \
+                                    emblem.get("countdown") is not None:
                                 emblem["countdown"] += val
                                 if val < 0 and \
                                         emblem["countdown"] <= 0:
@@ -12045,7 +12048,11 @@ class SVHeadlessEnv:
                 # 其謝幕曲亦晚於其他效果。僅快照內者遞減，結算中新獲得／
                 # 召喚者本回合不遞減；結算中已離場者跳過）。
                 for emblem in _turn_start_emblems:
-                    if emblem.get("countdown") is None:
+                    # 線JZ255：信仰非紋章、無倒數，整局常駐；
+                    # 舊實體 countdown=-1 亦不得遞減 expire。
+                    if emblem.get("is_faith") or \
+                            emblem.get("countdown") is None or \
+                            emblem.get("countdown", 0) < 0:
                         continue
                     if not any(e is emblem for e in self.emblems[a]):
                         continue

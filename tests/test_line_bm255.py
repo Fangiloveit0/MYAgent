@@ -86,7 +86,7 @@ class TestFaithEmblem(unittest.TestCase):
              "side": "opp"}])])
         self.fsm.register_cards([card])
         self.fsm._record_counter_card("x3", 0, "test")
-        self.assertEqual(self.fsm.faith_count, [10, 2])
+        self.assertEqual(self.fsm.faith_count, [99, 2])  # JZ255無上限
         spend = _card("x4", [_branch("fanfare", [
             {"action_type": "gain_faith", "value": -99}])])
         self.fsm.register_cards([spend])
@@ -105,7 +105,7 @@ class TestFaithEmblem(unittest.TestCase):
     def test_explicit_obs_overrides_faith(self):
         self.fsm.update_resources(
             {"faith_count": 4, "opp_faith_count": 99})
-        self.assertEqual(self.fsm.faith_count, [4, 10])
+        self.assertEqual(self.fsm.faith_count, [4, 99])  # JZ255無上限
         self.assertEqual(
             self.fsm.counter_confidence["faith"], "high")
         # 低信心值不覆寫
@@ -166,7 +166,7 @@ class TestApplySnapshot(unittest.TestCase):
             "opp_emblems": [{"name": "紋章：C"}],
             "evolve_count": 3, "opp_evolve_count": 2,
             "evolved_this_turn": True})
-        self.assertEqual(env.faith_count, [5, 10])
+        self.assertEqual(env.faith_count, [5, 99])  # JZ255無上限
         self.assertEqual([e["name"] for e in env.emblems[0]],
                          ["紋章：A", "紋章：B"])
         self.assertEqual(len(env.emblems[1]), 1)
