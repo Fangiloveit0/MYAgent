@@ -1400,8 +1400,14 @@ def _player_view(replay, snapshot, player) -> dict:
                    else info.get("faith"))
             emblems.append({
                 "name": faith_display_name(e.get("name"), _fv),
-                "short_name": _truncate(
-                    faith_display_name(e.get("name"), _fv), 16),
+                # 線KA255：短名先截裸名再組標籤，禁止截斷完整
+                # 顯示名（會切掉「信仰值」尾巴，UI 再補一次
+                # 造成「（信仰…（信仰值」重複）。短名上限18字。
+                "short_name": (
+                    "信仰：" + _truncate(faith_bare_name(
+                        e.get("name")) or "信仰", 10)
+                    + (f"（值{_int(_fv)}）"
+                       if _fv is not None else "")),
                 "is_faith": True,
                 "faith_value": (_int(_fv)
                                 if _fv is not None else None),
