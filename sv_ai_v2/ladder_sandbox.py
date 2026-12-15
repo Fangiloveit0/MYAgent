@@ -1582,7 +1582,7 @@ def run_round(state, db, meta_pool=None,
               workers=DEFAULT_SANDBOX_WORKERS,
               policy_mode="model", model_batch_size=None,
               collect_training=True,
-              training_samples_per_round=4096,
+              training_samples_per_round=8192,
               shared_model_info=None,
               weights_path=None) -> dict:
     """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
@@ -2910,7 +2910,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 sleeper=None, policy_mode="model",
                 weights_path=None,
                 model_batch_size=None, collect_training=True,
-                training_samples_per_round=4096) -> dict:
+                training_samples_per_round=8192) -> dict:
     """天梯沙盒整夜推演（同步，UI 放背景執行緒）。
 
     hours 為時長上限（預設 8 小時，睡覺運行）；max_rounds

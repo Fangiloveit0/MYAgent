@@ -2390,7 +2390,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                      extra_opponent_decks=None,
                      sandbox_replay_buffer: bool = True,
                      sandbox_buffer_base_dir: str = None,
-                     sandbox_buffer_max_samples: int = 8192,
+                     sandbox_buffer_max_samples: int = 16384,
                      sandbox_buffer_fraction: float = 0.25,
                      should_stop=None,
                      weights_path: str = None):
@@ -2459,7 +2459,10 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     構築）加入 targeted 對手輪替；sandbox_replay_buffer
     載入沙盒模型對局樣本，梯度 batch 混入
     sandbox_buffer_fraction 比例（預設 25%），與 MCTS
-    自我對局樣本共同更新同一權重。統計見
+    自我對局樣本共同更新同一權重。線KD255：載入上限
+    8192->16384（配 buffer 65536/每輪 8192），轉
+    Python float32 tuple 約 3KB/筆、常駐約 +24MiB，
+    換針對性訓練抽樣池加倍、減少同批樣本重複。統計見
     model._sandbox_feedback_info。
     Step114 使用者停止：should_stop() 回 True 時在
     episode／平行輪邊界提前結束訓練（不還原最佳快照、
