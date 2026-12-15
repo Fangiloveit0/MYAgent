@@ -152,9 +152,9 @@ class RewardSystemTest(unittest.TestCase):
         self.assertEqual(rs.outcome_reward(0, 0), 1.0)
         self.assertEqual(rs.outcome_reward(0, 1), -1.0)
         self.assertEqual(rs.outcome_reward(1, 1), 1.0)
-        self.assertEqual(rs.outcome_reward(-1, 0), -0.8)
-        self.assertEqual(rs.outcome_reward(-1, 1), -0.8)
-        self.assertEqual(rs.outcome_reward(None, 0), -0.8)
+        self.assertEqual(rs.outcome_reward(-1, 0), -1.0)
+        self.assertEqual(rs.outcome_reward(-1, 1), -1.0)
+        self.assertEqual(rs.outcome_reward(None, 0), -1.0)
 
     def test_shaping_symmetric_and_capped(self):
         for hp, boards in (((20, 5), (10, 0)), ((3, 20), (0, 30)),
@@ -192,14 +192,14 @@ class RewardSystemTest(unittest.TestCase):
             else:
                 self.assertLess(both["0"]["raw"], 0)
                 self.assertLess(both["1"]["raw"], 0)
-        # 勝局最差 > 和局最好 > 敗局最好 > 和局最差
-        # （和局 -0.8 接近敗局，Nai 2026-12-15 定版）
+        # 勝局最差 > 敗局最好 > 和局最好 > 和局最差
+        # （和局 -1 等同敗局+拖延扣分，Nai 2026-12-15 定版）
         worst_win = rs.value_target(0, 0, -0.15, 25)
         best_draw = rs.value_target(-1, 0, 0.15, 25)
         worst_draw = rs.value_target(-1, 0, -0.15, 25)
         best_loss = rs.value_target(1, 0, 0.15, 25)
         self.assertGreater(worst_win, best_draw)
-        self.assertGreater(best_draw, best_loss)
+        self.assertLess(best_draw, best_loss)
         self.assertLess(worst_draw, best_loss)
 
     def test_value_target_symmetric(self):

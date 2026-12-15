@@ -28,11 +28,11 @@ class TestB32(unittest.TestCase):
             env, t41.synthetic_db(), pool, sims=1)
         tree.root.children[158] = MCTSNode(1.0)
         self.assertIsNone(tree.request_leaf())
-        # 和局雙方各 -0.8，root/子節點不得拿到 +0.8
-        self.assertAlmostEqual(tree.root.value_sum, -0.8)
+        # 和局雙方各 -1，root/子節點不得拿到 +1
+        self.assertAlmostEqual(tree.root.value_sum, -1.0)
         self.assertAlmostEqual(
-            tree.root.children[158].value_sum, -0.8)
-        self.assertAlmostEqual(tree.result()[1], -0.8)
+            tree.root.children[158].value_sum, -1.0)
+        self.assertAlmostEqual(tree.result()[1], -1.0)
 
     def test_choose_bounds_mask_untrusted(self):
         votes = np.zeros(300)

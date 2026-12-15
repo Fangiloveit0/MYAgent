@@ -23,8 +23,9 @@ class TestF14(unittest.TestCase):
     def test_ordering_preserved(self):
         self.assertGreater(r.value_target(0,0,-0.25,20,0.02),
                            r.value_target(None,0,0.25,0))
-        self.assertGreater(r.value_target(None,0,0.25,0),
-                           r.value_target(1,0,0.25,20))
+        # KJ255 和局 -1 等同敗局：最好不高于敗局最好
+        self.assertLessEqual(r.value_target(None,0,0.25,0),
+                             r.value_target(1,0,0.25,20))
 
 if __name__=="__main__":
     unittest.main()
