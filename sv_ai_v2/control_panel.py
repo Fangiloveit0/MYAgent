@@ -8465,7 +8465,12 @@ class ControlPanel(QWidget):
             "CR 配對、"
             "CR<1500 淘汰填補）。"
             "每輪結束即時刷新排行榜（每 5 秒輪詢為備援）。"
-            "請確認 Windows 電源已設為永不睡眠。")
+            "請確認 Windows 電源已設為永不睡眠。"
+            # 線KE255：貪婪策略不產生訓練樣本、模型不會變強，
+            # 啟動即明示，避免長跑後才發現白跑。
+            + ("警告：貪婪策略不產生訓練樣本，模型不會變強；"
+               "要訓練請改選「模型（預設）」。"
+               if policy_mode != "model" else ""))
         self.sandbox_btn.setEnabled(False)
         if getattr(self, 'sandbox_model_combo', None) is not None:
             self.sandbox_model_combo.setEnabled(False)

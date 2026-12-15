@@ -59,8 +59,10 @@ DEFAULT_POLICY_MODE = "model"
 BUFFER_REL = os.path.join("data", "sandbox_training_buffer.npz")
 BUFFER_SCHEMA = 2  # Step215
 # 上限樣本數：float16 存 (32+216+120+120+246) 維約 1.5KB/樣本，
-# 32768 約 48MB，整夜運行不會無界累積（Step62 原則）。
-BUFFER_MAX_SAMPLES = 32768
+# 65536 約 92MiB，整夜運行不會無界累積（Step62 原則；
+# 線KD255 Nai 核准 32768->65536，配每輪 8192 維持
+# 樣本壽命約 8 輪、訓練步數打滿 64 步封頂）。
+BUFFER_MAX_SAMPLES = 65536
 # Step134 Gemini hydrogen 建議（已驗證採納）
 SANDBOX_LR = 3e-4
 # 模型線B2：lr/裁剪/損失權重單一來源。MAX_LR 為防呆上限
@@ -110,6 +112,29 @@ GUARD_OFF_STEPS = 10000   # 之後完全解除（空過懲罰保留）
 AWR_BETA = 0.5            # advantage 溫度
 AWR_W_MAX = 20.0          # 權重封頂防少數樣本主導
 EXPLORE_TEMPERATURE = 0.5  # 探索採樣溫度（90% argmax+10%採樣）
+# 線KE255：buffer 抽樣新近加權半衰期（buffer 長度比例）。
+# buffer 依時間序保存（append 保留最新），均勻抽樣使最新
+# 一輪樣本只佔 batch 的 1/8（4096/32768），舊策略/舊牌效
+# 樣本稀釋新訊號。半衰期 0.5 倍 buffer：最新一輪佔比
+# 約 21%、有效樣本比例約 0.87，溫和偏重新樣本不丟多樣性。
+RECENCY_HALF_LIFE_FRAC = 0.5
+
+
+def recency_weights(n, half_life_frac=RECENCY_HALF_LIFE_FRAC):
+    """時間序 buffer 的新近權重（純函式）：最新=1、往前
+    每 half_life_frac*n 筆減半。n<=0 回空陣列；壞半衰期
+    回退預設。回傳未正規化 float64 權重。"""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return np.zeros(0, dtype=np.float64)
+    if n <= 0:
+        return np.zeros(0, dtype=np.float64)
+    hl = _strict_float(half_life_frac)
+    if hl is None or not math.isfinite(hl) or hl <= 0:
+        hl = RECENCY_HALF_LIFE_FRAC
+    age = (n - 1 - np.arange(n, dtype=np.float64))
+    return np.power(0.5, age / (hl * n))
 TRAIN_STATE_REL = os.path.join("data", "sandbox_train_state.json")
 
 def guard_strength(total_steps=0) -> float:
@@ -348,8 +373,11 @@ def weighted_sample_indices(weights, k, rng=None) -> list:
     keys.sort(reverse=True)
     return sorted(i for _key, i in keys[:k])
 # 每輪最多抽樣存入的樣本數（2100 局/輪全存會瞬間洗掉
-# buffer 且寫檔過大；抽樣保留跨輪多樣性）。
-DEFAULT_SAMPLES_PER_ROUND = 4096
+# buffer 且寫檔過大；抽樣保留跨輪多樣性）。線KD255
+# Nai 核准 4096->8192：planned steps 8192/128=64，
+# 恰打滿 SANDBOX_MAX_TRAIN_STEPS 封頂，replay ratio
+# 維持 1.0；再往上步數封頂、樣本白存。
+DEFAULT_SAMPLES_PER_ROUND = 8192
 MAX_MODEL_BATCH_SIZE = 128
 DEFAULT_MODEL_BATCH_SIZE = 128  # Step249: 64->128 吃滿 GPU
 END_TURN_ACTION = 158
@@ -1373,23 +1401,12 @@ def load_training_samples(base_dir=None, path=None, limit=None,
     if _limit is not None and _limit < 0:
         _limit = None
     if _limit is not None and n > _limit:
-        # 線B26：rng 無 shuffle 原崩潰；回退 random 模組
-        # 線B33：rng.shuffle 拋錯/竄改索引（越界/字串/
-        # 重複/縮短）原崩潰或重複抽同筆；驗證須為
-        # 0..n-1 排列，否則回退 random 重洗。
-        _r = rng if callable(getattr(rng, "shuffle", None)) else random
-        try:
-            _r.shuffle(indices)
-            if len(indices) != n or any(
-                    isinstance(i, bool)
-                    or not isinstance(i, (int, np.integer))
-                    for i in indices) \
-                    or set(int(i) for i in indices) != set(range(n)):
-                raise ValueError("rng shuffle 非排列")
-        except Exception:
-            indices = list(range(n))
-            random.shuffle(indices)
-        indices = sorted(int(i) for i in indices[:max(0, _limit)])
+        # 線KE255：新近加權抽樣（buffer 時間序，最新樣本
+        # 優先），取代均勻 shuffle 使舊策略樣本稀釋新訊號。
+        # weighted_sample_indices 對壞 rng 已有防禦（無
+        # random 方法回退 random 模組、壞回傳值夾值）。
+        indices = weighted_sample_indices(
+            recency_weights(n), max(0, _limit), rng=rng)
     samples = []
     for i in indices:
         state = (arrays["g"][i].astype(np.float32),
@@ -1628,7 +1645,7 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
     batch_size = _safe_int(batch_size, 128)
     if batch_size <= 0: batch_size = 128
     # 線B25：batch 過大原以 min(batch,n) 整 buffer 一次
-    # forward（32768 筆）可能 OOM；夾 1024。
+    # forward（65536 筆）可能 OOM；夾 1024。
     batch_size = min(batch_size, 1024)
     seed = _safe_int(seed, 133)
     if steps is not None:
@@ -1684,6 +1701,10 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             (int(seed) + int(_cum) * 1000003
              + int(_state.get("total_steps") or 0)) % (2 ** 32))
         n = len(arrays["target"]); losses = []
+        # 線KE255：batch 新近加權（同 load_training_samples，
+        # 最新一輪樣本佔比由均勻 1/8 提升至約 21%）。
+        _rec_w = recency_weights(n)
+        _rec_p = _rec_w / _rec_w.sum()
         ent_c = entropy_coef(_state.get("total_steps") or 0)
         ess_list = []; _ev_z = []; _ev_v = []; _pl = []; _vl = []; _ent = []
         model.train()
@@ -1691,7 +1712,7 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             # 線E11：batch 內不放回抽樣（原 integers 放回，
             # 同一樣本單 batch 重複出現降低多樣性）。
             idx = rng.choice(n, size=min(batch_size, n),
-                             replace=False)
+                             replace=False, p=_rec_p)
             t = lambda k: torch.tensor(  # noqa: E731
                 arrays[k][idx].astype(np.float32), device=device)
             logits, v = model(t("g"), t("hand"), t("my_b"), t("opp_b"))
