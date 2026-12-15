@@ -305,21 +305,28 @@ QLabel#workflowLabel { color:#007aff; font-size:15px; font-weight:600; }
 QTabWidget::pane { background:#ffffff; border:1px solid #e5e5ea;
   border-radius:16px; top:-1px; padding:6px; }
 QTabBar::tab { background:#e9e9ee; color:#3a3a3c; padding:10px 22px;
-  border:none; border-radius:12px; margin:4px 3px; font-size:15px; }
+  border:none; border-radius:12px; margin:4px 3px; font-size:15px;
+  min-height:21px; }
 QTabBar::tab:selected { background:#007aff; color:#ffffff; font-weight:600; }
 QTabBar::tab:hover:!selected { background:#dcdce2; }
-QLineEdit, QTextEdit { background:#ffffff; color:#1c1c1e;
+QLineEdit { background:#ffffff; color:#1c1c1e;
   border:1px solid #d1d1d6; border-radius:12px; padding:10px 12px;
-  font-size:15px; selection-background-color:#007aff; }
+  font-size:15px; min-height:21px;
+  selection-background-color:#007aff; }
+QTextEdit { background:#ffffff; color:#1c1c1e;
+  border:1px solid #d1d1d6; border-radius:12px; padding:10px 12px;
+  font-size:15px; min-height:60px;
+  selection-background-color:#007aff; }
 QLineEdit:focus, QTextEdit:focus { border:2px solid #007aff; }
 QComboBox { background:#ffffff; color:#1c1c1e;
   border:1px solid #d1d1d6; border-radius:12px; padding:10px 12px;
-  font-size:15px; }
+  font-size:15px; min-height:21px; }
 QComboBox:focus { border:2px solid #007aff; }
 QTextEdit#logBox { font-family:Consolas,"Cascadia Mono",monospace;
   font-size:14px; background:#fbfbfd; }
 QPushButton { background:#e9e9ee; color:#1c1c1e; border:none;
-  border-radius:12px; padding:11px 22px; font-size:15px; }
+  border-radius:12px; padding:11px 22px; font-size:15px;
+  min-height:21px; }
 QPushButton:hover { background:#dcdce2; }
 QPushButton:pressed { background:#c7c7cc; }
 QPushButton:disabled { background:#e5e5ea; color:#aeaeb2; }
@@ -337,7 +344,7 @@ QHeaderView::section { background:#f2f2f7; color:#3a3a3c; padding:10px;
   border:none; border-right:1px solid #e5e5ea; font-weight:600;
   font-size:15px; }
 QProgressBar { background:#e5e5ea; border:none; border-radius:8px;
-  height:16px; text-align:center; color:#3a3a3c; font-size:13px; }
+  height:22px; text-align:center; color:#3a3a3c; font-size:13px; }
 QProgressBar::chunk { background:#007aff; border-radius:8px; }
 QScrollBar:vertical { background:#f2f2f7; width:12px; border:none; }
 QScrollBar::handle:vertical { background:#c7c7cc; border-radius:6px;
@@ -435,8 +442,13 @@ DARK_THEME_QSS = LIGHT_THEME_QSS
 WINDOW_SIZE = (1180, 820)
 WINDOW_MIN_SIZE = (960, 640)
 TABLE_COLUMN_WIDTHS = (100, 280, 260, 90, 440)
-TABLE_ROW_HEIGHT = 38
+TABLE_ROW_HEIGHT = 42
 BASE_FONT_SIZE = 15
+# 線KF255：控制項最小總高 = 行距(15*1.4=21)+垂直padding+border。
+# QSS min-height 為內容高（21），padding 另加；版面不得把按鈕/
+# 輸入框壓到此高度以下（Nai截圖藍條無字即被壓縮裁切）。
+CONTROL_TEXT_LINE_HEIGHT = 21
+CONTROL_MIN_TOTAL_HEIGHT = 43
 # Step64 沙盒展示尺寸：排行榜至少看得到約 11 列，其餘捲動
 SANDBOX_TABLE_MIN_HEIGHT = 440
 SANDBOX_LOG_MAX_HEIGHT = 170
@@ -4522,7 +4534,13 @@ class ControlPanel(QWidget):
                     self._build_status_tab, self._build_sandbox_tab,
                     self._build_live_tab)
         for build, label in zip(builders, TAB_LABELS):
-            self.tabs.addTab(build(), label)
+            page = build()
+            self._wrap_tab_labels(page)
+            # 線KF255：除沙盒（內部已有捲動區）外每頁包捲動區，
+            # 內容高於視窗/DPI縮放時捲動而非壓縮裁切控制項
+            if label != "6 天梯沙盒":
+                page = self._scrollable_tab(page)
+            self.tabs.addTab(page, label)
         layout = QVBoxLayout()
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(12)
@@ -4611,6 +4629,36 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         return layout
+
+    @staticmethod
+    def _scrollable_tab(page):
+        """線KF255：頁面包 QScrollArea（widgetResizable），
+        內容超出視窗高度時捲動，控制項不被版面壓縮裁切。"""
+        if QScrollArea is None:
+            return page
+        try:
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(page)
+            return scroll
+        except Exception:
+            return page
+
+    @staticmethod
+    def _wrap_tab_labels(page):
+        """線KF255：頁內所有 QLabel 開 wordWrap，長說明文字
+        折行完整顯示，不溢出右側被切。"""
+        if QLabel is None:
+            return
+        try:
+            labels = page.findChildren(QLabel)
+        except Exception:
+            return
+        for label in labels or []:
+            try:
+                label.setWordWrap(True)
+            except Exception:
+                pass
 
     @staticmethod
     def _section_label(text):
