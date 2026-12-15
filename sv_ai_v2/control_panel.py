@@ -482,7 +482,7 @@ REPLAY_TIMELINE_BOX_MIN_HEIGHT = 220
 REPLAY_TIMELINE_BOX_MAX_HEIGHT = 460
 # 彈窗訊息：標題/精選原因/步數 3 段，長名折行至 4-5 行；
 # 14px 字+padding 6+6，104 容 4 行完整（舊 80+15px 只容 3 行）
-REPLAY_MESSAGE_BOX_HEIGHT = 104
+REPLAY_MESSAGE_BOX_HEIGHT = 112
 
 
 def result_box_height_for_lines(lines):
@@ -4501,7 +4501,7 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
 
     def show_step(self):
         from sandbox_replay import (animation_frames,
-                                    format_replay_step,
+                                    format_replay_step_compact,
                                     replay_board_view,
                                     scaled_animation_ms)
         view = replay_board_view(self.replay, self.index)
@@ -4509,7 +4509,7 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
             view, layout=self.board_layout, fixed_rows=True)
         try:
             self.message_box.setPlainText(
-                format_replay_step(self.replay, self.index))
+                format_replay_step_compact(self.replay, self.index))
         except Exception:
             pass
         total = self._total()
@@ -8109,7 +8109,8 @@ class ControlPanel(QWidget):
         return text
 
     def _board_label(self, text, object_name, tooltip=None,
-                     collect=True, fixed_height=None):
+                     collect=True, fixed_height=None,
+                     no_wrap=False):
         label = QLabel(text)
         label.setObjectName(object_name)
         if fixed_height:
@@ -8118,7 +8119,9 @@ class ControlPanel(QWidget):
             except Exception:
                 pass
         try:
-            label.setWordWrap(True)
+            # 線KT255：信仰/紋章標籤不換行，寬度依內容，
+            # 防「信仰：古老天劍‧伊」截斷看不到信仰值
+            label.setWordWrap(not no_wrap)
         except Exception:
             pass
         try:
@@ -8343,7 +8346,8 @@ class ControlPanel(QWidget):
                     _etext if _etext == "紋章" or
                     _etext.startswith("信仰")
                     else "紋章：" + _etext,
-                    "emblemCard", tooltip=emblem.get("name"), collect=collect))
+                    "emblemCard", tooltip=emblem.get("name"),
+                    collect=collect, no_wrap=True))
             if not emblems:
                 extra_row.addWidget(self._board_label(
                     "", "boardDelta", collect=collect))

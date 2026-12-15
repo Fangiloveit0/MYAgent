@@ -3631,6 +3631,43 @@ class SVHeadlessEnv:
                     if self._card_has_last_words(c)]
         return pool
 
+    @staticmethod
+    def _restore_printed_identity(entry):
+        """線KT255：已破壞身分還原印刷效果/關鍵字。
+
+        謝幕曲召喚體（幽冥中尉/天陽使徒/庫倫特司/腐臭殭屍）
+        失去謝幕曲是該實例的場上狀態；其 card_data 分支已被
+        剝除，死亡入已破壞池後亡者召還拉回仍無謝幕曲
+        （Nai 回放 62 步幽冥中尉 1/1 戰鬥死亡未召喚）。
+        區域變更後能力還原印刷版：以覆寫本體 effects/keywords
+        覆蓋剝除殘留；手牌增益身材以 _buff_base 還原。
+        無覆寫者（token/變身）維持原樣，不臆測。"""
+        if not isinstance(entry, dict):
+            return entry
+        _base = entry.get("_buff_base") or entry.get(
+            "_deck_buff_base")
+        if isinstance(_base, dict):
+            if _base.get("atk") is not None:
+                entry["atk"] = _base["atk"]
+            if _base.get("hp") is not None:
+                entry["hp"] = _base["hp"]
+        entry.pop("_buff_base", None)
+        entry.pop("_deck_buff_base", None)
+        _name = entry.get("name")
+        _ov = find_override_by_name(_name) if _name else None
+        if _ov:
+            _ids = {str(x) for x in _ov.get("card_ids") or []}
+            _cid = str(entry.get("card_id")
+                       or entry.get("id") or "")
+            if not _ids or not _cid or _cid in _ids \
+                    or _cid in ("token", "generated"):
+                _fx = apply_override({}, _ov)
+                entry["effects_v2"] = _fx
+                entry["keywords"] = list(
+                    _fx.get("keywords") or [])
+                entry.pop("alt_form", None)
+        return entry
+
     def _summon_graveyard_copy(self, chosen, p) -> bool:
         """Step99A：將已破壞池卡片的複本召喚到 p 的戰場。
 
@@ -3642,7 +3679,8 @@ class SVHeadlessEnv:
         滿場回 False；成功回 True。複本為 dict 複本，不動墓地真卡。
         """
         self._ensure_state()
-        tpl = self._reset_cost_mods(dict(chosen))
+        tpl = self._restore_printed_identity(
+            self._reset_cost_mods(dict(chosen)))
         tpl.pop("_entered_field", None)  # Step175 複本重新進場
         for _k in ("evolved", "super_evolved", "silenced"):
             tpl.pop(_k, None)  # Step212D 複本原卡身分
@@ -4818,7 +4856,8 @@ class SVHeadlessEnv:
         for f in dead:
             self.graveyard[side] += 1
             self._ensure_state()
-            _gy_entry = dict(f.card_data or {})
+            _gy_entry = self._restore_printed_identity(
+                dict(f.card_data or {}))
             _gy_entry.pop("_graveyard_uncounted", None)
             self.graveyard_cards[side].append(_gy_entry)
             # Step136：亡者召還池只收「已被破壞的從者」。
@@ -4826,8 +4865,8 @@ class SVHeadlessEnv:
             # 皆 hp<=0 後經此清理）；捨棄、融合素材、燒牌、
             # 放逐、返回手牌不經此處，不入池。存複本並清
             # 費用修正，原始消費以 card_data.cost 為準。
-            _df_entry = self._reset_cost_mods(
-                dict(f.card_data or {}))
+            _df_entry = self._restore_printed_identity(
+                self._reset_cost_mods(dict(f.card_data or {})))
             for _k in ("evolved", "super_evolved", "silenced"):
                 _df_entry.pop(_k, None)  # Step212D 原卡身分
             _df_entry["_entered_field"] = True  # Step175 入過場
@@ -9649,8 +9688,10 @@ class SVHeadlessEnv:
                                     "同名召喚")
                                 continue
                             new_f = Follower(
-                                self._reset_cost_mods(dict(
-                                    context_follower.card_data)),
+                                self._restore_printed_identity(
+                                    self._reset_cost_mods(dict(
+                                        context_follower
+                                        .card_data))),
                                 summon_sick=True)
                             self.boards[p].append(new_f)
                             self._last_summoned.append(new_f)
@@ -10264,7 +10305,8 @@ class SVHeadlessEnv:
                                 == top]
                         chosen = pool[self.rng.randrange(
                             len(pool))]
-                        tpl = self._reset_cost_mods(dict(chosen))
+                        tpl = self._restore_printed_identity(
+                            self._reset_cost_mods(dict(chosen)))
                         tpl.pop("_entered_field", None)
                         for _k in ("evolved", "super_evolved",
                                    "silenced"):
