@@ -69,7 +69,7 @@ class TestLineKQ255(unittest.TestCase):
         self.assertIn("主流專用", ls.sandbox_mode_label("meta_only"))
 
     def test_meta_only_roster_only_14_representatives(self):
-        # 匯入牌組與變體都不進主流專用；名額設定不適用
+        # 匯入牌組與變體都不進主流專用；每職業20名分給2套=每套10副本共140
         path = os.path.join(self.base, "data", "decks", "匯入.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump({"name": "匯入牌組",
@@ -77,7 +77,7 @@ class TestLineKQ255(unittest.TestCase):
         state, _info = ls.create_sandbox_state(
             self.db, meta_pool=META, agents_per_class=20,
             base_dir=self.base, sandbox_mode="meta_only")
-        self.assertEqual(len(state["agents"]), 14)
+        self.assertEqual(len(state["agents"]), 140)
         self.assertEqual({a["origin"] for a in state["agents"]},
                          {"representative"})
         self.assertEqual(
@@ -100,7 +100,7 @@ class TestLineKQ255(unittest.TestCase):
         self.assertEqual(len(state["agents"]), 28)
         info = ls.ensure_roster(
             state, self.db, meta_pool=META, base_dir=self.base,
-            sandbox_mode="meta_only")
+            agents_per_class=2, sandbox_mode="meta_only")
         self.assertEqual(len(state["agents"]), 14)
         self.assertTrue(info["pruned"])
         self.assertTrue(all(
@@ -109,14 +109,14 @@ class TestLineKQ255(unittest.TestCase):
 
     def test_meta_only_no_elimination_cr_kept(self):
         state, _ = ls.create_sandbox_state(
-            self.db, meta_pool=META, base_dir=self.base,
-            sandbox_mode="meta_only")
+            self.db, meta_pool=META, agents_per_class=2,
+            base_dir=self.base, sandbox_mode="meta_only")
         for agent in state["agents"]:
             agent["cr"] = 1000.0
             agent["games"] = 100
         outcome = ls.eliminate_and_refill(
             state, self.db, meta_pool=META, base_dir=self.base,
-            sandbox_mode="meta_only")
+            agents_per_class=2, sandbox_mode="meta_only")
         self.assertEqual(outcome["eliminated"], [])
         self.assertEqual(len(state["agents"]), 14)
 
@@ -132,7 +132,7 @@ class TestLineKQ255(unittest.TestCase):
         self.assertTrue(result["ok"], result.get("error"))
         self.assertEqual(result["sandbox_mode"], "meta_only")
         self.assertEqual(result["eliminated_total"], 0)
-        self.assertEqual(len(result["state"]["agents"]), 14)
+        self.assertEqual(len(result["state"]["agents"]), 140)
         self.assertTrue(any("主流專用" in m for m in logs))
         # 獨立狀態檔：一般模式檔案未被建立/污染
         self.assertTrue(os.path.exists(
