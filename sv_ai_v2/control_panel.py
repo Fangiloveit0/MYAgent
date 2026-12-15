@@ -327,6 +327,9 @@ QComboBox { background:#ffffff; color:#1c1c1e;
 QComboBox:focus { border:2px solid #007aff; }
 QTextEdit#logBox { font-family:Consolas,"Cascadia Mono",monospace;
   font-size:14px; background:#fbfbfd; }
+/* 線KS255：回放彈窗訊息框字級/留白收斂，固定高內容完整顯示 */
+QTextEdit#replayMessage { font-size:14px; padding:6px 10px;
+  min-height:0px; background:#ffffff; }
 QPushButton { background:#e9e9ee; color:#1c1c1e; border:none;
   border-radius:12px; padding:11px 22px; font-size:15px;
   min-height:21px; }
@@ -461,6 +464,44 @@ SANDBOX_AGENTS_PER_CLASS_DEFAULT = 10
 SANDBOX_AGENTS_PER_CLASS_RANGE = (1, 100)  # Step69 上限 100/職業
 SANDBOX_AUTO_REFRESH_SEC = 5.0  # Step66 推演中自動刷新排行榜間隔
 SANDBOX_CR_PIE_THRESHOLD = 1800
+# 線KS255：回放文字框自動適高。logBox 14px 微軟正黑體行高約
+# 21-22px，QSS padding 10+10+border 2；舊 maxHeight=110 只容
+# 約 4 行，現場推演結果 5 視覺行第 5 行被裁一半+右滾輪
+# （Nai 2026-12-15 截圖）。框高依文件實際高度伸展，容得下
+# 不出滾輪，超過上限才捲動（不裁切半行假裝完整）。
+RESULT_BOX_LINE_HEIGHT = 22
+RESULT_BOX_VERTICAL_PADDING = 24
+SHOWCASE_BOX_MIN_HEIGHT = 6 * RESULT_BOX_LINE_HEIGHT + \
+    RESULT_BOX_VERTICAL_PADDING  # 156：結果文 4 段折行約 5-6 行
+SHOWCASE_BOX_MAX_HEIGHT = 280
+REPLAY_DETAIL_BOX_MIN_HEIGHT = SHOWCASE_BOX_MIN_HEIGHT
+REPLAY_DETAIL_BOX_MAX_HEIGHT = 340
+REPLAY_SUMMARY_BOX_MIN_HEIGHT = SHOWCASE_BOX_MIN_HEIGHT
+REPLAY_SUMMARY_BOX_MAX_HEIGHT = 340
+REPLAY_TIMELINE_BOX_MIN_HEIGHT = 220
+REPLAY_TIMELINE_BOX_MAX_HEIGHT = 460
+# 彈窗訊息：標題/精選原因/步數 3 段，長名折行至 4-5 行；
+# 14px 字+padding 6+6，104 容 4 行完整（舊 80+15px 只容 3 行）
+REPLAY_MESSAGE_BOX_HEIGHT = 104
+
+
+def result_box_height_for_lines(lines):
+    """結果框容納 lines 視覺行所需總高（純函式，可單測）。"""
+    try:
+        n = max(1, int(lines))
+    except Exception:
+        n = 1
+    return n * RESULT_BOX_LINE_HEIGHT + RESULT_BOX_VERTICAL_PADDING
+
+
+def fit_result_box_height(content_height, min_height, max_height):
+    """文件內容高夾進 [min,max]（純函式）：容得下全顯示，
+    超過上限才由滾輪捲動，不把最後一行裁一半。"""
+    try:
+        h = int(content_height)
+    except Exception:
+        h = int(min_height)
+    return max(int(min_height), min(int(max_height), h))
 
 # Step49C：分頁順序即 Nai 流程（匯入 → 針對性訓練 → 變體演進），
 # 資料庫/進度為輔助分頁置後。UI 與測試共用此常數，避免字串漂移。
@@ -2162,7 +2203,8 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
 
 def run_sandbox_showcase(manager=None, base_dir=None,
                          seed=None, policy_mode="model",
-                         selected_deck=None) -> dict:
+                         selected_deck=None,
+                         sandbox_mode="general") -> dict:
     """現場推演一局展示訓練成果（Step61，不存檔不改 CR）。
 
     Step160：selected_deck 給定時改以選取的已匯入牌組
@@ -2170,9 +2212,11 @@ def run_sandbox_showcase(manager=None, base_dir=None,
     """
     from ladder_sandbox import run_showcase_game
     db = getattr(manager, "db", None) if manager is not None else None
+    # 線KS255：傳訓練環境模式，主流專用只配主流代表
     return run_showcase_game(db=db, base_dir=base_dir, seed=seed,
                              policy_mode=policy_mode,
-                             selected_deck=selected_deck)
+                             selected_deck=selected_deck,
+                             sandbox_mode=sandbox_mode)
 
 
 def list_imported_decks_for_replay(base_dir=None, cards=None) -> list:
@@ -4187,8 +4231,12 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
         self.message_box = QTextEdit()
         try:
             self.message_box.setReadOnly(True)
+            self.message_box.setObjectName("replayMessage")
             # 線AJ254：訊息區固定高度，文字多寡不擠壓戰場
-            self.message_box.setFixedHeight(80)
+            # 線KS255：80px+15px字只容3行，標題/原因折行第4行
+            # 被裁；改 104px+14px字（replayMessage QSS）容4行
+            self.message_box.setFixedHeight(
+                REPLAY_MESSAGE_BOX_HEIGHT)
             self.message_box.setVerticalScrollBarPolicy(
                 Qt.ScrollBarPolicy.ScrollBarAlwaysOff
                 if Qt is not None else 1)
@@ -4758,11 +4806,86 @@ class ControlPanel(QWidget):
         box.setReadOnly(True)
         box.setObjectName("logBox")
         box.setPlaceholderText(placeholder)
+        try:
+            # 線KS255：依框寬折行（不橫向溢出/不出橫滾輪）
+            box.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+        except Exception:
+            pass
         if QFont is not None:
             try:
                 box.setFont(QFont("Consolas", 11))
             except Exception:
                 pass
+        return box
+
+    @staticmethod
+    def _resize_result_box(box, min_height, max_height):
+        """依文件實際高度調整框高（線KS255）。
+
+        文件高含折行後視覺行；加 QSS 垂直 padding/border。
+        stub/無 document 時只設下限，不崩。"""
+        if getattr(box, "_ks_resizing", False):
+            return int(min_height)
+        height = int(min_height)
+        try:
+            box._ks_resizing = True
+            doc = box.document()
+            viewport = box.viewport()
+            width = int(viewport.width())
+            if width > 0:
+                doc.setTextWidth(max(1, width - 24))
+            height = fit_result_box_height(
+                int(doc.size().height())
+                + RESULT_BOX_VERTICAL_PADDING,
+                min_height, max_height)
+        except Exception:
+            pass
+        finally:
+            try:
+                box._ks_resizing = False
+            except Exception:
+                pass
+        try:
+            box.setFixedHeight(height)
+        except Exception:
+            try:
+                box.setMinimumHeight(height)
+                box.setMaximumHeight(height)
+            except Exception:
+                pass
+        return height
+
+    @classmethod
+    def _auto_fit_result_box(cls, box, min_height, max_height):
+        """文字框自動適高：內容變/框寬變即重算（線KS255）。
+
+        取代舊 setMaximumHeight(110) 硬上限——那是文字被裁
+        一半+右滾輪根因。容得下不出滾輪，超上限才捲動。"""
+        try:
+            box.setMinimumHeight(int(min_height))
+            box.setMaximumHeight(int(max_height))
+        except Exception:
+            pass
+        try:
+            if Qt is not None:
+                box.setVerticalScrollBarPolicy(
+                    Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+                box.setHorizontalScrollBarPolicy(
+                    Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        except Exception:
+            pass
+        resize = lambda *_a: cls._resize_result_box(
+            box, min_height, max_height)
+        try:
+            box.textChanged.connect(resize)
+        except Exception:
+            pass
+        try:
+            box.document().documentLayout() \
+                .documentSizeChanged.connect(resize)
+        except Exception:
+            pass
+        resize()
         return box
 
     @staticmethod
@@ -7178,10 +7301,10 @@ class ControlPanel(QWidget):
         # （淘汰與填補）不再被現場推演結果覆寫。
         self.sandbox_showcase_box = self._result_box(
             "現場推演結果將顯示在這裡")
-        try:
-            self.sandbox_showcase_box.setMaximumHeight(110)
-        except Exception:
-            pass
+        # 線KS255：自動適高（舊 max110 裁第5行一半+滾輪）
+        self._auto_fit_result_box(
+            self.sandbox_showcase_box,
+            SHOWCASE_BOX_MIN_HEIGHT, SHOWCASE_BOX_MAX_HEIGHT)
         layout.addWidget(self.sandbox_showcase_box)
         replay_row = QHBoxLayout()
         replay_label = QLabel("精選對局")
@@ -7344,10 +7467,10 @@ class ControlPanel(QWidget):
         self.sandbox_replay_box = self._result_box(
             "按「現場推演一局」或選取精選對局後，逐步回放"
             "明細將顯示在這裡")
-        try:
-            self.sandbox_replay_box.setMaximumHeight(110)
-        except Exception:
-            pass
+        self._auto_fit_result_box(
+            self.sandbox_replay_box,
+            REPLAY_DETAIL_BOX_MIN_HEIGHT,
+            REPLAY_DETAIL_BOX_MAX_HEIGHT)
         layout.addWidget(self.sandbox_replay_box)
         # Step112B：單局摘要＋回放統計、事件時間線（檢核用文字呈現）
         summary_title = QLabel("單局摘要與回放統計")
@@ -7355,20 +7478,20 @@ class ControlPanel(QWidget):
         layout.addWidget(summary_title)
         self.sandbox_replay_summary_box = self._result_box(
             "選取對局後，單局摘要與回放統計將顯示在這裡")
-        try:
-            self.sandbox_replay_summary_box.setMaximumHeight(110)
-        except Exception:
-            pass
+        self._auto_fit_result_box(
+            self.sandbox_replay_summary_box,
+            REPLAY_SUMMARY_BOX_MIN_HEIGHT,
+            REPLAY_SUMMARY_BOX_MAX_HEIGHT)
         layout.addWidget(self.sandbox_replay_summary_box)
         timeline_title = QLabel("事件時間線")
         timeline_title.setObjectName("sectionLabel")
         layout.addWidget(timeline_title)
         self.sandbox_replay_timeline_box = self._result_box(
             "選取對局後，事件時間線將顯示在這裡")
-        try:
-            self.sandbox_replay_timeline_box.setMaximumHeight(220)
-        except Exception:
-            pass
+        self._auto_fit_result_box(
+            self.sandbox_replay_timeline_box,
+            REPLAY_TIMELINE_BOX_MIN_HEIGHT,
+            REPLAY_TIMELINE_BOX_MAX_HEIGHT)
         layout.addWidget(self.sandbox_replay_timeline_box)
         content.setLayout(layout)
         tab_layout = QVBoxLayout()
@@ -7504,7 +7627,8 @@ class ControlPanel(QWidget):
                 outcome = run_sandbox_showcase(
                     manager=self._deck_manager,
                     base_dir=self.base_dir,
-                    selected_deck=selected)
+                    selected_deck=selected,
+                    sandbox_mode=self._selected_sandbox_mode())
             except Exception as e:
                 outcome = {"ok": False, "error": str(e),
                            "guidance": "請確認卡池/主流構築完整",
@@ -7535,7 +7659,8 @@ class ControlPanel(QWidget):
             try:
                 outcome = run_sandbox_showcase(
                     manager=self._deck_manager,
-                    base_dir=self.base_dir)
+                    base_dir=self.base_dir,
+                    sandbox_mode=self._selected_sandbox_mode())
             except Exception as e:  # 背景失敗明示不崩 UI
                 outcome = {"ok": False, "error": str(e),
                            "guidance": "請確認卡池/主流構築完整",

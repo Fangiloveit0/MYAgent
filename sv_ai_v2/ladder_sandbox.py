@@ -2772,8 +2772,20 @@ def format_sandbox_summary(result) -> str:
 # 現場推演展示（Step61）
 # ------------------------------------------------------------------
 
-def _showcase_pair(state):
-    """挑現場推演雙方：全體第 1 名 vs 次高且優先不同職業。"""
+def _is_meta_representative(agent) -> bool:
+    """主流代表構築（14 套）：origin=representative。
+
+    線KS255：主流專用現場推演/配對只選代表，不選匯入
+    牌組（user_imported）與變體（generated_*/variant）。"""
+    return isinstance(agent, dict) and \
+        agent.get("origin") == "representative"
+
+
+def _showcase_pair(state, sandbox_mode=None):
+    """挑現場推演雙方：全體第 1 名 vs 次高且優先不同職業。
+
+    線KS255：meta_only 只在主流代表中挑（狀態檔混入匯入/
+    變體亦排除）；一般模式維持原行為。"""
     rows = leaderboard(state)
     if len(rows) < 2:
         return None
@@ -2781,10 +2793,16 @@ def _showcase_pair(state):
              if isinstance(a, dict) and a.get("id") is not None}
     # 線F33：無 id/壞名單排第一原整局展示失敗，跳過挑
     # 下一名有效 AI（同 id 只取首名避免自己打自己）。
+    mode = parse_sandbox_mode(
+        sandbox_mode if sandbox_mode is not None
+        else (state or {}).get("sandbox_mode"))
     valid = []
     _seen = set()
     for row in rows:
         cand = by_id.get(row["id"])
+        if mode == SANDBOX_MODE_META_ONLY and \
+                not _is_meta_representative(cand):
+            continue
         if cand is not None and row["id"] not in _seen:
             _seen.add(row["id"])
             valid.append(cand)
@@ -2795,7 +2813,8 @@ def _showcase_pair(state):
     for row in rows[1:]:
         cand = by_id.get(row["id"])
         if cand is not None and _safe_int(cand.get("class_id")) != \
-                _safe_int(top.get("class_id")):
+                _safe_int(top.get("class_id")) and \
+                cand.get("slug") != top.get("slug"):
             opponent = cand
             break
     if opponent is None:
@@ -2807,7 +2826,8 @@ def _showcase_pair(state):
 
 def similar_cr_candidates(state, target_cr,
                           exclude_fingerprint=None,
-                          window=100.0, min_candidates=3):
+                          window=100.0, min_candidates=3,
+                          sandbox_mode=None):
     """Step160：相近段位候選（|CR 差| <= window）。
 
     候選不足 min_candidates 時逐步放寬窗寬（100→200→400→
@@ -2817,11 +2837,17 @@ def similar_cr_candidates(state, target_cr,
     # 線F33：CR 缺失/壞值原以 0 計或崩潰、target NaN 回空
     # 候選、負/NaN window 與壞 min_candidates 行為混亂；
     # 統一安全正規化（CR 回退起始分 1500 與排行榜一致）。
+    mode = parse_sandbox_mode(
+        sandbox_mode if sandbox_mode is not None
+        else (state or {}).get("sandbox_mode"))
     agents = [a for a in (state or {}).get("agents") or []
               if isinstance(a, dict)
               and not (exclude_fingerprint
                        and a.get("fingerprint")
-                       == exclude_fingerprint)]
+                       == exclude_fingerprint)
+              # 線KS255：主流專用配對對手只選主流代表
+              and (mode != SANDBOX_MODE_META_ONLY
+                   or _is_meta_representative(a))]
     window = max(0.0, _safe_float(window, 100.0))
     target_cr = _safe_float(target_cr, INITIAL_CR)
     min_candidates = max(1, _safe_int(min_candidates, 3))
@@ -2839,14 +2865,16 @@ def similar_cr_candidates(state, target_cr,
 
 
 def pick_random_similar_cr_opponent(state, target_cr, rng=None,
-                                    exclude_fingerprint=None):
+                                    exclude_fingerprint=None,
+                                    sandbox_mode=None):
     """Step160：隨機挑一名相近段位對手。
 
     回 (agent, 窗寬, 候選數)；無候選回 (None, 窗寬, 0)。
     """
     rng = rng or random.Random()
     cands, width = similar_cr_candidates(
-        state, target_cr, exclude_fingerprint=exclude_fingerprint)
+        state, target_cr, exclude_fingerprint=exclude_fingerprint,
+        sandbox_mode=sandbox_mode)
     if not cands:
         return None, width, 0
     return rng.choice(cands), width, len(cands)
@@ -2872,9 +2900,10 @@ def format_showcase_summary(result) -> str:
         else "貪婪策略" + (
             f"（模型降級：{result['model_fallback']}）"
             if result.get("model_fallback") else ""))
+    _mode_label = sandbox_mode_label(result.get("sandbox_mode"))
     lines = [
-        f"現場推演一局（展示訓練成果，雙方同{strategy}對局，"
-        "不影響 CR/名單）：",
+        f"現場推演一局（展示訓練成果，{_mode_label}，"
+        f"雙方同{strategy}對局，不影響 CR/名單）：",
         f"  {a.get('class_name')} {a.get('name')}"
         f"（CR {_safe_float(a.get('cr'), INITIAL_CR):.0f}） vs "
         f"{b.get('class_name')} {b.get('name')}"
@@ -2915,7 +2944,8 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
                       base_dir=None, seed=None, policy=None,
                       evaluator=None, save=False,
                       a_is_first=True, policy_mode="model",
-                      selected_deck=None) -> dict:
+                      selected_deck=None,
+                      sandbox_mode=None) -> dict:
     """現場推演一局展示訓練成果（Step61）。
 
     以目前沙盒排行榜第 1 名對次高名（優先不同職業）
@@ -2924,13 +2954,20 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
     data/sandbox_replays.json）。尚無沙盒狀態時以主流
     池前兩套構築建立臨時族群挑選（不寫沙盒狀態檔）。
     失敗明示 error/guidance，不捏造對局。
+    線KS255：sandbox_mode=meta_only 讀主流專用狀態檔且
+    雙方只選 14 套主流代表（不選匯入牌組/變體；選取匯入
+    牌組配對時對手亦只選代表）；一般模式維持原行為。
     """
+    mode = parse_sandbox_mode(
+        sandbox_mode if sandbox_mode is not None
+        else (state or {}).get("sandbox_mode"))
     result = {"ok": False, "outcome": 0, "replay": None,
               "agent_a": None, "agent_b": None, "turns": None,
               "steps": 0, "saved_path": None,
               "policy_mode_effective": None,
               "model_device": None, "model_fingerprint": None,
               "model_fallback": None, "match": None,
+              "sandbox_mode": mode,
               "error": None, "guidance": None, "text": ""}
     if db is None:
         try:
@@ -2942,7 +2979,7 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
             result["text"] = format_showcase_summary(result)
             return result
     if state is None:
-        state = load_state(base_dir)
+        state = load_state(base_dir, sandbox_mode=mode)
     if state is None or len(state.get("agents") or []) < 2:
         if meta_pool is None:
             from evolution import load_meta_pool
@@ -2954,7 +2991,8 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
             result["text"] = format_showcase_summary(result)
             return result
         state, _info = create_sandbox_state(
-            db, meta_pool=meta_pool, rng=random.Random(seed))
+            db, meta_pool=meta_pool, rng=random.Random(seed),
+            sandbox_mode=mode)
     if selected_deck is not None:
         # Step160：選取已匯入牌組，隨機配相近段位對手。
         sel_ids = [str(i) for i in
@@ -2967,6 +3005,9 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
             return result
         sel_fp = deck_fingerprint(sel_ids)
         agents = state.get("agents") or []
+        if mode == SANDBOX_MODE_META_ONLY:
+            agents = [a for a in agents
+                      if _is_meta_representative(a)]
         matched = next((a for a in agents
                         if a.get("fingerprint") == sel_fp), None)
         if matched is not None:
@@ -2982,7 +3023,8 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
             pick_random_similar_cr_opponent(
                 state, target_cr,
                 rng=random.Random(seed),
-                exclude_fingerprint=sel_fp)
+                exclude_fingerprint=sel_fp,
+                sandbox_mode=mode)
         if opponent is None:
             result["error"] = "尚無可配對的相近段位對手"
             result["guidance"] = "請先啟動天梯沙盒推演建立族群"
@@ -3017,7 +3059,7 @@ def run_showcase_game(db=None, meta_pool=None, state=None,
             "candidates": cand_count,
         }
     else:
-        pair = _showcase_pair(state)
+        pair = _showcase_pair(state, sandbox_mode=mode)
         if pair is None:
             result["error"] = "沙盒 AI 不足 2 名，無法現場推演"
             result["guidance"] = "請先啟動天梯沙盒推演建立族群"
