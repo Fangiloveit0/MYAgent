@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""線KH255：和局懲罰 -0.8 定版（Nai 2026-12-15）。
+"""線KH255：和局懲罰定版（KH -0.8，KJ255 改 -1）（Nai 2026-12-15）。
 
 沙盒（shared_model）、一般訓練（module_4_brain）、
 針對性訓練（parallel_training）與 MCTS 終局值
 （module_4_brain outcome_reward）皆走 reward_system
-單一來源，三路 value_target 一致為 -0.8 基準。
+單一來源，三路 value_target 一致為 -1 基準。
 """
 import os, sys, unittest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -20,22 +20,22 @@ def _src(name):
 
 class TestKH255(unittest.TestCase):
     def test_draw_reward_locked(self):
-        self.assertEqual(rs.DRAW_REWARD, -0.8)
-        self.assertEqual(rs.outcome_reward(-1, 0), -0.8)
-        self.assertEqual(rs.outcome_reward(-1, 1), -0.8)
-        self.assertEqual(rs.outcome_reward(None, 0), -0.8)
-        # 敗局仍 -1，和局接近敗局但仍略高於敗局本體
+        self.assertEqual(rs.DRAW_REWARD, -1.0)
+        self.assertEqual(rs.outcome_reward(-1, 0), -1.0)
+        self.assertEqual(rs.outcome_reward(-1, 1), -1.0)
+        self.assertEqual(rs.outcome_reward(None, 0), -1.0)
+        # 和局等同敗局 -1
         self.assertEqual(rs.outcome_reward(1, 0), -1.0)
-        self.assertGreater(rs.DRAW_REWARD, rs.LOSS_REWARD)
-        self.assertIn("和-0.8", rs.REWARD_MECHANISM_HINT)
+        self.assertEqual(rs.DRAW_REWARD, rs.LOSS_REWARD)
+        self.assertIn("和-1", rs.REWARD_MECHANISM_HINT)
 
     def test_value_target_draw_near_loss(self):
-        # 無 shaping、回合 60（線KI255 上限）：-0.8 - 0.05 = -0.85
-        self.assertAlmostEqual(rs.value_target(-1, 0, 0.0, 60), -0.85)
-        self.assertAlmostEqual(rs.value_target(-1, 1, 0.0, 60), -0.85)
-        # 和局最好仍高於敗局最好、和局最差低於敗局最好
-        self.assertGreater(rs.value_target(-1, 0, 0.15, 1),
-                           rs.value_target(1, 0, 0.15, 40))
+        # 無 shaping、回合 60：-1 - 0.05 clamp 至 -1
+        self.assertAlmostEqual(rs.value_target(-1, 0, 0.0, 60), -1.0)
+        self.assertAlmostEqual(rs.value_target(-1, 1, 0.0, 60), -1.0)
+        # 和局最好低於敗局最好（拖延扣分）、和局最差 clamp -1
+        self.assertLess(rs.value_target(-1, 0, 0.15, 40),
+                        rs.value_target(1, 0, 0.15, 40))
         self.assertLess(rs.value_target(-1, 0, -0.15, 40),
                         rs.value_target(1, 0, 0.15, 40))
 

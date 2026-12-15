@@ -106,7 +106,7 @@ class TestF25(unittest.TestCase):
         self.assertNotIn("x勝", text)
 
     def test_hint_draw_not_claimed_exact_opposite(self):
-        # 和局雙方各扣 -0.8，非恰為相反數，提示不得誤述
+        # 和局雙方各扣 -1，非恰為相反數，提示不得誤述
         self.assertNotIn("恰為反方相反數", r.REWARD_MECHANISM_HINT)
         self.assertIn("雙方各扣", r.REWARD_MECHANISM_HINT)
 

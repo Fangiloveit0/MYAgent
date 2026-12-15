@@ -756,7 +756,7 @@ class _DeterminizedTree:
             if sim.done:
                 # Step55：終局值零和對稱，勝+1/敗-1/和0
                 leaf_val = outcome_reward(sim.winner, sim.active)
-                # 線B32：和局雙方各 -0.8（非零和），原 backprop
+                # 線B32：和局雙方各 -1（非零和），原 backprop
                 # 取負使 root 拿到 +0.8、搜尋偏好拖和；
                 # 和局對所有節點同值回傳，不取負。
                 self._backprop(
@@ -860,7 +860,7 @@ class _DeterminizedTree:
         # leaf_val 為 leaf_player（葉狀態 active）視角；path 每
         # 節點的 player 為 mover（root 為 root active），
         # value_sum 累積 mover 視角值（Step37A，見 request_leaf）。
-        # symmetric=True（和局 -0.8 雙方同值）不取負（線B32）。
+        # symmetric=True（和局 -1 雙方同值）不取負（線B32）。
         for n, player in reversed(path):
             n.visits += 1
             n.value_sum += leaf_val if symmetric \

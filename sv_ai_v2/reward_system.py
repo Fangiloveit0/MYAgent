@@ -4,7 +4,7 @@
 定義訓練 value target 的獎勵組成，正方（主方）與
 反方（對手）用同一套公式、各自視角計算：
 
-- 勝負獎勵：勝 +1、敗 -1、和 -0.8 雙方各扣防拖
+- 勝負獎勵：勝 +1、敗 -1、和 -1 雙方各扣防拖（等同敗局）
   （Step132 建、2026-12-15 Nai 定版加重；winner 不在 (0, 1) 視為和局）。
 - 血量差 shaping：0.15 * clamp(血量差/20, -1, 1)。
 - 場面 shaping：0.10 * clamp(場面攻防差/20, -1, 1)。
@@ -16,9 +16,9 @@
 勝負局各分量雙方互為相反數，raw 零和；和局 outcome
 與 efficiency 雙方同扣、非零和。target = clamp(raw,
 -1, 1) 夾入 value head 的 tanh 值域。shaping 不翻轉
-勝負語意：勝局最差 0.75 > 和局最好 -0.55 > 敗局
-最好 -0.75 > 和局最差 -1.00（clamp；和局接近敗局，
-劣勢方拖和不再划算，Nai 2026-12-15 定版）。
+勝負語意：勝局最差 0.75 > 敗局最好 -0.75 ≥ 和局最好
+（-1+shaping-拖延扣分）> 和局最差 -1.00（clamp；
+和局等同敗局，拖和完全不划算，Nai 2026-12-15 定版）。
 
 統計：empty_reward_stats/update_reward_stats 累計
 正/反方各分量平均與零和檢查（勝負局雙方平均總和
@@ -30,7 +30,7 @@ from numbers import Integral, Real
 
 WIN_REWARD = 1.0
 LOSS_REWARD = -1.0
-DRAW_REWARD = -0.8  # 和局雙方各扣（非零和；Nai 2026-12-15 定版，敗局 -1）
+DRAW_REWARD = -1.0  # 和局雙方各扣（非零和；Nai 2026-12-15 定版，等同敗局 -1）
 HP_SHAPING_WEIGHT = 0.15  # Step133 進攻加強
 BOARD_SHAPING_WEIGHT = 0.10  # Step133 進攻加強
 PASS_PENALTY = 0.02  # Step135 降至0.02且僅T>=4滿PP未用才扣（護控制牌）
@@ -43,7 +43,7 @@ STATE_SHAPING_CAP = round(HP_SHAPING_WEIGHT + BOARD_SHAPING_WEIGHT, 10)
 SHAPING_CAP = round(STATE_SHAPING_CAP + TURN_EFFICIENCY_WEIGHT, 10)
 
 REWARD_MECHANISM_HINT = (
-    "獎勵機制（正反方零和對稱）：勝+1／敗-1／和-0.8（雙方各扣防拖），"
+    "獎勵機制（正反方零和對稱）：勝+1／敗-1／和-1（雙方各扣防拖，等同敗局），"
     "加血量差 shaping（±0.15）、場面 shaping（±0.10）"
     "與回合效率獎勵（越早分勝負幅度越大，上限±0.10）；"
     "勝負分量雙方互為相反數（和局雙方各扣），同一套公式學習。")
@@ -96,7 +96,7 @@ def _valid_side(value) -> bool:
 
 
 def outcome_reward(winner, player) -> float:
-    """勝負獎勵（純函式）：勝 +1、敗 -1、和 -0.8。
+    """勝負獎勵（純函式）：勝 +1、敗 -1、和 -1。
 
     winner 不在 (0, 1)（同歸於盡/回合上限/未分勝負）
     一律和局，不把未分勝負誤判為敗（舊版 z 計算
@@ -293,7 +293,11 @@ def reward_breakdown(winner, player, hp, board_values, turn,
         shaping_value = _clamp(shaping, -STATE_SHAPING_CAP,
                                STATE_SHAPING_CAP)
     raw = outcome + shaping_value + efficiency
-    return {"outcome": outcome, "hp_shaping": hp_term,
+    _result = ("draws" if not _valid_side(winner)
+               or not _valid_side(player)
+               else "wins" if winner == player else "losses")
+    return {"outcome": outcome, "result": _result,
+            "hp_shaping": hp_term,
             "board_shaping": board_term,
             "efficiency": efficiency,
             "shaping": shaping_value,
@@ -303,7 +307,7 @@ def reward_breakdown(winner, player, hp, board_values, turn,
 def value_target(winner, player, shaping, turn, pass_penalty=0.0) -> float:
     """訓練樣本 value target（純函式）。
 
-    outcome(+1/-1/和-0.8) + 狀態 shaping(±0.25) +
+    outcome(+1/-1/和-1) + 狀態 shaping(±0.25) +
     回合效率(+0.10/-0.10、和局至 -0.05) - 空過懲罰，
     clamp 至 [-1, 1]。勝負局雙方 target 互為相反數
     （shaping 對稱、無空過懲罰前提下）。
@@ -358,10 +362,15 @@ def _update_side(stats_side, breakdown):
     # 線F23：outcome=inf 原計勝但總和以 0 累計，勝場
     # 與平均獎勵互相矛盾；非有限 outcome 以和局計。
     outcome = _finite(_safe_get(breakdown, "outcome"))
-    # 線KH255：和局 -0.8 與敗局 -1 以中點 -0.9 分界，
-    # 原 -0.5 門檻會把和局誤計敗局。
-    key = ("wins" if outcome > 0.5 else
-           "losses" if outcome < -0.9 else "draws")
+    # 線KJ255：和局 -1 與敗局 -1 同值，outcome 無法區分，
+    # 以 breakdown 的 result 欄位分類；舊格式無 result 時
+    # 以門檻回退（舊和局 -0.8 落 draws）。
+    _result = _safe_get(breakdown, "result")
+    if _result in ("wins", "losses", "draws"):
+        key = _result
+    else:
+        key = ("wins" if outcome > 0.5 else
+               "losses" if outcome < -0.9 else "draws")
     stats_side[key] = _safe_count(_safe_get(stats_side, key)) + 1
     for field in ("outcome", "hp_shaping", "board_shaping",
                   "efficiency", "raw", "target"):
