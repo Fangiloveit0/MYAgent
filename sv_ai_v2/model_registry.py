@@ -277,26 +277,41 @@ def format_model_options(options):
     return "\n".join(o["label"] for o in options)
 
 
-def is_deletable_backup(path, base_dir=None):
-    """Step121/CL255：data/model_backups/ 內 .pt 備份可刪/改名。
+# 線EU255：舊慣例備份（data/ 直屬，清單 list_model_options
+# 本就列出）：sv_eval_model_v2.bak-<時間>.pt 與
+# sv_eval_model_v2.pt.bak-<時間>。僅此精確 pattern 放行，
+# data/ 其他檔案（含現役）仍不可刪/改名。
+_LEGACY_BACKUP_RE = re.compile(
+    r"^sv_eval_model_v2(?:\.bak-.+\.pt|\.pt\.bak-.+)$",
+    re.IGNORECASE)
 
-    CL255 改名後檔名不再帶時間後綴，故資格由「時間命名」
-    放寬為備份目錄直屬 .pt（清單本就列出此類檔）；現役在
-    data/ 不在此目錄、路徑穿越 realpath 後目錄不符、symlink
-    一律拒絕，保護不變。
+
+def is_deletable_backup(path, base_dir=None):
+    """Step121/CL255/EU255：備份模型可刪/改名。
+
+    資格：data/model_backups/ 直屬 .pt（含 .bak-時間戳.pt），
+    或舊慣例 data/ 直屬 sv_eval_model_v2.bak-*.pt /
+    sv_eval_model_v2.pt.bak-*（EU255：Nai 實機兩檔此類，
+    原清單列出卻全灰刪不了）。現役、路徑穿越（realpath 後
+    目錄不符）、symlink、data/ 其他檔案一律拒絕。
     """
-    if not path:
+    if not path or os.path.islink(path):
         return False
     try:
         root = os.path.realpath(backup_dir(base_dir))
+        data_root = os.path.realpath(
+            os.path.join(_base(base_dir), "data"))
         target = os.path.realpath(path)
     except Exception:
         return False
     name = os.path.basename(target)
-    return (os.path.dirname(target) == root
-            and name.lower().endswith(".pt")
-            and bool(name[:-3].strip(" ."))
-            and not os.path.islink(path))
+    parent = os.path.dirname(target)
+    if parent == root:
+        return (name.lower().endswith(".pt")
+                and bool(name[:-3].strip(" .")))
+    if parent == data_root:
+        return bool(_LEGACY_BACKUP_RE.match(name))
+    return False
 
 
 def describe_model_file(path):
@@ -319,7 +334,7 @@ def delete_model_backup(path, base_dir=None, protected_paths=()):
         return {"ok": False, "error": "不可刪除現役或使用中的模型"}
     if not is_deletable_backup(path, base_dir):
         return {"ok": False,
-                "error": "只能刪除 data/model_backups/ 的備份模型"}
+                "error": "只能刪除備份模型（model_backups/ 或舊 .bak 備份）"}
     info = describe_model_file(path)
     try:
         os.remove(target)
@@ -332,8 +347,9 @@ def rename_model_backup(path, new_name, base_dir=None,
                         protected_paths=()):
     """線CL255：原地改名備份模型（下拉清單「改名」）。
 
-    僅 data/model_backups/ 直屬 .pt 可改（現役/舊 .bak-*/
-    穿越/symlink 拒絕）；名稱經 sanitize_custom_name 清洗
+    data/model_backups/ 直屬 .pt 與舊慣例 data/*.bak-*.pt
+    可改（EU255，舊備份改名同時移入 model_backups/，清單
+    才續列；現役/穿越/symlink 拒絕）；名稱經 sanitize_custom_name 清洗
     （非法字元/保留字拒絕明示、不默默改名），保留 .pt；
     重名（含大小寫不分）拒絕明示不加序號；改名的是沙盒
     選定模型時同步更新 selected 記錄指向新路徑。
@@ -348,13 +364,14 @@ def rename_model_backup(path, new_name, base_dir=None,
         return {"ok": False, "error": "不可改名現役或使用中的模型"}
     if not is_deletable_backup(path, base_dir):
         return {"ok": False,
-                "error": "只能改名 data/model_backups/ 的備份模型"}
+                "error": "只能改名備份模型（model_backups/ 或舊 .bak 備份）"}
     try:
         clean = sanitize_custom_name(new_name)
     except ValueError as e:
         return {"ok": False, "error": str(e)}
     if not clean:
         return {"ok": False, "error": "模型名稱不可空白"}
+    os.makedirs(backup_dir(base_dir), exist_ok=True)
     dst = os.path.join(backup_dir(base_dir), clean + ".pt")
     old_name = os.path.basename(target)
     if os.path.realpath(dst) == target:
@@ -437,7 +454,7 @@ def build_model_rows(options, base_dir=None, protected_paths=()):
         elif in_use:
             reason = "使用中（運行中）不可改名/刪除"
         elif not eligible:
-            reason = "僅 data/model_backups/ 的備份可改名/刪除"
+            reason = "僅備份模型可改名/刪除（現役除外）"
         else:
             reason = ""
         rows.append({
