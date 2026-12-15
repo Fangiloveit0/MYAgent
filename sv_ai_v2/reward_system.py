@@ -1,33 +1,28 @@
-"""Step55：正反方勝利獎勵機制（零和、雙方對稱）。
+"""Step55：正反方勝利獎勵機制（勝負零和、雙方對稱）。
 
-Nai 要求建立正反方勝利獎勵機制。本模組為純邏輯
-（不 import torch/brain/simulator），定義訓練 value
-target 的獎勵組成，正方（主方）與反方（對手）用同一
-套公式、各自視角計算：
+本模組為純邏輯（不 import torch/brain/simulator），
+定義訓練 value target 的獎勵組成，正方（主方）與
+反方（對手）用同一套公式、各自視角計算：
 
-- 勝負獎勵：勝 +1、敗 -1、和 0（winner 不在 (0, 1)
-  視為和局；模擬器同歸於盡/回合上限即和局）。
-- 血量差 shaping：0.10 * clamp((我方血量-對方血量)/20,
-  -1, 1)，領先血量小幅加分、落後扣分。
-- 場面 shaping：0.05 * clamp((我方場面攻防總和-對方)/20,
-  -1, 1)（沿用 Step3 場面價值 shaping）。
-- 回合效率獎勵：勝負符號 * 0.05 * clamp(1 - 終局回合/25,
-  0, 1)；越早分勝負幅度越大（快勝多得、快敗多扣、
-  拖到上限趨近 0），和局為 0（不獎勵拖和/速和）。
+- 勝負獎勵：勝 +1、敗 -1、和 -0.3 雙方各扣防拖
+  （Step132；winner 不在 (0, 1) 視為和局）。
+- 血量差 shaping：0.15 * clamp(血量差/20, -1, 1)。
+- 場面 shaping：0.10 * clamp(場面攻防差/20, -1, 1)。
+  狀態 shaping 合計夾 ±0.25，隨訓練步數衰減至 10%。
+- 回合效率：勝負符號 * 0.10 * clamp(1 - 終局回合/20,
+  0, 1)；和局額外 -0.05 * clamp(終局回合/40, 0, 1)
+  雙方各扣（拖和越久扣越多）。
 
-零和對稱性：每一分量對雙方恰好互為相反數
-（outcome/hp/board/efficiency 皆然），故 raw 總獎勵
-r(正方) = -r(反方) 恆成立；value target 再以奇函數
-clamp(raw, -1, 1) 夾入 value head 的 tanh 值域，
-clamp 後仍保持對稱。shaping 總幅度上限 0.20，遠小於
-勝負 ±1：勝局 target 必大於和局、和局必大於敗局，
-shaping 只在同勝負內區分贏得乾淨/輸得接近，不翻轉
-勝負語意（勝局最差 1-0.20=0.80 > 和局最好 0.15，
-因和局 efficiency=0；敗局最好 -0.80 < 和局最差 -0.15）。
+勝負局各分量雙方互為相反數，raw 零和；和局 outcome
+與 efficiency 雙方同扣、非零和。target = clamp(raw,
+-1, 1) 夾入 value head 的 tanh 值域。shaping 不翻轉
+勝負語意：勝局最差 0.75 > 和局最好 -0.05 > 和局
+最差 -0.60 > 敗局最好 -0.75。
 
 統計：empty_reward_stats/update_reward_stats 累計
-正/反方各分量與總獎勵平均、零和檢查（雙方平均總和
-應約 0），format_reward_summary 供 UI/訓練 log 顯示。
+正/反方各分量平均與零和檢查（勝負局雙方平均總和
+應約 0、含和局為負），format_reward_summary 供
+UI/訓練 log 顯示。
 """
 import math
 from numbers import Integral, Real
@@ -41,9 +36,9 @@ PASS_PENALTY = 0.02  # Step135 降至0.02且僅T>=4滿PP未用才扣（護控制
 TURN_EFFICIENCY_WEIGHT = 0.10  # Step132 加強
 MAX_TURNS = 40
 EFFICIENCY_HORIZON = 20  # 多數對局10回合內分勝負，效率以20回合遞減
-# state shaping（血量+場面）上限，沿用 Step3 的 ±0.15
+# state shaping（血量+場面）上限 ±0.25
 STATE_SHAPING_CAP = round(HP_SHAPING_WEIGHT + BOARD_SHAPING_WEIGHT, 10)
-# 全部 shaping（再加回合效率）上限 ±0.20
+# 全部 shaping（再加回合效率）上限 ±0.35
 SHAPING_CAP = round(STATE_SHAPING_CAP + TURN_EFFICIENCY_WEIGHT, 10)
 
 REWARD_MECHANISM_HINT = (
@@ -59,7 +54,22 @@ def _strict_float(value):
     # 只認 Real（涵蓋 numpy 數值、排除 np.bool_）。
     if isinstance(value, bool) or not isinstance(value, Real):
         return None
-    return float(value)
+    try:
+        return float(value)
+    except (OverflowError, ValueError):
+        # 線F31：超大整數（10**400）float() 原 OverflowError
+        # 使 hp/shaping/target/統計全路徑崩潰；飽和至有限
+        # 極值，後續 clamp/shaping 飽和語意不變。
+        return 1e308 if value > 0 else -1e308
+
+
+def _safe_get(obj, key, default=None):
+    # 線F31：損壞 dict 子類 get 拋錯原崩潰整輪統計/顯示
+    # （且 update 已部分累計留下不一致 stats）。
+    try:
+        return obj.get(key, default)
+    except Exception:
+        return default
 
 
 def _clamp(value, lo=-1.0, hi=1.0) -> float:
@@ -114,7 +124,8 @@ def _side_diff(values, player):
     try:
         mine = _strict_float(values[player])
         theirs = _strict_float(values[1 - player])
-    except (TypeError, IndexError, KeyError):
+    except Exception:
+        # 線F31：自訂序列 __getitem__ 拋 RuntimeError 原崩潰。
         return None
     if mine is None or theirs is None:
         return None
@@ -174,9 +185,16 @@ def board_value_of(boards, amulet_entities, side) -> float:
         # 原迭代鍵/字元捏造護符佔格。只認 list/tuple。
         try:
             entries = container[side]
-        except (TypeError, IndexError, KeyError):
+        except Exception:
+            # 線F31：自訂容器 __getitem__ 拋錯原崩潰整輪。
             return []
-        return entries if isinstance(entries, (list, tuple)) else []
+        if not isinstance(entries, (list, tuple)):
+            return []
+        try:
+            return list(entries)
+        except Exception:
+            # 線F31：list 子類 __iter__ 拋錯原崩潰整輪。
+            return []
 
     # 線F25：天文數字攻防（1e308）原加總 inf，場面差 inf
     # 使 shaping 歸 0 反轉語意；單實體貢獻夾 1000 保有限。
@@ -194,8 +212,8 @@ def board_value_of(boards, amulet_entities, side) -> float:
             total += min(max(0.0, _num(
                 _attr(f, "atk"))), 1000.0) + hp
     for e in _entries(amulet_entities):
-        card = e.get("card") if isinstance(e, dict) else None
-        hp = _num(card.get("hp")) \
+        card = _safe_get(e, "card") if isinstance(e, dict) else None
+        hp = _num(_safe_get(card, "hp")) \
             if isinstance(card, dict) else 0.0
         total += min(hp, 1000.0) if hp > 0 else 1.0
     return float(total)
@@ -219,25 +237,29 @@ def potential_shaping(prev_potential, next_potential, gamma=0.99) -> float:
 
 def turn_efficiency(winner, player, turn,
                     max_turns=MAX_TURNS) -> float:
-    """回合效率獎勵（對稱）：勝負符號 * 0.05 * 剩餘回合比。
+    """回合效率獎勵：勝負符號 * 0.10 * 剩餘回合比。
 
-    快勝多得、快敗多扣、拖到回合上限趨近 0；和局 0。
-    幅度上限 0.05，遠小於勝負 ±1，不會為了效率獎勵
-    放棄勝負（落後拖延最多省 0.05，贏下仍差約 2）。
+    快勝多得、快敗多扣、20 回合後趨近 0；和局雙方
+    各扣 -0.05 * 終局回合/max_turns（拖和防制）。
+    max_turns 合法正值時效率 horizon 不超過該上限。
     """
     if not _valid_side(player):
         return 0.0
     outcome = outcome_reward(winner, player)
     t = _strict_float(turn)
-    cap = float(EFFICIENCY_HORIZON)
-    if t is None:
+    if t is None or not math.isfinite(t):
         return 0.0
-    if cap <= 0 or not math.isfinite(t):
-        return 0.0
+    # 線F31：max_turns 參數原完全被忽略（傳 10/100 結果
+    # 相同）；合法正值時效率 horizon 不超過上限、和局
+    # 拖延扣分以該上限為分母，損壞值回預設 MAX_TURNS。
+    _mt = _strict_float(max_turns)
+    cap_max = _mt if _mt is not None and math.isfinite(_mt) \
+        and _mt > 0 else float(MAX_TURNS)
+    cap = min(float(EFFICIENCY_HORIZON), cap_max)
     t = max(0.0, t)
     remaining = _clamp(1.0 - t / cap, 0.0, 1.0)
     if not _valid_side(winner):  # 和局拖越久額外扣越多（雙方）
-        return -0.05 * _clamp(t / float(MAX_TURNS), 0.0, 1.0)
+        return -0.05 * _clamp(t / cap_max, 0.0, 1.0)
     sign = 1.0 if outcome > 0 else -1.0
     return sign * TURN_EFFICIENCY_WEIGHT * remaining
 
@@ -250,8 +272,8 @@ def reward_breakdown(winner, player, hp, board_values, turn,
     血量/場面 shaping 計，hp/board 分量仍以終局值
     呈現供統計對照）；未給定以終局 hp/board 計。
     回傳 {outcome, hp_shaping, board_shaping, efficiency,
-    shaping, raw, target}；raw 為零和總獎勵（雙方互為
-    相反數），target = clamp(raw, -1, 1) 為 value
+    shaping, raw, target}；勝負局 raw 雙方互為相反數
+    （和局雙方各扣非零和），target = clamp(raw, -1, 1) 為 value
     訓練目標（tanh 值域，clamp 為奇函數仍對稱）。
     """
     outcome = outcome_reward(winner, player)
@@ -280,9 +302,10 @@ def reward_breakdown(winner, player, hp, board_values, turn,
 def value_target(winner, player, shaping, turn, pass_penalty=0.0) -> float:
     """訓練樣本 value target（純函式）。
 
-    outcome(+1/-1/0) + 狀態 shaping(±0.15) + 回合效率
-    (±0.05)，clamp 至 [-1, 1]。雙方同狀態樣本 target
-    互為相反數（shaping 對稱前提下）。
+    outcome(+1/-1/和-0.3) + 狀態 shaping(±0.25) +
+    回合效率(+0.10/-0.10、和局至 -0.05) - 空過懲罰，
+    clamp 至 [-1, 1]。勝負局雙方 target 互為相反數
+    （shaping 對稱、無空過懲罰前提下）。
     """
     if not _valid_side(player):
         # 線F28：無效視角不加 shaping/pass 懲罰捏造 target。
@@ -296,10 +319,10 @@ def value_target(winner, player, shaping, turn, pass_penalty=0.0) -> float:
 
 
 def episode_rewards(winner, hp, board_values, turn) -> dict:
-    """一局雙方終局獎勵分解 {"0": ..., "1": ...}（零和）。
+    """一局雙方終局獎勵分解 {"0": ..., "1": ...}。
 
-    以終局血量/場面計 shaping；雙方 raw/target 互為
-    相反數，統計與 UI 顯示用。
+    以終局血量/場面計 shaping；勝負局雙方 raw/target
+    互為相反數（和局雙方各扣），統計與 UI 顯示用。
     """
     return {str(p): reward_breakdown(winner, p, hp,
                                      board_values, turn)
@@ -330,20 +353,20 @@ def _update_side(stats_side, breakdown):
     if not isinstance(stats_side, dict):
         return
     stats_side["games"] = _safe_count(
-        stats_side.get("games")) + 1
+        _safe_get(stats_side, "games")) + 1
     # 線F23：outcome=inf 原計勝但總和以 0 累計，勝場
     # 與平均獎勵互相矛盾；非有限 outcome 以和局計。
-    outcome = _finite(breakdown.get("outcome"))
+    outcome = _finite(_safe_get(breakdown, "outcome"))
     key = ("wins" if outcome > 0.5 else
            "losses" if outcome < -0.5 else "draws")
-    stats_side[key] = _safe_count(stats_side.get(key)) + 1
+    stats_side[key] = _safe_count(_safe_get(stats_side, key)) + 1
     for field in ("outcome", "hp_shaping", "board_shaping",
                   "efficiency", "raw", "target"):
         # 線F28：損壞 breakdown 天文數字原使總和溢位 inf，
         # 平均再歸 0；合法分量恆在 ±2 內，貢獻夾限且
         # 總和非有限時保留舊值。
-        _prev = _finite(stats_side.get(f"{field}_sum"))
-        _new = _prev + _clamp(_finite(breakdown.get(field)),
+        _prev = _finite(_safe_get(stats_side, f"{field}_sum"))
+        _new = _prev + _clamp(_finite(_safe_get(breakdown, field)),
                               -2.0, 2.0)
         stats_side[f"{field}_sum"] = _new \
             if math.isfinite(_new) else _prev
@@ -361,30 +384,30 @@ def update_reward_stats(stats, result) -> dict:
         return stats
     if not isinstance(result, dict):
         return stats
-    reward = result.get("reward")
+    reward = _safe_get(result, "reward")
     if not isinstance(reward, dict):
         return stats
     # 線F25：main_is_first=None/"false" 原以 falsy 翻轉主方
     # 視角，勝負統計對調；非 bool 視為損壞結果跳過。
-    _mif = result.get("main_is_first", True)
+    _mif = _safe_get(result, "main_is_first", True)
     if not isinstance(_mif, bool):
         return stats
     main_player = 0 if _mif else 1
-    main = reward.get(str(main_player)) or reward.get(main_player)
-    opp = reward.get(str(1 - main_player)) or reward.get(
-        1 - main_player)
+    main = _safe_get(reward, str(main_player)) or _safe_get(reward, main_player)
+    opp = _safe_get(reward, str(1 - main_player)) or _safe_get(
+        reward, 1 - main_player)
     if not isinstance(main, dict) or not isinstance(opp, dict):
         return stats
     # 線B21：損壞統計（games 字串、main 非 dict）原崩潰
     # 整輪訓練 log，改正規化後續累計。
-    stats["games"] = _safe_count(stats.get("games")) + 1
-    if not isinstance(stats.get("main"), dict):
+    stats["games"] = _safe_count(_safe_get(stats, "games")) + 1
+    if not isinstance(_safe_get(stats, "main"), dict):
         stats["main"] = empty_reward_stats()["main"]
-    if not isinstance(stats.get("opponent"), dict):
+    if not isinstance(_safe_get(stats, "opponent"), dict):
         stats["opponent"] = empty_reward_stats()["opponent"]
     _update_side(stats["main"], main)
     _update_side(stats["opponent"], opp)
-    turn = result.get("turn")
+    turn = _safe_get(result, "turn")
     if turn is not None:
         try:
             _t = _finite(turn, -1.0)
@@ -392,12 +415,18 @@ def update_reward_stats(stats, result) -> dict:
             # 回合上限 40，超過 100 視為損壞不計。
             if _t < 0 or _t > 100:
                 raise ValueError
-            stats["_turn_sum"] = _finite(
-                stats.get("_turn_sum")) + _t
+            # 線F31：損壞累計器（_turn_sum 天文/負值、
+            # _turn_games 與總局數矛盾）原使 avg_turn
+            # 變天文/負值/被稀釋；不一致先重置再累計。
+            _tg = _safe_count(_safe_get(stats, "_turn_games"))
+            _ts = _finite(_safe_get(stats, "_turn_sum"), -1.0)
+            if _tg == 0 or _tg > stats["games"] \
+                    or not 0 <= _ts <= 100 * _tg:
+                _tg, _ts = 0, 0.0
+            stats["_turn_sum"] = _ts + _t
             # 線B21：分母原用總局數，缺 turn 的局使
             # 平均終局回合被低估，改只計有 turn 的局。
-            stats["_turn_games"] = _safe_count(
-                stats.get("_turn_games")) + 1
+            stats["_turn_games"] = _tg + 1
             stats["avg_turn"] = round(
                 stats["_turn_sum"] / stats["_turn_games"], 2)
         except (TypeError, ValueError):
@@ -408,41 +437,46 @@ def update_reward_stats(stats, result) -> dict:
 def _side_averages(side) -> dict:
     if not isinstance(side, dict):
         return {"games": 0}
-    games = _safe_count(side.get("games"))
+    games = _safe_count(_safe_get(side, "games"))
     if not games:
         return {"games": 0}
     # 線F25：勝/敗/和原可大於局數（wins=2/games=1）矛盾顯示。
     # 線F28：各夾局數仍可合計 3 倍局數（1勝1敗1和/1局），
     # 依序以剩餘局數夾限；平均原可天文數字，夾 ±2。
-    _wins = min(_safe_count(side.get("wins")), games)
-    _losses = min(_safe_count(side.get("losses")), games - _wins)
-    _draws = min(_safe_count(side.get("draws")),
+    _wins = min(_safe_count(_safe_get(side, "wins")), games)
+    _losses = min(_safe_count(_safe_get(side, "losses")), games - _wins)
+    _draws = min(_safe_count(_safe_get(side, "draws")),
                  games - _wins - _losses)
     avg = {"games": games, "wins": _wins,
            "losses": _losses, "draws": _draws}
     for field in ("outcome", "hp_shaping", "board_shaping",
                   "efficiency", "raw", "target"):
         avg[f"avg_{field}"] = round(_clamp(
-            _finite(side.get(f"{field}_sum")) / games,
+            _finite(_safe_get(side, f"{field}_sum")) / games,
             -2.0, 2.0), 4)
     return avg
 
 
 def reward_stats_summary(stats) -> dict:
     """可序列化摘要：雙方各分量平均 + 零和檢查。"""
-    if not isinstance(stats, dict) \
-            or not _safe_count(stats.get("games")):
+    if not isinstance(stats, dict):
         return {"games": 0}
-    main = _side_averages(stats.get("main"))
-    opponent = _side_averages(stats.get("opponent"))
+    main = _side_averages(_safe_get(stats, "main"))
+    opponent = _side_averages(_safe_get(stats, "opponent"))
+    # 線F31：頂層 games 與雙方 games 矛盾（10 局但雙方
+    # 各 1 局）原摘要/顯示捏造局數、WLD 與局數不符；
+    # 以雙方一致的局數為準，不一致視損壞不捏造。
+    if not main.get("games") \
+            or main.get("games") != opponent.get("games"):
+        return {"games": 0}
     zero_sum = None
     if main.get("avg_raw") is not None \
             and opponent.get("avg_raw") is not None:
         zero_sum = round(main["avg_raw"] + opponent["avg_raw"], 4)
     # 線F25：avg_turn 原原樣透傳 NaN/字串，摘要寫入 JSON
     # 成非法字面；損壞/負值回 None 不捏造。
-    _avg_turn = _finite(stats.get("avg_turn"), -1.0)
-    return {"games": _safe_count(stats.get("games")),
+    _avg_turn = _finite(_safe_get(stats, "avg_turn"), -1.0)
+    return {"games": main["games"],
             "main": main,
             "opponent": opponent,
             # 線F28：天文數字 avg_turn 原透傳，超過 100 視損壞。
@@ -457,12 +491,18 @@ def format_reward_summary(stats) -> str:
     （reward_stats_summary），兩者皆可。
     """
     if not isinstance(stats, dict) \
-            or not _safe_count(stats.get("games")):
+            or not _safe_count(_safe_get(stats, "games")):
         return ""
-    summary = stats if "zero_sum_check" in stats \
+    try:
+        _is_summary = "zero_sum_check" in stats
+    except Exception:
+        return ""
+    summary = stats if _is_summary \
         else reward_stats_summary(stats)
-    main = summary.get("main") or {}
-    opponent = summary.get("opponent") or {}
+    if not _safe_count(_safe_get(summary, "games")):
+        return ""
+    main = _safe_get(summary, "main") or {}
+    opponent = _safe_get(summary, "opponent") or {}
     # 線F23：損壞摘要（avg_* 字串、avg_turn 字串/NaN）
     # 原格式化崩潰或印 nan；平均值壞即不顯示不捏造，
     # avg_turn/zero_sum 壞則省略該段。
@@ -470,11 +510,11 @@ def format_reward_summary(stats) -> str:
                    "avg_board_shaping", "avg_efficiency")
     if not isinstance(main, dict) \
             or not isinstance(opponent, dict) or any(
-                not isinstance(side.get(f), Real)
-                or isinstance(side.get(f), bool)
-                or not math.isfinite(side.get(f))
+                _strict_float(_safe_get(side, f)) is None
+                or not math.isfinite(_strict_float(_safe_get(side, f)))
                 # 線F28：直接摘要天文平均原原樣印，合法平均 ±2 內
-                or abs(side.get(f)) > 2.0
+                # 線F31：超大整數平均原 isfinite OverflowError 崩潰。
+                or abs(_strict_float(_safe_get(side, f))) > 2.0
                 for side in (main, opponent)
                 for f in _avg_fields):
         return ""
@@ -482,36 +522,35 @@ def format_reward_summary(stats) -> str:
     def _wld(side):
         # 線F28：直接傳入摘要 wins 原可超過局數原樣印
         # （999勝/1局）；依序以剩餘局數夾限。
-        _g = _safe_count(summary.get("games"))
-        _w = min(_safe_count(side.get("wins")), _g)
-        _l = min(_safe_count(side.get("losses")), _g - _w)
-        _d = min(_safe_count(side.get("draws")), _g - _w - _l)
+        _g = _safe_count(_safe_get(summary, "games"))
+        _w = min(_safe_count(_safe_get(side, "wins")), _g)
+        _l = min(_safe_count(_safe_get(side, "losses")), _g - _w)
+        _d = min(_safe_count(_safe_get(side, "draws")), _g - _w - _l)
         return f"{_w}勝{_l}敗{_d}和"
 
     text = (
-        f"獎勵統計（零和對稱，{_safe_count(summary.get('games'))} 局）："
-        f"正方平均總獎勵 {main['avg_raw']:+.3f}"
-        f"（勝負 {main['avg_outcome']:+.3f}、"
-        f"血量 {main['avg_hp_shaping']:+.3f}、"
-        f"場面 {main['avg_board_shaping']:+.3f}、"
-        f"回合效率 {main['avg_efficiency']:+.3f}；"
+        f"獎勵統計（零和對稱，{_safe_count(_safe_get(summary, 'games'))} 局）："
+        f"正方平均總獎勵 {_safe_get(main, 'avg_raw'):+.3f}"
+        f"（勝負 {_safe_get(main, 'avg_outcome'):+.3f}、"
+        f"血量 {_safe_get(main, 'avg_hp_shaping'):+.3f}、"
+        f"場面 {_safe_get(main, 'avg_board_shaping'):+.3f}、"
+        f"回合效率 {_safe_get(main, 'avg_efficiency'):+.3f}；"
         f"{_wld(main)}），"
-        f"反方平均總獎勵 {opponent['avg_raw']:+.3f}"
-        f"（勝負 {opponent['avg_outcome']:+.3f}、"
-        f"血量 {opponent['avg_hp_shaping']:+.3f}、"
-        f"場面 {opponent['avg_board_shaping']:+.3f}、"
-        f"回合效率 {opponent['avg_efficiency']:+.3f}；"
+        f"反方平均總獎勵 {_safe_get(opponent, 'avg_raw'):+.3f}"
+        f"（勝負 {_safe_get(opponent, 'avg_outcome'):+.3f}、"
+        f"血量 {_safe_get(opponent, 'avg_hp_shaping'):+.3f}、"
+        f"場面 {_safe_get(opponent, 'avg_board_shaping'):+.3f}、"
+        f"回合效率 {_safe_get(opponent, 'avg_efficiency'):+.3f}；"
         f"{_wld(opponent)}）")
-    _avg_turn = summary.get("avg_turn")
-    if isinstance(_avg_turn, Real) \
-            and not isinstance(_avg_turn, bool) \
-            and math.isfinite(_avg_turn) \
+    _avg_turn = _strict_float(_safe_get(summary, "avg_turn"))
+    if _avg_turn is not None and math.isfinite(_avg_turn) \
             and 0 <= _avg_turn <= 100:
         text += f"；平均終局回合 {_avg_turn:.1f}"
-    _zero = summary.get("zero_sum_check")
-    if isinstance(_zero, Real) \
-            and not isinstance(_zero, bool) \
-            and math.isfinite(_zero) and abs(_zero) <= 4.0:
+    _zero = _strict_float(_safe_get(summary, "zero_sum_check"))
+    if _zero is not None and math.isfinite(_zero) \
+            and abs(_zero) <= 4.0:
+        # 線F31：和局雙方各扣，總和為負屬正常，原「應約 0」
+        # 使全和局統計看似異常。
         text += (f"；零和檢查（雙方平均總和）"
-                 f"{_zero:+.3f}（應約 0）")
+                 f"{_zero:+.3f}（勝負局應約 0，和局為負）")
     return text

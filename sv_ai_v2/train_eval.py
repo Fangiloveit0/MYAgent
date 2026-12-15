@@ -80,7 +80,25 @@ def make_random_policy(rng: random.Random = None):
         if mask.shape != (ACTION_SIZE,):
             return 158
         legal = [int(i) for i in np.flatnonzero(mask > 0)]
-        return rng.choice(legal) if legal else 158
+        if not legal:
+            return 158
+        # 線F30：壞 rng 回非法動作/拋錯原直接回傳或崩潰整批，
+        # 違反 policy 回合法動作契約；退結束回合（合法時）
+        # 或首個合法動作。
+        try:
+            choice = rng.choice(legal)
+        except Exception:
+            choice = None
+        if isinstance(choice, bool):
+            choice = None
+        else:
+            try:
+                choice = operator.index(choice)
+            except TypeError:
+                choice = None
+        if choice in legal:
+            return choice
+        return 158 if 158 in legal else legal[0]
 
     return policy
 
@@ -178,8 +196,23 @@ def make_sampled_policy(evaluator, db, temperature: float = 0.7,
             scaled, nan=-745.0, posinf=0.0, neginf=-745.0), -745.0)
         probs = np.exp(scaled)
         probs /= probs.sum()
-        return int(rng.choices(
-            [int(a) for a in legal], weights=probs.tolist())[0])
+        # 線F30：壞 rng 回空清單原 IndexError 崩潰、回非法
+        # 動作原直接回傳；退貪婪 argmax（合法子集）。
+        try:
+            picked = rng.choices(
+                [int(a) for a in legal], weights=probs.tolist())[0]
+        except Exception:
+            picked = None
+        if isinstance(picked, bool):
+            picked = None
+        else:
+            try:
+                picked = operator.index(picked)
+            except TypeError:
+                picked = None
+        if picked is not None and picked in legal:
+            return int(picked)
+        return int(legal[int(np.argmax(scores[legal]))])
 
     return policy
 
@@ -288,8 +321,19 @@ def evaluate_policies(decks: list, policy_a, policy_b,
             env = SVHeadlessEnv(list(deck_first), list(deck_second))
             steps = 0
             while not env.done and steps < max_steps:
-                actor_is_a = (env.active == 0) == a_is_first
-                raw = policies[env.active](env, env.active)
+                # 線F30：env.active 越界/非整數原 policies[...]
+                # IndexError 崩潰整批評估；損壞狀態中止本局，
+                # 以未分勝負記和局（同 winner 損壞約定）。
+                _active = None
+                if not isinstance(env.active, bool):
+                    try:
+                        _active = operator.index(env.active)
+                    except TypeError:
+                        _active = None
+                if _active not in (0, 1):
+                    break
+                actor_is_a = (_active == 0) == a_is_first
+                raw = policies[_active](env, _active)
                 # 線B23：policy 回 None/NaN/字串/bool 原使
                 # int() 崩潰整批評估；非法動作比照 env 拒絕
                 # 路徑強制結束回合並計 a_illegal。
@@ -320,10 +364,18 @@ def evaluate_policies(decks: list, policy_a, policy_b,
             random.setstate(state)
         # 線F24：winner=True/False/0.0 原以 == 混入 (0,1)
         # 捏造勝負；只認嚴格整數 0/1，其餘記和局。
-        if not env.done or type(env.winner) is not int \
-                or env.winner not in (0, 1):
+        # 線F30：np.int64 winner 原被誤記和局（勝率灌水
+        # 0.5）；operator.index 嚴格整數（含 numpy）採信，
+        # bool 仍拒絕。
+        _winner = None
+        if not isinstance(env.winner, bool):
+            try:
+                _winner = operator.index(env.winner)
+            except TypeError:
+                _winner = None
+        if not env.done or _winner not in (0, 1):
             draws += 1
-        elif (env.winner == 0) == a_is_first:
+        elif (_winner == 0) == a_is_first:
             wins += 1
         else:
             losses += 1
@@ -483,6 +535,10 @@ def regression_test_operating_characteristics(
     _fin = _strict_count(final_games)
     final_games = max(stage1_games, _fin) if _fin is not None \
         else max(stage1_games, REGRESSION_FINAL_GAMES)
+    # 線F30：天文局數原 range/CDF 迴圈永不結束（校準
+    # 工具掛死）；明示上限，不靜默夾值捏造校準數字。
+    if stage1_games > 100_000 or final_games > 100_000:
+        raise ValueError("校準局數上限 100000")
     # 第一階段加跑：勝場 k 滿足 k/stage1 < stage1_winrate
     k1_max = max([k for k in range(stage1_games + 1)
                   if k / stage1_games < stage1_winrate],
@@ -554,9 +610,17 @@ def merge_eval_results(*results) -> dict:
         wins += _count(res, "wins")
         losses += _count(res, "losses")
         draws += _count(res, "draws")
-        a_actions += _count(res, "a_actions")
-        a_end_turns += _count(res, "a_end_turns")
-        a_illegal += _count(res, "a_illegal")
+        # 線F30：診斷計數自相矛盾（結束/非法次數超過總
+        # 行動數）原照樣併入，診斷欄位不可信；該段診斷
+        # 歸零（勝敗和自洽者保留），不捏造修正值。
+        _diag = [_strict_count(res.get(k, 0)) for k in
+                 ("a_actions", "a_end_turns", "a_illegal")]
+        if any(d is None for d in _diag) \
+                or _diag[1] + _diag[2] > _diag[0]:
+            _diag = [0, 0, 0]
+        a_actions += _diag[0]
+        a_end_turns += _diag[1]
+        a_illegal += _diag[2]
     total = wins + losses + draws
     return {"games": total, "wins": wins, "losses": losses,
             "draws": draws,
@@ -583,7 +647,10 @@ def append_train_eval(record: dict, path: str = None) -> str:
         if value is None or isinstance(value, (str, bool)):
             return value
         if isinstance(value, numbers.Integral):
-            return int(value)
+            # 線F30：巨整數原 json.dumps 超 Python 整數轉
+            # 字串上限崩潰、整筆紀錄遺失；超限記 None。
+            v = int(value)
+            return v if v.bit_length() <= 3320 else None
         if isinstance(value, numbers.Real):
             v = float(value)
             return v if math.isfinite(v) else None
@@ -592,10 +659,12 @@ def append_train_eval(record: dict, path: str = None) -> str:
             return None
         if isinstance(value, dict):
             _seen.add(id(value))
-            out = {k if isinstance(k, (str, int, bool))
-                   or k is None
+            out = {k if isinstance(k, (str, bool)) or k is None
+                   or (isinstance(k, int)
+                       and k.bit_length() <= 3320)
                    or (isinstance(k, float)
                        and math.isfinite(k))
+                   else None if isinstance(k, int)
                    else str(k): _sanitize(v, _seen)
                    for k, v in value.items()}
             _seen.discard(id(value))
@@ -651,7 +720,9 @@ def format_eval_summary(vs_old: dict | None, vs_random: dict | None,
                 f"勝率{wr * 100:.1f}%（{games}局）")
     lines = [_fmt("新 vs 舊", vs_old), _fmt("新 vs 隨機", vs_random)]
     # 線F27：regression="false" 字串原 truthy 印退步警告。
-    if regression is True:
+    # 線F30：np.bool_(True) 原 is not True 漏印退步警告。
+    if regression is True or (isinstance(regression, np.bool_)
+                              and bool(regression)):
         lines.append("警告：新權重對舊權重勝率退步，"
                      "已保留舊權重為正式權重，新權重存為 candidate。")
     return " | ".join(lines)

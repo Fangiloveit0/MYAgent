@@ -14,6 +14,10 @@ from mulligan import mulligan_replace_indices
 # 與規則稽核應排除此分支。
 TURN_LIMIT = 40
 
+# 線D35：clone getattr 共享預設（僅讀/複製，勿原地改寫）
+_EMPTY_SET = frozenset()
+_EMPTY_DICT = {}
+
 # Step111E：召喚用護符衍生物表（official_cht/ja 核對，分支內容
 # 逐字照抄各卡本體覆寫；召喚不觸發入場曲，故只含常駐／謝幕曲
 # 等觸發分支）。戰慄的海賊旗 90021210：倒數7；使用法術時倒數-1；
@@ -80,6 +84,18 @@ _SPELLBOOST_MECHANIC_CACHE: dict = {}
 # Step22：靜態費用修正（cost_reduce_self/set_cost_self）掃描快取，
 # 同上以 id(card) 為鍵並保存參照防重用。
 _COST_STATIC_CACHE: dict = {}
+
+
+def _cost_int(v) -> int:
+    """線C33：費用欄位安全 int（原 _effective_cost 內 _ci，
+    提升模組級免每呼叫建 closure；int 型別快路徑，
+    bool/其他型別走原 int(v or 0) 語意）。"""
+    if type(v) is int:
+        return v
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
 # Step28C：encode 手牌特徵快取。db.card_to_feature_vector 本身
 # 有快取，但每次呼叫仍建構 sorted(keywords)/flags/sorted(effects)
 # 快取鍵（profile 為 encode 最大成本）。此處以 (id(db), id(card))
@@ -899,9 +915,7 @@ class Follower:
             f.intimidate = self.intimidate
             f.evolved = self.evolved
             f.super_evolved = self.super_evolved
-            f.super_traits_active = getattr(
-                self, "super_traits_active",
-                self.super_evolved and not self.silenced)
+            f.super_traits_active = self.super_traits_active
             f.untargetable = self.untargetable
             f.immune_damage = self.immune_damage
             f.cannot_attack = self.cannot_attack
@@ -910,14 +924,13 @@ class Follower:
             f.extra_attack_used = self.extra_attack_used
             f.temp_keywords = list(self.temp_keywords)
             f.perm_keywords = list(self.perm_keywords)
-            f.lost_keywords = list(getattr(
-                self, "lost_keywords", []))
+            f.lost_keywords = list(self.lost_keywords)
             f.once_used_branches = set(self.once_used_branches)
             # Step103 A1：opp 清單跟隨複製
             f.temp_keywords_opp_end = list(
                 self.temp_keywords_opp_end)
-            f.temp_keywords_next_end = list(getattr(
-                self, "temp_keywords_next_end", []))
+            f.temp_keywords_next_end = list(
+                self.temp_keywords_next_end)
             f.temp_buffs = list(self.temp_buffs)
             f.barrier = self.barrier
             f.cannot_be_attacked = self.cannot_be_attacked
@@ -930,9 +943,8 @@ class Follower:
             f.silenced = self.silenced
             f.entered_this_turn = self.entered_this_turn
             f.attacked_this_turn = self.attacked_this_turn
-            f.evo_attack_this_turn = getattr(
-                self, "evo_attack_this_turn", False)
-            f.acted_this_turn = getattr(self, "acted_this_turn", False)
+            f.evo_attack_this_turn = self.evo_attack_this_turn
+            f.acted_this_turn = self.acted_this_turn
             f.cannot_evolve = self.cannot_evolve
             f.attack_count = self.attack_count
             f.attacks_used = self.attacks_used
@@ -945,7 +957,7 @@ class Follower:
             # Step108A：空清單免 deepcopy（deepcopy([]) 與 []
             # 皆為全新空清單，語意相同）；絕大多數從者無授予
             # 分支，逐從者 clone 省一次 deepcopy 分派。
-            _gb = getattr(self, "granted_branches", [])
+            _gb = self.granted_branches
             f.granted_branches = copy.deepcopy(_gb) if _gb else []
             f.temp_silence_state = (
                 {**self.temp_silence_state,
@@ -1353,6 +1365,9 @@ class Follower:
         # 最後 tuple 一次賦值（免 16 次 numpy 純量賦值），
         # 公式單一來源、數值與原版逐位相同（vec 為零列，
         # 通道 13 未受傷時寫 0.0 與原版留零相同）。
+        # 線C33：原 getattr 預設欄位一併直接存取（缺欄位走
+        # except 逐欄預設，數值與原版逐位相同）；int 型別
+        # 夾值改條件式（非 int 仍走 min/max，NaN 等邊界不變）。
         try:
             ambush, intimidate = self.ambush, self.intimidate
             evolved, super_evolved = self.evolved, self.super_evolved
@@ -1361,15 +1376,20 @@ class Follower:
             # 線E16：常駐 attack_count>=2 無旗標亦算；
             # 剩餘 >=2 次才標記（打掉 1 次的三重仍有
             # 額外攻擊，extra_attack_used 同步此語意）。
+            _ac = self.attack_count
             double_ready = ((self.double_attack
-                             or getattr(self, "triple_attack", False)
-                             or getattr(self, "attack_count", 1) >= 2)
+                             or self.triple_attack
+                             or _ac >= 2)
                             and not self.extra_attack_used
-                            and getattr(self, "attack_count", 1)
-                            - getattr(self, "attacks_used", 0) >= 2)
+                            and _ac - self.attacks_used >= 2)
             untargetable = self.untargetable
             cannot_attack = self.cannot_attack
             immune_damage = self.immune_damage
+            barrier = self.barrier
+            acted = self.acted_this_turn
+            light_rune = self.light_rune
+            silenced = self.silenced
+            entered = self.entered_this_turn
         except AttributeError:
             ambush = getattr(self, "ambush", False)
             intimidate = getattr(self, "intimidate", False)
@@ -1385,11 +1405,22 @@ class Follower:
             untargetable = getattr(self, "untargetable", False)
             cannot_attack = getattr(self, "cannot_attack", False)
             immune_damage = getattr(self, "immune_damage", False)
+            barrier = getattr(self, "barrier", False)
+            acted = getattr(self, "acted_this_turn", False)
+            light_rune = getattr(self, "light_rune", False)
+            silenced = getattr(self, "silenced", False)
+            entered = getattr(self, "entered_this_turn", False)
+        _cost = int((self.card_data or {}).get("cost", 0) or 0)
+        _atk, _hp = self.atk, self.hp
+        _sevo = self.sevo_face
         vec[:] = (
-            min(10, max(0, int(
-                (self.card_data or {}).get("cost", 0) or 0))) / 10.0,
-            min(15, max(0, self.atk)) / 12.0,
-            min(15, max(0, self.hp)) / 12.0,
+            (0 if _cost < 0 else 10 if _cost > 10 else _cost) / 10.0,
+            ((0 if _atk < 0 else 15 if _atk > 15 else _atk)
+             if type(_atk) is int
+             else min(15, max(0, _atk))) / 12.0,
+            ((0 if _hp < 0 else 15 if _hp > 15 else _hp)
+             if type(_hp) is int
+             else min(15, max(0, _hp))) / 12.0,
             1.0,
             float(self.can_face),
             float(self.can_attack),
@@ -1401,17 +1432,19 @@ class Follower:
             (1.0 if super_evolved else 0.5 if evolved else 0.0),
             (4 * bool(untargetable) + 2 * bool(cannot_attack)
              + bool(double_ready)) / 7.0,
-            (1.0 - max(0, self.hp) / self.max_hp
-             if self.max_hp > 0 and self.hp < self.max_hp else 0.0),
+            (1.0 - max(0, _hp) / self.max_hp
+             if self.max_hp > 0 and _hp < self.max_hp else 0.0),
             # Step70 障壁以免傷通道 0.5 表示（形狀不變）
             (1.0 if (self.immune_turn or immune_damage)
-             else 0.5 if getattr(self, "barrier", False) else 0.0),
-            min(5, max(0, self.sevo_face)) / 5.0,
+             else 0.5 if barrier else 0.0),
+            ((0 if _sevo < 0 else 5 if _sevo > 5 else _sevo)
+             if type(_sevo) is int
+             else min(5, max(0, _sevo))) / 5.0,
             0.0, 0.0, 0.0, 0.0,
-            float(getattr(self, "acted_this_turn", False)),
-            float(getattr(self, "light_rune", False)),
-            float(getattr(self, "silenced", False)),
-            float(getattr(self, "entered_this_turn", False)),
+            float(acted),
+            float(light_rune),
+            float(silenced),
+            float(entered),
         )
 
     def to_feature_vector(self) -> np.ndarray:
@@ -1433,6 +1466,7 @@ _KNOWN_METRICS = frozenset({
     "my_intimidate", "opp_intimidate",
     "my_ambush", "opp_ambush",
     "my_bane", "opp_bane", "my_drain", "opp_drain",
+    "my_storm", "opp_storm", "my_rush", "opp_rush",
     "my_other_same_name_entered_count", "my_other_board", "my_amulet_count",
     "amulet_count", "opp_amulet_count", "faith_count", "skybound_count",
     "my_hand_spell", "my_hand_follower", "my_hand_amulet_count", "my_deck",
@@ -1735,30 +1769,47 @@ class SVHeadlessEnv:
         # 同一物件在 clone 內仍同一（entity card 與
         # pending_act 身分比對不破）。
         _memo = {}
+        _memo_get = _memo.get
 
+        # 線D35：clone 熱路徑。語意與原版逐字相同（memo 深複製、
+        # branches 共享、dict/list 子類別仍遞迴、tuple/set 等
+        # 其他型別共享），僅換判型方式：常見純量以 type identity
+        # 快判免兩次 isinstance、memo 以 get 免 in+索引兩次查找、
+        # items 直接迭代（只改既有鍵值，不增刪鍵）免 list() 配置。
         def _cc(c):
-            if not isinstance(c, dict):
+            if type(c) is not dict and not isinstance(c, dict):
                 return c
-            k = id(c)
-            if k in _memo:
-                return _memo[k]
+            hit = _memo_get(id(c))
+            if hit is not None:
+                return hit
             out = dict(c)
-            _memo[k] = out
-            for _k, _v in list(out.items()):
+            _memo[id(c)] = out
+            for _k, _v in out.items():
                 if _k == "branches":
                     continue  # 分支定義唯讀，共享免拖慢 clone
-                if isinstance(_v, dict):
+                _tv = type(_v)
+                if _tv is dict:
+                    out[_k] = _cc(_v)
+                elif _tv is list:
+                    out[_k] = [_cc(x) if type(x) is dict
+                               or isinstance(x, dict) else x
+                               for x in _v]
+                elif _tv is str or _tv is int or _tv is float \
+                        or _tv is bool or _v is None:
+                    pass
+                elif isinstance(_v, dict):
                     out[_k] = _cc(_v)
                 elif isinstance(_v, list):
                     out[_k] = [_cc(x) if isinstance(x, dict)
                                else x for x in _v]
             return out
 
-        env.decks = [[_cc(c) for c in self.decks[0]],
-                     [_cc(c) for c in self.decks[1]]]
-        env.hands = [[_cc(c) for c in self.hands[0]],
-                     [_cc(c) for c in self.hands[1]]]
-        env.boards = [[f.clone() for f in self.boards[0]], [f.clone() for f in self.boards[1]]]
+        env.decks = [list(map(_cc, self.decks[0])),
+                     list(map(_cc, self.decks[1]))]
+        env.hands = [list(map(_cc, self.hands[0])),
+                     list(map(_cc, self.hands[1]))]
+        env.boards = [list(map(Follower.clone, self.boards[0])),
+                      list(map(Follower.clone, self.boards[1]))]
         env.done, env.winner = self.done, self.winner
         env._first_lethal = getattr(self, "_first_lethal", None)
         env._deck_out = getattr(self, "_deck_out", None)
@@ -1777,60 +1828,61 @@ class SVHeadlessEnv:
             env.rng.setstate(src_rng.getstate())
         else:
             env.rng = FastRNG()
-        env.max_hp_leader = list(getattr(self, "max_hp_leader", [20, 20]))
-        env.evidence_count = list(getattr(self, "evidence_count", [0, 0]))
-        env.rally_count = list(getattr(self, "rally_count", [0, 0]))
-        env.fusion_count = list(getattr(self, "fusion_count", [0, 0]))
+        # 線D35：getattr 預設改共享不可變常數（僅被 list()/迭代
+        # 複製，從不原地改寫），免每次 clone 配置預設 list/set/dict。
+        _z, _f, _e = (0, 0), (False, False), ([], [])
+        env.max_hp_leader = list(getattr(self, "max_hp_leader", (20, 20)))
+        env.evidence_count = list(getattr(self, "evidence_count", _z))
+        env.rally_count = list(getattr(self, "rally_count", _z))
+        env.fusion_count = list(getattr(self, "fusion_count", _z))
         env.fusion_cost_sum = list(getattr(
-            self, "fusion_cost_sum", [0, 0]))
-        env.pending_act = [[_cc(c) for c in x] for x in
-                           getattr(self, "pending_act", [[], []])]
+            self, "fusion_cost_sum", _z))
+        env.pending_act = [list(map(_cc, x)) for x in
+                           getattr(self, "pending_act", _e)]
         env._trigger_depth = getattr(self, "_trigger_depth", 0)
-        env.pp_lock_next = list(getattr(self, "pp_lock_next", [0, 0]))
-        env.rally_this_turn = list(getattr(self, "rally_this_turn", [0, 0]))
-        env.drawn_this_turn = list(getattr(self, "drawn_this_turn", [0, 0]))
-        env.faith_count = list(getattr(self, "faith_count", [0, 0]))
-        env.amulet_count = list(getattr(self, "amulet_count", [0, 0]))
-        env.graveyard_cards = [[_cc(c) for c in x] for x in getattr(
-            self, "graveyard_cards", [[], []])]
-        env.destroyed_followers = [[_cc(c) for c in x] for x in getattr(
-            self, "destroyed_followers", [[], []])]
-        env.destroyed_cards = [[_cc(c) for c in x] for x in getattr(
-            self, "destroyed_cards", [[], []])]
-        env.burned_cards = [[_cc(c) for c in x] for x in getattr(
-            self, "burned_cards", [[], []])]
-        env.evolve_count = list(getattr(self, "evolve_count", [0, 0]))
+        env.pp_lock_next = list(getattr(self, "pp_lock_next", _z))
+        env.rally_this_turn = list(getattr(self, "rally_this_turn", _z))
+        env.drawn_this_turn = list(getattr(self, "drawn_this_turn", _z))
+        env.faith_count = list(getattr(self, "faith_count", _z))
+        env.amulet_count = list(getattr(self, "amulet_count", _z))
+        env.graveyard_cards = [list(map(_cc, x)) for x in getattr(
+            self, "graveyard_cards", _e)]
+        env.destroyed_followers = [list(map(_cc, x)) for x in getattr(
+            self, "destroyed_followers", _e)]
+        env.destroyed_cards = [list(map(_cc, x)) for x in getattr(
+            self, "destroyed_cards", _e)]
+        env.burned_cards = [list(map(_cc, x)) for x in getattr(
+            self, "burned_cards", _e)]
+        env.evolve_count = list(getattr(self, "evolve_count", _z))
         env.evolved_this_turn = list(getattr(
-            self, "evolved_this_turn", [False, False]))
-        env.entered_name_counts = [
-            dict(x) for x in getattr(
-                self, "entered_name_counts", [{}, {}])]
+            self, "evolved_this_turn", _f))
+        env.entered_name_counts = list(map(dict, getattr(
+            self, "entered_name_counts", ({}, {}))))
         env.mulligan_replaced = list(getattr(
-            self, "mulligan_replaced", [0, 0]))
-        env.mulligan_detail = [dict(d) for d in getattr(
-            self, "mulligan_detail", [{}, {}])]
+            self, "mulligan_replaced", _z))
+        env.mulligan_detail = list(map(dict, getattr(
+            self, "mulligan_detail", ({}, {}))))
         env.amulet_entities = [
             [{**e, "card": _cc(e.get("card"))}
              if isinstance(e, dict) else e
              for e in side] for side in getattr(
-                self, "amulet_entities", [[], []])]
+                self, "amulet_entities", _e)]
         # Step87（emblem dict 複製，倒數不與本體共享）
         # Step108A：舊版先以 [list(x) ...] 建一份再立即以
         # dict 複製版覆寫，白做一次淺複製；改為一次到位，
         # 結果與舊版第二式逐字相同。
-        env.emblems = [[_cc(e) if isinstance(e, dict) else e
-                        for e in side] for side in getattr(
-                            self, "emblems", [[], []])]
+        env.emblems = [list(map(_cc, side)) for side in getattr(
+            self, "emblems", _e)]
         env.prev_attacked_leader = list(getattr(
-            self, "prev_attacked_leader", [False, False]))
+            self, "prev_attacked_leader", _f))
         env.attacked_leader_this_turn = list(getattr(
-            self, "attacked_leader_this_turn", [False, False]))
+            self, "attacked_leader_this_turn", _f))
         env.amulet_acted_this_turn = list(getattr(
             self, "amulet_acted_this_turn", [0, 0]))
         env.evidence_acted_this_turn = list(getattr(
             self, "evidence_acted_this_turn", [0, 0]))
-        env.artifact_kinds_entered = [list(x) for x in getattr(
-            self, "artifact_kinds_entered", [[], []])]
+        env.artifact_kinds_entered = list(map(list, getattr(
+            self, "artifact_kinds_entered", _e)))
         env.last_discarded_count = list(getattr(
             self, "last_discarded_count", [0, 0]))
         env._in_discarded_trigger = getattr(
@@ -1840,15 +1892,15 @@ class SVHeadlessEnv:
         # Step99A：式神合計 clone 複製（搜尋分支一致）；
         # 目標旗標只在單次 execute 內有效，clone 歸零。
         env.destroyed_shikigami_atk_sum_turn = list(getattr(
-            self, "destroyed_shikigami_atk_sum_turn", [0, 0]))
+            self, "destroyed_shikigami_atk_sum_turn", _z))
         env.destroyed_shikigami_hp_sum_turn = list(getattr(
-            self, "destroyed_shikigami_hp_sum_turn", [0, 0]))
+            self, "destroyed_shikigami_hp_sum_turn", _z))
         env._last_target_is_my_amulet = [False, False]
         # Step103B：攻擊目標旗標只在單次 ally_attack 分派內有效，
         # clone 歸零（與 _last_target_is_my_amulet 同例）。
         env._last_attack_vs_follower = False
         env.once_per_turn_used = set(getattr(
-            self, "once_per_turn_used", set()))
+            self, "once_per_turn_used", _EMPTY_SET))
         env._last_summoned = []
         env._last_added_hand = []
         env._summoned_this_resolution = None  # Step153
@@ -1860,11 +1912,11 @@ class SVHeadlessEnv:
         # （與 _last_added_hand 同例）；已使用消費集合複製
         # （搜尋分支各自累計，不共用同一 set）。
         env._last_drawn = []
-        env.used_costs = [set(s) for s in getattr(
-            self, "used_costs", [set(), set()])]
+        env.used_costs = list(map(set, getattr(
+            self, "used_costs", (_EMPTY_SET, _EMPTY_SET))))
         env._last_vanished_opp_follower = None
         env._in_hand_trigger = False
-        env._seq_state = dict(getattr(self, "_seq_state", {}))
+        env._seq_state = dict(getattr(self, "_seq_state", _EMPTY_DICT))
         env._ctx_card = None
         # Step28C：clone 已逐欄補齊 Step22/23 欄位（缺欄位用
         # 預設），故標記 ready；唯 rng 為 None 的手刻 env 例外，
@@ -2068,6 +2120,13 @@ class SVHeadlessEnv:
             _attr = name.split("_", 1)[1]
             return sum(1 for f in self.boards[_side]
                        if getattr(f, _attr, False) and f.hp > 0)
+        if name in ("my_storm", "opp_storm", "my_rush", "opp_rush"):
+            # 線E32：疾馳/突進條件計數（_storm_rush_state 含
+            # 授予、排除沉默卡面/已失去，比照 my/opp_ambush）
+            _board = self.boards[p if name.startswith("my_") else opp]
+            _idx = 0 if name.endswith("storm") else 1
+            return sum(1 for f in _board
+                       if f.hp > 0 and f._storm_rush_state()[_idx])
         if name == "my_other_same_name_entered_count":
             # Step71：本場自己已進場的其他同名卡累計。進場時
             # 先記錄自身再判定，故已記錄且同名者扣回 1；
@@ -2593,16 +2652,29 @@ class SVHeadlessEnv:
         手牌）；舊卡無新欄位時與 Step21 完全相同。
         """
         # 線G12：費用/減費欄位 None/非數值（感知/token
-        # 缺費）不崩潰，視為 0。
-        def _ci(v):
-            try:
-                return int(v or 0)
-            except (TypeError, ValueError):
-                return 0
-        cost = _ci(card.get("cost", 0))
+        # 缺費）不崩潰，視為 0。線C33：_ci 提升模組級
+        # _cost_int，免每呼叫建 closure。
+        _raw_cost = card.get("cost", 0)
+        cost = (_raw_cost if type(_raw_cost) is int
+                else _cost_int(_raw_cost))
         if card.get("_eff_cost_guard"):
-            return max(0, cost - _ci(
+            return max(0, cost - _cost_int(
                 card.get("cost_reduction", 0)))
+        # 線C33：常見快路徑——靜態動作快取命中且為空、
+        # 無 _set_cost、無減費時直接回傳，免 guard 寫入與
+        # _effective_cost_inner 呼叫。欄位讀取/轉換順序與
+        # inner 相同（spellboost 先行），異常值行為不變；
+        # 快取未命中或有靜態/減費走原路徑。
+        _hit = _COST_STATIC_CACHE.get(id(card))
+        if _hit is not None and _hit[0] is card and not _hit[1] \
+                and "_set_cost" not in card:
+            _cost_int(card.get("spellboost_count", 0))
+            _red = _cost_int(card.get("cost_reduction", 0))
+            _red += _cost_int(card.get("cost_reduction_temp", 0))
+            _red += _cost_int(
+                card.get("cost_reduction_opp_temp", 0))
+            if not _red:
+                return max(0, cost)
         card["_eff_cost_guard"] = True
         try:
             return self._effective_cost_inner(card, cost)
@@ -2616,22 +2688,20 @@ class SVHeadlessEnv:
         _hit = _COST_STATIC_CACHE.get(id(card))
         static = (_hit[1] if _hit is not None and _hit[0] is card
                   else self._cost_static_actions(card))
-        def _ci(v):
-            try:
-                return int(v or 0)
-            except (TypeError, ValueError):
-                return 0
-        sb_count = _ci(card.get("spellboost_count", 0))
-        reduction = _ci(card.get("cost_reduction", 0))
+        # 線C33：spellboost_count 不自動減費（見下方註解），
+        # 無靜態動作且無減費時不論增幅計數皆直接回傳；
+        # 欄位仍讀取轉換，異常值行為與原版相同。
+        _cost_int(card.get("spellboost_count", 0))
+        reduction = _cost_int(card.get("cost_reduction", 0))
         # Step25B 本回合減費（cost_reduction_temp，回合結束到期還原；
         # next_turn 減費在持有者回合開始轉入 temp，見 step 158）。
-        reduction += _ci(card.get("cost_reduction_temp", 0))
+        reduction += _cost_int(card.get("cost_reduction_temp", 0))
         # Step99C：到敵方回合結束為止的費用修正
         # （cost_reduction_opp_temp，持有者回合結束到期）
-        reduction += _ci(card.get("cost_reduction_opp_temp", 0))
+        reduction += _cost_int(card.get("cost_reduction_opp_temp", 0))
         if "_set_cost" in card:
-            cost = _ci(card.get("_set_cost", cost))
-        elif not static and sb_count <= 0 and not reduction:
+            cost = _cost_int(card.get("_set_cost", cost))
+        elif not static and not reduction:
             return max(0, cost)
         # Step23: set_cost 先行，再扣增幅/減費（原覆寫使減費失效）
         for br, act in static:
@@ -10208,6 +10278,13 @@ class SVHeadlessEnv:
         ], dtype=np.float32)
 
         hand_mat = np.zeros((MAX_HAND, ITEM_DIM), dtype=np.float32)
+        # 線C33：熱路徑局部化（bound method/快取 dict/奧義
+        # 計數器先取）；數值與原版逐位相同，見各處註解。
+        _cache = _HAND_FEATURE_CACHE
+        _eff_cost = self._effective_cost
+        _min = min
+        _evo = int(getattr(self, "evolve_count", [0, 0])[p])
+        _turn = int(self.turn)
         for i, c in enumerate(self.hands[p][:MAX_HAND]):
             # Step28C：手牌基準特徵快取（見 _HAND_FEATURE_CACHE
             # 說明）。命中時直接寫入列再覆寫即時費用，免
@@ -10222,53 +10299,102 @@ class SVHeadlessEnv:
             # 漏掉同 dict 原地修改（compile/動態賦予）造成的
             # stale 向量。name/craft/card["flags"] 該函式不讀，
             # 不入指紋。
-            _v2 = c.get("effects_v2") or {}
+            _get = c.get
+            _v2 = _get("effects_v2") or {}
+            _v2get = _v2.get
             fingerprint = (
-                c.get("atk", 0), c.get("hp", 0),
-                c.get("type"), tuple(c.get("keywords") or ()),
+                _get("atk", 0), _get("hp", 0),
+                _get("type"), tuple(_get("keywords") or ()),
                 # Step36：不 sorted——順序不同只會 cache miss
                 # 重算，不會 stale；省每葉排序成本。
-                tuple((c.get("effects") or {}).items()),
-                tuple(_v2.get("keywords") or ()),
-                tuple(bool(_v2.get(f, c.get(f, False))) for f in
-                      ("untargetable", "immune_damage",
-                       "cannot_attack", "double_attack")))
+                tuple((_get("effects") or {}).items()),
+                tuple(_v2get("keywords") or ()),
+                # 線C33：四旗標展開（原 genexpr 逐名查表，
+                # 預設值求值順序與原版相同）。
+                (bool(_v2get("untargetable",
+                             _get("untargetable", False))),
+                 bool(_v2get("immune_damage",
+                             _get("immune_damage", False))),
+                 bool(_v2get("cannot_attack",
+                             _get("cannot_attack", False))),
+                 bool(_v2get("double_attack",
+                             _get("double_attack", False)))))
             cache_key = (id(db), id(c))
-            hit = _HAND_FEATURE_CACHE.get(cache_key)
+            hit = _cache.get(cache_key)
             if hit is not None and hit[0] is db and hit[1] is c \
                     and hit[2] == fingerprint:
                 hand_mat[i] = hit[3]
             else:
                 vec = db.card_to_feature_vector(c)
-                if len(_HAND_FEATURE_CACHE) >= 16384:
-                    _HAND_FEATURE_CACHE.clear()
-                _HAND_FEATURE_CACHE[cache_key] = (
-                    db, c, fingerprint, vec.copy())
+                if len(_cache) >= 16384:
+                    _cache.clear()
+                _cache[cache_key] = (db, c, fingerprint, vec.copy())
                 hand_mat[i] = vec
-            hand_mat[i, 0] = self._effective_cost(c) / 10.0
-            hand_mat[i, 16] = min(1.0, self._metric(
-                "skybound_count", p, c) / 15.0)
-            hand_mat[i, 17] = min(1.0, int(
-                c.get("fused_count", 0) or 0) / 5.0)
-            _br = (_v2.get("branches") or [])
-            hand_mat[i, 18] = float(any(
-                b.get("trigger") == "fusion" for b in _br))
-            hand_mat[i, 19] = float(any(
-                b.get("trigger") == "enhance" for b in _br))
-            hand_mat[i, 20] = min(
-                1.0, self._spellboost_count(c) / 10.0)
-            hand_mat[i, 21] = float(any(
-                b.get("trigger") == "act" for b in _br))
+            hand_mat[i, 0] = _eff_cost(c) / 10.0
+            # 線C33：奧義計數內聯 _metric("skybound_count")
+            # 公式（encode 開頭已 _ensure_state；evolve_count/
+            # turn 於迴圈前取，迴圈內無狀態變更路徑）。
+            _frozen = _get("_skybound_frozen")
+            if _frozen is not None:
+                _sky = int(_frozen)
+            else:
+                _base = _get("_skybound_base")
+                _sky = (_turn + max(0, _evo - int(_base))
+                        if _base is not None else _turn + _evo)
+            # 線C33：fusion/enhance/act 三旗標單次掃描
+            # （原三次 any 全掃；三者齊備即早停，
+            # 結果與原版相同）。
+            _has_fusion = _has_enhance = _has_act = False
+            for _b in (_v2get("branches") or []):
+                _trig = _b.get("trigger")
+                if _trig == "fusion":
+                    _has_fusion = True
+                elif _trig == "enhance":
+                    _has_enhance = True
+                elif _trig == "act":
+                    _has_act = True
+                if _has_fusion and _has_enhance and _has_act:
+                    break
+            try:
+                _sb = max(0, int(_get("spellboost_count", 0) or 0))
+            except (TypeError, ValueError):
+                _sb = 0
             # 線H15：倒數特徵以實際倒數欄位判定，不只看
             # type=3（生成/覆寫護符 type="amulet" 帶
             # countdown 原編碼為非倒數）。
-            hand_mat[i, 22] = float(
-                str(c.get("type")) in ("3", "countdown_amulet",
-                                       "倒數護符")
-                or (self._normalized_card_type(c) == "amulet"
-                    and self._card_countdown(c) is not None))
-            hand_mat[i, 23] = float(
-                int(c.get("class_id", -1) or -1) == 0)
+            # 線C33：常見 type 值快路徑，判定與
+            # _normalized_card_type 相同（int 2/3、字串
+            # amulet/countdown_amulet/護符/倒數護符 為護符），
+            # 其餘型別走原函式。
+            _raw_type = _get("type")
+            if str(_raw_type) in ("3", "countdown_amulet",
+                                  "倒數護符"):
+                _is_countdown = True
+            elif type(_raw_type) is int:
+                _is_countdown = (_raw_type in (2, 3)
+                                 and self._card_countdown(c)
+                                 is not None)
+            elif _raw_type in ("amulet", "護符"):
+                _is_countdown = (self._card_countdown(c)
+                                 is not None)
+            elif _raw_type in ("follower", "spell", "從者", "法術"):
+                _is_countdown = False
+            else:
+                _is_countdown = (
+                    self._normalized_card_type(c) == "amulet"
+                    and self._card_countdown(c) is not None)
+            # 線C33：16-23 通道一次 slice 賦值（原 8 次
+            # numpy 純量賦值；計算順序不變）。
+            hand_mat[i, 16:24] = (
+                _min(1.0, _sky / 15.0),
+                _min(1.0, int(_get("fused_count", 0) or 0) / 5.0),
+                float(_has_fusion),
+                float(_has_enhance),
+                _min(1.0, _sb / 10.0),
+                float(_has_act),
+                float(_is_countdown),
+                float(int(_get("class_id", -1) or -1) == 0),
+            )
 
         def _fill_board(side, mat):
             row = 0
@@ -10280,19 +10406,22 @@ class SVHeadlessEnv:
                 if row >= MAX_BOARD:
                     break
                 card = e.get("card") or {}
-                mat[row, 0] = min(10, int(
-                    card.get("cost", 0) or 0)) / 10.0
+                _acost = int(card.get("cost", 0) or 0)
+                mat[row, 0] = (0 if _acost < 0
+                               else 10 if _acost > 10
+                               else _acost) / 10.0
                 mat[row, 3] = 0.5
-                mat[row, 16] = 1.0
                 cd = e.get("countdown")
-                mat[row, 17] = ((int(cd) + 1) / 11.0
-                                if cd is not None else 0.0)
-                mat[row, 18] = min(1.0, int(
-                    e.get("evidence", 0) or 0) / 10.0)
-                mat[row, 19] = min(1.0, int(
-                    e.get("earth_sigils", 0) or 0) / 15.0)
-                mat[row, 20] = float(
-                    e.get("acted_this_turn", False))
+                # 線C33：16-20 通道一次 slice 賦值。
+                mat[row, 16:21] = (
+                    1.0,
+                    ((int(cd) + 1) / 11.0
+                     if cd is not None else 0.0),
+                    _min(1.0, int(e.get("evidence", 0) or 0) / 10.0),
+                    _min(1.0, int(
+                        e.get("earth_sigils", 0) or 0) / 15.0),
+                    float(e.get("acted_this_turn", False)),
+                )
                 row += 1
 
         my_b_mat = np.zeros((MAX_BOARD, ITEM_DIM), dtype=np.float32)
