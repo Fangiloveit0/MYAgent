@@ -372,9 +372,10 @@ def count_earth_sigils(board_cards: list[dict]) -> int:
 MAX_EVIDENCE = 30
 MAX_RALLY = 60
 MAX_FUSION = 40
-# 線BM255：信仰 sim clamp 0..10（module_2 gain_faith）；
-# 紋章每方上限 5、同名不重複（Nai 定版，sim _add_emblem）。
-MAX_FAITH = 10
+# 線JZ255：信仰值無累計上限（Nai 定版）；MAX_FAITH 僅
+# 感知輸入防垃圾值的安全界，遠超實局可達值，非規則上限。
+# 紋章每方上限 5、同名不重複（信仰佔一格計入）。
+MAX_FAITH = 9999
 MAX_EMBLEMS = 5
 
 
@@ -482,8 +483,9 @@ def card_counter_effects(card, trigger: str = "fanfare") -> dict:
                 # （sim gain_faith side 語意），clamp 於套用端。
                 key = ("gain_faith_opp" if act.get("side") == "opp"
                        else "gain_faith")
+                # 線JZ255：信仰值無累計上限，單筆亦不封頂
                 result[key] += clamp_int(act.get("value", 0),
-                                         -10, 10, 0)
+                                         -MAX_FAITH, MAX_FAITH, 0)
             elif act["action_type"] == "gain_emblem":
                 result["emblems"].append({
                     "side": 1 if act.get("side") == "opp" else 0,
@@ -1043,7 +1045,7 @@ class MatchLifecycleTracker:
                             source: str):
         """線BM255：信仰增減/紋章獲得套用至追蹤狀態。
 
-        信仰 clamp 0..10（sim 語意，負值消耗不低於 0）；
+        信仰無累計上限（負值消耗不低於 0）；
         紋章同名不重複、每方上限 5（定版），第 6 個/重複者
         不獲得。side 為出牌方，動作 side=opp 者歸另一方。
         """

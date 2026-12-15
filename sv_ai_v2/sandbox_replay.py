@@ -113,6 +113,33 @@ def emblem_display_name(name) -> str:
     return f"紋章：{bare}" if bare else "紋章"
 
 
+def is_faith_entity(item) -> bool:
+    """線JZ255：信仰不是紋章（佔領袖區一格、計入上限5，
+    身分區分）。is_faith 旗標為準；舊快照無旗標時以
+    「信仰：」名稱前綴辨識（舊版誤標「紋章：信仰：」亦認）。"""
+    item = _as_dict(item)
+    if item.get("is_faith"):
+        return True
+    name = emblem_bare_name(item.get("name"))
+    return name.startswith("信仰：")
+
+
+def faith_bare_name(name) -> str:
+    bare = emblem_bare_name(name)
+    while bare.startswith("信仰："):
+        bare = bare[len("信仰："):].strip()
+    return bare
+
+
+def faith_display_name(name, faith_value=None) -> str:
+    """信仰顯示名：「信仰：名稱（信仰值 N）」，無紋章前綴。"""
+    bare = faith_bare_name(name)
+    text = f"信仰：{bare}" if bare else "信仰"
+    if faith_value is not None:
+        text += f"（信仰值 {_int(faith_value)}）"
+    return text
+
+
 def _int(value, default=0) -> int:
     try:
         return int(value)
@@ -352,18 +379,28 @@ def snapshot_amulet(entity) -> dict:
                              if earth is not None else None)}
 
 
-def snapshot_emblem(emblem) -> dict:
-    """紋章快照（env.emblems 元素：gain_emblem 產生的 dict，
-    或紋章型法術／護符的卡片 dict）。
+def snapshot_emblem(emblem, faith_value=None) -> dict:
+    """領袖區快照（env.emblems 元素：紋章或信仰實體）。
 
-    只取顯示欄位；countdown 為 None 表示無倒數（JSON null）。
-    Step112 A 新增。
+    線JZ255：信仰保留 is_faith/faith_value、名稱不加紋章
+    前綴、無倒數；舊版遺失旗標使信仰被標成紋章且倒數
+    -1 被回合開始 expire 而消失。紋章行為不變。
     """
     emblem = _as_dict(emblem)
+    if is_faith_entity(emblem):
+        return {"card_id": str(emblem.get("faith_source_id")
+                               or emblem.get("id") or ""),
+                "name": faith_display_name(emblem.get("name")),
+                "is_faith": True,
+                "faith_value": (_int(faith_value)
+                                if faith_value is not None
+                                else _int(emblem.get("faith_value"))),
+                "countdown": None}
     countdown = emblem.get("countdown")
     return {"card_id": str(emblem.get("id") or ""),
             # 線F253：存恰一層前綴（舊 sim 雙前綴名在此收斂）
             "name": emblem_display_name(emblem.get("name")),
+            "is_faith": False,
             "countdown": (_int(countdown)
                           if countdown is not None else None)}
 
@@ -390,6 +427,7 @@ def snapshot_env(env) -> dict:
     _lb = getattr(env, "leader_barrier", None) or [False, False]
     leader_barrier = [bool(_lb[0]), bool(_lb[1])]
     rally = _pair(env, "rally_count")
+    faith = _pair(env, "faith_count")
     fusion = _pair(env, "fusion_count")
     for player in (0, 1):
         hand = (getattr(env, "hands", None) or [[], []])[player]
@@ -408,7 +446,9 @@ def snapshot_env(env) -> dict:
             "hand_count": len(hand),
             "board": [snapshot_follower(f) for f in board],
             "amulets": [snapshot_amulet(e) for e in amulets],
-            "emblems": [snapshot_emblem(e) for e in emblems],
+            "emblems": [snapshot_emblem(e, faith[player])
+                        for e in emblems],
+            "faith": faith[player],
             "deck_count": len(deck),
             "graveyard": graveyard[player],
             "combo": combo[player], "earth_sigils": earth[player],
@@ -1018,14 +1058,24 @@ def _snapshot_lines(replay, snapshot) -> list:
                     f"{_amulet_suffix(a, info if len(_ev_names) == 1 else None)}"
                     for a in amulets))
         emblems = _dict_items(info.get("emblems"))
-        if emblems:
-            # 線F253：標籤已含「紋章：」，名稱用裸名防雙前綴
-            # （舊回放存雙前綴名亦在此收斂）
+        # 線JZ255：信仰與紋章分列，信仰不掛紋章標籤
+        _faiths = [e for e in emblems if is_faith_entity(e)]
+        _embs = [e for e in emblems if not is_faith_entity(e)]
+        if _faiths:
+            lines.append(
+                "  " + "、".join(
+                    faith_display_name(
+                        e.get("name"),
+                        e.get("faith_value")
+                        if e.get("faith_value") is not None
+                        else info.get("faith"))
+                    for e in _faiths))
+        if _embs:
             lines.append(
                 "  紋章：" + "、".join(
                     f"{emblem_bare_name(e.get('name')) or '紋章'}"
                     f"{'（倒數 ' + str(e.get('countdown')) + '）' if e.get('countdown') is not None else ''}"
-                    for e in emblems))
+                    for e in _embs))
         counters = []
         for key, label in (("evidence", "證據"), ("rally", "連携"),
                            ("fusion", "融合"), ("combo", "連擊"),
@@ -1342,13 +1392,29 @@ def _player_view(replay, snapshot, player) -> dict:
     # 線F253：name 單前綴正規形（tooltip 用）；short_name 為
     # 裸名，UI 組「紋章：」+ _emblem_text 時不雙前綴，
     # 且截斷額度不被前綴吃掉（舊回放雙前綴亦收斂）
-    emblems = [{
-        "name": emblem_display_name(e.get("name")),
-        "short_name": _truncate(
-            emblem_bare_name(e.get("name")) or "紋章", 11),
-        "countdown": (e.get("countdown")
-                      if e.get("countdown") is not None else None),
-    } for e in _dict_items(info.get("emblems"))]
+    emblems = []
+    for e in _dict_items(info.get("emblems")):
+        if is_faith_entity(e):
+            _fv = (e.get("faith_value")
+                   if e.get("faith_value") is not None
+                   else info.get("faith"))
+            emblems.append({
+                "name": faith_display_name(e.get("name"), _fv),
+                "short_name": _truncate(
+                    faith_display_name(e.get("name"), _fv), 16),
+                "is_faith": True,
+                "faith_value": (_int(_fv)
+                                if _fv is not None else None),
+                "countdown": None})
+        else:
+            emblems.append({
+                "name": emblem_display_name(e.get("name")),
+                "short_name": _truncate(
+                    emblem_bare_name(e.get("name")) or "紋章", 11),
+                "is_faith": False,
+                "countdown": (e.get("countdown")
+                              if e.get("countdown") is not None
+                              else None)})
     return {
         "index": player,
         "name": (names[player] if player < len(names)
@@ -1742,8 +1808,11 @@ def board_changes(before, after, played=None) -> list:
                 "player": player, "zone": "emblem", "index": index,
                 "kind": "entered",
                 "name": _bare_emblem_name(em.get("name")),
-                "text": "紋章進場："
-                        f"{_bare_emblem_name(em.get('name'))}"})
+                "text": (faith_display_name(
+                            em.get("name"), em.get("faith_value"))
+                         if is_faith_entity(em) else
+                         "紋章進場："
+                         f"{_bare_emblem_name(em.get('name'))}")})
         for index, em in _multiset_added(
                 a_em, b_em,
                 lambda x: _bare_emblem_name(x.get("name"))):
@@ -1751,8 +1820,11 @@ def board_changes(before, after, played=None) -> list:
                 "player": player, "zone": "emblem", "index": index,
                 "kind": "left",
                 "name": _bare_emblem_name(em.get("name")),
-                "text": "紋章消失："
-                        f"{_bare_emblem_name(em.get('name'))}"})
+                "text": (faith_display_name(
+                            em.get("name"), em.get("faith_value"))
+                         if is_faith_entity(em) else
+                         "紋章消失："
+                         f"{_bare_emblem_name(em.get('name'))}")})
         _em_old_by_name = {}
         for _em in b_em:
             _em_old_by_name.setdefault(
@@ -1763,7 +1835,8 @@ def board_changes(before, after, played=None) -> list:
             _order = _em_seen.get(_name, 0)
             _em_seen[_name] = _order + 1
             _olds = _em_old_by_name.get(_name) or []
-            if _order < len(_olds) and \
+            if not is_faith_entity(new) and \
+                    _order < len(_olds) and \
                     _olds[_order].get("countdown") != \
                     new.get("countdown"):
                 changes.append({

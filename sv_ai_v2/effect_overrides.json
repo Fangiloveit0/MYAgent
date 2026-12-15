@@ -6228,7 +6228,7 @@
     "古老天書‧莉安托絲",
     "旧き天書・リアントース"
    ],
-   "reading_notes": "[近似解除 Step155] 逐段理解：常駐守護；入場曲消滅3張戰場上的其他卡片（destroy_follower target=chosen_any_card target_count=3）；自己的回合結束時信仰值10以上則消耗10點信仰（condition_type=faith、threshold=10，分支發動時原子消耗，信仰上限為10故等同轉變為0），並將1張『天書的深淵』（1費法術，official_cht 90064320）加入手牌。Step155：改 chosen_any_card（Step102A 合併實體索引含護符/雙方），sim 多指定補足跨雙方（敵方價值遞減、我方最弱優先），實跑驗證。官方原文：official_cht/ja 10664120。[Step101 重核：日文名修正 古の天書・リアントス → 旧き天書・リアントース（official_ja 10664120）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
+   "reading_notes": "[近似解除 Step155] 逐段理解：常駐守護；入場曲消滅3張戰場上的其他卡片（destroy_follower target=chosen_any_card target_count=3）；自己的回合結束時信仰值10以上則消耗10點信仰（condition_type=faith、threshold=10，分支發動時原子消耗，信仰值無累計上限，消耗10後餘額保留），並將1張『天書的深淵』（1費法術，official_cht 90064320）加入手牌。Step155：改 chosen_any_card（Step102A 合併實體索引含護符/雙方），sim 多指定補足跨雙方（敵方價值遞減、我方最弱優先），實跑驗證。官方原文：official_cht/ja 10664120。[Step101 重核：日文名修正 古の天書・リアントス → 旧き天書・リアントース（official_ja 10664120）。] 【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
   },
 {

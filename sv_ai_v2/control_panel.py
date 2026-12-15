@@ -3845,8 +3845,8 @@ REPLAY_DIALOG_MIN_SIZE = (640, 480)
 # 不再改變版面幾何。
 REPLAY_DIALOG_FIXED_SIZE = (1260, 882)
 REPLAY_BOARD_ROW_HEIGHTS = {
-    "title": 26, "action": 32, "banner": 34, "delta": 26,
-    "leader": 56, "hand": 68, "board": 68, "emblem": 36,
+    "title": 26, "action": 32, "banner": 34, "delta": 44,
+    "leader": 48, "hand": 68, "board": 68, "emblem": 36,
     "center": 24,
 }
 # 線AV254：保存尺寸無上限時，換螢幕/最大化後還原會超出
@@ -7455,6 +7455,20 @@ class ControlPanel(QWidget):
         name 已含單層前綴、舊回放甚至雙層，重複去除，
         否則畫面出現「紋章：紋章：X」。"""
         emblem = emblem or {}
+        # 線JZ255：信仰不是紋章，標「信仰：名稱（信仰值 N）」
+        if emblem.get("is_faith") or str(
+                emblem.get("name") or "").startswith(
+                ("信仰：", "紋章：信仰：")):
+            text = str(emblem.get("short_name")
+                       or emblem.get("name") or "信仰").strip()
+            while text.startswith("紋章："):
+                text = text[len("紋章："):].strip()
+            if not text.startswith("信仰"):
+                text = "信仰：" + text
+            if emblem.get("faith_value") is not None and \
+                    "信仰值" not in text:
+                text += f"（信仰值 {emblem['faith_value']}）"
+            return text
         text = str(emblem.get("short_name")
                    or emblem.get("name") or "紋章").strip()
         while text.startswith("紋章："):
@@ -7540,7 +7554,8 @@ class ControlPanel(QWidget):
                 _etext = self._emblem_text(emblem)
                 extra_row.addWidget(self._board_label(
                     # 線F253：無名紋章只顯示「紋章」，不組雙標籤
-                    _etext if _etext == "紋章"
+                    _etext if _etext == "紋章" or
+                    _etext.startswith("信仰")
                     else "紋章：" + _etext,
                     "emblemCard", tooltip=emblem.get("name"), collect=collect))
             if not emblems:

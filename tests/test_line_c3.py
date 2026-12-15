@@ -37,12 +37,13 @@ class TestFaithOverflow(unittest.TestCase):
             trigger="fanfare", owner=0)
         self.assertEqual(env.faith_count[0], 3)
 
-    def test_faith_cap_ten(self):
+    def test_faith_no_cap(self):
+        # 線JZ255 Nai定版：信仰值無累計上限
         env = _env(); env.faith_count = [9, 0]
         env.execute_compiled_branches(_src(
             {"action_type": "gain_faith", "value": 5}),
             trigger="fanfare", owner=0)
-        self.assertEqual(env.faith_count[0], 10)
+        self.assertEqual(env.faith_count[0], 14)
 
     def test_faith_condition_consumes(self):
         env = _env(); env.faith_count = [10, 0]
