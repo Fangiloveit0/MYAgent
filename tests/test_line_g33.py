@@ -73,10 +73,12 @@ class TestG33(unittest.TestCase):
         self.assertEqual((a[1]["action_type"],
                           a[1]["secondary_value"]),
                          ("set_cost_hand", 1))
-        # 最低無承載（limit 固定取最高）明示 needs_llm
+        # 線A36：最低以 pick_lowest_cost 承載（原明示 needs_llm）
         r, a = acts("入場曲：抽1張牌，手牌中費用最低的卡片費用-1。")
-        self.assertTrue(r["needs_llm"])
-        self.assertEqual([x["action_type"] for x in a], ["draw"])
+        self.assertFalse(r["needs_llm"])
+        self.assertEqual([x["action_type"] for x in a],
+                         ["draw", "cost_reduce_hand"])
+        self.assertTrue(a[1].get("pick_lowest_cost"))
 
     def test_all_hand_side(self):
         # 原敵方的全部手牌誤作用自己、手牌全部無解析

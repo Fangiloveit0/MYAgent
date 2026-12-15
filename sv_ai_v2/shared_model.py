@@ -170,12 +170,20 @@ def awr_weights(advantages, beta=AWR_BETA, w_max=AWR_W_MAX):
     權重集中少數樣本，應調大 beta。"""
     # 線F26：字串/bool advantage 原崩潰或捏造權重；壞值
     # 以 0 計（同非有限值），全壞退均勻權重不中斷訓練。
+    # 線D36：字串數字元素原解析捏造權重；非數值元素
+    # 以 0 計（全壞退均勻，線F26 既定慣例）。
     try:
         _raw = np.asarray(advantages)
-        if _raw.dtype == bool:
+        if _raw.dtype.kind in "iuf":
+            a = _raw.astype(np.float64).reshape(-1)
+        elif _raw.dtype == bool:
             a = np.zeros(_raw.size, dtype=np.float64)
         else:
-            a = _raw.astype(np.float64).reshape(-1)
+            a = np.array([
+                float(x) if isinstance(
+                    x, (int, float, np.integer, np.floating))
+                and not isinstance(x, bool) else 0.0
+                for x in _raw.reshape(-1)], dtype=np.float64)
     except (TypeError, ValueError):
         try:
             _n = len(list(advantages))
@@ -195,9 +203,17 @@ def awr_weights(advantages, beta=AWR_BETA, w_max=AWR_W_MAX):
         else float(w_max)
     except (TypeError, ValueError): w_max = AWR_W_MAX
     if not math.isfinite(w_max) or w_max <= 0: w_max = AWR_W_MAX
+    # 線D36：advantage 1e308 量級 mean/std 溢位 inf，
+    # z 全 NaN、權重 NaN 進 loss；標準化對尺度不變，
+    # 先除 max|a| 再算（相對權重不變）。
+    _scale = float(np.abs(a).max())
+    if _scale > 0:
+        a = a / _scale
     std = float(a.std())
     z = (a - float(a.mean())) / std if std > 1e-8 else a - float(a.mean())
-    w = np.clip(np.exp(np.clip(z / beta, -50.0, 50.0)), 0.0, w_max)
+    # beta 極小時 z/beta 溢位警告；先夾 z 再除，結果等價
+    w = np.clip(np.exp(np.clip(z, -50.0 * beta, 50.0 * beta)
+                       / beta), 0.0, w_max)
     # 線F11 損失平衡：未正規化時 w.mean 隨 batch 組成浮動
     # 2.3~4.3（探測實測），policy 梯度尺度跟著浮動且壓過
     # value（0.5*Huber）約 8~16 倍，共用 trunk 幾乎只學
@@ -239,8 +255,10 @@ def training_health(metrics, value_ev=None) -> dict:
         v = m.get(key)
         if v is None: return
         # 線F26：bool 指標原捏造健康（entropy=True=1.0 放行）
-        if isinstance(v, bool):
-            alerts.append(f"{label} 非數值（bool）"); return
+        # 線D36：字串數字同理原解析捏造健康
+        if isinstance(v, bool) or isinstance(v, (str, bytes)):
+            alerts.append(f"{label} 非數值（{type(v).__name__}）")
+            return
         try: v = float(v)
         except (TypeError, ValueError): return
         # 線B20：NaN 比較恆 False，原健康檢查全放行（entropy/
@@ -250,14 +268,17 @@ def training_health(metrics, value_ev=None) -> dict:
         if lo is not None and v < lo: alerts.append(f"{label}={v} 低於警戒{lo}")
         if hi is not None and v > hi: alerts.append(f"{label}={v} 高於警戒{hi}")
     _chk("entropy", 0.20, 1.60, "entropy")
-    _chk("pp_utilization", 0.75, None, "費用利用率")
-    _chk("pass_with_play_rate", None, 0.05, "有牌空過率")
+    # 線D36：比率/ESS 值域 [0,1]，原 pp=5/pass=-1/ESS=9
+    # 等不可能值全放行假健康（容差 1e-4 吸收四捨五入）
+    _chk("pp_utilization", 0.75, 1.0001, "費用利用率")
+    _chk("pass_with_play_rate", -0.0001, 0.05, "有牌空過率")
     _chk("avg_end_turn", 5.0, 12.0, "平均結束回合")
-    _chk("awr_ess", 0.10, None, "AWR-ESS")
+    _chk("awr_ess", 0.10, 1.0001, "AWR-ESS")
     if m.get("param_delta") is not None:
         try:
-            if isinstance(m["param_delta"], bool):
-                raise ValueError("bool")
+            if isinstance(m["param_delta"], bool) or isinstance(
+                    m["param_delta"], (str, bytes)):
+                raise ValueError("non-numeric")
             _pd = float(m["param_delta"])
             if not math.isfinite(_pd):
                 alerts.append("param_delta 非有限值")
@@ -270,11 +291,15 @@ def training_health(metrics, value_ev=None) -> dict:
         alerts.append("權重指紋未變化")
     if value_ev is not None:
         try:
-            if isinstance(value_ev, bool):
-                raise ValueError("bool")
+            if isinstance(value_ev, bool) or isinstance(
+                    value_ev, (str, bytes)):
+                raise ValueError("non-numeric")
             _ev = float(value_ev)
             if not math.isfinite(_ev):
                 alerts.append("value EV 非有限值")
+            elif _ev > 1.0001:
+                # 線D36：EV 理論上限 1，>1 為量測損壞
+                alerts.append(f"value EV={_ev:.3f} 高於上限1")
             elif _ev < 0.20:
                 alerts.append(f"value EV={_ev:.3f} 低於警戒0.2")
         except (TypeError, ValueError):
@@ -453,14 +478,58 @@ def load_shared_evaluator(db, base_dir=None, weights_path=None,
         return info
 
 
+def _coerce_action_inputs(logits, legal_mask):
+    """線D36：logits/mask 形狀型別守衛。原短於 246 或
+    長度不符在 mask[158]/boolean index 崩潰整局蒐集、
+    字串 logits/mask 解析捏造或 UFuncTypeError、2D 攤平
+    錯位。須為等長數值向量（mask 可 bool）且涵蓋結束
+    回合索引、不超過 ACTION_SIZE（舊 160 維呼叫端相容；
+    兩者長度不一時缺槽 logits 填極低分、mask 填非法，
+    舊模型缺策動/融合槽不誤選、也不全退結束回合），
+    壞輸入回 None 由呼叫端決定明示報錯或退結束回合。"""
+    def _vec(value, allow_bool):
+        if value is None or isinstance(value, (str, bytes, dict)):
+            return None
+        try:
+            arr = np.asarray(value)
+        except Exception:
+            return None
+        if arr.dtype.kind not in ("iuf" + ("b" if allow_bool
+                                           else "")):
+            return None
+        if arr.ndim == 2 and 1 in arr.shape:
+            arr = arr.reshape(-1)
+        if arr.ndim != 1 or not (0 < arr.shape[0]
+                                 <= _ACTION_SIZE):
+            return None
+        return arr.astype(np.float64)
+    scores = _vec(logits, allow_bool=False)
+    mask = _vec(legal_mask, allow_bool=True)
+    if scores is None or mask is None:
+        return None
+    n = max(scores.shape[0], mask.shape[0])
+    if n <= END_TURN_ACTION:
+        return None
+    if scores.shape[0] < n:
+        scores = np.concatenate(
+            [scores, np.full(n - scores.shape[0], -1e9)])
+    if mask.shape[0] < n:
+        mask = np.concatenate(
+            [mask, np.zeros(n - mask.shape[0])])
+    return scores, mask
+
+
 def masked_policy_distribution(logits, legal_mask,
                                temperature=1.0) -> np.ndarray:
     """logits 遮罩合法動作後 softmax（pi 訓練目標分布）。"""
-    scores = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
+    _coerced = _coerce_action_inputs(logits, legal_mask)
+    if _coerced is None:
+        raise ValueError(
+            "logits 與 legal mask 須為等長數值向量"
+            f"（{END_TURN_ACTION + 1}..{_ACTION_SIZE}，"
+            "契約 ACTION_SIZE）")
+    scores, mask = _coerced
     scores = np.where(np.isfinite(scores), scores, 0.0)
-    mask = np.asarray(legal_mask).reshape(-1)
-    if scores.shape[0] != mask.shape[0]:
-        raise ValueError("logits 與 legal mask 長度不一致")
     legal = mask > 0
     if not legal.any():
         pi = np.zeros_like(scores)
@@ -470,7 +539,10 @@ def masked_policy_distribution(logits, legal_mask,
     # 模型A2：temperature=0 為貪婪極限（原 `or 1.0`
     # 誤變回 T=1）；None/NaN 退回 1，負值夾至貪婪。
     try:
-        _t = float(temperature)
+        # 線D36：bool/字串 temperature 原解析捏造
+        _t = (1.0 if isinstance(temperature, bool)
+              or isinstance(temperature, (str, bytes))
+              else float(temperature))
     except (TypeError, ValueError):
         _t = 1.0
     if not np.isfinite(_t):
@@ -509,14 +581,23 @@ def meaningful_actions(legal_mask):
     """出牌/攻擊/策動/融合合法動作（進化可選不算）。
     模型線B：原截157，僅策動/融合可動時防空過不生效。"""
     # 線F29：mask None/字串原比較崩潰；壞 mask 回空清單。
+    # 線D36：字串數字元素原解析捏造、2D 攤平錯位、
+    # 超過 ACTION_SIZE 的索引原冒充融合動作。
     if legal_mask is None or isinstance(
             legal_mask, (str, bytes, dict)):
         return []
     try:
-        mask = np.asarray(legal_mask, dtype=np.float64).reshape(-1)
-    except (TypeError, ValueError):
+        _raw = np.asarray(legal_mask)
+    except Exception:
         return []
-    return [a for a in range(len(mask))
+    if _raw.dtype.kind not in "biuf":
+        return []
+    if _raw.ndim == 2 and 1 in _raw.shape:
+        _raw = _raw.reshape(-1)
+    if _raw.ndim != 1:
+        return []
+    mask = _raw.astype(np.float64)
+    return [a for a in range(min(len(mask), _ACTION_SIZE))
             if mask[a] > 0 and (a < 117 or 127 <= a <= 156
                                 or a >= 160)]
 
@@ -525,8 +606,11 @@ def choose_model_action(logits, legal_mask, guard=1.0) -> int:
     """Step133防空過+Step134熱身退火：guard=1有可打/可攻遮罩
     結束回合；guard遞減後結束回合須以(1-guard)*5 logit邊際
     勝過最佳有意義動作才可空過；guard=0完全解除。"""
-    mask = np.asarray(legal_mask).reshape(-1)
-    scores = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
+    _coerced = _coerce_action_inputs(logits, legal_mask)
+    if _coerced is None:
+        # 線D36：形狀/型別損壞退結束回合，不崩潰整局
+        return END_TURN_ACTION
+    scores, mask = _coerced
     scores = np.where(np.isfinite(scores), scores, 0.0)
     scores[mask <= 0] = -1e18
     acts = meaningful_actions(mask)
@@ -571,8 +655,10 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
         return choose_model_action(logits, legal_mask, guard=guard)
     if rate <= 0 or _u >= rate:
         return choose_model_action(logits, legal_mask, guard=guard)
-    mask = np.asarray(legal_mask).reshape(-1)
-    scores = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
+    _coerced = _coerce_action_inputs(logits, legal_mask)
+    if _coerced is None:
+        return END_TURN_ACTION
+    scores, mask = _coerced
     scores = np.where(np.isfinite(scores), scores, 0.0)
     acts = meaningful_actions(mask)
     g = _sanitize_guard(guard)
@@ -697,7 +783,19 @@ def play_model_games_batched(matches, cards, db, evaluator,
     stats = {"evaluator_calls": 0, "states_evaluated": 0,
              "max_batch_size": 0}
     _ts = load_train_state(base_dir)
-    total_steps = int(_ts.get("total_steps") or 0)
+    # 線D36：train state total_steps 字串/NaN/Inf 原 int()
+    # 崩潰整輪蒐集（空 matches 亦然）、bool 捏造 1 步、
+    # 負值使課程/guard 指標失真；壞值回 0 步（同
+    # guard_strength/explore_rate 壞步數慣例）。
+    _ts_raw = _ts.get("total_steps")
+    try:
+        _ts_f = (0.0 if isinstance(_ts_raw, bool)
+                 or isinstance(_ts_raw, (str, bytes))
+                 else float(_ts_raw or 0))
+    except (TypeError, ValueError):
+        _ts_f = 0.0
+    total_steps = (max(0, int(_ts_f))
+                   if math.isfinite(_ts_f) else 0)
     guard = guard_strength(total_steps)
     metrics = {"entropy_sum":0.0,"entropy_n":0,"pp_util_sum":0.0,
                "pp_util_n":0,"end_turns":[],"pass_with_play":0,
@@ -917,6 +1015,32 @@ def buffer_path(base_dir=None) -> str:
 
 
 def _samples_to_arrays(samples):
+    # 線D36：型別守衛（轉陣列後型別資訊遺失，原
+    # act=1.9 截斷成 1 使 AWR 強化錯動作、act/target/
+    # pi/state 的 bool 與字串數字靜默捏造入 buffer）。
+    # 形狀/值域仍由 _validate_arrays 把關。
+    def _num_array(value, shape, label):
+        if value is None or isinstance(value, (str, bytes, dict)):
+            raise ValueError(f"訓練樣本 {label} 型別不符")
+        arr = np.asarray(value)
+        if arr.dtype.kind not in "iuf" or arr.shape != shape:
+            raise ValueError(f"訓練樣本 {label} 形狀/型別不符")
+        return arr
+    for s in samples:
+        if not isinstance(s, (tuple, list)) or len(s) not in (3, 4) \
+                or not isinstance(s[0], (tuple, list)) \
+                or len(s[0]) != 4:
+            raise ValueError("訓練樣本結構不符")
+        for _i, _shape in enumerate(_STATE_SHAPES):
+            _num_array(s[0][_i], _shape, f"state[{_i}]")
+        _num_array(s[1], (_ACTION_SIZE,), "pi")
+        if isinstance(s[2], bool) or not isinstance(
+                s[2], (int, float, np.integer, np.floating)):
+            raise ValueError("訓練樣本 target 型別不符")
+        if len(s) > 3 and (isinstance(s[3], bool)
+                           or not isinstance(
+                               s[3], (int, np.integer))):
+            raise ValueError("訓練樣本 act 須為整數動作索引")
     g = np.asarray([s[0][0] for s in samples], dtype=np.float16)
     hand = np.asarray([s[0][1] for s in samples], dtype=np.float16)
     my_b = np.asarray([s[0][2] for s in samples], dtype=np.float16)
@@ -1149,7 +1273,10 @@ def append_training_samples(samples, base_dir=None, path=None,
                     except Exception:
                         continue
                 try:
-                    _enc = json.dumps(_v, ensure_ascii=False)
+                    # 線D36：NaN/Inf 原寫入非法 JSON 字面
+                    # （同線F29 train state）；捨棄該欄位
+                    _enc = json.dumps(_v, ensure_ascii=False,
+                                      allow_nan=False)
                 except (TypeError, ValueError):
                     continue
                 # 線B33：metadata 無大小上限，1M 字元欄位
@@ -1200,7 +1327,9 @@ def append_training_samples(samples, base_dir=None, path=None,
 
 def load_training_samples(base_dir=None, path=None, limit=None,
                           rng=None) -> tuple:
-    """載入沙盒樣本為訓練格式 [(state_tuple, pi, target)]。
+    """載入沙盒樣本為訓練格式 [(state_tuple, pi, target, act)]。
+    線D36：act=實際執行動作（線B28），原載入端丟棄，
+    下游只能以 argmax(pi) 歸因重蹈 B28 錯誤。
 
     limit 指定時隨機抽樣至多 limit 筆（rng 可注入）。
     回傳 (samples, info)；缺檔/損壞回 ([], info 明示)。
@@ -1256,7 +1385,8 @@ def load_training_samples(base_dir=None, path=None, limit=None,
                  arrays["opp_b"][i].astype(np.float32))
         samples.append((state,
                         arrays["pi"][i].astype(np.float32),
-                        float(arrays["target"][i])))
+                        float(arrays["target"][i]),
+                        int(arrays["act"][i])))
     info["loaded"] = len(samples)
     return samples, info
 
@@ -1266,42 +1396,102 @@ def sandbox_opponent_entries(state, limit=14) -> list:
 
     每職業先取第 1 名，再依全體 CR 補滿 limit，確保
     訓練覆蓋各職業冠軍而非只打單一職業強牌。
+    線D36 守衛：原 state/agent 非 dict 崩潰、deck_ids
+    字串 40 字冒充牌組、cr NaN/bool 排序與回報污染、
+    class_id/limit NaN 崩潰、無 id 的 agent 因
+    picked_ids={None} 第二輪補不滿。壞條目略過、
+    壞數值回退（cr=1500、class_id=0、limit=14）。
     """
-    agents = [a for a in (state or {}).get("agents") or []
-              if len(a.get("deck_ids") or []) == 40]
-    if not agents or int(limit or 0) <= 0:
+    if not isinstance(state, dict):
         return []
-    agents.sort(key=lambda a: float(a.get("cr") or 0),
-                reverse=True)
-    picked, picked_ids = [], set()
+    try:
+        _limit = (14 if limit is None or isinstance(limit, bool)
+                  or isinstance(limit, (str, bytes))
+                  else int(float(limit)))
+    except (TypeError, ValueError, OverflowError):
+        _limit = 14
+    if _limit <= 0:
+        return []
+
+    def _cr(agent):
+        v = agent.get("cr")
+        if isinstance(v, bool) or isinstance(v, (str, bytes)):
+            return 1500.0
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return 1500.0
+        return f if math.isfinite(f) else 1500.0
+
+    def _class_id(agent):
+        v = agent.get("class_id")
+        if isinstance(v, bool) or isinstance(v, (str, bytes)):
+            return 0
+        try:
+            f = float(v or 0)
+        except (TypeError, ValueError):
+            return 0
+        return int(f) if math.isfinite(f) else 0
+
+    def _deck_ids(agent):
+        deck = agent.get("deck_ids")
+        if not isinstance(deck, (list, tuple)) or len(deck) != 40:
+            return None
+        out = []
+        for cid in deck:
+            # card_id 本機格式為字串（module_1），int 亦可；
+            # bool/None/容器元素為損壞條目
+            if isinstance(cid, bool) or not isinstance(
+                    cid, (int, np.integer, str)) \
+                    or (isinstance(cid, str) and not cid.strip()):
+                return None
+            out.append(int(cid) if isinstance(
+                cid, np.integer) else cid)
+        return out
+
+    agents = []
+    raw_agents = state.get("agents")
+    if not isinstance(raw_agents, (list, tuple)):
+        return []
+    for agent in raw_agents:
+        if not isinstance(agent, dict):
+            continue
+        deck = _deck_ids(agent)
+        if deck is None:
+            continue
+        agents.append((agent, deck, _cr(agent),
+                       _class_id(agent)))
+    if not agents:
+        return []
+    agents.sort(key=lambda item: item[2], reverse=True)
+    picked, picked_idx = [], set()
     seen_classes = set()
-    for agent in agents:  # 第一輪：每職業冠軍
-        cid = int(agent.get("class_id") or 0)
-        if cid in seen_classes:
+    for idx, item in enumerate(agents):  # 第一輪：每職業冠軍
+        if item[3] in seen_classes:
             continue
-        seen_classes.add(cid)
-        picked.append(agent)
-        picked_ids.add(agent.get("id"))
-        if len(picked) >= int(limit):
+        seen_classes.add(item[3])
+        picked.append(item)
+        picked_idx.add(idx)
+        if len(picked) >= _limit:
             break
-    for agent in agents:  # 第二輪：全體 CR 補滿
-        if len(picked) >= int(limit):
+    for idx, item in enumerate(agents):  # 第二輪：全體 CR 補滿
+        if len(picked) >= _limit:
             break
-        if agent.get("id") in picked_ids:
+        if idx in picked_idx:
             continue
-        picked.append(agent)
-        picked_ids.add(agent.get("id"))
+        picked.append(item)
+        picked_idx.add(idx)
     return [{
         "name": f"沙盒/{a.get('name')}",
         "archetype": a.get("archetype") or a.get("name"),
         "slug": a.get("slug"),
-        "deck_ids": list(a["deck_ids"]),
+        "deck_ids": deck,
         "weight": 1.0,
         "source": "sandbox",
-        "sandbox_cr": round(float(a.get("cr") or 0), 1),
-        "class_id": int(a.get("class_id") or 0),
+        "sandbox_cr": round(cr, 1),
+        "class_id": cid,
         "fingerprint": a.get("fingerprint"),
-    } for a in picked]
+    } for a, deck, cr, cid in picked]
 
 
 def sync_sandbox_after_training(base_dir=None, main_name=None,
@@ -1352,7 +1542,17 @@ def sync_sandbox_after_training(base_dir=None, main_name=None,
             return info
         retention = cr_retention
         for agent in state["agents"]:
-            cr = float(agent.get("cr") or 1500.0)
+            # 線D36：cr=bool 原壓縮成 1000.5、字串/NaN
+            # 解析或傳播污染 CR；壞值回退起始分 1500
+            _cr_raw = agent.get("cr")
+            try:
+                cr = (1500.0 if isinstance(_cr_raw, bool)
+                      or isinstance(_cr_raw, (str, bytes))
+                      else float(_cr_raw or 1500.0))
+            except (TypeError, ValueError):
+                cr = 1500.0
+            if not math.isfinite(cr):
+                cr = 1500.0
             agent["cr"] = round(1500.0 + (cr - 1500.0) * retention, 1)
         state["shared_model"] = {
             "fingerprint": info["fingerprint"],

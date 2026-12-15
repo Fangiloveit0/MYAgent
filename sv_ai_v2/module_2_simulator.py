@@ -1456,6 +1456,8 @@ _KNOWN_METRICS = frozenset({
     "my_board_slots", "opp_board_slots",
     # 線H25：進化點/超進化點剩餘（compile 條件）
     "my_ep", "my_sep", "opp_ep", "opp_sep",
+    # 線C36：敵方信仰/連擊計數（原無 metric，compile 誤讀自己）
+    "opp_faith_count", "opp_combo_count",
 })
 
 
@@ -1980,6 +1982,9 @@ class SVHeadlessEnv:
             return int(self.earth_sigils[1 - p])
         if name == "combo_count":
             return int(self.combo_count[p])
+        if name == "opp_combo_count":
+            # 線C36：敵方連擊不含本卡（static +1 只適用自己）
+            return int(self.combo_count[opp])
         if name == "evidence_count":
             # Step136：場上有證據護符實體時以其實體證據數
             # 為準；無實體保留感知估計值。
@@ -2088,6 +2093,8 @@ class SVHeadlessEnv:
             return int(getattr(self, "amulet_count", [0, 0])[opp])
         if name == "faith_count":
             return int(getattr(self, "faith_count", [0, 0])[p])
+        if name == "opp_faith_count":
+            return int(getattr(self, "faith_count", [0, 0])[opp])
         if name == "skybound_count":
             # 奧義計數（官方）：目前回合數＋此卡在手期間
             # 自己從者進化次數。戳記只記進手時進化次數，
@@ -2499,6 +2506,10 @@ class SVHeadlessEnv:
             # None、chosen_opp 為 -1）不發動。非 strike 脈絡
             # 傳入 None，視為不滿足。
             return bool(strike_vs_follower)
+        if ctype == "strike_vs_leader":
+            # 線A36：攻擊主戰者才發動；非 strike 脈絡 None
+            # 視為不滿足（同 strike_vs_follower）
+            return strike_vs_follower is False
         if ctype == "target_is_my_amulet":
             # Step99A：本 trigger 內先前破壞動作指定的目標
             # 是否為自己的護符卡（10663210 入場曲回復 PP、
@@ -5828,21 +5839,28 @@ class SVHeadlessEnv:
         if self._trigger_depth < 8:
             self._trigger_depth += 1
             try:
+                # 線B36：結算中離場/死亡監視者不幽靈觸發
+                # （比照 _fire_board_triggers 線D6；原只看
+                # 快照，前一監視者回手/破壞後者後仍發動，
+                # 護符/紋章亦同）。
                 for f in list(self.boards[side]):
-                    if f.hp > 0:
+                    if f.hp > 0 and f in self.boards[side]:
                         self.execute_compiled_branches(
                             f.card_data, trigger="leader_damaged",
                             owner=side, self_follower=f)
                 # 護符/紋章的 leader_damaged 常駐效果（Step74）
                 self._ensure_state()
                 for entity in list(self.amulet_entities[side]):
-                    self.execute_compiled_branches(
-                        entity["card"], trigger="leader_damaged",
-                        owner=side)
+                    if any(e is entity
+                           for e in self.amulet_entities[side]):
+                        self.execute_compiled_branches(
+                            entity["card"], trigger="leader_damaged",
+                            owner=side)
                 for emblem in list(self.emblems[side]):
-                    self.execute_compiled_branches(
-                        emblem, trigger="leader_damaged",
-                        owner=side)
+                    if any(e is emblem for e in self.emblems[side]):
+                        self.execute_compiled_branches(
+                            emblem, trigger="leader_damaged",
+                            owner=side)
             finally:
                 self._trigger_depth -= 1
         return amount
@@ -8349,10 +8367,12 @@ class SVHeadlessEnv:
                                       or any(c is _x for _x in getattr(
                                           self, "_last_added_hand",
                                           [])))]
+                        # 線A36：pick_lowest_cost 取費用最低者
                         _pool.sort(
                             key=lambda c: int(
                                 c.get("cost", 0) or 0),
-                            reverse=True)
+                            reverse=not act.get(
+                                "pick_lowest_cost"))
                         _pick_ids = {id(c)
                                      for c in _pool[:_limit]}
                     new_hand = []
@@ -9924,7 +9944,15 @@ class SVHeadlessEnv:
             # 在本步先執行，被標記者的回合結束效果先結算再
             # 消失（順序近似，見報告）。
             for f in list(self.boards[p]):
-                if getattr(f, "vanish_at_own_turn_end", False):
+                # 線B36：前一消失者的 banished/消失監視已使
+                # 後一標記者離場（回手/放逐/奪取）者不幽靈
+                # 消失——原走快照未重查，banished 與消失監視
+                # 重複分派、消失快照被覆寫，被奪取者甚至留在
+                # 敵場同時「消失」。守衛放迴圈而非
+                # _vanish_follower 本體：滿手回手路徑先移除
+                # 再呼叫該函式屬合法消失，不得擋。
+                if getattr(f, "vanish_at_own_turn_end", False) \
+                        and f in self.boards[p]:
                     self._vanish_follower(p, f)
             self._cleanup_dead_followers(p)
             # Step26B 本回合減費到期：任一玩家回合結束皆清

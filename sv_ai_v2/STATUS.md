@@ -419,3 +419,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step249
 訓練速度：MAX_WORKERS 8->16、模型批次併發預設 64->128、UI worker 選項加 12/16。相關測試與乾淨 main 基準相同（既有失敗1+error8）。
+
+## Step250
+四線稽核彙整（cron）：compile費用倍率/PP主體/攻擊對象/友方觸發/手牌費用最低、leader_damaged與回合結束標記消失幽靈守衛、敵方信仰/連擊metric、shared_model守衛（對手池/健康值域/AWR溢位/動作形狀/buffer歸因）。新測試22項。核心契約未變（246/32/24）。
