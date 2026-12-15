@@ -286,6 +286,43 @@ def filter_meta_pool(meta_pool, selected):
     return [a for a in meta_pool or [] if isinstance(a, dict)
             and str(a.get("slug") or "") in selected]
 
+# 線KW255-A：弱套加權設定檔（可調，缺檔用預設弱套
+# 2x；weight=1 停用）。格式 {weight, slugs,
+# winrate_threshold, min_games}，正規化見 curriculum。
+WEAK_DECK_CONFIG_REL = os.path.join(
+    "data", "sandbox_weak_deck_weight.json")
+
+
+def weak_deck_config_path(base_dir=None):
+    return os.path.join(base_dir or _CONFIG_BASE_DIR,
+                        WEAK_DECK_CONFIG_REL)
+
+
+def load_weak_deck_config(base_dir=None) -> dict:
+    """讀弱套加權設定；缺檔/損壞回預設（弱套 2x）。"""
+    from curriculum import normalize_weak_deck_config
+    try:
+        with open(weak_deck_config_path(base_dir),
+                  encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except Exception:
+        data = None
+    return normalize_weak_deck_config(data)
+
+
+def save_weak_deck_config(base_dir, config) -> dict:
+    """寫弱套加權設定（正規化後原子寫入），回正規化值。"""
+    from curriculum import normalize_weak_deck_config
+    cfg = normalize_weak_deck_config(config)
+    path = weak_deck_config_path(base_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False)
+    os.replace(tmp, path)
+    return cfg
+
+
 SANDBOX_HINT = (
     "天梯沙盒：每職業 AI 數量可調整（預設 10、範圍 "
     f"{MIN_AGENTS_PER_CLASS}-{MAX_AGENTS_PER_CLASS}），各拿一套"
@@ -1779,11 +1816,17 @@ def run_round(state, db, meta_pool=None,
               collect_training=True,
               training_samples_per_round=8192,
               shared_model_info=None,
-              weights_path=None, sandbox_mode=None) -> dict:
+              weights_path=None, sandbox_mode=None,
+              weak_deck_config=None) -> dict:
     """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
 
     線KQ255：sandbox_mode=meta_only 只有主流代表對打，
     無淘汰/無變體生成，樣本照入 buffer、CR 照常統計。
+    線KW255-A：weak_deck_config 弱套樣本加權設定（None
+    讀 data/sandbox_weak_deck_weight.json，缺檔預設指定
+    弱套護符主教/咒術巫師或勝率<40%者 2x；weight=1
+    停用）。加權乘在 PFSP 保留權重上、依決策方歸屬，
+    log/summary 明示權重與弱套樣本分布。
 
     play_fn(agent_a, agent_b, a_is_first, seed) -> 1/0/-1
     或 (outcome, replay) 可注入測試；未注入用貪婪/brain
@@ -1902,6 +1945,39 @@ def run_round(state, db, meta_pool=None,
                        for a, w in zip(_agents_list, _pfsp_w)}
     except Exception:
         _pfsp_by_id = {}
+    # 線KW255-A：弱套 boost（指定 slug 或低勝率），乘在
+    # PFSP 保留權重上；PFSP 失敗時 boost 照常（基底 1.0）
+    from curriculum import normalize_weak_deck_config as _nwdc
+    _weak_cfg = (_nwdc(weak_deck_config)
+                 if weak_deck_config is not None
+                 else load_weak_deck_config(base_dir))
+    _weak_boost_by_id = {}
+    _weak_by_id = {}
+    try:
+        from curriculum import is_weak_deck as _iwd
+        for a in state["agents"]:
+            _is_weak = _iwd({
+                "slug": a.get("slug"),
+                "winrate": agent_winrate(a),
+                "games": a.get("games")}, _weak_cfg)
+            _weak_by_id[a["id"]] = _is_weak
+            _weak_boost_by_id[a["id"]] = (
+                _weak_cfg["weight"] if _is_weak else 1.0)
+    except Exception as _we:
+        _weak_boost_by_id = {}
+        _weak_by_id = {}
+        log(f"[天梯沙盒] 警告：弱套加權計算失敗（{_we}），"
+            "本輪不加權")
+    # weight=1 停用加權時弱套分布仍統計（供對照佔比）
+    _weak_agents = sum(1 for v in _weak_by_id.values() if v)
+    log("[天梯沙盒] 弱套樣本加權："
+        f"x{_weak_cfg['weight']:.2f}（指定 "
+        f"{'/'.join(_weak_cfg['slugs']) or '無'}"
+        f" 或勝率<{_weak_cfg['winrate_threshold']:.0%}"
+        f"且>={_weak_cfg['min_games']}局；"
+        f"本輪弱套 AI {_weak_agents}/"
+        f"{len(state['agents'])} 名；設定檔 "
+        f"{WEAK_DECK_CONFIG_REL}，weight=1 停用）")
     # Step66：先固定每局種子（順序同舊版逐局抽種子），
     # 平行分批打局後依賽程順序套用結果，CR 與單程序等價
     for match in schedule:
@@ -1919,6 +1995,8 @@ def run_round(state, db, meta_pool=None,
     model_batch = None
     training_samples_all = []
     training_sample_weights_all = []
+    training_sample_weak_all = []  # 線KW255-A 弱套分布
+    training_samples_weak_collected = 0
     training_samples_collected_total = 0
     batch_stats = {"evaluator_calls": 0, "states_evaluated": 0,
                    "max_batch_size": 0}
@@ -1984,6 +2062,24 @@ def run_round(state, db, meta_pool=None,
                         "sample_weight": (
                             _pfsp_by_id.get(match["a_id"], 1.0)
                             + _pfsp_by_id.get(match["b_id"], 1.0)) / 2.0,
+                        # 線KW255-A：逐方權重=PFSP 均值 x
+                        # 該方弱套 boost（決策方歸屬）
+                        "sample_weight_a": (
+                            (_pfsp_by_id.get(match["a_id"], 1.0)
+                             + _pfsp_by_id.get(match["b_id"], 1.0))
+                            / 2.0
+                            * _weak_boost_by_id.get(
+                                match["a_id"], 1.0)),
+                        "sample_weight_b": (
+                            (_pfsp_by_id.get(match["a_id"], 1.0)
+                             + _pfsp_by_id.get(match["b_id"], 1.0))
+                            / 2.0
+                            * _weak_boost_by_id.get(
+                                match["b_id"], 1.0)),
+                        "weak_a": bool(_weak_by_id.get(
+                            match["a_id"])),
+                        "weak_b": bool(_weak_by_id.get(
+                            match["b_id"])),
                         "player_names": (
                             [agent_a["name"], agent_b["name"]]
                             if match["a_is_first"]
@@ -2017,6 +2113,13 @@ def run_round(state, db, meta_pool=None,
                 _bw = (_bw + [1.0] * len(_block_samples)
                        )[:len(_block_samples)]
                 training_sample_weights_all.extend(_bw)
+                _bf = [bool(x) for x in (
+                    played_batch.get("sample_weak_flags")
+                    or [])]
+                _bf = (_bf + [False] * len(_block_samples)
+                       )[:len(_block_samples)]
+                training_sample_weak_all.extend(_bf)
+                training_samples_weak_collected += sum(_bf)
                 # 記憶體封頂：2100 局/輪全樣本可達十餘萬筆，
                 # 超過抽樣上限兩倍即中途抽樣保留上限筆數
                 _sample_cap = max(
@@ -2030,6 +2133,8 @@ def run_round(state, db, meta_pool=None,
                         training_samples_all[i] for i in _keep]
                     training_sample_weights_all = [
                         training_sample_weights_all[i] for i in _keep]
+                    training_sample_weak_all = [
+                        training_sample_weak_all[i] for i in _keep]
                 for key in batch_stats:
                     if key == "max_batch_size":
                         batch_stats[key] = max(
@@ -2214,16 +2319,21 @@ def run_round(state, db, meta_pool=None,
     # 已打局數照存）；貪婪/注入策略不產生訓練樣本。
     training_store = {"ok": True, "added": 0, "total": 0,
                       "path": None, "error": None}
+    training_samples_weak_stored = 0  # 線KW255-A
     if model_evaluator is not None and collect_training \
             and training_samples_all:
         cap = max(0, int(training_samples_per_round or 0))
         sampled = training_samples_all
+        _sampled_weak = training_sample_weak_all
         if cap and len(sampled) > cap:
             from shared_model import weighted_sample_indices as _wsi2
             _keep = _wsi2(training_sample_weights_all, cap, rng=rng)
             sampled = [sampled[i] for i in _keep]
+            _sampled_weak = [_sampled_weak[i] for i in _keep]
         elif not cap:
             sampled = []
+            _sampled_weak = []
+        training_samples_weak_stored = int(sum(_sampled_weak))
         if sampled:
             from shared_model import append_training_samples
             training_store = append_training_samples(
@@ -2234,14 +2344,35 @@ def run_round(state, db, meta_pool=None,
                     "model_fingerprint": (shared_info or {}).get(
                         "fingerprint"),
                     "weights_path": weights_path,
+                    # 線KW255-A：弱套加權與分布入 metadata
+                    # （schema 不變，僅 meta 欄位）
+                    "weak_deck_weight": _weak_cfg["weight"],
+                    "weak_samples_stored": (
+                        training_samples_weak_stored),
+                    "weak_samples_collected": (
+                        training_samples_weak_collected),
                     "device": (shared_info or {}).get("device")},
                 rng=rng)
             if training_store.get("ok"):
+                # append 截斷時 added 可能少於 sampled，
+                # 弱套存入數不超過實際存入數
+                training_samples_weak_stored = min(
+                    training_samples_weak_stored,
+                    int(training_store.get("added") or 0))
                 log("[天梯沙盒] 共用模型回饋樣本：本輪收集 "
                     f"{training_samples_collected_total} 筆、抽樣存入 "
                     f"{training_store['added']} 筆"
                     f"（buffer 共 {training_store['total']} 筆，"
                     "針對性訓練將混入更新）")
+                # 線KW255-A：弱套樣本分布明示（收集->存入）
+                _wc = training_samples_weak_collected
+                _ws = training_samples_weak_stored
+                log("[天梯沙盒] 弱套樣本分布：收集 "
+                    f"{_wc}/{training_samples_collected_total} 筆"
+                    f"（{_wc / max(1, training_samples_collected_total):.1%}）"
+                    f"→ 存入 {_ws}/{training_store['added']} 筆"
+                    f"（{_ws / max(1, int(training_store['added'] or 0)):.1%}；"
+                    f"加權 x{_weak_cfg['weight']:.2f}）")
                 from shared_model import train_on_sandbox_buffer
                 _tr = train_on_sandbox_buffer(base_dir=base_dir, weights_path=weights_path)
                 log("[天梯沙盒] 模型參數更新：" + (f"{_tr['steps']}步 loss={_tr['loss']} policy={_tr.get('policy_loss')} value={_tr.get('value_loss')} entropy={_tr.get('train_entropy')} AWR-ESS={_tr.get('awr_ess')} valueEV={_tr.get('value_ev')} 變化={_tr['param_delta']} 指紋{_tr['fingerprint_before']}→{_tr['fingerprint_after']}" if _tr.get("ok") else f"未更新 {_tr.get('error')}"))
@@ -2311,6 +2442,14 @@ def run_round(state, db, meta_pool=None,
                "training_buffer_total":
                    int(training_store.get("total") or 0),
                "training_buffer_path": training_store.get("path"),
+               # 線KW255-A
+               "weak_deck_weight": _weak_cfg["weight"],
+               "weak_deck_slugs": list(_weak_cfg["slugs"]),
+               "weak_agents": _weak_agents,
+               "training_samples_weak_collected": (
+                   training_samples_weak_collected),
+               "training_samples_weak_stored": (
+                   training_samples_weak_stored),
                "roster_counts": roster_counts(state)}
     if stopped:
         log(f"[天梯沙盒] 第 {round_no} 輪中途停止"
@@ -3224,7 +3363,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 weights_path=None,
                 model_batch_size=None, collect_training=True,
                 training_samples_per_round=8192,
-                sandbox_mode="general") -> dict:
+                sandbox_mode="general",
+                weak_deck_config=None) -> dict:
     """天梯沙盒整夜推演（同步，UI 放背景執行緒）。
 
     hours 為時長上限（預設 8 小時，睡覺運行）；max_rounds
@@ -3513,7 +3653,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                     training_samples_per_round),
                 shared_model_info=shared_info,
                 weights_path=weights_path,
-                sandbox_mode=sandbox_mode)
+                sandbox_mode=sandbox_mode,
+                weak_deck_config=weak_deck_config)
         except Exception as e:
             summary = {"ok": False,
                        "error": f"{type(e).__name__}: {e}",

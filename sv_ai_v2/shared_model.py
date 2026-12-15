@@ -782,7 +782,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
     shaping) 並於終局換算 value target 樣本回傳。
     record_flags 對齊 matches，True 者同步錄逐步回放
     （冠軍精選用，格式同 sandbox_replay.record_game）。
+    線KW255-A：match 可帶 sample_weight_a/b（逐方樣本
+    保留權重，缺則回退 sample_weight）與 weak_a/b（逐方
+    弱套標記）；樣本權重依決策方（actor）歸屬，弱套自己
+    的決策加權、對手決策不連帶。回傳另含與 samples
+    等長對齊的 sample_weak_flags 供呼叫端統計分布。
     回傳 {results: [(outcome, replay|None)], samples,
+          sample_weights, sample_weak_flags,
           evaluator_calls, states_evaluated, avg_batch_size,
           max_batch_size}。
     """
@@ -809,6 +815,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
     results = [None] * len(matches)
     samples = []
     sample_weights = []
+    sample_weak_flags = []
     stats = {"evaluator_calls": 0, "states_evaluated": 0,
              "max_batch_size": 0}
     _ts = load_train_state(base_dir)
@@ -831,7 +838,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
         return {"results": results, "samples": samples,
-                "sample_weights": [], "metrics": {},
+                "sample_weights": [],
+                "sample_weak_flags": [], "metrics": {},
                 "avg_batch_size": 0.0, **stats}
 
     from reward_system import value_target
@@ -849,8 +857,20 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 "rng": random.Random(int(match["seed"]) ^ 0x5EED),
                 # 線C15：NaN/Inf/負 sample_weight 原入
                 # sample_weights 污染加權抽樣，改回退 1.0。
-                "sample_weight": _finite_sample_weight(
-                    match.get("sample_weight"))}
+                # 線KW255-A：逐方權重缺（None）回退整局
+                # 權重，壞值回退 1.0（_finite_sample_weight）。
+                "sample_weight_a": _finite_sample_weight(
+                    match.get("sample_weight_a")
+                    if match.get("sample_weight_a")
+                    is not None
+                    else match.get("sample_weight")),
+                "sample_weight_b": _finite_sample_weight(
+                    match.get("sample_weight_b")
+                    if match.get("sample_weight_b")
+                    is not None
+                    else match.get("sample_weight")),
+                "weak_a": bool(match.get("weak_a")),
+                "weak_b": bool(match.get("weak_b"))}
         if index < len(flags) and flags[index]:
             from sandbox_replay import snapshot_env
             names = list(match.get("player_names")
@@ -905,7 +925,14 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     value_target(env.winner, player, shaping,
                                  env.turn, pass_penalty=_pen),
                     int(_act)))
-                sample_weights.append(game.get("sample_weight", 1.0))
+                # 線KW255-A：權重/弱套標記依決策方歸屬
+                # （player 為 env 玩家索引，a_player 對照）
+                _is_a = (player == game["a_player"])
+                sample_weights.append(game.get(
+                    "sample_weight_a" if _is_a
+                    else "sample_weight_b", 1.0))
+                sample_weak_flags.append(bool(game.get(
+                    "weak_a" if _is_a else "weak_b")))
 
     while next_index < len(matches) or active:
         while next_index < len(matches) \
@@ -1024,7 +1051,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
     return {"results": results, "samples": samples,
-            "sample_weights": sample_weights, "metrics": mon,
+            "sample_weights": sample_weights,
+            "sample_weak_flags": sample_weak_flags,
+            "metrics": mon,
             "avg_batch_size": round(avg, 2), **stats}
 
 

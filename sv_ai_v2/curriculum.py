@@ -314,6 +314,90 @@ def pfsp_deck_weights(entries) -> list:
     s = sum(w) or 1.0
     return [x / s for x in w]
 
+# 線KW255-A：弱套加權採樣（純函式）。背景：主流專用
+# 訓練偏科，護符主教勝率 25-31%、咒術巫師 CR953 墊底，
+# 中速夜魔 76%；PFSP 權重含 exp((CR-1500)/300) 使低 CR
+# 弱套樣本反而被壓低（CR953 因子約 0.16），弱套決策
+# 樣本入 buffer 佔比過低，長線規劃學不到。弱套 boost
+# 乘在既有 PFSP 樣本保留權重上（不動配對/CR/契約，
+# buffer 無牌組標籤且 schema 凍結，加權只能在入
+# buffer 前的保留抽樣層做；入 buffer 後新近加權照舊）。
+DEFAULT_WEAK_DECK_WEIGHT = 2.0   # 弱套樣本保留權重倍率
+MAX_WEAK_DECK_WEIGHT = 8.0       # 防呆上限，防單套淹沒
+DEFAULT_WEAK_DECK_SLUGS = ("amulet_havencraft",
+                           "spellboost_runecraft")
+DEFAULT_WEAK_WINRATE_THRESHOLD = 0.40
+DEFAULT_WEAK_MIN_GAMES = 30
+
+
+def _strict_num(value):
+    """bool/字串/非有限回 None（同 shared_model 嚴格型別
+    慣例，設定檔損壞不捏造權重）。"""
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float)):
+        return None
+    v = float(value)
+    return v if math.isfinite(v) else None
+
+
+def normalize_weak_deck_config(config=None) -> dict:
+    """正規化弱套加權設定（純函式）：壞值回退預設。
+
+    config: {weight, slugs, winrate_threshold, min_games}
+    皆可缺。weight 夾 [1, MAX]（1=停用加權，不做降權）；
+    slugs 缺/非 list 回預設兩弱套，空 list 為合法設定
+    （只依勝率判定）；winrate_threshold 夾 [0, 0.5]
+    （0=停用勝率判定）；min_games 夾 [0, 100000]。
+    """
+    cfg = config if isinstance(config, dict) else {}
+    w = _strict_num(cfg.get("weight"))
+    if w is None:
+        w = DEFAULT_WEAK_DECK_WEIGHT
+    raw_slugs = cfg.get("slugs")
+    if isinstance(raw_slugs, (list, tuple)):
+        slugs = [str(x).strip() for x in raw_slugs
+                 if isinstance(x, str) and x.strip()]
+    else:
+        slugs = list(DEFAULT_WEAK_DECK_SLUGS)
+    thr = _strict_num(cfg.get("winrate_threshold"))
+    if thr is None:
+        thr = DEFAULT_WEAK_WINRATE_THRESHOLD
+    mg = _strict_num(cfg.get("min_games"))
+    return {
+        "weight": min(MAX_WEAK_DECK_WEIGHT, max(1.0, w)),
+        "slugs": slugs,
+        "winrate_threshold": min(0.5, max(0.0, thr)),
+        "min_games": (DEFAULT_WEAK_MIN_GAMES if mg is None
+                      else min(100000, max(0, int(mg)))),
+    }
+
+
+def is_weak_deck(entry, config=None) -> bool:
+    """牌組是否弱套（純函式）：指定 slug，或勝率低於
+    門檻且局數達 min_games（樣本不足不誤判新變體）。
+    entry: {slug, winrate, games}，壞值不判弱。"""
+    cfg = normalize_weak_deck_config(config)
+    e = entry if isinstance(entry, dict) else {}
+    slug = e.get("slug")
+    if isinstance(slug, str) and slug in cfg["slugs"]:
+        return True
+    thr = cfg["winrate_threshold"]
+    if thr <= 0:
+        return False
+    wr = _strict_num(e.get("winrate"))
+    games = _strict_num(e.get("games"))
+    return bool(wr is not None and games is not None
+                and games >= cfg["min_games"]
+                and 0.0 <= wr < thr)
+
+
+def weak_deck_boost(entry, config=None) -> float:
+    """弱套樣本保留權重倍率：弱套回設定 weight，否則
+    1.0（weight=1 時全體 1.0，等同停用、行為不變）。"""
+    cfg = normalize_weak_deck_config(config)
+    return cfg["weight"] if is_weak_deck(entry, cfg) else 1.0
+
+
 def sandbox_curriculum_phase(total_steps=0) -> dict:
     """課程階段（依訓練步數，對齊 guard 退火）：
     P1<=2000 搶血熱身、P2 變體、P3>=10000 實戰；
