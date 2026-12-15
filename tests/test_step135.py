@@ -47,7 +47,7 @@ class T(unittest.TestCase):
     def test_health_and_reward(self):
         ok=sm.training_health({"entropy":0.6,"pp_utilization":0.9,"pass_with_play_rate":0.01,"avg_end_turn":8.5},value_ev=0.5)
         self.assertTrue(ok["ok"])
-        bad=sm.training_health({"entropy":0.1,"pp_utilization":0.6,"pass_with_play_rate":0.2,"avg_end_turn":15},value_ev=0.05)
+        bad=sm.training_health({"entropy":0.1,"pp_utilization":0.4,"pass_with_play_rate":0.2,"avg_end_turn":15},value_ev=0.05)
         self.assertFalse(bad["ok"]);self.assertEqual(len(bad["alerts"]),5)
         self.assertTrue(sm.training_health({})["ok"])  # 無資料不捏造警戒
         self.assertEqual(rs.PASS_PENALTY,0.02)

@@ -2098,7 +2098,7 @@ def run_round(state, db, meta_pool=None,
                     _phase = _scp(_m.get('total_steps'))
                     log(f"[監控] 課程={_phase['phase']} 探索={_phase['explore']} entropy={_m.get('entropy')} 費用利用率={_m.get('pp_utilization')} 平均結束回合={_m.get('avg_end_turn')} 有牌空過率={_m.get('pass_with_play_rate')} guard={_m.get('guard')} 訓練步數={_m.get('total_steps')} 對規則AI勝率=無對照局")
                     from shared_model import training_health as _th
-                    _health = _th(_m)
+                    _health = _th(_m, sandbox_mode=mode)
                     if not _health["ok"]:
                         log("[監控警戒] " + "；".join(_health["alerts"])
                             + "（持續警戒請停訓檢查/還原備份模型）")
@@ -2386,7 +2386,7 @@ def run_round(state, db, meta_pool=None,
                                        "fingerprint": _tr[
                                            "fingerprint_after"]}
                     from shared_model import training_health as _th2
-                    _h2 = _th2(_tr, value_ev=_tr.get("value_ev"))
+                    _h2 = _th2(_tr, value_ev=_tr.get("value_ev"), sandbox_mode=mode)
                     if not _h2["ok"]:
                         log("[監控警戒] " + "；".join(_h2["alerts"]))
             else:
