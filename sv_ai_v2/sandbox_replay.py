@@ -207,6 +207,45 @@ def _is_evidence_amulet(card, entity=None) -> bool:
     return str(card.get("name") or "") in _EVIDENCE_AMULET_NAMES
 
 
+def enhance_tiers(card) -> list:
+    """線JR255：卡的爆能門檻（總付PP）清單，通用讀取。
+
+    來源：快照已存 enhance_tiers，或 effects_v2 fanfare
+    enhance 分支 condition_threshold。無爆能回 []。
+    """
+    card = _as_dict(card)
+    raw = card.get("enhance_tiers")
+    tiers = []
+    if isinstance(raw, (list, tuple)):
+        tiers = [_int(t) for t in raw]
+    else:
+        v2 = _as_dict(card.get("effects_v2"))
+        for br in _dict_items(v2.get("branches")):
+            if br.get("trigger") == "fanfare" and \
+                    br.get("condition_type") == "enhance":
+                tiers.append(_int(br.get("condition_threshold")))
+    return sorted({t for t in tiers if t > 0})
+
+
+def enhance_cost_label(card, cur_pp=None) -> str:
+    """費用標示：無爆能「X費」；有爆能「X費・爆能N」。
+
+    cur_pp 給定（動作標示，執行前PP）時依 sim 自動選段
+    語意（最高可付段）標實際付費：付爆能「X費・爆能
+    強化N，總付NPP」，未付「X費，未爆能」。
+    """
+    cost = _int(_as_dict(card).get("cost"))
+    tiers = enhance_tiers(card)
+    if not tiers:
+        return f"{cost}費"
+    if cur_pp is None:
+        return f"{cost}費・爆能{'/'.join(str(t) for t in tiers)}"
+    affordable = [t for t in tiers if t <= _int(cur_pp)]
+    if affordable:
+        tier = max(affordable)
+        return f"{cost}費・爆能強化{tier}，總付{tier}PP"
+    return f"{cost}費，未爆能（爆能{tiers[0]}）"
+
 def snapshot_hand_card(card) -> dict:
     card = _as_dict(card)
     type_id = _card_type_id(card)
@@ -226,7 +265,9 @@ def snapshot_hand_card(card) -> dict:
             "hp": _int(card.get("hp")) if type_id == 1 else 0,
             "type": type_id,
             "countdown": (_int(countdown)
-                          if countdown is not None else None)}
+                          if countdown is not None else None),
+            # 線JR255：爆能門檻進快照，手牌標示不再只標基礎費
+            "enhance_tiers": enhance_tiers(card)}
 
 
 def snapshot_follower(follower) -> dict:
@@ -404,8 +445,10 @@ def describe_replay_action(env, action) -> str:
         hand = (getattr(env, "hands", None) or [[], []])[actor]
         if hand_idx < len(hand):
             card = hand[hand_idx]
+            _cur_pp = (getattr(env, "cur_pp", None)
+                       or [0, 0])[actor]
             label = (f"打出：{_card_name(card)}"
-                     f"（{_int(card.get('cost'))}費）")
+                     f"（{enhance_cost_label(card, _cur_pp)}）")
         else:
             label = f"打出：手牌{hand_idx + 1}"
         if target_idx == 1:
@@ -903,7 +946,7 @@ def _format_hand(hand) -> str:
         # 線L254：文字版手牌標類型；從者標體值，法術/護符
         # 只標類型（護符另標倒數），不顯示佔位體值。
         type_id = _card_type_id(c)
-        text = f"{c.get('cost')}費{c.get('name')}"
+        text = f"{enhance_cost_label(c)}{c.get('name')}"
         if type_id == 1:
             text += f" {_int(c.get('atk'))}/{_int(c.get('hp'))}"
         elif type_id == 4:
@@ -1214,6 +1257,7 @@ def _player_view(replay, snapshot, player) -> dict:
             "name": str(card.get("name") or "未知卡"),
             "short_name": _truncate(card.get("name") or "未知卡", 9),
             "cost": cost,
+            "enhance_tiers": enhance_tiers(card),
             # 線L254：舊快照法術/護符佔位體值在此歸零，
             # view 層不外洩假 atk/hp 給 UI。
             "atk": _int(card.get("atk")) if type_id == 1 else 0,

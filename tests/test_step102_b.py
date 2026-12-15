@@ -161,7 +161,7 @@ class TestStep102BValidator(unittest.TestCase):
                             "sv_ai_v2", "effect_overrides.json")
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual(len(data["overrides"]), 406)  # Step124 +3，線A254 +6
+        self.assertEqual(len(data["overrides"]), 453)  # Step124 +3，線A254 +6，線JO/JP/JQ255 指定修復
         for entry in data["overrides"]:
             self.assertTrue(validate_override_effects(
                 entry["effects"], str(entry["card_ids"])))

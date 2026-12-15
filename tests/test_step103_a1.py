@@ -163,7 +163,7 @@ class TestValidatorAcceptsStep103A1(unittest.TestCase):
             data = json.load(f)
         overrides = data["overrides"]
         # Step 103 補 10622310 威武行軍後由 394 筆增為 395 筆。
-        self.assertEqual(len(overrides), 406)  # Step124 +3，線A254 +6
+        self.assertEqual(len(overrides), 453)  # Step124 +3，線A254 +6，線JO/JP/JQ255 指定修復
         for e in overrides:
             self.assertTrue(validate_override_effects(
                 e["effects"], str(e.get("card_ids"))))

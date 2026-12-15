@@ -1,6 +1,91 @@
-{
+  {
  "說明": "Step79 牌效人工覆寫層 + Step81 逐張人工編寫流程：主流核心卡與最新6彈卡文須以自然語言理解逐張人工編寫，禁止腳本自動生成牌效。流程：python manual_authoring.py queue -> template <卡名> -> 填工作表（reading_notes/effects/checklist）-> check 讀回對照 -> submit 寫入本檔 -> 重跑 compile 生效。詳見 MANUAL_EFFECTS.md。每筆須註明 source。 Step86:主流核心162種(card_id計,169個牌組卡名)已依官網official_cht/ja原文逐張人工編寫;partial/unsupported段落標needs_llm待schema擴充,不宣稱完全表達。 Step87:擴充schema/sim(紋章/倒數/分配傷害/trait過濾/手牌觸發/融合/歷史條件等)補完101種partial+武皇,162種皆完整表達無needs_llm;紋章內容不在官網卡文,查證GameWith/Game8/shadowverse.gg/ccgmaster。",
  "overrides": [
+  {
+   "card_ids": [
+    10002110
+   ],
+   "names": [
+    "煌響使者‧亨莉雅妲",
+    "煌響の使者・アンリエット"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
+   "reading_notes": "線JO255 進化回復2；超進化轉變為回復4（超進化同時觸發進化時，super分支補2合計4）。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "target": "my_leader",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "target": "my_leader",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
+  {
+   "card_ids": [
+    10011210
+   ],
+   "names": [
+    "絢綻之庭",
+    "繚乱の庭"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
+   "reading_notes": "線JO255 倒數2護符（sim讀卡文）；入場曲入手妖精；自己妖精從者進場時隨機敵從者1傷。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "add_to_hand",
+        "filter_type": "follower",
+        "source": "generated",
+        "token_name": "妖精",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "random_opp_follower",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "event_filter_trait": "妖精",
+      "trigger": "ally_follower_entered"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
   {
    "card_ids": [
     10021110
@@ -20,6 +105,54 @@
    ],
    "reading_notes": "逐段理解:常駐疾馳storm,進化文亦疾馳。無其他效果。【Step101 重核】evo_keywords 依 compile_effects_llm.py:454 清為 []：本卡進化文與本體文相同、無進化文專屬常駐關鍵字（STEP100 90034120 前例）；sim _apply_evo_form 重授無效果，故行為不變。",
    "source": "Step101 重核（官方原文）"
+  },
+  {
+   "card_ids": [
+    10031110
+   ],
+   "names": [
+    "閃光之魔法劍士"
+   ],
+   "mode": "replace",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JR255整合（指定10000）",
+   "reading_notes": "入場曲指定1個模式：(1)手牌全部魔力增幅2次 (2)土之秘術1使自身+2/+2並獲得守護。choose_group=1。",
+   "effects": {
+    "target_mode": "none",
+    "keywords": [],
+    "evo_keywords": [],
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "choose_group": 1,
+      "actions": [
+       {
+        "action_type": "spellboost_hand",
+        "value": 2
+       }
+      ]
+     },
+     {
+      "trigger": "fanfare",
+      "condition_type": "earth_rite",
+      "condition_threshold": 1,
+      "choose_group": 1,
+      "actions": [
+       {
+        "action_type": "buff_self",
+        "value": 2,
+        "secondary_value": 2,
+        "target": "self"
+       },
+       {
+        "action_type": "gain_keyword",
+        "keyword": "ward",
+        "target": "self"
+       }
+      ]
+     }
+    ]
+   }
   },
   {
    "card_ids": [
@@ -105,6 +238,147 @@
   },
   {
    "card_ids": [
+    10032110
+   ],
+   "names": [
+    "雙貌魔女‧蕾米拉米",
+    "相貌の魔女・レミラミ"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
+   "reading_notes": "線JO255 守護；入場曲土之秘術1召喚守護者巨像；超進化指定自己巨像從者使其進化並+3/+3。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "secondary_value": 3,
+        "source": "generated",
+        "token_name": "守護者巨像",
+        "value": 1
+       }
+      ],
+      "condition_threshold": 1,
+      "condition_type": "earth_rite",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "evolve_follower",
+        "filter_trait": "巨像",
+        "target": "chosen_my_follower"
+       },
+       {
+        "action_type": "buff_ally",
+        "secondary_value": 3,
+        "target": "chosen_my_follower",
+        "value": 3
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [
+     "ward"
+    ],
+    "target_mode": "none"
+   }
+  },
+  {
+   "card_ids": [
+    10041310
+   ],
+   "names": [
+    "龍人的潰擊",
+    "ドラゴニュートクラッシュ"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
+   "reading_notes": "線JO255 指定敵從者2傷；覺醒（max_pp>=7）轉變為4傷，兩分支互斥。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 2
+       }
+      ],
+      "condition_metric": "max_pp",
+      "condition_op": "<",
+      "condition_threshold": 7,
+      "condition_type": "threshold",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 4
+       }
+      ],
+      "condition_threshold": 7,
+      "condition_type": "overflow",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "opp_follower"
+   }
+  },
+  {
+   "card_ids": [
+    10042110
+   ],
+   "names": [
+    "猛擊的龍族勇士",
+    "猛撃のドラゴンウォーリアー"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
+   "reading_notes": "線JO255 [近似]進化指定敵從者4傷、超進化轉變為全部4傷；進化分支以my_super_evolved_state<1抑制超進化時重複，玩家層級判定（本回合已超進化其他從者時進化此卡會誤抑制）。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 4
+       }
+      ],
+      "condition_metric": "my_super_evolved_state",
+      "condition_op": "<",
+      "condition_threshold": 1,
+      "condition_type": "threshold",
+      "trigger": "evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "all_opp_followers",
+        "value": 4
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
+  {
+   "card_ids": [
     10042310
    ],
    "names": [
@@ -185,6 +459,49 @@
   },
   {
    "card_ids": [
+    10061130
+   ],
+   "names": [
+    "飛翼戰士",
+    "ウィングウォーリアー"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
+   "reading_notes": "線JO255 入場曲指定其他自己從者+1/+1；進化時發動相同能力。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "buff_ally",
+        "secondary_value": 1,
+        "target": "chosen_other_my_follower",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "buff_ally",
+        "secondary_value": 1,
+        "target": "chosen_other_my_follower",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "my_follower"
+   }
+  },
+  {
+   "card_ids": [
     10061210
    ],
    "effects": {
@@ -233,6 +550,51 @@
   },
   {
    "card_ids": [
+    10062110
+   ],
+   "names": [
+    "鐵拳神父",
+    "鉄拳の神父"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
+   "reading_notes": "線JO255 [近似]進化指定生命<=3敵從者消失、超進化轉變為全部；抑制方式同猛擊的龍族勇士玩家層級近似。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "banish_follower",
+        "filter_hp_max": 3,
+        "target": "chosen_opp_follower",
+        "value": 1
+       }
+      ],
+      "condition_metric": "my_super_evolved_state",
+      "condition_op": "<",
+      "condition_threshold": 1,
+      "condition_type": "threshold",
+      "trigger": "evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "banish_follower",
+        "filter_hp_max": 3,
+        "target": "all_opp_followers"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
+  {
+   "card_ids": [
     10062210
    ],
    "effects": {
@@ -277,6 +639,53 @@
    ],
    "reading_notes": "逐段理解:護符倒數4(頂層countdown)。謝幕曲召喚1張神聖獵鷹2/2(沿用既有身材)。消費1策動使自身倒數-1,可重複。Step87補完:countdown+adjust_countdown取代partial空act。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
+  },
+  {
+   "card_ids": [
+    10072120
+   ],
+   "names": [
+    "魔鋼騎兵",
+    "魔鋼の騎兵"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
+   "reading_notes": "線JO255 守護；進化召喚1張魔鋼騎兵（4/4守護由token表）；超進化轉變為2張（super分支補1合計2）。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "secondary_value": 4,
+        "source": "generated",
+        "token_name": "魔鋼騎兵",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "secondary_value": 4,
+        "source": "generated",
+        "token_name": "魔鋼騎兵",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [
+     "ward"
+    ],
+    "target_mode": "none"
+   }
   },
   {
    "card_ids": [
@@ -443,6 +852,188 @@
   },
   {
    "card_ids": [
+    10511120
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "value": 1,
+        "secondary_value": 1,
+        "hp_value": 1,
+        "token_name": "妖精",
+        "keyword": "rush"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_face",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "ally_follower_entered",
+      "event_filter_trait": "妖精",
+      "event_other": true
+     },
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "value": 1,
+        "secondary_value": 1,
+        "hp_value": 1,
+        "token_name": "妖精",
+        "keyword": "rush"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "森林羽子板拍匠"
+   ],
+   "reading_notes": "入場曲/進化召妖精;自己其他妖精進場敵主戰者1傷。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10512120
+   ],
+   "effects": {
+    "branches": [],
+    "evo_keywords": [],
+    "keywords": [
+     "rush",
+     "bane",
+     "drain"
+    ],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "和藹可親的妖精"
+   ],
+   "reading_notes": "突進/必殺/吸血常駐,無分支。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10512310
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "all_opp_followers_and_leader",
+        "value": 1
+       }
+      ],
+      "condition_metric": "combo_count",
+      "condition_op": "<",
+      "condition_threshold": 3,
+      "condition_type": "threshold",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "all_opp_followers_and_leader",
+        "value": 2
+       }
+      ],
+      "condition_threshold": 3,
+      "condition_type": "combo",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "寧靜的鼓舞"
+   ],
+   "reading_notes": "敵全體從者與敵主戰者1傷;連擊3改為2傷(threshold combo_count<3基礎段/combo>=3)。",
+   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
+  },
+  {
+   "card_ids": [
+    10513110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "value": 1,
+        "secondary_value": 3,
+        "hp_value": 1,
+        "token_name": "妖精",
+        "keyword": "rush"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "value": 1,
+        "secondary_value": 3,
+        "hp_value": 1,
+        "token_name": "妖精",
+        "keyword": "rush"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "gain_keyword",
+        "value": 0,
+        "target": "all_my_followers",
+        "keyword": "bane",
+        "filter_trait": "妖精"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "引導的船孃"
+   ],
+   "reading_notes": "入場曲/進化召3妖精;超進化自己全部妖精獲得必殺(filter_trait)。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
     10514110
    ],
    "effects": {
@@ -597,6 +1188,237 @@
   },
   {
    "card_ids": [
+    10521110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "discard_hand",
+        "value": 1
+       },
+       {
+        "action_type": "heal",
+        "value": 3
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "value": 3
+       }
+      ],
+      "condition_type": "threshold",
+      "trigger": "fanfare",
+      "condition_metric": "last_discarded_spell_count",
+      "condition_op": ">=",
+      "condition_threshold": 1
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "樂善好施的名士"
+   ],
+   "reading_notes": "入場曲指定手牌捨棄回復3,捨法術改回復6(3+3)。指定捨棄以啟發式近似;無手牌可捨仍回復3近似。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10521120
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "buff_self",
+        "secondary_value": 1,
+        "target": "self",
+        "value": 1
+       },
+       {
+        "action_type": "gain_keyword",
+        "keyword": "ward",
+        "target": "self",
+        "value": 0
+       }
+      ],
+      "condition_metric": "my_hand_spell",
+      "condition_op": ">=",
+      "condition_threshold": 2,
+      "condition_type": "threshold",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "add_to_hand",
+        "filter_cost": 0,
+        "filter_type": "spell",
+        "generated_cost": 0,
+        "source": "generated",
+        "token_name": "閃耀的金幣",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "煙管玉女"
+   ],
+   "reading_notes": "入場曲手牌法術2張以上自身+1/+1並獲得守護;進化時閃耀的金幣入手。",
+   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
+  },
+  {
+   "card_ids": [
+    10522110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "set_cost_self",
+        "value": 3,
+        "duration": "until_end_of_turn"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "hand_drawn"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 1
+       },
+       {
+        "action_type": "heal",
+        "value": 3
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [
+     "rush"
+    ],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "迅悍的武鬥家"
+   ],
+   "reading_notes": "突進。抽到此卡時到回合結束消費變3(hand_drawn+set_cost_temp到期);入場曲抽1回復3。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10522120
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_all_opp",
+        "value": 5
+       }
+      ],
+      "condition_type": "threshold",
+      "trigger": "end_of_turn",
+      "condition_metric": "my_hand_spell",
+      "condition_op": ">=",
+      "condition_threshold": 2
+     },
+     {
+      "actions": [
+       {
+        "action_type": "add_to_hand",
+        "value": 2,
+        "filter_type": "spell",
+        "token_name": "閃耀的金幣"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "吉祥蛙"
+   ],
+   "reading_notes": "自己回合結束手牌法術2張以上敵全體從者5傷;進化加2閃耀的金幣入手。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10522310
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "secondary_value": 2,
+        "token_name": "騎士",
+        "value": 1
+       }
+      ],
+      "condition_threshold": 4,
+      "condition_type": "enhance_below",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "secondary_value": 4,
+        "token_name": "騎士",
+        "value": 1
+       }
+      ],
+      "condition_threshold": 4,
+      "condition_type": "enhance",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "溫情的援軍"
+   ],
+   "reading_notes": "2費法術召喚2張騎士(官方token90021110 0費1/1士兵);爆能強化4改為4張,enhance_below/enhance互斥。",
+   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
+  },
+  {
+   "card_ids": [
     10523310
    ],
    "effects": {
@@ -613,8 +1435,8 @@
         "value": 2
        }
       ],
-      "condition_threshold": 0,
-      "condition_type": "none",
+      "condition_threshold": 5,
+      "condition_type": "enhance_below",
       "trigger": "fanfare"
      },
      {
@@ -626,7 +1448,7 @@
         "generated_cost": 0,
         "source": "generated",
         "token_name": "閃耀的金幣",
-        "value": 2
+        "value": 4
        }
       ],
       "condition_threshold": 5,
@@ -645,6 +1467,61 @@
    ],
    "reading_notes": "逐段理解:法術增加2張閃耀的金幣入手。爆能強化5改為4張;以額外+2建模總數4,避免重複計算。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86"
+  },
+  {
+   "card_ids": [
+    10524110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_all_opp",
+        "value": 7
+       }
+      ],
+      "condition_type": "threshold",
+      "trigger": "end_of_turn",
+      "condition_metric": "self_evolved",
+      "condition_op": "==",
+      "condition_threshold": 0
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "value": 7,
+        "target": "random_other_follower_or_leader"
+       },
+       {
+        "action_type": "dmg_follower",
+        "value": 7,
+        "target": "random_other_follower_or_leader"
+       },
+       {
+        "action_type": "dmg_follower",
+        "value": 7,
+        "target": "random_other_follower_or_leader"
+       }
+      ],
+      "condition_type": "threshold",
+      "trigger": "end_of_turn",
+      "condition_metric": "self_evolved",
+      "condition_op": ">=",
+      "condition_threshold": 1
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "威猛《戰車》‧奧輅昂"
+   ],
+   "reading_notes": "自己回合結束:未進化敵全體從者7傷;已進化3次隨機1張其他從者或任一主戰者7傷(逐次獨立)。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
   {
    "card_ids": [
@@ -716,6 +1593,143 @@
   },
   {
    "card_ids": [
+    10531120
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "value": 3,
+        "target": "random_opp_follower"
+       },
+       {
+        "action_type": "dmg_follower",
+        "value": 3,
+        "target": "random_opp_follower"
+       },
+       {
+        "action_type": "dmg_follower",
+        "value": 3,
+        "target": "random_opp_follower"
+       },
+       {
+        "action_type": "spellboost_hand",
+        "value": 3
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "流動的操符師"
+   ],
+   "reading_notes": "入場曲隨機3張敵從者各3傷(逐次獨立抽選,可能重複近似),手牌全部魔力增幅3次。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10532110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "gain_emblem",
+        "value": 0,
+        "token_name": "難眠的魔女",
+        "emblem_branches": [
+         {
+          "actions": [
+           {
+            "action_type": "dmg_follower",
+            "target": "all_followers",
+            "value": 3
+           }
+          ],
+          "condition_type": "none",
+          "trigger": "last_words"
+         }
+        ],
+        "emblem_countdown": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "remove_emblems",
+        "value": 0,
+        "filter_name": "難眠的魔女",
+        "side": "my",
+        "destroy_emblem": true
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "難眠的魔女"
+   ],
+   "reading_notes": "入場曲獲得紋章(倒數2,謝幕曲全體從者3傷);進化破壞自己同名紋章(destroy_emblem觸發謝幕曲)。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）+specific紋章10532112"
+  },
+  {
+   "card_ids": [
+    10532120
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "spellboost_hand",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "last_words"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "雅韻的俳句詩人"
+   ],
+   "reading_notes": "魔力增幅時消費-1由spellboost既有機制;入場曲抽1,謝幕曲手牌全部增幅1次。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
     10533110
    ],
    "effects": {
@@ -775,6 +1789,38 @@
    ],
    "reading_notes": "入場曲召喚2張守護者巨像3/3。常駐:自己巨像從者進場時土之秘術1使其進化。超進化時指定自己場上1張巨像從者獲得疾馳。Step87補完:ally_follower_entered加event_filter_trait=巨像且目標entered_follower;超進化授予加filter_trait=巨像,去除partial。 Step101：召喚的守護者巨像官方為3/3守護，補keyword=ward。",
    "source": "Step101 重核（官方原文）"
+  },
+  {
+   "card_ids": [
+    10533310
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "transform_follower",
+        "value": 0,
+        "target": "all_my_followers",
+        "source": "deck_copy",
+        "filter_type": "follower",
+        "random_choice": true
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "壯美的明越花"
+   ],
+   "reading_notes": "法術:自己全部從者各自變身為由自己牌堆複製的隨機1張從者卡(deck_copy)。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
   {
    "card_ids": [
@@ -888,6 +1934,132 @@
    ],
    "reading_notes": "逐段理解:魔力增幅時此卡消費-1(手牌中累積);入場曲指定1張敵從者10傷;進化時指定戰場上其他1張從者變身壯麗大神隼。Step87補完:hand_spellboost分支cost_reduce_self value=1;進化變身改target=chosen_other_any_follower排除自身,壯麗大神隼身材沿用既有查表4/4。 Step101：變身的壯麗大神隼官方為4/4疾馳，補keyword=storm。",
    "source": "Step101 重核（官方原文）"
+  },
+  {
+   "card_ids": [
+    10541110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 5
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "target_count": 2,
+        "value": 5
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "opp_follower"
+   },
+   "mode": "replace",
+   "names": [
+    "湧水的汲取者"
+   ],
+   "reading_notes": "進化時指定1敵從者5傷;超進化時改為2張(target_count=2多指定)。",
+   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
+  },
+  {
+   "card_ids": [
+    10541120
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "value": 2,
+        "secondary_value": 1,
+        "hp_value": 2,
+        "token_name": "滄海虎鯨",
+        "keyword": "rush"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "ally_follower_entered",
+      "event_filter_trait": "海洋",
+      "event_other": true
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "水露的奏者"
+   ],
+   "reading_notes": "入場曲召滄海虎鯨;自己其他海洋從者進場回復2。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10543110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "banish_deck_cards",
+        "value": 0,
+        "filter_cost_in": [
+         1,
+         3,
+         5,
+         7,
+         9
+        ]
+       },
+       {
+        "action_type": "distribute_damage",
+        "value": 1,
+        "target": "all_opp_followers",
+        "value_source": "last_banished_deck_count"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "殘垣虐殺者"
+   ],
+   "reading_notes": "超進化使自己牌堆消費1/3/5/7/9全部消失,對敵全體從者分配X傷(X=消失張數)。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
   },
   {
    "card_ids": [
@@ -1099,6 +2271,858 @@
   },
   {
    "card_ids": [
+    10551310
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 5
+       },
+       {
+        "action_type": "add_to_deck",
+        "token_name": "奧夜花的開戰",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "opp_follower"
+   },
+   "mode": "replace",
+   "names": [
+    "奧夜花的開戰"
+   ],
+   "reading_notes": "指定1敵從者5傷,增加1張奧夜花的開戰到自己牌堆。",
+   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
+  },
+  {
+   "card_ids": [
+    10552120
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "gain_keyword",
+        "keyword": "cannot_attack",
+        "value": 0,
+        "target": "chosen_opp_follower",
+        "duration": "until_end_of_opp_turn"
+       },
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "gain_keyword",
+        "keyword": "cannot_attack",
+        "value": 0,
+        "target": "chosen_opp_follower",
+        "duration": "until_end_of_opp_turn"
+       },
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "引橋的青鬼"
+   ],
+   "reading_notes": "入場曲/進化指定敵從者到敵回合結束無法攻擊從者或主戰者,抽1。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10553110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "transform_follower",
+        "value": 0,
+        "target": "all_other_followers",
+        "token_name": "骷髏士兵"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "ally_follower_destroyed",
+      "event_filter_name": "骷髏士兵"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "opp_follower_destroyed",
+      "event_filter_name": "骷髏士兵"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "all_other_followers",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "致命獵魂者"
+   ],
+   "reading_notes": "入場曲全部其他從者變身骷髏士兵;骷髏士兵被破壞時回復1(雙方監視);進化全部其他從者1傷。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10553310
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "gain_emblem",
+        "value": 0,
+        "token_name": "嚴酷的奧夜花",
+        "emblem_branches": [
+         {
+          "actions": [
+           {
+            "action_type": "draw",
+            "value": 1
+           }
+          ],
+          "condition_type": "none",
+          "trigger": "end_of_turn"
+         },
+         {
+          "actions": [
+           {
+            "action_type": "summon_follower",
+            "value": 1,
+            "secondary_value": 1,
+            "hp_value": 1,
+            "token_name": "骷髏士兵",
+            "keyword": "ward"
+           }
+          ],
+          "condition_type": "threshold",
+          "trigger": "end_of_turn",
+          "condition_metric": "hand_same_cost_max_count",
+          "condition_op": ">=",
+          "condition_threshold": 4
+         }
+        ],
+        "emblem_countdown": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "嚴酷的奧夜花"
+   ],
+   "reading_notes": "法術獲得紋章(倒數2):自己回合結束抽1,隨後手牌同消費4張以上召骷髏士兵並使其獲得守護。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）+specific紋章10553312"
+  },
+  {
+   "card_ids": [
+    10554110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "reanimate",
+        "value": 4
+       },
+       {
+        "action_type": "reanimate",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "destroy_follower",
+        "value": 6,
+        "target": "random_other_any_follower"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "gain_emblem",
+        "value": 0,
+        "token_name": "饜足《戀人與節制》‧米路緹歐＆盧澤",
+        "emblem_branches": [
+         {
+          "actions": [
+           {
+            "action_type": "evolve_follower",
+            "value": 0,
+            "target": "entered_follower"
+           }
+          ],
+          "condition_type": "none",
+          "trigger": "card_played",
+          "event_filter_type": "follower"
+         }
+        ],
+        "emblem_countdown": -1,
+        "emblem_suppress_fanfare_enhance": true
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "饜足《戀人與節制》‧米路緹歐＆盧澤"
+   ],
+   "reading_notes": "入場曲亡者召還4+2;進化隨機破壞6張其他從者;超進化紋章:不發動自己從者入場曲/爆能強化(抑制fanfare,爆能PP不退近似),使用從者卡時使其進化。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）+specific紋章10554112"
+  },
+  {
+   "card_ids": [
+    10554120
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "shuffle_hand_to_deck",
+        "value": 99
+       },
+       {
+        "action_type": "draw",
+        "value": 1,
+        "value_source": "last_shuffled_count"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_all_opp",
+        "value": 4
+       },
+       {
+        "action_type": "dmg_face",
+        "value": 4
+       }
+      ],
+      "condition_type": "threshold",
+      "trigger": "fanfare",
+      "condition_metric": "hand_same_cost_max_count",
+      "condition_op": ">=",
+      "condition_threshold": 4
+     },
+     {
+      "actions": [
+       {
+        "action_type": "shuffle_hand_to_deck",
+        "value": 99
+       },
+       {
+        "action_type": "draw",
+        "value": 1,
+        "value_source": "last_shuffled_count"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_all_opp",
+        "value": 4
+       },
+       {
+        "action_type": "dmg_face",
+        "value": 4
+       }
+      ],
+      "condition_type": "threshold",
+      "trigger": "fanfare",
+      "condition_metric": "hand_same_cost_max_count",
+      "condition_op": ">=",
+      "condition_threshold": 4
+     },
+     {
+      "actions": [
+       {
+        "action_type": "shuffle_hand_to_deck",
+        "value": 99
+       },
+       {
+        "action_type": "draw",
+        "value": 1,
+        "value_source": "last_shuffled_count"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_all_opp",
+        "value": 4
+       },
+       {
+        "action_type": "dmg_face",
+        "value": 4
+       }
+      ],
+      "condition_type": "threshold",
+      "trigger": "super_evolve",
+      "condition_metric": "hand_same_cost_max_count",
+      "condition_op": ">=",
+      "condition_threshold": 4
+     },
+     {
+      "actions": [
+       {
+        "action_type": "shuffle_hand_to_deck",
+        "value": 99
+       },
+       {
+        "action_type": "draw",
+        "value": 1,
+        "value_source": "last_shuffled_count"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_all_opp",
+        "value": 4
+       },
+       {
+        "action_type": "dmg_face",
+        "value": 4
+       }
+      ],
+      "condition_type": "threshold",
+      "trigger": "super_evolve",
+      "condition_metric": "hand_same_cost_max_count",
+      "condition_op": ">=",
+      "condition_threshold": 4
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "奧夜花‧釋銅"
+   ],
+   "reading_notes": "入場曲/超進化發動2次:全部手牌回牌堆抽X(X=返回張數),隨後手牌同消費4張以上敵全體從者與敵主戰者4傷。shuffle value99洗全部(執行卡不在手牌)。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10562110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "value": 4,
+        "secondary_value": 3,
+        "hp_value": 4,
+        "token_name": "堅定不移的聖騎士",
+        "keyword": "ward"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [
+     "ward"
+    ],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "堅定不移的聖騎士"
+   ],
+   "reading_notes": "守護。入場曲召3張同名到自己場(召喚不觸發入場曲)。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10562120
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_all_opp",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "card_drawn",
+      "event_own_turn": true
+     },
+     {
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "窮途的巫女"
+   ],
+   "reading_notes": "入場曲/進化抽1;自己回合自己抽牌時敵全體從者1傷。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10563110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "summon_follower",
+        "value": 1,
+        "secondary_value": 1,
+        "hp_value": 3,
+        "token_name": "純淨白狐",
+        "keyword": "ward"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "leader_healed",
+      "event_own_turn": true
+     },
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "evolve"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [
+     "ward"
+    ],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "威德至聖"
+   ],
+   "reading_notes": "守護。入場曲/進化/超進化回復1;自己回合主戰者回復時召純淨白狐。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10564110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "evolve_follower",
+        "target": "self",
+        "value": 0
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "evolve_follower",
+        "bonus_atk": 1,
+        "bonus_hp": 1,
+        "filter_evolved": 0,
+        "filter_keyword": "ward",
+        "target": "random_other_my_follower",
+        "value": 0
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "buff_all_ally",
+        "secondary_value": -1,
+        "target": "all_other_followers",
+        "value": -1
+       }
+      ],
+      "condition_metric": "self_evolved",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "condition_type": "threshold",
+      "trigger": "end_of_turn"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [
+     "ward"
+    ],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "信念《力量》‧索菲娜"
+   ],
+   "reading_notes": "入場曲模式二選一:1自身進化/2隨機其他守護進化前從者進化並+1/+1;守護;自己回合結束若已進化全體其他從者-1/-1。",
+   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對"
+  },
+  {
+   "card_ids": [
+    10564120
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "gain_emblem",
+        "value": 0,
+        "token_name": "霧卷花‧九喜代",
+        "emblem_branches": [
+         {
+          "actions": [
+           {
+            "action_type": "summon_follower",
+            "value": 1,
+            "secondary_value": 1,
+            "hp_value": 3,
+            "token_names": [
+             "純淨白狐",
+             "神聖獵鷹"
+            ]
+           }
+          ],
+          "condition_type": "threshold",
+          "trigger": "card_drawn",
+          "condition_metric": "last_drawn_cost",
+          "condition_op": "in",
+          "condition_values": [
+           1,
+           3,
+           5
+          ],
+          "event_own_turn": true
+         },
+         {
+          "actions": [
+           {
+            "action_type": "summon_follower",
+            "value": 1,
+            "secondary_value": 1,
+            "hp_value": 3,
+            "side": "opp",
+            "token_names": [
+             "純淨白狐",
+             "神聖獵鷹"
+            ]
+           }
+          ],
+          "condition_type": "threshold",
+          "trigger": "card_drawn",
+          "condition_metric": "last_drawn_cost",
+          "condition_op": "in",
+          "condition_values": [
+           2,
+           4,
+           6
+          ],
+          "event_own_turn": true
+         }
+        ],
+        "emblem_countdown": -1
+       },
+       {
+        "action_type": "shuffle_hand_to_deck",
+        "value": 2,
+        "random_choice": true
+       },
+       {
+        "action_type": "draw",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [
+     "rush"
+    ],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "霧卷花‧九喜代"
+   ],
+   "reading_notes": "突進。入場曲獲得紋章,隨機2手牌回牌堆抽2。紋章:自己回合抽到消費1/3/5隨機召白狐或獵鷹到自己場,2/4/6召到敵場。token_names隨機擇一身材以白狐1/3佔位,獵鷹2/2疾馳由token表覆寫。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）+specific紋章10564122"
+  },
+  {
+   "card_ids": [
+    10571120
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "tutor",
+        "value": 1,
+        "filter_type": "spell"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_all_opp",
+        "value": 3
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "spell_played"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "花綻的技職者"
+   ],
+   "reading_notes": "入場曲抽1張法術;自己使用法術時敵全體從者3傷。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10572110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "add_to_hand",
+        "value": 1,
+        "token_name": "破滅的創造物β"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "summon_from_deck",
+        "value": 1,
+        "source": "hand_copy",
+        "filter_type": "follower",
+        "filter_trait": "創造物",
+        "filter_cost_max": 5,
+        "random_choice": true
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "super_evolve"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "次世代地理學家"
+   ],
+   "reading_notes": "入場曲加破滅的創造物β入手;超進化指定手牌消費5以下創造物從者複製召喚1張。指定以隨機合規手牌近似,複製不耗手牌原卡(hand_copy)。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
+    10573110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "restore_pp",
+        "value": 1,
+        "value_source": "my_board_count",
+        "base_value": -1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "last_words"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [
+     "rush"
+    ],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "感知斷絕者"
+   ],
+   "reading_notes": "突進。入場曲回復PP X(X=其他從者數=my_board-1);謝幕曲抽2。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）"
+  },
+  {
+   "card_ids": [
     10573310
    ],
    "effects": {
@@ -1134,6 +3158,132 @@
    ],
    "reading_notes": "法術指定戰場上任意1卡變身伊萬里的小鬼（官方90074140：3/3突進，Step101修正value/hp_value為3並補keyword=rush）；target_mode無any選項填none，action指定chosen_any_follower。",
    "source": "Step101 重核（官方原文）"
+  },
+  {
+   "card_ids": [
+    10574110
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "gain_emblem",
+        "value": 0,
+        "token_name": "迴環《命運之輪》‧斯洛士",
+        "side": "opp",
+        "emblem_countdown": 3,
+        "emblem_branches": [
+         {
+          "actions": [
+           {
+            "action_type": "cost_increase_hand",
+            "value": 1,
+            "duration": "until_end_of_turn"
+           }
+          ],
+          "condition_type": "none",
+          "trigger": "start_of_turn",
+          "random_group": 1,
+          "random_pick": 1,
+          "random_unactivated": true
+         },
+         {
+          "actions": [
+           {
+            "action_type": "buff_all_ally",
+            "value": -2,
+            "secondary_value": -2
+           }
+          ],
+          "condition_type": "none",
+          "trigger": "start_of_turn",
+          "random_group": 1,
+          "random_pick": 1,
+          "random_unactivated": true
+         },
+         {
+          "actions": [
+           {
+            "action_type": "dmg_face",
+            "target": "my_leader",
+            "value": 3
+           }
+          ],
+          "condition_type": "none",
+          "trigger": "start_of_turn",
+          "random_group": 1,
+          "random_pick": 1,
+          "random_unactivated": true
+         }
+        ]
+       },
+       {
+        "action_type": "banish_follower",
+        "target": "self",
+        "value": 0
+       }
+      ],
+      "condition_type": "threshold",
+      "trigger": "end_of_turn",
+      "condition_metric": "self_evolved",
+      "condition_op": ">=",
+      "condition_threshold": 1
+     },
+     {
+      "actions": [
+       {
+        "action_type": "cost_reduce_hand",
+        "value": 1,
+        "duration": "until_end_of_turn"
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "start_of_turn",
+      "random_group": 1,
+      "random_pick": 1,
+      "random_unactivated": true
+     },
+     {
+      "actions": [
+       {
+        "action_type": "buff_all_ally",
+        "value": 2,
+        "secondary_value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "start_of_turn",
+      "random_group": 1,
+      "random_pick": 1,
+      "random_unactivated": true
+     },
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "value": 3
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "start_of_turn",
+      "random_group": 1,
+      "random_pick": 1,
+      "random_unactivated": true
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [
+     "ambush"
+    ],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "迴環《命運之輪》‧斯洛士"
+   ],
+   "reading_notes": "潛行。自己回合結束已進化使敵方獲得紋章(倒數3)自身消失;自己回合開始隨機未發動1項:手牌全部消費-1到回合結束/全部從者+2+2/回復3。紋章持有者回合開始隨機未發動:手牌全部消費+1到回合結束/全部從者-2-2/主戰者3傷。",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JQ255（指定10005）+specific紋章10574112"
   },
   {
    "card_ids": [
@@ -4673,6 +6823,49 @@
   },
   {
    "card_ids": [
+    10721310
+   ],
+   "names": [
+    "雙向的調律",
+    "彼我の調律"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
+   "reading_notes": "線JO255 指定敵從者3傷；協作10到敵方回合結束為止使其無法攻擊從者或主戰者。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 3
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "gain_keyword",
+        "duration": "until_end_of_opponent_turn",
+        "keyword": "cannot_attack",
+        "target": "chosen_opp_follower"
+       }
+      ],
+      "condition_threshold": 10,
+      "condition_type": "rally",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "opp_follower"
+   }
+  },
+  {
+   "card_ids": [
     10722110
    ],
    "effects": {
@@ -7039,6 +9232,51 @@
   },
   {
    "card_ids": [
+    10772310
+   ],
+   "names": [
+    "閃影瞬行",
+    "フラッシュブリンク"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
+   "reading_notes": "線JO255 自己全體從者+1/+0；超進化解禁回合手牌全部從者+1/+0。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "buff_all_ally",
+        "secondary_value": 0,
+        "target": "all_my_followers",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "buff_hand_follower",
+        "secondary_value": 0,
+        "value": 1
+       }
+      ],
+      "condition_metric": "super_evolve_unlocked",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "condition_type": "threshold",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   }
+  },
+  {
+   "card_ids": [
     10773110
    ],
    "effects": {
@@ -8969,6 +11207,53 @@
   },
   {
    "card_ids": [
+    10843310
+   ],
+   "names": [
+    "狐火陽炎",
+    "狐火陽炎"
+   ],
+   "mode": "replace",
+   "source": "official_cht/ja CardList API https://shadowverse-wb.com/web/CardList/cardList 線JO255逐張核對",
+   "reading_notes": "線JO255 指定敵從者或敵主戰者1傷（t_idx=1主戰者，線JO255新target）；入手同名到牌堆；覺醒抽1。",
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower_or_leader",
+        "value": 1
+       },
+       {
+        "action_type": "add_to_deck",
+        "source": "generated",
+        "token_name": "狐火陽炎",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ],
+      "condition_threshold": 7,
+      "condition_type": "overflow",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "opp_follower"
+   }
+  },
+  {
+   "card_ids": [
     10844110
    ],
    "effects": {
@@ -9352,6 +11637,75 @@
    ],
    "reading_notes": "入場曲：對敵方全部從者造成1點傷害，對雙方主戰者各造成1點傷害。進化時：發動與入場曲相同的能力。",
    "source": "Step95 官方原文"
+  },
+  {
+   "card_ids": [
+    10852310
+   ],
+   "names": [
+    "行途止息"
+   ],
+   "mode": "replace",
+   "source": "官方 CardList API cht 2026-12-15 逐張人工編寫 線JR255整合（指定10008）",
+   "reading_notes": "指定2個模式：(1)敵主戰者1傷 (2)回復自己主戰者2 (3)隨機敵從者3傷 (4)墓場+4。choose_group=1 choose_pick=2。",
+   "effects": {
+    "target_mode": "none",
+    "keywords": [],
+    "evo_keywords": [],
+    "branches": [
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "choose_group": 1,
+      "choose_pick": 2,
+      "actions": [
+       {
+        "action_type": "dmg_face",
+        "value": 1,
+        "target": "opp_leader"
+       }
+      ]
+     },
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "choose_group": 1,
+      "choose_pick": 2,
+      "actions": [
+       {
+        "action_type": "heal",
+        "value": 2,
+        "target": "my_leader"
+       }
+      ]
+     },
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "choose_group": 1,
+      "choose_pick": 2,
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "value": 3,
+        "target": "random_opp_follower"
+       }
+      ]
+     },
+     {
+      "trigger": "fanfare",
+      "condition_type": "none",
+      "choose_group": 1,
+      "choose_pick": 2,
+      "actions": [
+       {
+        "action_type": "gain_graveyard",
+        "value": 4
+       }
+      ]
+     }
+    ]
+   }
   },
   {
    "card_ids": [
@@ -11578,7 +13932,8 @@
         "value": 2
        }
       ],
-      "condition_type": "none",
+      "condition_type": "enhance_below",
+      "condition_threshold": 8,
       "trigger": "fanfare"
      },
      {
@@ -11586,7 +13941,7 @@
        {
         "action_type": "summon_follower",
         "hp_value": 2,
-        "secondary_value": 1,
+        "secondary_value": 3,
         "side": "my",
         "token_name": "入神的實驗體",
         "value": 2
@@ -16453,8 +18808,8 @@
       "choose_group": 0,
       "condition_metric": "",
       "condition_op": ">=",
-      "condition_threshold": 0,
-      "condition_type": "none",
+      "condition_threshold": 8,
+      "condition_type": "enhance_below",
       "trigger": "fanfare"
      },
      {
@@ -16464,7 +18819,7 @@
        {
         "action_type": "summon_follower",
         "hp_value": 1,
-        "secondary_value": 2,
+        "secondary_value": 4,
         "side": "my",
         "token_name": "地害之兔",
         "value": 1
@@ -17602,49 +19957,6 @@
    ],
    "reading_notes": "逐段理解:法術，指定自己戰場上1張進化前的從者卡使其進化（效果進化+2/+2，不耗EP，不觸發進化時分支）。filter_evolved=0限定進化前。官方原文：official_cht/ja 90014330，技能『指定1張自己戰場上進化前的從者卡。使其進化。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step90"
-  },
-  {
-   "identity": {"type": "spell", "cost": 0},
-   "card_ids": [],
-   "effects": {
-    "branches": [
-     {
-      "actions": [
-       {
-        "action_type": "dmg_follower",
-        "target": "chosen_opp_follower",
-        "target_count": 1,
-        "value": 1
-       }
-      ],
-      "condition_type": "none",
-      "trigger": "fanfare"
-     },
-     {
-      "actions": [
-       {
-        "action_type": "dmg_follower",
-        "target": "chosen_opp_follower",
-        "target_count": 1,
-        "value": 2
-       }
-      ],
-      "condition_type": "enhance",
-      "condition_threshold": 1,
-      "trigger": "fanfare"
-     }
-    ],
-    "evo_keywords": [],
-    "keywords": [],
-    "target_mode": "opp_follower"
-   },
-   "mode": "replace",
-   "names": [
-    "天劍的深淵",
-    "天剣の深淵"
-   ],
-   "reading_notes": "逐段理解:0費法術（皇家護衛傳說token，古老天劍‧伊朵梅塔入場曲生成），指定1張敵方戰場上的從者卡給予1點傷害；爆能強化1改為3點傷害。爆能門檻為總付PP（基礎費0、爆能總付1，非額外+1後總付2）；「改為」以基礎1+爆能額外2等值編碼（分段結算近似）。card_id 未查證（90024330 為別張卡），以名稱比對，不猜編號。查證：GameWith JP 天剣の深淵/Game8 エンハンス一覧（0コスト・スペル・相手フォロワー1枚に1ダメージ、エンハンス_1で3ダメージ）、GameWith EN Depths of the Eld Sword（Stats 0、Enhance_1 deal 3 instead；其 1-Cost 說法指爆能總付1）。官方原文未取得。",
-   "source": "GameWith JP/Game8 查證 2026-12-15（Nai 截圖指正，線A253）"
   },
   {
    "card_ids": [
@@ -19369,6 +21681,50 @@
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step92"
   },
   {
+   "identity": {"type": "spell", "cost": 0},
+   "card_ids": [],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "target_count": 1,
+        "value": 1
+       }
+      ],
+      "condition_type": "enhance_below",
+      "condition_threshold": 1,
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "target_count": 1,
+        "value": 3
+       }
+      ],
+      "condition_type": "enhance",
+      "condition_threshold": 1,
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "opp_follower"
+   },
+   "mode": "replace",
+   "names": [
+    "天劍的深淵",
+    "天剣の深淵"
+   ],
+   "reading_notes": "逐段理解:0費法術（皇家護衛傳說token，古老天劍‧伊朵梅塔入場曲生成），指定1張敵方戰場上的從者卡給予1點傷害；爆能強化1改為3點傷害。爆能門檻為總付PP（基礎費0、爆能總付1，非額外+1後總付2）；「改為」單段編碼（線JR255，Nai截圖實證分段誤殺）：基礎段enhance_below1給1傷、爆能段enhance1給3傷，互斥單段同目標。card_id 未查證（90024330 為別張卡），以名稱比對，不猜編號。查證：GameWith JP https://gamewith.jp/shadowverse-wb/546144 與 Game8 https://game8.jp/shadowverse-beyond/764095 原文「相手の場のフォロワー1枚を選ぶ。それに1ダメージ。【エンハンス_1】1ダメージではなく3ダメージ」、コスト0・スペル、GameWith EN Depths of the Eld Sword（Stats 0、Enhance_1 deal 3 instead；其 1-Cost 說法指爆能總付1）。官方原文未取得。",
+   "source": "GameWith JP/Game8 查證 2026-12-15（Nai 截圖指正，線A253）"
+  },
+  {
    "card_ids": [],
    "effects": {
     "branches": [
@@ -19527,6 +21883,73 @@
    ],
    "reading_notes": "逐段理解:1費財寶法術，指定敵方從者或敵方主戰者給予1點傷害。以choose_group=1兩分支建模(指定從者/打主戰)，sim模式選擇為啟發式近似。",
    "source": "GameWith/AppMedia/Gamer黄金の小剣1費效果交叉核對 https://gamewith.net/shadowverse-wb/69744 https://www.gamer.ne.jp/news/202508220005/"
+  },
+  {
+   "card_ids": [],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "random_opp_follower",
+        "value": 2
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "identity": {
+    "cost": 0,
+    "type": "spell"
+   },
+   "mode": "replace",
+   "names": [
+    "閃耀的金幣"
+   ],
+   "reading_notes": "0費法術模式二選一:抽1/隨機敵從者2傷。生成身分identity補齊。",
+   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對 token90021350"
+  },
+  {
+   "card_ids": [],
+   "effects": {
+    "branches": [],
+    "evo_keywords": [],
+    "keywords": [
+     "rush"
+    ],
+    "target_mode": "none"
+   },
+   "identity": {
+    "cost": 2,
+    "tribes": [
+     17
+    ],
+    "type": "follower"
+   },
+   "mode": "replace",
+   "names": [
+    "滄海虎鯨"
+   ],
+   "reading_notes": "2費2/2突進海洋token,生成身分identity補齊。",
+   "source": "官方CardList API cht原文 2026-12-15實抓 https://shadowverse-wb.com/web/CardList/cardList 線JP255逐張核對 token90041130"
   }
  ]
 }

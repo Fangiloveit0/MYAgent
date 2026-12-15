@@ -63,7 +63,7 @@ class TestH8(unittest.TestCase):
             encoding="utf-8"))
         n = sum(1 for v in d["overrides"]
                 if "[近似]" in json.dumps(v, ensure_ascii=False))
-        self.assertEqual(n, 11)
+        self.assertEqual(n, 13)  # 線JO255 +2（猛擊/鐵拳超進化抑制近似）
 
 
 if __name__ == "__main__":

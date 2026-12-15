@@ -292,7 +292,7 @@ class TestMightyMarch(unittest.TestCase):
 
     def test_entry_shape_and_order(self):
         entries = _load_entries()
-        self.assertEqual(len(entries), 406)  # Step124 +3，線A254 +6
+        self.assertEqual(len(entries), 453)  # Step124 +3，線A254 +6，線JO/JP/JQ255 指定修復
         ids = [e["card_ids"][0] for e in entries if e.get("card_ids")]  # 線A254 名稱比對條目無 card_id
         self.assertEqual(ids, sorted(ids))
         pos = ids.index(10622310)
