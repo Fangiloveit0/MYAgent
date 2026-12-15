@@ -2416,6 +2416,65 @@ def leaderboard(state, class_id=None, limit=None) -> list:
     return rows[:max(0, _safe_int(limit, len(rows)))]
 
 
+
+def meta_deck_standings(state) -> list:
+    """線KU255 主流專用按套牌彙總：14 套平均 CR/總勝率排序。
+
+    每套多副本（線KR255）逐名排名前段常被同一套牌副本
+    洗版（Nai 截圖前 6 名全 Midrange Abysscraft 副本，
+    「有點偏科」），看不出套牌強弱。依 archetype（slug
+    優先）彙總代表副本：平均/最高/最低 CR、副本數、
+    總勝-敗-和/局數/總勝率（勝+0.5和）/局數，副本明細
+    附 copies（CR 高到低）供 UI 展開。只彙總
+    origin=representative，非代表（變體/匯入混入）不計；
+    排序平均 CR 高到低，同分總勝率、總局數。
+    """
+    agents = [a for a in (state or {}).get("agents") or []
+              if isinstance(a, dict)
+              and a.get("origin") == "representative"]
+    all_crs = [_safe_float(a.get("cr"), INITIAL_CR)
+               for a in (state or {}).get("agents") or []
+               if isinstance(a, dict)]
+    groups = {}
+    for agent in agents:
+        key = (str(agent.get("slug") or "")
+               or str(agent.get("archetype") or "")
+               or str(agent.get("name") or "未知套牌"))
+        groups.setdefault(key, []).append(agent)
+    rows = []
+    for key, members in groups.items():
+        copies = [_agent_summary(a, all_crs) for a in members]
+        copies.sort(key=lambda r: (r["cr"], r["winrate"] or 0,
+                                   r["games"]), reverse=True)
+        crs = [r["cr"] for r in copies]
+        wins = sum(r["wins"] for r in copies)
+        losses = sum(r["losses"] for r in copies)
+        draws = sum(r["draws"] for r in copies)
+        games = sum(r["games"] for r in copies)
+        first = copies[0]
+        rows.append({
+            "archetype": first.get("archetype") or key,
+            "slug": first.get("slug") or key,
+            "class_id": first.get("class_id"),
+            "class_name": first.get("class_name"),
+            "copies_count": len(copies),
+            "avg_cr": round(sum(crs) / len(crs), 1) if crs else 0.0,
+            "best_cr": max(crs) if crs else 0.0,
+            "worst_cr": min(crs) if crs else 0.0,
+            "wins": wins, "losses": losses, "draws": draws,
+            "games": games,
+            "winrate": (round(min(1.0, max(
+                0.0, (wins + 0.5 * draws) / games)), 4)
+                if games > 0 else None),
+            "copies": copies,
+        })
+    rows.sort(key=lambda r: (r["avg_cr"], r["winrate"] or 0,
+                             r["games"]), reverse=True)
+    for index, row in enumerate(rows, start=1):
+        row["rank"] = index
+    return rows
+
+
 def user_deck_rankings(state, user_decks=None) -> list:
     """Step131 匯入牌組排名：勾選匯入逐套名次/CR/段位/勝率。
 

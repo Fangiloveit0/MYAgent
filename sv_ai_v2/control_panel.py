@@ -2238,7 +2238,8 @@ def load_sandbox_leaderboard(base_dir=None,
         class_champions, cr_class_distribution,
         filter_user_decks, format_cr_class_distribution,
         format_leaderboard, leaderboard, load_selected_user_decks,
-        load_state, load_user_decks, parse_sandbox_mode,
+        load_state, load_user_decks, meta_deck_standings,
+        parse_sandbox_mode,
         sandbox_mode_label, user_deck_rankings)
     sandbox_mode = parse_sandbox_mode(sandbox_mode)
     state = load_state(base_dir, sandbox_mode)
@@ -2254,7 +2255,7 @@ def load_sandbox_leaderboard(base_dir=None,
                 "cr_distribution_text":
                     format_cr_class_distribution(
                         distribution=distribution),
-                "champions": [], "user_rows": [],
+                "champions": [], "user_rows": [], "meta_rows": [],
                 "text": "尚無天梯沙盒紀錄：按「啟動天梯沙盒」"
                         "建立族群（每職業 AI 數量可調整，"
                         "預設 10 名；需先 build-meta 填滿"
@@ -2264,6 +2265,11 @@ def load_sandbox_leaderboard(base_dir=None,
             "sandbox_mode": sandbox_mode,
             "sandbox_mode_label": sandbox_mode_label(sandbox_mode),
             "rows": leaderboard(state),
+            # 線KU255：主流專用按套牌彙總（一般模式空列，
+            # 維持原副本明細榜）
+            "meta_rows": (meta_deck_standings(state)
+                          if sandbox_mode == "meta_only"
+                          else []),
             "agents_per_class": _sandbox_ui_int(
                 state.get("agents_per_class"),
                 SANDBOX_AGENTS_PER_CLASS_DEFAULT)
@@ -5084,6 +5090,74 @@ class ControlPanel(QWidget):
                 else "general")
 
     @staticmethod
+    def _sandbox_leaderboard_view_selector():
+        """線KU255 排行榜檢視：按套牌彙總/副本明細切換。
+
+        主流專用預設彙總（14 套平均 CR/總勝率，避免同套
+        副本洗版前段）；一般模式預設副本明細原榜。
+        QComboBox 缺席退文字輸入。
+        """
+        if QComboBox is not None:
+            combo = QComboBox()
+            for label, value in (
+                    ("按套牌彙總（14 套）", "meta"),
+                    ("副本明細（全部 AI）", "detail")):
+                try:
+                    combo.addItem(label, value)
+                except Exception:
+                    combo.addItem(label)
+            try:
+                combo.setMinimumHeight(CONTROL_MIN_TOTAL_HEIGHT)
+                combo.setToolTip(
+                    "主流專用預設按套牌彙總看 14 套強弱；"
+                    "切副本明細看每名 AI，彙總列雙擊展開該套副本")
+            except Exception:
+                pass
+            return combo
+        edit = QLineEdit()
+        edit.setText("副本明細（全部 AI）")
+        edit.setPlaceholderText("排行榜檢視：按套牌彙總/副本明細")
+        return edit
+
+    def _selected_leaderboard_view(self) -> str:
+        widget = getattr(self, "sandbox_leaderboard_view_widget",
+                         None)
+        if widget is None:
+            return "detail"
+        current_data = getattr(widget, "currentData", None)
+        if callable(current_data):
+            data = current_data()
+            if data in ("meta", "detail"):
+                return data
+        text = ""
+        current_text = getattr(widget, "currentText", None)
+        if callable(current_text) and current_text():
+            text = str(current_text())
+        elif hasattr(widget, "text"):
+            text = str(widget.text() or "")
+        return "meta" if "彙總" in text else "detail"
+
+    def _set_leaderboard_view(self, view):
+        widget = getattr(self, "sandbox_leaderboard_view_widget",
+                         None)
+        if widget is None:
+            return
+        # 程式設定不觸發手動切換處理（防遞迴刷新/清篩選）
+        self._sandbox_view_programmatic = True
+        try:
+            try:
+                widget.setCurrentIndex(0 if view == "meta" else 1)
+            except Exception:
+                try:
+                    widget.setText("按套牌彙總（14 套）"
+                                   if view == "meta"
+                                   else "副本明細（全部 AI）")
+                except Exception:
+                    pass
+        finally:
+            self._sandbox_view_programmatic = False
+
+    @staticmethod
     def _model_progress_games_selector():
         """線KO255：每對手局數下拉（50/100/200/400，預設 200）；
         QComboBox 缺席退回文字輸入。"""
@@ -7121,11 +7195,30 @@ class ControlPanel(QWidget):
         leaderboard_title = QLabel("排行榜（全部現役 AI，依 CR 排名）")
         leaderboard_title.setObjectName("sectionLabel")
         try:
+            leaderboard_title.setWordWrap(True)
+        except Exception:
+            pass
+        self.sandbox_leaderboard_title = leaderboard_title
+        try:
             leaderboard_row.addWidget(leaderboard_title, 1)
         except TypeError:
             leaderboard_row.addWidget(leaderboard_title)
         # Step66：刷新按鈕放排行榜標題旁明顯位置（原在
         # 推演紀錄下方，容易找不到）；推演中另自動刷新
+        # 線KU255：檢視切換（主流專用預設按套牌彙總）
+        self.sandbox_leaderboard_view_widget = \
+            self._sandbox_leaderboard_view_selector()
+        if hasattr(self.sandbox_leaderboard_view_widget,
+                   "currentIndexChanged"):
+            try:
+                self.sandbox_leaderboard_view_widget.\
+                    currentIndexChanged.connect(
+                        lambda _i=0:
+                        self._on_leaderboard_view_changed())
+            except Exception:
+                pass
+        leaderboard_row.addWidget(
+            self.sandbox_leaderboard_view_widget)
         self.sandbox_refresh_btn = QPushButton("重新整理排行榜")
         self.sandbox_refresh_btn.clicked.connect(
             lambda checked=False: self.refresh_sandbox())
@@ -7165,6 +7258,14 @@ class ControlPanel(QWidget):
                 (60, 80, 340, 110, 80, 80, 90, 110, 70)):
             try:
                 self.sandbox_table.setColumnWidth(col, width)
+            except Exception:
+                pass
+        # 線KU255：彙總列雙擊展開該套副本明細
+        if hasattr(self.sandbox_table, "cellDoubleClicked"):
+            try:
+                self.sandbox_table.cellDoubleClicked.connect(
+                    lambda row=0, _col=0:
+                    self._on_sandbox_table_double_clicked(row))
             except Exception:
                 pass
         layout.addWidget(self.sandbox_table)
@@ -8840,8 +8941,52 @@ class ControlPanel(QWidget):
             self.sandbox_table.setUpdatesEnabled(False)
         except Exception:
             pass
+        # 線KU255：主流專用預設按套牌彙總，一般維持明細；
+        # 模式切換時重置預設檢視，手動切換不被自動刷新覆寫
+        mode = info.get("sandbox_mode") or \
+            self._selected_sandbox_mode()
+        if getattr(self, "_sandbox_leaderboard_mode", None) != mode:
+            self._sandbox_leaderboard_mode = mode
+            self._sandbox_detail_filter = None
+            self._set_leaderboard_view(
+                "meta" if mode == "meta_only" else "detail")
+        meta_rows = [r for r in (info.get("meta_rows") or [])
+                     if isinstance(r, dict)] \
+            if isinstance(info.get("meta_rows"),
+                          (list, tuple)) else []
+        self._sandbox_meta_rows = meta_rows
+        self._sandbox_detail_rows = rows
+        view = self._selected_leaderboard_view()
+        if mode != "meta_only" or not meta_rows:
+            view = "detail"
+        title = getattr(self, "sandbox_leaderboard_title", None)
+        if title is not None:
+            try:
+                if view == "meta":
+                    title.setText(
+                        "排行榜（主流專用：按套牌彙總，"
+                        "平均 CR 排名；雙擊展開副本）")
+                elif getattr(self, "_sandbox_detail_filter", None):
+                    title.setText(
+                        "排行榜（副本明細："
+                        + str(self._sandbox_detail_filter)
+                        + "；切「副本明細」看全部）")
+                else:
+                    title.setText(
+                        "排行榜（全部現役 AI，依 CR 排名）")
+            except Exception:
+                pass
         try:
-            self._fill_sandbox_table(rows)
+            if view == "meta":
+                self._fill_sandbox_meta_table(meta_rows)
+            else:
+                detail = rows
+                filt = getattr(self, "_sandbox_detail_filter", None)
+                if filt:
+                    detail = [r for r in rows
+                              if (r.get("archetype") or r.get("name"))
+                              == filt]
+                self._fill_sandbox_table(detail)
         finally:
             try:
                 self.sandbox_table.setUpdatesEnabled(True)
@@ -9099,10 +9244,94 @@ class ControlPanel(QWidget):
             status.setText(f"已選 {len(names)} 套，下次重生生效")
         return True
 
+    def _on_leaderboard_view_changed(self):
+        """線KU255 檢視切換：手動選明細清除套牌篩選。"""
+        if getattr(self, "_sandbox_view_programmatic", False):
+            return None
+        if self._selected_leaderboard_view() == "detail":
+            self._sandbox_detail_filter = None
+        return self.refresh_sandbox(sync_agents_input=False,
+                                    include_replays=False)
+
+    def _on_sandbox_table_double_clicked(self, row):
+        """線KU255 彙總列雙擊：展開該套副本明細。"""
+        meta_rows = getattr(self, "_sandbox_meta_rows", None) or []
+        if self._selected_leaderboard_view() != "meta":
+            return None
+        try:
+            index = int(row)
+        except (TypeError, ValueError):
+            return None
+        if not 0 <= index < len(meta_rows):
+            return None
+        self._sandbox_detail_filter = \
+            meta_rows[index].get("archetype")
+        self._set_leaderboard_view("detail")
+        return self.refresh_sandbox(sync_agents_input=False,
+                                    include_replays=False)
+
+    def _fill_sandbox_meta_table(self, meta_rows):
+        """線KU255 按套牌彙總表：14 套平均 CR/總勝率/局數。
+
+        沿用 9 欄表格換表頭；列高 TABLE_ROW_HEIGHT（42）
+        容完整文字，套牌欄寬 340 不裁切。
+        """
+        meta_rows = [r for r in meta_rows if isinstance(r, dict)] \
+            if isinstance(meta_rows, (list, tuple)) else []
+        try:
+            self.sandbox_table.setHorizontalHeaderLabels(
+                ["名次", "職業", "套牌", "副本數", "平均 CR",
+                 "最高 CR", "總勝率", "勝-敗-和", "總局數"])
+        except Exception:
+            pass
+        self.sandbox_table.setRowCount(len(meta_rows))
+        for i, row in enumerate(meta_rows):
+            winrate_value = _sandbox_ui_float(row.get("winrate"))
+            avg_cr = _sandbox_ui_float(row.get("avg_cr"))
+            best_cr = _sandbox_ui_float(row.get("best_cr"))
+            values = (
+                row.get("rank"), row.get("class_name"),
+                row.get("archetype"),
+                _sandbox_ui_int(row.get("copies_count")),
+                f"{avg_cr:.0f}" if avg_cr is not None else "-",
+                f"{best_cr:.0f}" if best_cr is not None else "-",
+                ("n/a" if winrate_value is None
+                 else f"{winrate_value * 100:.1f}%"),
+                f"{_sandbox_ui_int(row.get('wins'))}"
+                f"-{_sandbox_ui_int(row.get('losses'))}"
+                f"-{_sandbox_ui_int(row.get('draws'))}",
+                _sandbox_ui_int(row.get("games")))
+            for j, value in enumerate(values):
+                item = QTableWidgetItem(
+                    "-" if value is None else str(value))
+                try:
+                    from ladder_sandbox import origin_color
+                    bg, fg, bold = origin_color("representative")
+                    if QColor is not None:
+                        item.setBackground(QColor(bg))
+                        item.setForeground(QColor(fg))
+                    if bold and QFont is not None:
+                        font = QFont(); font.setBold(True)
+                        item.setFont(font)
+                except Exception:
+                    pass
+                self.sandbox_table.setItem(i, j, item)
+            try:
+                self.sandbox_table.setRowHeight(
+                    i, TABLE_ROW_HEIGHT)
+            except Exception:
+                pass
+
     def _fill_sandbox_table(self, rows):
         # 線H26：損壞列原 float()/格式崩潰、NaN 顯示 nan%
         rows = [r for r in rows if isinstance(r, dict)] \
             if isinstance(rows, (list, tuple)) else []
+        try:
+            self.sandbox_table.setHorizontalHeaderLabels(
+                ["名次", "職業", "AI 構築", "來源", "CR",
+                 "段位", "勝率", "勝-敗-和", "局數"])
+        except Exception:
+            pass
         self.sandbox_table.setRowCount(len(rows))
         for i, row in enumerate(rows):
             winrate_value = _sandbox_ui_float(row.get("winrate"))
