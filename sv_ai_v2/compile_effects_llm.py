@@ -114,6 +114,7 @@ ConditionType = Literal[
     # 旗標；破壞分支須排在本分支之前，見 module_2 說明）
     # --- Step99 D1 新增 ---
     "strike_vs_follower",  # 攻擊時：本次攻擊目標為從者（非主戰者；10704110）
+    "strike_vs_leader",  # 線A36 攻擊時：本次攻擊目標為主戰者（非從者）
     # --- Step99E 新增 ---
     "used_costs_cover_1_to_8",  # 本局自己已使用的卡片原始消費
     # 包含 1～8 的全部數值（10903210 崩亂的監獄‧阿茲弗特
@@ -167,6 +168,7 @@ ValueSource = Literal[
     "my_hand_count", "opp_hand_count", "my_graveyard", "opp_graveyard",
     "earth_sigils", "combo_count", "evidence_count", "rally_count",
     "hp_missing", "turn", "faith_count", "skybound_count",
+    "opp_faith_count", "opp_combo_count",  # 線C36 敵方信仰/連擊
     "my_amulet_count", "opp_amulet_count", "max_pp",  # Step72
     # --- Step111 新增：手牌護符數（10761120 官方「手牌護符數」，
     # 與 my_amulet_count 戰場護符＋土之印區分）、牌堆無重複
@@ -413,6 +415,10 @@ class AtomicAction(BaseModel):
                     "（「使1張隨機X獲得A與B」同一張時，"
                     "第二個 action 填 true）")
     # --- Step161 隨機捨棄 vs 指定捨棄 ---
+    pick_lowest_cost: bool = Field(
+        default=False,
+        description="線A36 手牌費用修正取費用最低者（secondary_value"
+                    " 張數上限內；預設取最高，玩家選擇近似）")
     random_choice: bool = Field(
         default=False,
         description="捨棄為隨機（「隨機捨棄N張手牌」填 true，"
@@ -813,6 +819,9 @@ _TRIGGER_MARKERS = [
     ("自己的其他從者攻擊時", "ally_attack"),
     ("我方其他從者攻擊時", "ally_attack"),
     ("我方從者攻擊時", "ally_attack"),
+    # 線A36：友方主語原誤歸自身 strike/evolve 執行
+    ("友方其他從者攻擊時", "ally_attack"),
+    ("友方從者攻擊時", "ally_attack"),
     ("敵方的其他從者攻擊時", "unsupported"),
     ("敵方其他從者攻擊時", "unsupported"),
     ("敵方的從者攻擊時", "unsupported"),
@@ -1035,6 +1044,10 @@ _TRIGGER_MARKERS = [
     ("敵方其他從者進化時", "opp_evolved"),
     ("我方從者超進化時", "ally_super_evolved"),
     ("我方從者進化時", "ally_evolved"),
+    ("友方其他從者超進化時", "ally_super_evolved"),
+    ("友方其他從者進化時", "ally_evolved"),
+    ("友方從者超進化時", "ally_super_evolved"),
+    ("友方從者進化時", "ally_evolved"),
     ("其他從者超進化時", "ally_super_evolved"),
     ("其他從者進化時", "ally_evolved"),
     ("敵方主戰者受到傷害時", "unsupported"),
@@ -1413,7 +1426,11 @@ _VALUE_SOURCES = [
     (r"敵方墓地(?:卡片)?數量", "opp_graveyard"),
     (r"(?:自己(?:的)?)?墓地(?:卡片)?數量|墓地的卡片數量", "my_graveyard"),
     (r"土之印數量|土之印的數量", "earth_sigils"),
-    (r"連擊數|本回合已使用(?:的)?卡片(?:張數|數量|數)", "combo_count"),
+    # 線C36：敵方連擊/信仰先行，防子字串誤讀自己計數
+    (r"敵方連擊數|敵方本回合已使用(?:的)?卡片(?:張數|數量|數)",
+     "opp_combo_count"),
+    (r"(?<!敵方)連擊數|(?<!敵方)本回合已使用(?:的)?卡片(?:張數|數量|數)",
+     "combo_count"),
     # Step74：敵方護符須先於我方裸片語（場上護符數量會吃掉
     # 敵方前綴誤映射 my_amulet_count）；PP最大值同理加守衛
     (r"敵方場上護符(?:的)?數量|敵方的護符數量|敵方護符數量",
@@ -1423,7 +1440,8 @@ _VALUE_SOURCES = [
     (r"(?:自己的)?(?<!敵方)PP最大值", "max_pp"),
     # Step34A
     (r"證據數量|證據數", "evidence_count"),
-    # 線A22：等同於信仰值（敵方信仰無 metric，不臆測）
+    # 線C36：敵方信仰值有 opp metric（原 needs_llm）
+    (r"敵方信仰值", "opp_faith_count"),
     (r"(?<!敵方)信仰值", "faith_count"),
     (r"連携數量|連携數", "rally_count"),
     (r"回合數|目前回合", "turn"),
@@ -3488,11 +3506,32 @@ def _extract_actions(segment: str, token_stat_map=None):
     if m := re.search(r"PP(?:最大值|上限)(?:\+|增加)" + _NUM, seg) or \
             re.search(r"(?:獲得|增加)" + _NUM + r"個PP(?:最大值|上限)", seg):
         acts.append(_act("ramp", _n(m.group(1))))
-    elif m := re.search(r"(?:回復|獲得)" + _NUM + r"點PP", seg) or \
-            re.search(r"(?:自己的)?PP回復" + _NUM + r"點", seg) or \
-            re.search(r"回復(?:自己的)?PP\s*" + _NUM + r"點", seg) or \
-            re.search(r"(?:獲得|回復)PP\s*" + _NUM + r"點", seg):
-        acts.append(_act("restore_pp", _n(m.group(1))))
+    elif m := re.search(
+            r"(雙方|敵方|自己|自己的)?(?:使)?(雙方|敵方|自己|自己的)?"
+            r"(?:回復|獲得)" + _NUM + r"點PP", seg) or \
+            re.search(r"(?:回復|獲得)(雙方|敵方|自己|自己的)"
+                      + _NUM + r"點PP", seg) or \
+            re.search(r"(雙方|敵方|自己|自己的)?的?PP回復"
+                      + _NUM + r"點", seg) or \
+            re.search(r"回復(雙方|敵方|自己|自己的)?的?PP\s*"
+                      + _NUM + r"點", seg) or \
+            re.search(r"(?:獲得|回復)PP\s*" + _NUM + r"點", seg) or \
+            re.search(r"(雙方|敵方|自己|自己的)的PP(?:\+|增加)"
+                      + _NUM, seg):
+        # 線A36：回復自己/敵方/雙方N點PP、自己的PP+N 原無
+        # 解析；使敵方回復原誤歸自己。side 承載（sim 已支援）
+        _gs = [g for g in m.groups() if g]
+        _side = next((g for g in _gs
+                      if g in ("雙方", "敵方", "自己", "自己的")), "")
+        _val = _n(_gs[-1]) if _gs and _gs[-1] not in (
+            "雙方", "敵方", "自己", "自己的") else _n(m.group(1))
+        if _side == "雙方":
+            acts.append(_act("restore_pp", _val))
+            acts.append(_act("restore_pp", _val, side="opp"))
+        elif _side == "敵方":
+            acts.append(_act("restore_pp", _val, side="opp"))
+        else:
+            acts.append(_act("restore_pp", _val))
     elif re.search(r"回復(?:自己的)?PP最大值|PP回復至最大值", seg):
         acts.append(_act("restore_pp", 99))  # sim 截斷至 max_pp
     # Step34A/35A：EP/SEP 回復（sim 上限 2）；含中文
@@ -5078,6 +5117,13 @@ def _extract_actions(segment: str, token_stat_map=None):
     # 自己的手牌所有（原 needs_llm 或同段有其他動作時
     # 靜默丟棄）；敵方手牌減費原誤作用自己手牌、敵方的
     # 手牌費用+N 原誤判 my_leader，皆以 target 標陣營。
+    # 線A36：費用變為N倍/一半原誤作 set_cost_hand=N/1 靜默
+    # 執行；無倍率承載，標 needs_llm 並遮蔽數字防誤解析
+    if re.search(r"(?:費用|消費)(?:變為|變成|改為|設定為)"
+                 r"(?:\d+倍|一半|半)", seg):
+        needs_llm = True
+        seg = re.sub(r"((?:費用|消費)(?:變為|變成|改為|設定為))"
+                     r"(?:\d+倍|一半|半)", r"\1X倍", seg)
     cost_duration = _cost_duration_of(seg)
     _FT = {"法術": "spell", "從者": "follower",
            "護符": "amulet", "卡片": ""}
@@ -5091,9 +5137,11 @@ def _extract_actions(segment: str, token_stat_map=None):
     _INC = r"(?:\+|增加|上升|提高)"
     _CLS = "(?:" + "|".join(_CLASS_ZH) + ")"
     _cost_seen = []
-    def _emit_hand_cost(atype, val, side, ftype, text, limit=0):
+    def _emit_hand_cost(atype, val, side, ftype, text, limit=0,
+                        lowest=False):
         _kw = dict(filter_type=_FT.get(ftype or "", ""),
                    duration=cost_duration,
+                   **({"pick_lowest_cost": True} if lowest else {}),
                    **_filter_cost_kwargs(text),
                    **_class_filter_kwargs(text))
         _sides = ("my_leader", "opp_leader") if side == "雙方" \
@@ -5201,15 +5249,14 @@ def _extract_actions(segment: str, token_stat_map=None):
             r"(法術|從者|護符)?(?:卡片|卡)?(?:的)?(?:費用|消費)"
             + r"(" + _DEC + r"|" + _INC + r")" + _NUM, seg):
         _cost_seen.append(m.span())
-        if m.group(2) == "最低":
-            needs_llm = True
-            continue
+        # 線A36：費用最低以 pick_lowest_cost 承載（原只標
+        # needs_llm，sim limit 固定取最高）
         _emit_hand_cost(
             "cost_increase_hand"
             if re.fullmatch(_INC, m.group(4))
             else "cost_reduce_hand",
             _n(m.group(5)), m.group(1), m.group(3),
-            m.group(0), limit=1)
+            m.group(0), limit=1, lowest=m.group(2) == "最低")
     if not cost_duration:
         for m in re.finditer(
                 r"(雙方|敵方|對手|自己|我方)?的?手牌中"
@@ -5217,12 +5264,9 @@ def _extract_actions(segment: str, token_stat_map=None):
                 r"(法術|從者|護符)?(?:卡片|卡)?(?:的)?(?:費用|消費)"
                 r"(?:變為|變成|改為|設定為)" + _NUM, seg):
             _cost_seen.append(m.span())
-            if m.group(2) == "最低":
-                needs_llm = True
-                continue
             _emit_hand_cost("set_cost_hand", _n(m.group(4)),
                             m.group(1), m.group(3), m.group(0),
-                            limit=1)
+                            limit=1, lowest=m.group(2) == "最低")
     # 線G28：裸手牌費用±N（自己的手牌費用-1/敵方手牌
     # 費用+1/雙方手牌費用-1）原無解析；手牌費用變為N
     # （全手牌/類型/N張/指定N張）原無動作，同段有抽牌時
@@ -6888,15 +6932,20 @@ def _segment_condition(segment: str):
     # 其餘句式獎勵免費執行）：未滿/不足/以下為非消耗
     # threshold；消耗N點/信仰值-N 為消耗型 faith；
     # 信仰值N以上（無消耗）為非消耗 threshold。
-    if m := re.search(r"信仰值(?:未滿|不足|小於)(\d+)", segment):
-        return "threshold", int(m.group(1)), "faith_count", "<"
-    if m := re.search(r"信仰值(?:為)?(\d+)以下", segment):
-        return "threshold", int(m.group(1)), "faith_count", "<="
+    # 線C36：敵方信仰值為非消耗 threshold 讀敵方計數
+    # （原誤讀自己 faith_count；消耗型仍只限自己）
+    if m := re.search(r"(敵方)?信仰值(?:未滿|不足|小於)(\d+)", segment):
+        return ("threshold", int(m.group(2)),
+                "opp_faith_count" if m.group(1) else "faith_count", "<")
+    if m := re.search(r"(敵方)?信仰值(?:為)?(\d+)以下", segment):
+        return ("threshold", int(m.group(2)),
+                "opp_faith_count" if m.group(1) else "faith_count", "<=")
     if m := re.search(r"消耗(\d+)點信仰", segment) or \
             re.search(r"(?<!敵方)(?<!對手)信仰值-(\d+)", segment):
         return "faith", int(m.group(1)), "", ">="
-    if m := re.search(r"信仰值(?:為)?(\d+)以上", segment):
-        return "threshold", int(m.group(1)), "faith_count", ">="
+    if m := re.search(r"(敵方)?信仰值(?:為)?(\d+)以上", segment):
+        return ("threshold", int(m.group(2)),
+                "opp_faith_count" if m.group(1) else "faith_count", ">=")
     if m := re.search(r"信仰[_\s]*(\d+)", segment):
         return "faith", int(m.group(1)), "", ">="
     if "解放奧義" in segment:
@@ -6909,14 +6958,23 @@ def _segment_condition(segment: str):
     # 線B18：反轉連擊（未滿/未達/不足/以下）原誤歸 >= 或
     # 無條件靜默執行；以 threshold combo_count 反轉 op
     # 承載（sim static_cost 已 +1 含本卡，同煙管互斥分支）。
-    if m := re.search(r"連擊(?:數)?(?:未滿|未達|不足)(\d+)", segment) or \
-            re.search(r"連擊[_\s]*(\d+)未滿", segment):
+    # 線C36：敵方連擊讀敵方計數（不含本卡），原誤歸自己
+    # combo/combo_count（含本卡 static +1，雙重誤判）
+    if m := re.search(r"(敵方)?連擊(?:數)?(?:未滿|未達|不足)(\d+)",
+                      segment):
+        return ("threshold", int(m.group(2)),
+                "opp_combo_count" if m.group(1) else "combo_count", "<")
+    if m := re.search(r"連擊[_\s]*(\d+)未滿", segment):
         return "threshold", int(m.group(1)), "combo_count", "<"
-    if m := re.search(r"連擊(?:數)?(?:在)?(\d+)以下", segment):
-        return "threshold", int(m.group(1)), "combo_count", "<="
+    if m := re.search(r"(敵方)?連擊(?:數)?(?:為|在)?(\d+)以下", segment):
+        return ("threshold", int(m.group(2)),
+                "opp_combo_count" if m.group(1) else "combo_count", "<=")
+    if m := re.search(r"敵方連擊(?:數)?(?:為|達)(\d+)以上", segment):
+        return "threshold", int(m.group(1)), "opp_combo_count", ">="
     if m := re.search(r"連擊[_\s]*(\d+)", segment) or \
-            re.search(r"連擊(?:數)?(?:為|達)(\d+)以上", segment) or \
-            re.search(r"本回合[^。]*已使用[^。]*?(\d+)張以上", segment):
+            re.search(r"(?<!敵方)連擊(?:數)?(?:為|達)(\d+)以上", segment) or \
+            re.search(r"(?<!敵方)本回合[^。]*已使用[^。]*?(\d+)張以上",
+                      segment):
         return "combo", int(m.group(1)), "", ">="
     if m := re.search(r"土之秘術[_\s]*(\d+)", segment) or \
             re.search(r"消耗(\d+)個土之印", segment):
@@ -7610,8 +7668,11 @@ def _segment_condition(segment: str):
             (r"(?:自己的)?(?<!敵方)影子", "my_graveyard", "個"),
             (r"證據", "evidence_count", ""),
             (r"(?:連携|協作)(?:數)?", "rally_count", ""),
-            (r"信仰值", "faith_count", ""),
-            (r"連擊(?:數)?", "combo_count", "")):
+            # 線C36：敵方信仰/連擊等值先行，防誤讀自己
+            (r"敵方信仰值", "opp_faith_count", ""),
+            (r"(?<!敵方)信仰值", "faith_count", ""),
+            (r"敵方連擊(?:數)?", "opp_combo_count", ""),
+            (r"(?<!敵方)連擊(?:數)?", "combo_count", "")):
         if m := re.search(_pat + r"為(\d+)" + _unit
                           + r"(?:時|，|,)", segment):
             return "threshold", int(m.group(1)), _metric, "=="
@@ -7634,8 +7695,11 @@ def _segment_condition(segment: str):
             (r"(?:自己的|自己)護符", "my_amulet_count", "個"),
             (r"敵方影子", "opp_graveyard", "個"),
             (r"(?:自己的)?(?<!敵方)影子", "my_graveyard", "個"),
-            (r"信仰值", "faith_count", ""),
-            (r"連擊(?:數)?", "combo_count", ""),
+            # 線C36：敵方信仰/連擊比較先行，防誤讀自己
+            (r"敵方信仰值", "opp_faith_count", ""),
+            (r"(?<!敵方)信仰值", "faith_count", ""),
+            (r"敵方連擊(?:數)?", "opp_combo_count", ""),
+            (r"(?<!敵方)連擊(?:數)?", "combo_count", ""),
             (r"(?:連携|協作)(?:數)?", "rally_count", ""),
             (r"證據", "evidence_count", ""),
             (r"敵方(?:的)?牌(?:組|堆)", "opp_deck", "張"),
@@ -7916,6 +7980,12 @@ def _split_segments(raw_text: str):
             # 線D28：從者/護符消失監視以 event_filter_type
             # 區分（sim ally/opp_card_vanished 兩類皆分派，
             # 原從者卡消失監視護符消失亦誤發）。
+            # 線A36：攻擊對象限定原只剩 strike（打從者亦觸發
+            # 打臉效果）；以 token 保留供分支條件承載
+            if part in ("攻擊敵方主戰者時", "攻擊主戰者時"):
+                class_prefix += "\x00STRIKE:leader\x00"
+            elif part in ("攻擊敵方從者時", "攻擊從者時"):
+                class_prefix += "\x00STRIKE:follower\x00"
             if current in ("ally_card_vanished",
                            "opp_card_vanished"):
                 if "從者" in part:
@@ -8407,6 +8477,11 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                     r"[（(]?(?:可重複策動|可多次策動|策動次數不限"
                     r"|每回合可策動多次|重複策動)[）)]?", "", segment)
         act_fields = {}
+        _strike_vs = ""
+        if _m := re.search(r"\x00STRIKE:(leader|follower)\x00",
+                           segment):
+            _strike_vs = _m.group(1)
+            segment = segment.replace(_m.group(0), "")
         if "\x00OTHER\x00" in segment:
             segment = segment.replace("\x00OTHER\x00", "")
             act_fields["event_other"] = True
@@ -8435,6 +8510,11 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         else:
             cond_type, cond_val, cond_metric, cond_op = \
                 _segment_condition(segment)
+            if _strike_vs and cond_type == "none":
+                cond_type = ("strike_vs_leader"
+                             if _strike_vs == "leader"
+                             else "strike_vs_follower")
+                cond_val = 1
         cond_card_name = (_condition_card_name(segment)
                           if cond_metric ==
                           "my_other_same_name_entered_count" else "")
@@ -9567,7 +9647,7 @@ _OVERRIDE_ACTION_FIELDS = {
     "base_value", "generated_cost", "bonus_atk", "bonus_hp",
     "remove_last_words", "emblem_branches", "emblem_countdown",
     "target_count_source", "filter_last_words",
-    "keyword_pool", "filter_damaged",
+    "keyword_pool", "filter_damaged", "pick_lowest_cost",
     # Step156：同一隨機目標沿用
     "same_target_as_previous",
     # Step161：隨機捨棄標記
