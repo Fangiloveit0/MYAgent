@@ -54,7 +54,9 @@ def clamp_dropout(rate) -> float:
         value = float(rate)
     except (TypeError, ValueError):
         return DEFAULT_DROPOUT_RATE
-    if math.isnan(value):
+    # 線F29：Inf 原夾成上限 0.5（強正則化）、-Inf 夾 0，
+    # 與 NaN 同屬壞值應回預設，不捏造超參數。
+    if not math.isfinite(value):
         return DEFAULT_DROPOUT_RATE
     return max(0.0, min(0.5, value))
 
@@ -66,7 +68,7 @@ def clamp_weight_decay(value) -> float:
         wd = float(value)
     except (TypeError, ValueError):
         return DEFAULT_WEIGHT_DECAY
-    if math.isnan(wd):
+    if not math.isfinite(wd):  # 線F29：Inf 原夾上限 0.1
         return DEFAULT_WEIGHT_DECAY
     return max(0.0, min(0.1, wd))
 
@@ -155,12 +157,27 @@ class EarlyStopper:
     def __init__(self, patience=DEFAULT_EARLY_STOP_PATIENCE,
                  min_delta=DEFAULT_EARLY_STOP_MIN_DELTA,
                  enabled=True):
-        self.patience = max(1, int(patience or 1))
+        # 線F29：patience 字串/Inf 原崩潰、True 原變 1
+        # （一次回落即早停）；min_delta True/Inf 原變
+        # 1.0/Inf 使早停永遠不觸發。壞值回預設。
         try:
-            delta = float(min_delta)
+            _pat = DEFAULT_EARLY_STOP_PATIENCE \
+                if isinstance(patience, bool) \
+                else float(patience)
+        except (TypeError, ValueError):
+            _pat = DEFAULT_EARLY_STOP_PATIENCE
+        if not math.isfinite(_pat):
+            _pat = DEFAULT_EARLY_STOP_PATIENCE
+        self.patience = max(1, int(_pat))
+        try:
+            delta = DEFAULT_EARLY_STOP_MIN_DELTA \
+                if isinstance(min_delta, bool) \
+                else float(min_delta)
         except (TypeError, ValueError):
             delta = DEFAULT_EARLY_STOP_MIN_DELTA
-        self.min_delta = 0.0 if math.isnan(delta) else max(0.0, delta)
+        if not math.isfinite(delta):
+            delta = DEFAULT_EARLY_STOP_MIN_DELTA
+        self.min_delta = max(0.0, min(1.0, delta))
         self.enabled = bool(enabled)
         self.best_winrate = None
         self.best_episode = None
@@ -178,6 +195,10 @@ class EarlyStopper:
                     "best_winrate": self.best_winrate,
                     "best_episode": self.best_episode,
                     "bad_count": self.bad_count}
+        # 線F29：winrate=True 原捏造 100% 最佳紀錄；
+        # episode 字串/Inf 原崩潰。壞值不計數不假裝。
+        if isinstance(winrate, bool):
+            return self.update(episode, None)
         try:
             value = float(winrate)
         except (TypeError, ValueError):
@@ -185,7 +206,15 @@ class EarlyStopper:
         if not math.isfinite(value):
             return self.update(episode, None)
         value = max(0.0, min(1.0, value))
-        ep = int(episode or 0)
+        if isinstance(episode, bool):
+            return self.update(episode, None)
+        try:
+            _ep_f = float(episode or 0)
+        except (TypeError, ValueError):
+            return self.update(episode, None)
+        if not math.isfinite(_ep_f) or _ep_f < 0:
+            return self.update(episode, None)
+        ep = int(_ep_f)
         self.validations += 1
         self.last_winrate = value
         self.last_episode = ep
@@ -248,18 +277,33 @@ def summarize_validation(records) -> dict:
     先手勝率（座位效應）、和局率、平均步數/回合/血量差
     與退化判定。無紀錄回 games=0、winrate=None 不捏造。
     """
-    rows = list(records or [])
+    # 線F29：records 字串/非 dict 列原 .get 崩潰；
+    # result=True 原計勝場。壞列不計、bool 不捏造勝負。
+    if records is None or isinstance(
+            records, (str, bytes, dict)):
+        rows = []
+    else:
+        try:
+            rows = [r for r in records if isinstance(r, dict)]
+        except TypeError:
+            rows = []
+    def _res(r):
+        v = r.get("result")
+        return v if isinstance(v, int) \
+            and not isinstance(v, bool) else None
     games = len(rows)
-    wins = sum(1 for r in rows if r.get("result") == 1)
-    losses = sum(1 for r in rows if r.get("result") == 0)
+    wins = sum(1 for r in rows if _res(r) == 1)
+    losses = sum(1 for r in rows if _res(r) == 0)
     draws = games - wins - losses
-    first = [r for r in rows if r.get("current_is_first")]
-    second = [r for r in rows if not r.get("current_is_first")]
-    first_wins = sum(1 for r in first if r.get("result") == 1)
-    second_wins = sum(1 for r in second if r.get("result") == 1)
+    first = [r for r in rows
+             if r.get("current_is_first") is True]
+    second = [r for r in rows
+              if r.get("current_is_first") is not True]
+    first_wins = sum(1 for r in first if _res(r) == 1)
+    second_wins = sum(1 for r in second if _res(r) == 1)
     # 先手方勝場 = 目前先手勝 + 目前後手敗
     seat_first_wins = first_wins + sum(
-        1 for r in second if r.get("result") == 0)
+        1 for r in second if _res(r) == 0)
     decisive = wins + losses
     draw_rate = draws / games if games else None
     seat_rate = (seat_first_wins / decisive) if decisive else None
@@ -272,6 +316,8 @@ def summarize_validation(records) -> dict:
     def _avg(key):
         vals = []
         for r in rows:
+            if isinstance(r.get(key), bool):
+                continue
             try:
                 v = float(r.get(key))
             except (TypeError, ValueError):
@@ -324,11 +370,20 @@ def opponent_diversity(game_counts) -> dict:
     等於 N，集中一位時趨近 1。回傳 distinct/total/
     effective/max_share；無局數明示 None 不捏造。
     """
+    # 線F29：字串原逐字元當局數捏造多樣性、bool 原計 1 局。
     if isinstance(game_counts, dict):
         counts = list(game_counts.values())
+    elif game_counts is None or isinstance(
+            game_counts, (str, bytes)):
+        counts = []
     else:
-        counts = list(game_counts or [])
+        try:
+            counts = list(game_counts)
+        except TypeError:
+            counts = []
     def _count(c):
+        if isinstance(c, bool) or isinstance(c, (str, bytes)):
+            return 0
         try:
             v = float(c or 0)
         except (TypeError, ValueError):
@@ -363,15 +418,29 @@ def overfit_indicators(train_winrate=None, validation=None,
     其餘 low。無驗證資料時 risk=unknown 明示，不假裝
     安全。門檻為經驗值，驗證局數少時噪聲大須併看局數。
     """
-    validation = validation or {}
-    last = validation.get("last_winrate")
-    best = validation.get("best_winrate")
+    # 線F29：validation/diversity 非 dict、勝率字串/bool/
+    # NaN 原崩潰或捏造 gap/risk；壞值明示 None/unknown。
+    validation = validation if isinstance(validation, dict) else {}
+    def _rate(v):
+        if v is None or isinstance(v, bool):
+            return None
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None
+        return f if math.isfinite(f) else None
+    train_winrate = _rate(train_winrate)
+    last = _rate(validation.get("last_winrate"))
+    best = _rate(validation.get("best_winrate"))
+    shaping_cap = _rate(shaping_cap)
+    if not isinstance(diversity, dict):
+        diversity = None
     gap = None
     if train_winrate is not None and last is not None:
-        gap = round(float(train_winrate) - float(last), 4)
+        gap = round(train_winrate - last, 4)
     decline = None
     if best is not None and last is not None:
-        decline = round(float(best) - float(last), 4)
+        decline = round(best - last, 4)
     if last is None:
         risk = "unknown"
     elif validation.get("stopped") or (gap is not None and gap > 0.25) \
@@ -404,9 +473,13 @@ def format_anti_overfit_summary(info) -> str:
     """
     if not isinstance(info, dict) or not info:
         return ""
-    indicators = info.get("indicators") or {}
-    validation = info.get("validation") or {}
-    diversity = indicators.get("diversity") or info.get("diversity") or {}
+    # 線F29：子結構非 dict 原 .get 崩潰顯示路徑。
+    indicators = info.get("indicators")
+    indicators = indicators if isinstance(indicators, dict) else {}
+    validation = info.get("validation")
+    validation = validation if isinstance(validation, dict) else {}
+    diversity = indicators.get("diversity") or info.get("diversity")
+    diversity = diversity if isinstance(diversity, dict) else {}
     parts = [
         f"防過擬合：weight decay {info.get('weight_decay')}, "
         f"dropout {info.get('dropout_rate')}"
@@ -419,7 +492,14 @@ def format_anti_overfit_summary(info) -> str:
         parts.append(str(info["validation_note"]))
     if validation.get("validations"):
         def pct(v):
-            return "n/a" if v is None else f"{v * 100:.1f}%"
+            # 線F29：字串/bool/NaN 勝率原崩潰或印 nan%。
+            if v is None or isinstance(v, bool):
+                return "n/a"
+            try:
+                f = float(v)
+            except (TypeError, ValueError):
+                return "n/a"
+            return f"{f * 100:.1f}%" if math.isfinite(f) else "n/a"
         parts.append(
             f"驗證勝率（目前 vs 訓練前，"
             f"{info.get('val_games')}局/次，"
@@ -448,9 +528,12 @@ def format_anti_overfit_summary(info) -> str:
             f"{diversity.get('distinct_opponents')}/"
             f"{diversity.get('opponent_count')} 套，"
             f"有效對手數 {diversity['effective_opponents']}")
-    if info.get("shaping_cap") is not None:
+    _cap = info.get("shaping_cap")
+    if isinstance(_cap, (int, float)) \
+            and not isinstance(_cap, bool) \
+            and math.isfinite(float(_cap)):
         parts.append(
-            f"獎勵 shaping 上限 ±{info['shaping_cap']:.2f}")
+            f"獎勵 shaping 上限 ±{float(_cap):.2f}")
     risk = indicators.get("risk")
     if risk:
         risk_text = {"low": "低", "medium": "中", "high": "高（已攔截/須注意）",

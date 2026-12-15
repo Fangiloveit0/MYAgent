@@ -136,7 +136,10 @@ def save_train_state(state, base_dir=None):
     tmp=path+f".tmp{os.getpid()}.{uuid.uuid4().hex[:8]}"
     try:
         with open(tmp,"w",encoding="utf-8") as f:
-            json.dump(state,f,ensure_ascii=False)
+            # 線F29：NaN/Inf 原寫入非法 JSON 字面，外部
+            # 工具無法解析且 total_steps 靜默變 NaN；
+            # allow_nan=False 明示拒絕、舊檔保留。
+            json.dump(state,f,ensure_ascii=False,allow_nan=False)
         os.replace(tmp,path)
     finally:
         if os.path.exists(tmp):
@@ -486,10 +489,33 @@ def masked_policy_distribution(logits, legal_mask,
     return (exp / total).astype(np.float32)
 
 
+def _sanitize_guard(guard) -> float:
+    # 線F29：guard 字串/None 原崩潰整局蒐集、bool 原
+    # 捏造全開/全關。壞值回全額 guard（防空過最保守，
+    # 同 guard_strength 壞步數回 1）。
+    if isinstance(guard, bool) or isinstance(
+            guard, (str, bytes)):
+        return 1.0
+    try:
+        g = float(guard)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(g):
+        return 1.0
+    return max(0.0, min(1.0, g))
+
+
 def meaningful_actions(legal_mask):
     """出牌/攻擊/策動/融合合法動作（進化可選不算）。
     模型線B：原截157，僅策動/融合可動時防空過不生效。"""
-    mask = np.asarray(legal_mask).reshape(-1)
+    # 線F29：mask None/字串原比較崩潰；壞 mask 回空清單。
+    if legal_mask is None or isinstance(
+            legal_mask, (str, bytes, dict)):
+        return []
+    try:
+        mask = np.asarray(legal_mask, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return []
     return [a for a in range(len(mask))
             if mask[a] > 0 and (a < 117 or 127 <= a <= 156
                                 or a >= 160)]
@@ -504,7 +530,7 @@ def choose_model_action(logits, legal_mask, guard=1.0) -> int:
     scores = np.where(np.isfinite(scores), scores, 0.0)
     scores[mask <= 0] = -1e18
     acts = meaningful_actions(mask)
-    g = max(0.0, min(1.0, float(guard)))
+    g = _sanitize_guard(guard)
     if acts and mask[END_TURN_ACTION] > 0:
         if g >= 1.0:
             scores[END_TURN_ACTION] = -1e18
@@ -521,20 +547,35 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
     choose_model_action，探索不重蹈空過。rng 可注入重現。"""
     r = rng or random
     try:
-        rate = (explore_rate(total_steps) if explore is None
+        # 線F29：explore=True 原恆探索、字串原解析；
+        # 壞值回課程探索率。
+        rate = (explore_rate(total_steps)
+                if explore is None or isinstance(explore, bool)
+                or isinstance(explore, (str, bytes))
                 else float(explore))
     except (TypeError, ValueError):
         rate = explore_rate(total_steps)
     if not np.isfinite(rate):
         rate = explore_rate(total_steps)
     rate = max(0.0, min(1.0, rate))
-    if rate <= 0 or r.random() >= rate:
+    # 線F29：rng 回傳字串/NaN/拋錯原崩潰整局；壞 rng
+    # 退回 argmax 不假裝探索成功。
+    try:
+        _u = r.random()
+        if isinstance(_u, bool):
+            raise ValueError("bool rng")
+        _u = float(_u)
+        if not math.isfinite(_u):
+            raise ValueError("non-finite rng")
+    except Exception:
+        return choose_model_action(logits, legal_mask, guard=guard)
+    if rate <= 0 or _u >= rate:
         return choose_model_action(logits, legal_mask, guard=guard)
     mask = np.asarray(legal_mask).reshape(-1)
     scores = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
     scores = np.where(np.isfinite(scores), scores, 0.0)
     acts = meaningful_actions(mask)
-    g = max(0.0, min(1.0, float(guard)))
+    g = _sanitize_guard(guard)
     if acts and mask[END_TURN_ACTION] > 0 and g > 0.0:
         best = max(scores[a] for a in acts)
         if g >= 1.0 or scores[END_TURN_ACTION] < best + (1.0 - g) * 5.0:
@@ -543,13 +584,22 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
         scores, mask, temperature=EXPLORE_TEMPERATURE)
     if pi.sum() <= 0:
         return choose_model_action(logits, legal_mask, guard=guard)
-    return int(r.choices(range(len(pi)), weights=pi.tolist())[0])
+    try:
+        _act = r.choices(range(len(pi)), weights=pi.tolist())[0]
+        if isinstance(_act, bool):
+            raise ValueError("bool action")
+        _act = int(_act)
+        if not 0 <= _act < len(pi):
+            raise ValueError("action out of range")
+        return _act
+    except Exception:
+        return choose_model_action(logits, legal_mask, guard=guard)
 
 
 def training_pi(logits, legal_mask, temperature=1.0, guard=1.0):
     """pi目標：結束回合質量封頂隨guard退火0.05→0.50。"""
     pi = masked_policy_distribution(logits, legal_mask, temperature).astype(np.float64)
-    cap = 0.05 + (1.0-max(0.0,min(1.0,float(guard))))*0.45
+    cap = 0.05 + (1.0-_sanitize_guard(guard))*0.45
     if meaningful_actions(legal_mask) and pi[END_TURN_ACTION] > cap:
         excess = pi[END_TURN_ACTION] - cap
         pi[END_TURN_ACTION] = cap
@@ -947,11 +997,21 @@ def load_buffer_arrays(base_dir=None, path=None):
         return None
     try:
         with np.load(target, allow_pickle=False) as data:
+            # 線B33：先驗 target 筆數再載大陣列——超
+            # BUFFER_MAX_SAMPLES 的手改/損壞 buffer 原全量
+            # 載入（違有界原則、load_training 全回傳）。
+            _t = data["target"]
+            if _t.ndim != 1 or not (0 < len(_t)
+                                    <= BUFFER_MAX_SAMPLES):
+                return None
             arrays = {key: data[key] for key in
                       ("g", "hand", "my_b", "opp_b", "pi", "target")}
             if "act" in data.files:
                 arrays["act"] = data["act"]
-            meta = json.loads(str(data["meta"].item()))
+            _meta_raw = str(data["meta"].item())
+            if len(_meta_raw) > 1048576:
+                return None
+            meta = json.loads(_meta_raw)
         # 線B26：schema 原 int() 截斷，2.9/"2" 亦被當 schema2
         # 讀入（未來格式誤讀）；只接受整數值 BUFFER_SCHEMA。
         _schema = meta.get("schema") if isinstance(meta, dict) else None
@@ -1003,6 +1063,12 @@ def append_training_samples(samples, base_dir=None, path=None,
             else buffer_path(base_dir),
             "added": 0, "total": 0, "error": None,
             "warning": None}
+    if isinstance(samples, (str, bytes, dict)):
+        # 線B33：字串/dict 原逐字/逐鍵當樣本，錯誤訊息
+        # 誤導且 dict 值樣本靜默遺失；明示拒絕。
+        info.update({"ok": False,
+                     "error": "samples 須為樣本序列"})
+        return info
     try:
         # 線B26：samples 非 iterable 原在 try 外崩潰呼叫端
         samples = list(samples or [])
@@ -1018,6 +1084,27 @@ def append_training_samples(samples, base_dir=None, path=None,
             info["warning"] = ("既有 buffer 無法讀取"
                                "（損壞或 schema 不符）")
         return info
+    # 線B33：cap 先算（bool/字串原變 cap=1/2，整批
+    # 樣本被截到剩 1 筆還回 ok）；壞值回預設。
+    try:
+        _cap_f = (float(BUFFER_MAX_SAMPLES)
+                  if max_samples is None
+                  or isinstance(max_samples, (bool, str, bytes))
+                  else float(max_samples))
+    except (TypeError, ValueError):
+        _cap_f = float(BUFFER_MAX_SAMPLES)
+    cap = (BUFFER_MAX_SAMPLES if not math.isfinite(_cap_f)
+           else max(1, min(BUFFER_MAX_SAMPLES, int(_cap_f))))
+    _n_offered = len(samples)
+    _n_retained = min(_n_offered, cap)
+    if _n_offered > cap:
+        # 超 cap 的新樣本頭部注定被截斷：先截再轉陣列
+        # （原全量轉換），且 added/cumulative 只計實際
+        # 保留筆數（原全計，灌水繞過 512 訓練門檻）。
+        samples = samples[-cap:]
+        info["warning"] = (
+            f"樣本 {_n_offered} 筆超過上限 {cap}，"
+            f"僅保留最新 {_n_retained} 筆")
     try:
         new_arrays = _samples_to_arrays(samples)
         if not _validate_arrays(new_arrays):
@@ -1033,23 +1120,13 @@ def append_training_samples(samples, base_dir=None, path=None,
             if os.path.exists(info["path"]):
                 # 線C17：既有 buffer 損壞/schema 不符被覆寫
                 # 不得靜默——明示舊樣本未保留
-                info["warning"] = ("既有 buffer 無法讀取"
-                                   "（損壞或 schema 不符），"
-                                   "舊樣本未保留")
-        # 線C17：max_samples=None 才用預設；顯式 0/負值
-        # 夾至 1（原 0 被 `or` 當未指定、保留全部）
-        # 線B26：max_samples NaN/Inf/字串原整批 append 失敗
-        # 遺失樣本；壞值回預設，超大值夾 BUFFER_MAX_SAMPLES
-        # （原 1e30 等同無上限，違 buffer 有界原則）。顯式
-        # 0/負值仍夾至 1（線C17）。
-        try:
-            _cap_f = (float(BUFFER_MAX_SAMPLES)
-                      if max_samples is None
-                      else float(max_samples))
-        except (TypeError, ValueError):
-            _cap_f = float(BUFFER_MAX_SAMPLES)
-        cap = (BUFFER_MAX_SAMPLES if not math.isfinite(_cap_f)
-               else max(1, min(BUFFER_MAX_SAMPLES, int(_cap_f))))
+                info["warning"] = (
+                    (info["warning"] + "；") if info["warning"]
+                    else "") + ("既有 buffer 無法讀取"
+                                "（損壞或 schema 不符），"
+                                "舊樣本未保留")
+        # cap 已於轉換前計算（線B33）；顯式 0/負值夾至 1
+        # （線C17），超大值夾 BUFFER_MAX_SAMPLES（線B26）。
         if len(arrays["target"]) > cap:
             arrays = {key: value[-cap:]
                       for key, value in arrays.items()}
@@ -1060,6 +1137,7 @@ def append_training_samples(samples, base_dir=None, path=None,
         # 原 json.dumps 崩潰整批樣本遺失；逐欄正規化，
         # 不可序列化欄位捨棄並警示，樣本照存。
         _meta_in = {}
+        _meta_bytes = 0
         if isinstance(metadata, dict):
             for _k, _v in metadata.items():
                 if not isinstance(_k, str):
@@ -1071,14 +1149,20 @@ def append_training_samples(samples, base_dir=None, path=None,
                     except Exception:
                         continue
                 try:
-                    json.dumps(_v, ensure_ascii=False)
+                    _enc = json.dumps(_v, ensure_ascii=False)
                 except (TypeError, ValueError):
                     continue
+                # 線B33：metadata 無大小上限，1M 字元欄位
+                # 使 buffer 膨脹 4MB（meta 以 UTF-32 存）；
+                # 總量夾 64KB，超量欄位捨棄並警示。
+                if _meta_bytes + len(_enc) + len(_k) > 65536:
+                    continue
+                _meta_bytes += len(_enc) + len(_k)
                 _meta_in[_k] = _v
             if len(_meta_in) != len(metadata):
                 info["warning"] = (
                     (info["warning"] + "；") if info["warning"]
-                    else "") + "metadata 部分欄位不可序列化已捨棄"
+                    else "") + "metadata 部分欄位不可序列化或超量已捨棄"
         elif metadata is not None:
             info["warning"] = (
                 (info["warning"] + "；") if info["warning"]
@@ -1089,7 +1173,7 @@ def append_training_samples(samples, base_dir=None, path=None,
                     _sanitize_cumulative(
                         _old_meta.get("cumulative_added"),
                         len(old_arrays["target"]))
-                    if existing else 0) + len(samples),
+                    if existing else 0) + _n_retained,
                 "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "samples": int(len(arrays["target"]))}
         _dir = os.path.dirname(os.path.abspath(info["path"]))
@@ -1106,7 +1190,7 @@ def append_training_samples(samples, base_dir=None, path=None,
         finally:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
-        info["added"] = len(samples)
+        info["added"] = _n_retained
         info["total"] = int(len(arrays["target"]))
         return info
     except Exception as e:
@@ -1135,7 +1219,11 @@ def load_training_samples(base_dir=None, path=None, limit=None,
     indices = list(range(n))
     # 線C17：limit 非數值/NaN 原 int() 拋錯未捕捉
     try:
-        _limit = None if limit is None else int(float(limit))
+        # 線B33：limit=True/字串原變 1/數字，靜默只載
+        # 1 筆誤以為 buffer 只有 1 筆；壞值不限量。
+        _limit = (None if limit is None
+                  or isinstance(limit, (bool, str, bytes))
+                  else int(float(limit)))
     except (TypeError, ValueError, OverflowError):
         _limit = None
     # 線B26：負 limit 原靜默載入 0 筆（誤以為無樣本）；
@@ -1144,9 +1232,22 @@ def load_training_samples(base_dir=None, path=None, limit=None,
         _limit = None
     if _limit is not None and n > _limit:
         # 線B26：rng 無 shuffle 原崩潰；回退 random 模組
+        # 線B33：rng.shuffle 拋錯/竄改索引（越界/字串/
+        # 重複/縮短）原崩潰或重複抽同筆；驗證須為
+        # 0..n-1 排列，否則回退 random 重洗。
         _r = rng if callable(getattr(rng, "shuffle", None)) else random
-        _r.shuffle(indices)
-        indices = sorted(indices[:max(0, _limit)])
+        try:
+            _r.shuffle(indices)
+            if len(indices) != n or any(
+                    isinstance(i, bool)
+                    or not isinstance(i, (int, np.integer))
+                    for i in indices) \
+                    or set(int(i) for i in indices) != set(range(n)):
+                raise ValueError("rng shuffle 非排列")
+        except Exception:
+            indices = list(range(n))
+            random.shuffle(indices)
+        indices = sorted(int(i) for i in indices[:max(0, _limit)])
     samples = []
     for i in indices:
         state = (arrays["g"][i].astype(np.float32),
@@ -1214,10 +1315,21 @@ def sync_sandbox_after_training(base_dir=None, main_name=None,
     （cr = 1500 + (cr-1500)*retention），記錄新指紋與
     主方牌組指紋。無沙盒狀態回 ok=False 明示，不捏造。
     """
+    # 線F29：cr_retention 字串/None 原在 try 外崩潰、
+    # bool 原捏造不壓縮/全重置；壞值回預設 0.5。
+    try:
+        _ret = 0.5 if isinstance(cr_retention, bool) \
+            or isinstance(cr_retention, (str, bytes)) \
+            else float(cr_retention)
+    except (TypeError, ValueError):
+        _ret = 0.5
+    if not math.isfinite(_ret):
+        _ret = 0.5
+    cr_retention = max(0.0, min(1.0, _ret))
     info = {"ok": False, "synced": False, "reason": None,
             "fingerprint": weights_fingerprint(base_dir=base_dir),
             "previous_fingerprint": None, "agents": 0,
-            "cr_retention": float(cr_retention)}
+            "cr_retention": cr_retention}
     try:
         from ladder_sandbox import (deck_fingerprint, load_state,
                                     save_state)
@@ -1238,7 +1350,7 @@ def sync_sandbox_after_training(base_dir=None, main_name=None,
             info.update({"ok": True,
                          "reason": "模型指紋未變，沙盒 CR 不重複壓縮"})
             return info
-        retention = max(0.0, min(1.0, float(cr_retention)))
+        retention = cr_retention
         for agent in state["agents"]:
             cr = float(agent.get("cr") or 1500.0)
             agent["cr"] = round(1500.0 + (cr - 1500.0) * retention, 1)
@@ -1418,6 +1530,11 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         delta = float(sum(
             (p.detach() - b).pow(2).sum().item()
             for p, b in zip(model.parameters(), before)) ** 0.5)
+        # 線F29：param_delta 非有限（參數溢位）原仍寫入
+        # 權重並回 ok=True，壞權重污染現役；中止不寫入。
+        if not math.isfinite(delta):
+            info["error"] = "參數變化非有限值，中止不寫入權重"
+            return info
         # 線B25：權重 tmp 唯一名+失敗清理（原固定名，
         # 併發訓練互踩/殘檔）。
         tmp = path + f".tmp{os.getpid()}.{uuid.uuid4().hex[:8]}"

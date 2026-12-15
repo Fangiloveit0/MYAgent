@@ -2870,6 +2870,13 @@ class SVHeadlessEnv:
             if not (act["filter_type"] == "amulet"
                     and cls._trait_ok(card, "證據")):
                 return False
+        # 線A35：倒數護符 filter 原正規化成 amulet 任意護符皆可。
+        if act.get("filter_type") == "countdown_amulet":
+            _raw = card.get("type")
+            if not (_raw == 3 or str(_raw).strip().lower() in (
+                    "countdown_amulet", "倒數護符")
+                    or cls._card_countdown(card) is not None):
+                return False
         if act.get("filter_name") and act["filter_name"] not in str(
                 card.get("name") or ""):
             return False
@@ -2886,6 +2893,12 @@ class SVHeadlessEnv:
         if fk:
             if fk == "last_words":
                 if not cls._card_has_last_words(card):
+                    return False
+            elif fk == "act":
+                # 線A35：具有【策動】檢索比照謝幕曲分支判定。
+                if not any(br.get("trigger") == "act" for br in
+                           ((card.get("effects_v2") or {})
+                            .get("branches", []))):
                     return False
             else:
                 kws = list(card.get("keywords") or [])
@@ -6904,8 +6917,10 @@ class SVHeadlessEnv:
                         # （排除自身「其他卡片」）與 trigger（同
                         # trigger 獎勵分支啟發式用）。
                         executing_card=card, trigger=trigger)
+                    # 線H28：chosen 目標亦快取（進化並給予其
+                    # 【X】進化後攻防改變，啟發式重選可能換人）
                     if str(act.get("target", "")).startswith(
-                            "random_") and got:
+                            ("random_", "chosen_")) and got:
                         _prev_random_targets[:] = list(got)
                     return got
 

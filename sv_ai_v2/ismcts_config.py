@@ -103,6 +103,8 @@ def recommend_sims(measured_ms: float, current_sims: int = DEFAULT_SIMS,
     避免 bench 合成狀態與實戰盤面落差造成暴衝。
     """
     current = clamp_sims(current_sims)
+    if isinstance(measured_ms, bool) or isinstance(target_ms, bool):
+        return current  # 線B32：True 原捏造 1ms 耗時/目標
     try:
         measured = float(measured_ms)
         target = float(target_ms)
@@ -133,6 +135,8 @@ def adapt_sims(current_sims: int, measured_ms: float,
     - 其餘維持，避免 sims 在門檻附近震盪。
     """
     current = clamp_sims(current_sims)
+    if isinstance(measured_ms, bool) or isinstance(target_ms, bool):
+        return current  # 線B32：True 原捏造 1ms 耗時/目標
     try:
         measured = float(measured_ms)
         target = float(target_ms)
