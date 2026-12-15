@@ -303,7 +303,8 @@ SANDBOX_HINT = (
     "啟動前請把 Windows 電源改為「永不睡眠」。"
     "CR/勝率為自我對局相對指標，非實戰。"
     "模式可選一般（主流+變體演化）或主流專用"
-    "（僅14套主流代表、無變體/無淘汰，獨立狀態檔，"
+    "（14套主流每套多副本、無變體/無淘汰，獨立狀態檔，"
+    "每職業名額分給各套作副本，如20名共140名；"
     "樣本照入 buffer；兩種模型用第5頁固定 seed 比對）。")
 
 
@@ -508,7 +509,11 @@ def deduplicate_agents(state) -> list:
     重複者移入封存紀錄（reason=duplicate_fingerprint，
     只存差異不存完整牌組），避免推演出現相同牌組浪費
     名額與空間。回傳被移除的紀錄清單。
+    線KR255：主流專用同套牌多副本是刻意設計，不去重。
     """
+    if parse_sandbox_mode((state or {}).get("sandbox_mode")) \
+            == SANDBOX_MODE_META_ONLY:
+        return []
     agents = [a for a in state.get("agents") or []
               if isinstance(a, dict)]
     by_fp = {}
@@ -701,10 +706,11 @@ def load_state(base_dir=None, sandbox_mode=None):
         state["agents_per_class"] = min(
             MAX_AGENTS_PER_CLASS,
             max(MIN_AGENTS_PER_CLASS, inferred or AGENTS_PER_CLASS))
+    # 線KQ255：模式以讀取的狀態檔為準，不被檔內舊值帶偏
+    # （線KR255：須在去重前設定，主流專用多副本不去重）
+    state["sandbox_mode"] = mode
     # 指紋去重：舊狀態若有相同牌組只保留 CR 最高一名
     deduplicate_agents(state)
-    # 線KQ255：模式以讀取的狀態檔為準，不被檔內舊值帶偏
-    state["sandbox_mode"] = mode
     return state
 
 
@@ -1053,22 +1059,30 @@ def _generate_variant_deck(state, db, class_id, parents, rng,
 
 
 def _ensure_meta_only_roster(state, db, meta_pool=None,
-                             created_round=0) -> dict:
-    """線KQ255 主流專用名單：只有主流代表構築（14 套）。
+                             created_round=0,
+                             agents_per_class=AGENTS_PER_CLASS) -> dict:
+    """線KQ255/KR255 主流專用名單：只有主流代表構築，
+    每套多副本 AI（牌組相同、CR/戰績各自獨立統計）。
 
-    不納入變體/生成/匯入牌組、不受主流勾選子集影響
-    （實驗環境固定全主流），agents_per_class 不適用。
-    既有名單混入非代表者修剪（封存紀錄 reason=
-    meta_only_prune，不刪牌表），缺的代表補齊；同 slug
-    重複只留 CR 最高者。CR/戰績保留，照常統計。
+    名額沿用每職業 AI 數量：該職業名額平均分給其主流
+    套牌（每職業 20 名、2 套主流 -> 每套 10 副本，
+    共 140 名，每輪局數與一般模式同量級）。名額小於
+    套數時每套至少 1 副本。不納入變體/生成/匯入牌組、
+    不受主流勾選子集影響。舊 14 名狀態自動擴充副本，
+    既有副本 CR/戰績保留；超額副本封存（roster_resize），
+    非代表修剪（meta_only_prune）。無變體生成/無淘汰。
     """
     from evolution import deck_rotation_violations
+    try:
+        target = parse_agents_per_class(agents_per_class)
+    except ValueError:
+        target = AGENTS_PER_CLASS
     candidates = _candidates_by_class(meta_pool, [])
     reps = [c for cid in CLASS_IDS
             for c in candidates.get(cid) or []
             if c["origin"] == "representative"]
     warnings, added, pruned = [], [], []
-    rep_by_fp = {}
+    rep_by_fp, reps_by_class = {}, {}
     for cand in reps:
         if deck_rotation_violations(cand.get("deck_ids"), db):
             warnings.append(
@@ -1076,53 +1090,67 @@ def _ensure_meta_only_roster(state, db, meta_pool=None,
                 "模式跳過（沙盒限定官方輪替環境）")
             continue
         rep_by_fp[cand["fingerprint"]] = cand
-    kept, seen_slug = [], set()
+        reps_by_class.setdefault(cand["class_id"], []).append(cand)
+    # 每套副本配額：職業名額平均分配，餘數依序 +1
+    quota = {}
+    for cid, class_reps in reps_by_class.items():
+        n = len(class_reps)
+        base, rem = divmod(max(target, n), n)
+        for i, cand in enumerate(class_reps):
+            quota[cand["fingerprint"]] = base + (1 if i < rem else 0)
+    kept, kept_per_fp = [], {}
     for agent in sorted(
             state.get("agents") or [],
             key=lambda a: _safe_float(a.get("cr"), INITIAL_CR),
             reverse=True):
-        slug = agent.get("slug")
+        fp = agent.get("fingerprint")
         if agent.get("origin") != "representative" or \
-                agent.get("fingerprint") not in rep_by_fp or \
-                (slug and slug in seen_slug):
+                fp not in rep_by_fp:
+            reason = "meta_only_prune"
+        elif kept_per_fp.get(fp, 0) >= quota.get(fp, 0):
+            reason = "roster_resize"
+        else:
+            reason = None
+        if reason:
             record = _agent_summary(agent)
-            record.update({"reason": "meta_only_prune",
+            record.update({"reason": reason,
                            "eliminated_round": created_round})
             state.setdefault("eliminated", []).append(record)
             pruned.append(record)
             continue
-        if slug:
-            seen_slug.add(slug)
+        kept_per_fp[fp] = kept_per_fp.get(fp, 0) + 1
         kept.append(agent)
     state["agents"] = kept
-    existing_fps = {a.get("fingerprint") for a in kept}
     existing_names = {a.get("name") for a in kept}
     for cand in reps:
         fp = cand["fingerprint"]
-        if fp not in rep_by_fp or fp in existing_fps:
+        if fp not in rep_by_fp:
             continue
-        name, seq = cand["name"], 2
-        while name in existing_names:
-            name = f"{cand['name']}#{seq}"; seq += 1
-        agent = _new_agent(
-            state, name=name, class_id=cand["class_id"],
-            archetype=cand["archetype"], slug=cand["slug"],
-            deck_ids=cand["deck_ids"], origin="representative",
-            created_round=created_round,
-            baseline_name=cand.get("baseline_name"),
-            baseline_deck_ids=cand.get("baseline_deck_ids"))
-        state["agents"].append(agent)
-        existing_fps.add(fp); existing_names.add(name)
-        added.append(_agent_summary(agent))
+        while kept_per_fp.get(fp, 0) < quota.get(fp, 0):
+            name, seq = cand["name"], 2
+            while name in existing_names:
+                name = f"{cand['name']}#{seq}"; seq += 1
+            agent = _new_agent(
+                state, name=name, class_id=cand["class_id"],
+                archetype=cand["archetype"], slug=cand["slug"],
+                deck_ids=cand["deck_ids"], origin="representative",
+                created_round=created_round,
+                baseline_name=cand.get("baseline_name"),
+                baseline_deck_ids=cand.get("baseline_deck_ids"))
+            state["agents"].append(agent)
+            existing_names.add(name)
+            kept_per_fp[fp] = kept_per_fp.get(fp, 0) + 1
+            added.append(_agent_summary(agent))
     counts = roster_counts(state)
-    state["agents_per_class"] = max(counts.values() or [0]) or 1
-    if pruned:
+    state["agents_per_class"] = target
+    pruned_non_rep = [r for r in pruned
+                      if r.get("reason") == "meta_only_prune"]
+    if pruned_non_rep:
         warnings.append(
-            f"主流專用模式修剪 {len(pruned)} 名非主流代表"
+            f"主流專用模式修剪 {len(pruned_non_rep)} 名非主流代表"
             "AI（變體/生成/匯入不進此環境，紀錄已封存）")
     return {"added": added, "pruned": pruned,
             "warnings": warnings, "roster_counts": counts}
-
 
 def ensure_roster(state, db, meta_pool=None,
                   agents_per_class=AGENTS_PER_CLASS, rng=None,
@@ -1138,16 +1166,19 @@ def ensure_roster(state, db, meta_pool=None,
     rng = rng or random.Random()
     if created_round is None:
         created_round = int(state.get("round") or 0)
-    deduplicate_agents(state)
     # 線KQ255：主流專用只留代表構築，不走變體/匯入填補
+    # 線KR255：模式先定再去重（主流專用多副本不去重），
+    # 名額沿用每職業 AI 數量分給各套主流作副本
     mode = parse_sandbox_mode(
         sandbox_mode if sandbox_mode is not None
         else state.get("sandbox_mode"))
     state["sandbox_mode"] = mode
+    deduplicate_agents(state)
     if mode == SANDBOX_MODE_META_ONLY:
         return _ensure_meta_only_roster(
             state, db, meta_pool=meta_pool,
-            created_round=created_round)
+            created_round=created_round,
+            agents_per_class=agents_per_class)
     if user_decks is None:
         user_decks = load_user_decks(base_dir, db)
     # Step130：只納入勾選的匯入牌組（無設定=全選）
@@ -1329,20 +1360,25 @@ def resize_roster(state, db, meta_pool=None,
     現役並以 reason=roster_resize 封存紀錄（不刪牌表、
     不算淘汰，之後調大可重新入選）。回傳 added/retired/
     warnings/roster_counts/agents_per_class。
-    線KQ255：主流專用名單固定為代表構築，忽略名額調整。
+    線KR255：主流專用名額調整=每套副本數增減（沿用
+    每職業 AI 數量），超額副本封存、不足補新副本。
     """
     mode = parse_sandbox_mode(
         sandbox_mode if sandbox_mode is not None
         else state.get("sandbox_mode"))
     state["sandbox_mode"] = mode
     if mode == SANDBOX_MODE_META_ONLY:
+        target = parse_agents_per_class(agents_per_class)
         info = ensure_roster(state, db, meta_pool=meta_pool,
+                             agents_per_class=target,
                              rng=rng, base_dir=base_dir,
                              sandbox_mode=mode)
-        return {"added": info["added"], "retired": [],
+        retired = [r for r in info.get("pruned") or []
+                   if r.get("reason") == "roster_resize"]
+        return {"added": info["added"], "retired": retired,
                 "warnings": info["warnings"],
                 "roster_counts": info["roster_counts"],
-                "agents_per_class": state["agents_per_class"]}
+                "agents_per_class": target}
     target = parse_agents_per_class(agents_per_class)
     state["agents_per_class"] = target
     retired = []
@@ -1673,6 +1709,7 @@ def eliminate_and_refill(state, db, meta_pool=None,
     if mode == SANDBOX_MODE_META_ONLY:
         refill = ensure_roster(
             state, db, meta_pool=meta_pool, rng=rng,
+            agents_per_class=agents_per_class,
             created_round=_safe_int(state.get("round")),
             base_dir=base_dir, sandbox_mode=mode)
         return {"eliminated": [], "refilled": refill["added"],
@@ -3240,7 +3277,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             + "、".join(f"{CLASS_NAMES_ZH[cid]} {counts[cid]} 名"
                         for cid in CLASS_IDS)
             + f"，共 {sum(counts.values())} 名 AI"
-            + ("（僅主流代表，無變體/無淘汰）"
+            + ("（主流每套多副本，無變體/無淘汰）"
                if sandbox_mode == SANDBOX_MODE_META_ONLY else
                "（主流代表+變體，不足者交叉/突變新變體補滿）"))
     else:
@@ -3281,7 +3318,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         + (f"/{max_rounds} 輪" if max_rounds else "")
         + f"，每輪每名 {games_per_agent} 局，"
         f"同時打牌 worker {format_sandbox_workers(workers)}，"
-        + ("僅主流代表對打、無淘汰/無變體生成，"
+        + ("主流每套多副本對打、無淘汰/無變體生成，"
            "樣本照入 buffer、CR 照常統計"
            if sandbox_mode == SANDBOX_MODE_META_ONLY else
            f"CR<{float(elimination_cr):.0f} 且打滿 {min_games} 局淘汰"
