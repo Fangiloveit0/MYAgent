@@ -626,26 +626,35 @@ def collect_episode_task(task) -> dict:
             _meaningful = False
         _state_tuple = env.encode_structured_state(db)
         _shaping = reward_shaping(env, _actor)
+        # 線LF255：動作前戰略勢能 Φ（公開資訊+對手牌型先驗）
+        from opponent_model import strategic_potential
+        _prior = (decks[task["i1"]] if env.active == 0
+                  else decks[task["i0"]])
+        _phi_before = strategic_potential(env, env.active, _prior)
         tau = temperature_for_step(
             len(traj), temp_moves=ctx.get("temp_moves", 30),
             tau_init=ctx.get("tau_init", 1.0),
             tau_final=ctx.get("tau_final", 0.1))
         _action = sample_action_from_pi(pi, tau)
         if not env.step(_action):
-            traj.append((_state_tuple, pi, _actor, _shaping,
-                         aggression_reward(
-                             _agg_before, _agg_before, 158,
-                             meaningful=_meaningful)))
-            # 線B22：非法動作 step 為 no-op，原忽略會同狀態
-            # 無限迴圈；強制結束回合，仍失敗即截斷本局
+            _agg = aggression_reward(
+                _agg_before, _agg_before, 158,
+                meaningful=_meaningful)
             if not env.step(158):
+                traj.append((_state_tuple, pi, _actor, _shaping,
+                             _agg, 0.0))
                 break
         else:
-            traj.append((_state_tuple, pi, _actor, _shaping,
-                         aggression_reward(
-                             _agg_before,
-                             aggression_snapshot(env, _actor),
-                             _action, meaningful=_meaningful)))
+            _agg = aggression_reward(
+                _agg_before,
+                aggression_snapshot(env, _actor),
+                _action, meaningful=_meaningful)
+        from opponent_model import (strategic_bonus,
+                                    strategic_potential)
+        _bonus = strategic_bonus(
+            _phi_before, strategic_potential(env, _actor, _prior))
+        traj.append((_state_tuple, pi, _actor, _shaping,
+                     _agg, _bonus))
     truncated = not env.done
     if truncated:
         traj = []  # 截斷局勝負未知，樣本不進訓練（不假裝和局目標）
@@ -654,6 +663,7 @@ def collect_episode_task(task) -> dict:
     for _entry in traj:
         state_tuple, pi, player, shaping = _entry[:4]
         _agg = _entry[4] if len(_entry) > 4 else 0.0
+        _bonus = _entry[5] if len(_entry) > 5 else 0.0
         # Step54：歷史局凍結對手樣本不訓練（pi 為舊策略）
         if main_side is not None and player != main_side:
             skipped_opponent += 1
@@ -661,7 +671,8 @@ def collect_episode_task(task) -> dict:
         # Step55：零和獎勵 target（勝+1/敗-1/和0+shaping
         # +回合效率），與單程序完全一致
         target = value_target(env.winner, player, shaping,
-                              env.turn, aggression=_agg)
+                              env.turn, aggression=_agg,
+                              strategic_bonus=_bonus)
         samples.append((state_tuple, pi, target))
     return {"episode": task["episode"], "i0": task["i0"],
             "i1": task["i1"], "opp_idx": task.get("opp_idx"),

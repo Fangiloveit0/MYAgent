@@ -859,6 +859,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "lethal_opportunities":0,"lethal_taken":0,
                "lethal_missed":0,"two_turn_windows":0,
                "two_turn_progress":0,"two_turn_missed":0,
+               "opp_bonus_sum":0.0,"opp_bonus_n":0,
                "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
         return {"results": results, "samples": samples,
@@ -903,7 +904,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 "deck_cards_b": [cards[c] for c in
                                  match.get("deck_ids_b") or []
                                  if c in cards],
-                "two_turn_rewarded": set()}
+                "two_turn_rewarded": set(),
+                "prior_a": [cards[cid] for cid
+                            in match.get("deck_ids_a") or [] if cid in cards],
+                "prior_b": [cards[cid] for cid
+                            in match.get("deck_ids_b") or [] if cid in cards]}
         if index < len(flags) and flags[index]:
             from sandbox_replay import snapshot_env
             names = list(match.get("player_names")
@@ -947,6 +952,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
             for _t in game["traj"]:
                 state_tuple, pi, player, shaping = _t[:4]
                 _pen = _t[4] if len(_t) > 4 else 0.0
+                _bonus = _t[10] if len(_t) > 10 else 0.0
                 # 線B28：樣本帶實際執行動作（探索採樣/guard
                 # 遮罩後動作常 != argmax(pi)，AWR 原以
                 # argmax(pi) 歸因：pi 結束回合封頂 0.05 仍
@@ -960,7 +966,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     value_target(env.winner, player, shaping,
                                  env.turn, pass_penalty=_pen,
                                  aggression=_agg,
-                                 lethal_adjust=_lethal_adj),
+                                 lethal_adjust=_lethal_adj,
+                                 strategic_bonus=_bonus),
                     int(_act)))
                 # 線KW255-A：權重/弱套標記依決策方歸屬
                 # （player 為 env 玩家索引，a_player 對照）
@@ -1124,10 +1131,18 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     and meaningful_actions(mask)
                     and int(getattr(env, "turn", 0) or 0) >= 4
                     and _mx > 0 and _cur >= _mx) else 0.0
+                # 線LF255：動作前戰略勢能 Φ（公開資訊+對手
+                # 牌型先驗），step 後差分入樣本獎勵
+                from opponent_model import strategic_potential
+                _prior = game.get(
+                    "prior_b" if actor == game["a_player"]
+                    else "prior_a")
+                _phi_before = strategic_potential(env, actor, _prior)
                 game["traj"].append((
                     state_tuple, pi, actor,
                     _state_shaping(env, actor, total_steps), _pen,
-                    int(action), 0.0, float(_lethal_adj)))
+                    int(action), 0.0, float(_lethal_adj),
+                    _phi_before, _prior))
             replay = game["replay"]
             label = None
             if replay is not None:
@@ -1161,8 +1176,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 if collect_training and game["traj"]:
                     _last = game["traj"][-1]
                     game["traj"][-1] = _last[:5] + (
-                        END_TURN_ACTION, _agg_val,
-                        _last[7] if len(_last) > 7 else 0.0)
+                        END_TURN_ACTION, _agg_val) + _last[7:]
                 if replay is not None:
                     append_step(action, label + "（非法，未執行）",
                                 illegal=True)
@@ -1182,9 +1196,20 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     - _agg_after.get("opp_hp", 0))
                 if collect_training and game["traj"]:
                     _last = game["traj"][-1]
-                    game["traj"][-1] = _last[:6] + (_agg_val, _last[7] if len(_last) > 7 else 0.0)
+                    game["traj"][-1] = _last[:6] + (_agg_val,) + _last[7:]
                 if replay is not None:
                     append_step(action, label)
+            if collect_training and game["traj"] \
+                    and len(game["traj"][-1]) > 9:
+                from opponent_model import (strategic_bonus,
+                                            strategic_potential)
+                _last = game["traj"][-1]
+                _bonus = strategic_bonus(
+                    _last[8],
+                    strategic_potential(env, actor, _last[9]))
+                game["traj"][-1] = _last[:10] + (_bonus,)
+                metrics["opp_bonus_sum"] += _bonus
+                metrics["opp_bonus_n"] += 1
             game["steps"] += 1
             if env.done or game["steps"] >= int(max_steps):
                 finish_game(game)
@@ -1206,6 +1231,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "two_turn_windows": metrics["two_turn_windows"],
            "two_turn_progress": metrics["two_turn_progress"],
            "two_turn_missed": metrics["two_turn_missed"],
+           "opp_model_bonus_avg": round(metrics["opp_bonus_sum"]/metrics["opp_bonus_n"],5) if metrics["opp_bonus_n"] else None,
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
     return {"results": results, "samples": samples,
