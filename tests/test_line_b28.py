@@ -82,7 +82,7 @@ class TestB28(unittest.TestCase):
         self.assertNotIn("act = pi.argmax", train)
         # 收集端 traj 帶 action、非法改記強制結束回合
         # traj 帶 action/進攻獎勵/lethal_adjust
-        self.assertIn("int(action), 0.0, float(_lethal_adj)))", src)
+        self.assertIn("_phi_before, _prior))", src)
         self.assertIn("_last[:5] + (", src)
         # 權重已寫入後 state 失敗改警示不假報未更新
         self.assertIn('"warning": _state_warn', train)

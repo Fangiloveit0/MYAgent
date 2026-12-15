@@ -463,15 +463,15 @@ def reward_breakdown(winner, player, hp, board_values, turn,
             "raw": raw, "target": _clamp(raw)}
 
 
-def value_target(winner, player, shaping, turn, pass_penalty=0.0,
-                 aggression=0.0, lethal_adjust=0.0) -> float:
-    """訓練樣本 value target（純函式）。
+STRATEGIC_BONUS_CAP = 0.08  # 線LF255 對手建模獎勵上限
 
-    outcome(+1/-1/和-1) + 狀態 shaping(±0.25) +
-    回合效率(+0.10/-0.10、和局至 -0.05) - 空過懲罰
-    + 進攻性逐動作獎勵（夾 [-0.10, +0.15]，線LD255），
-    clamp 至 [-1, 1]。進攻獎勵不翻轉勝負：勝局最差
-    仍 >0.6、敗局最好仍 <=-0.6、和局基礎 -1 不變。
+
+def value_target(winner, player, shaping, turn, pass_penalty=0.0,
+                 aggression=0.0, lethal_adjust=0.0,
+                 strategic_bonus=0.0) -> float:
+    """訓練樣本 value target：勝負+shaping+效率-空過
+    +進攻獎勵+斬殺調整+戰略獎勵，clamp [-1,1]。
+    總量不翻勝負（勝局最差 > 敗局最好）。
     """
     if not _valid_side(player):
         # 線F28：無效視角不加 shaping/pass 懲罰捏造 target。
@@ -484,7 +484,9 @@ def value_target(winner, player, shaping, turn, pass_penalty=0.0,
            + _clamp(_finite(aggression),
                     AGGRESSION_FLOOR, AGGRESSION_CAP)
            + _clamp(_finite(lethal_adjust),
-                    -LETHAL_ADJUST_CAP, LETHAL_ADJUST_CAP))
+                    -LETHAL_ADJUST_CAP, LETHAL_ADJUST_CAP)
+           + _clamp(_finite(strategic_bonus),
+                    -STRATEGIC_BONUS_CAP, STRATEGIC_BONUS_CAP))
     return _clamp(raw)
 
 
