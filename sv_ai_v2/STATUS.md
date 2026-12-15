@@ -425,3 +425,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step251
 流水線彙整（cron，base Step249 十線）：compile 破壞後置數量（g36）、疾馳突進條件 metric（e32）、入場曲雙觸發標頭/信仰無值形（h30，敵方信仰聯集 C36 opp_faith_count 取代 unsupported）、費用界詞變體/PP 陣營（g35，聯集 A36 的PP+N）、必殺吸血條件主語（e31）、隨機前置進化（h29）、模型評估壞 rng 守衛（f30）、獎勵超大整數飽和（f31）、env clone 熱路徑優化（d35，a36perf 同改 clone 未重套）、encode 熱路徑優化（c33）。新測試53項 OK；test_line_* 全量1009項失敗2（a3/c_countdown 既有基準）。核心契約未變（246/32/24）。
+
+## Step252
+八線彙整（base Step251）：b34 legal_mask 熱路徑（融合預篩、策動單次掃描、靜態快取鍵改 branches 跨 clone、費用快速路徑；與 c33 聯集保留 spellboost 驗證，交錯量測 mask 約-44%）、c35 觸發分派預過濾（board 無匹配約-75%）、e33 守護五輪（本回合中/下回合開始期間、牌庫授予不誤歸 self、手牌全體、ignore_ward 變體、關鍵字過濾回手/消失/進化；與 h29 聯集）、f32 訓練更新六輪（np.bool_/字串數字嚴格型別、計數上限、checkpoint episode 驗證）、f33 沙盒三輪（worker 上限16對齊 Step249、outcome 壞值不雙敗/自打拒絕、賽程/配對/格式守衛）、g37 compile 費用八輪（中文數字/介於與和之間/最多最少最高最低為/手牌職業關鍵字特徵限定減費；與 g35 低於高於/小於等於/不少於/~-/裸數字費聯集）、h31 謝幕曲三輪（失去/移除謝幕曲 compile+sim 擋分派重新授予恢復、謝幕曲發動監視抑制、被破壞標記變體；雙標頭已由 h30 承載不重複）、h32 compile 觸發七輪（友方主語監視、手牌中友方 hand trigger、護符/證據策動主語變體、每個自己/敵方回合、下一個回合抑制）。a37 與 b34、C34/D36perf 與 c35 重疊未重套。新測試+相關 69 項 OK，test_line_* 全量 1061 項失敗 2（a3/c_countdown 既有基準）。核心契約 246/32/24 未動。

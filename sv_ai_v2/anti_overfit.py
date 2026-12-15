@@ -28,6 +28,7 @@
 早停狀態；風險分級為經驗門檻明示，非保證。
 """
 import math
+from numbers import Real
 
 DEFAULT_WEIGHT_DECAY = 1e-4
 DEFAULT_DROPOUT_RATE = 0.10
@@ -45,14 +46,25 @@ ANTI_OVERFIT_HINT = (
     "結果；機制降低並偵測過擬合，不假裝絕對保證。")
 
 
+def _strict_float(value):
+    """線F32：只認 Real 數值（涵蓋 numpy、排除 bool/
+    np.bool_/字串數字）。原 np.bool_(True) 繞過 bool 守衛：
+    dropout 變上限 0.5、weight_decay 變 0.1（預設 1000
+    倍）、patience 變 1、min_delta 變 1 永不早停、驗證
+    勝率捏造 100% 最佳；字串數字原被解析捏造超參數。"""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return None
+    try:
+        return float(value)
+    except OverflowError:  # 巨大 int（如 10**400）
+        return None
+
+
 def clamp_dropout(rate) -> float:
     # 線F26：bool 原變上限（dropout=True=0.5、wd=True=0.1
     # 為預設 1000 倍），壞值回預設不捏造超參數。
-    if isinstance(rate, bool):
-        return DEFAULT_DROPOUT_RATE
-    try:
-        value = float(rate)
-    except (TypeError, ValueError):
+    value = _strict_float(rate)
+    if value is None:
         return DEFAULT_DROPOUT_RATE
     # 線F29：Inf 原夾成上限 0.5（強正則化）、-Inf 夾 0，
     # 與 NaN 同屬壞值應回預設，不捏造超參數。
@@ -62,11 +74,8 @@ def clamp_dropout(rate) -> float:
 
 
 def clamp_weight_decay(value) -> float:
-    if isinstance(value, bool):
-        return DEFAULT_WEIGHT_DECAY
-    try:
-        wd = float(value)
-    except (TypeError, ValueError):
+    wd = _strict_float(value)
+    if wd is None:
         return DEFAULT_WEIGHT_DECAY
     if not math.isfinite(wd):  # 線F29：Inf 原夾上限 0.1
         return DEFAULT_WEIGHT_DECAY
@@ -77,19 +86,16 @@ def validation_interval(episodes, val_every=None) -> int:
     """驗證間隔 episodes（純函式）：預設約驗證 8 次。"""
     # 線F26：val_every=True 原每集驗證、Inf 原 OverflowError
     # 崩潰；episodes 壞值/NaN 同樣崩潰整輪訓練。
-    try:
-        every = 0 if isinstance(val_every, bool) or not val_every \
-            else int(float(val_every))
-    except (TypeError, ValueError, OverflowError):
-        every = 0
+    _vf = _strict_float(val_every)
+    every = int(_vf) if _vf is not None \
+        and math.isfinite(_vf) else 0
     if every > 0:
-        return every
-    try:
-        _ep = 1.0 if isinstance(episodes, bool) \
-            else float(episodes or 1)
-    except (TypeError, ValueError):
-        _ep = 1.0
-    if not math.isfinite(_ep):
+        # 線F32：val_every 天文數字（1e308）原使驗證永不
+        # 觸發、早停形同停用；夾 episodes 計數上限 1e9
+        # （線B31 既定上限）。
+        return min(every, 10 ** 9)
+    _ep = _strict_float(episodes)
+    if _ep is None or not math.isfinite(_ep):
         _ep = 1.0
     total = max(1, int(_ep))
     return max(5, math.ceil(total / 8))
@@ -107,17 +113,15 @@ def holdout_opponent_indices(opponent_count, fraction=(
     不會永遠漏練同一批對手。
     """
     # 線F26：壞 count 原崩潰、bool fraction 原當 1 夾 0.5
-    try:
-        count = 0 if isinstance(opponent_count, bool) \
-            else int(float(opponent_count or 0))
-    except (TypeError, ValueError, OverflowError):
+    _cf = _strict_float(opponent_count)
+    count = int(_cf) if _cf is not None \
+        and math.isfinite(_cf) else 0
+    # 線F32：count 天文數字原 holdout 迴圈無界掛死；
+    # 對手池現實上限遠低於 10000，超過視為損壞不保留。
+    if count < 5 or count > 10000:
         return []
-    if count < 5:
-        return []
-    try:
-        frac = DEFAULT_VALIDATION_FRACTION \
-            if isinstance(fraction, bool) else float(fraction)
-    except (TypeError, ValueError):
+    frac = _strict_float(fraction)
+    if frac is None:
         frac = DEFAULT_VALIDATION_FRACTION
     if not math.isfinite(frac):
         frac = DEFAULT_VALIDATION_FRACTION
@@ -128,11 +132,9 @@ def holdout_opponent_indices(opponent_count, fraction=(
     frac = min(frac, 0.5)
     holdout_n = max(1, min(count - 1, round(count * frac)))
     stride = count / holdout_n
-    try:
-        _off = 0 if isinstance(offset, bool) \
-            else int(float(offset or 0))
-    except (TypeError, ValueError, OverflowError):
-        _off = 0
+    _of = _strict_float(offset)
+    _off = int(_of) if _of is not None \
+        and math.isfinite(_of) else 0
     start = _off % count
     indices = []
     for i in range(holdout_n):
@@ -160,25 +162,21 @@ class EarlyStopper:
         # 線F29：patience 字串/Inf 原崩潰、True 原變 1
         # （一次回落即早停）；min_delta True/Inf 原變
         # 1.0/Inf 使早停永遠不觸發。壞值回預設。
-        try:
-            _pat = DEFAULT_EARLY_STOP_PATIENCE \
-                if isinstance(patience, bool) \
-                else float(patience)
-        except (TypeError, ValueError):
+        _pat = _strict_float(patience)
+        if _pat is None or not math.isfinite(_pat):
             _pat = DEFAULT_EARLY_STOP_PATIENCE
-        if not math.isfinite(_pat):
-            _pat = DEFAULT_EARLY_STOP_PATIENCE
-        self.patience = max(1, int(_pat))
-        try:
-            delta = DEFAULT_EARLY_STOP_MIN_DELTA \
-                if isinstance(min_delta, bool) \
-                else float(min_delta)
-        except (TypeError, ValueError):
-            delta = DEFAULT_EARLY_STOP_MIN_DELTA
-        if not math.isfinite(delta):
+        # 線F32：patience 天文數字原使早停永不觸發；夾
+        # 1000（train_offline 線B31 既定上限）。
+        self.patience = max(1, min(1000, int(_pat)))
+        delta = _strict_float(min_delta)
+        if delta is None or not math.isfinite(delta):
             delta = DEFAULT_EARLY_STOP_MIN_DELTA
         self.min_delta = max(0.0, min(1.0, delta))
-        self.enabled = bool(enabled)
+        # 線F32：enabled="false" 原 bool() 變 True 啟用早停
+        # （與意圖相反）；只認 bool/非零數值，其餘停用。
+        _en = _strict_float(enabled)
+        self.enabled = enabled is True or (
+            _en is not None and _en != 0)
         self.best_winrate = None
         self.best_episode = None
         self.last_winrate = None
@@ -197,20 +195,14 @@ class EarlyStopper:
                     "bad_count": self.bad_count}
         # 線F29：winrate=True 原捏造 100% 最佳紀錄；
         # episode 字串/Inf 原崩潰。壞值不計數不假裝。
-        if isinstance(winrate, bool):
-            return self.update(episode, None)
-        try:
-            value = float(winrate)
-        except (TypeError, ValueError):
+        value = _strict_float(winrate)
+        if value is None:
             return self.update(episode, None)
         if not math.isfinite(value):
             return self.update(episode, None)
         value = max(0.0, min(1.0, value))
-        if isinstance(episode, bool):
-            return self.update(episode, None)
-        try:
-            _ep_f = float(episode or 0)
-        except (TypeError, ValueError):
+        _ep_f = _strict_float(episode)
+        if _ep_f is None:
             return self.update(episode, None)
         if not math.isfinite(_ep_f) or _ep_f < 0:
             return self.update(episode, None)

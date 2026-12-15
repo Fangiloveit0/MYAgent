@@ -273,7 +273,7 @@ SANDBOX_HINT = (
     "醒來看排行榜哪些變體最強與最終 CR>1800 職業分布。"
     "段位：Epic 1650、Ultimate 1750、Legend 1850，"
     "CR>=1850 且全體前 5% 為 Beyond。"
-    "同時打牌 worker 數可選自動/1/2/4/8（平行打局）；"
+    "同時打牌 worker 數可選自動/1/2/4/8/12/16（平行打局）；"
     "填 100 即共 700 名、每輪每名 6 局共 2100 局。"
     "啟動前請把 Windows 電源改為「永不睡眠」。"
     "CR/勝率為自我對局相對指標，非實戰。")
@@ -307,7 +307,7 @@ def parse_agents_per_class(value, default=AGENTS_PER_CLASS) -> int:
 
 
 DEFAULT_SANDBOX_WORKERS = -1  # -1 = 自動偵測同時打牌數
-MAX_SANDBOX_WORKERS = 8
+MAX_SANDBOX_WORKERS = 16  # 線F33：對齊 Step249 MAX_WORKERS
 
 
 def parse_sandbox_workers(value, default=DEFAULT_SANDBOX_WORKERS) -> int:
@@ -323,7 +323,7 @@ def parse_sandbox_workers(value, default=DEFAULT_SANDBOX_WORKERS) -> int:
         number = int(value)
     except (TypeError, ValueError, OverflowError):
         raise ValueError(
-            "同時打牌 worker 數須為自動/1/2/4/8") from None
+            "同時打牌 worker 數須為自動或正整數") from None
     if isinstance(value, float) and not value.is_integer():
         raise ValueError("同時打牌 worker 數須為自動或正整數")
     if number == -1 or number >= 1:
@@ -333,7 +333,7 @@ def parse_sandbox_workers(value, default=DEFAULT_SANDBOX_WORKERS) -> int:
 
 def resolve_sandbox_workers(workers, cpu_count=None) -> dict:
     """有效同時打牌數：沿用 parallel_training 解析
-    （保留 1 核、上限 8）；模組缺席時本地同規則夾值。"""
+    （保留 1 核、上限 16）；模組缺席時本地同規則夾值。"""
     requested = parse_sandbox_workers(workers)
     try:
         from parallel_training import resolve_worker_count_detailed
@@ -1289,7 +1289,14 @@ def pair_agents(agents, rng=None, recent_pairs=None):
     # Step69：recent 改雙向 tuple 集合，避免每候選建 frozenset
     recent = set()
     for pair in recent_pairs or []:
-        x, y = tuple(pair)
+        # 線F33：壞 recent（單元素/字串/None）原 unpack
+        # 崩潰整輪配對，跳過壞筆其餘照常。
+        if isinstance(pair, (str, bytes)):
+            continue
+        try:
+            x, y = tuple(pair)
+        except (TypeError, ValueError):
+            continue
         recent.add((x, y))
         recent.add((y, x))
     unpaired = sorted(agents or [], key=_finite_cr,
@@ -1335,9 +1342,21 @@ def schedule_round(agents, games_per_agent, rng=None) -> list:
     games_per_agent = (max(1, int(_g)) if _g == _g
                        and abs(_g) != float("inf")
                        else DEFAULT_GAMES_PER_AGENT_PER_ROUND)
-    by_id = {a["id"]: a for a in agents or []}
-    first_counts = {a["id"]: int(a.get("first_games") or 0)
-                    for a in agents or []}
+    # 線F33：同 id 重複原排成自己打自己（a_id==b_id）污染
+    # CR/統計，去重保留首名；first_games 壞值/負值原崩潰
+    # 或永久先攻，安全正規化。
+    _seen = set()
+    _agents = []
+    for a in agents or []:
+        if not isinstance(a, dict) or a.get("id") is None \
+                or a["id"] in _seen:
+            continue
+        _seen.add(a["id"])
+        _agents.append(a)
+    agents = _agents
+    by_id = {a["id"]: a for a in agents}
+    first_counts = {a["id"]: max(0, _safe_int(a.get("first_games")))
+                    for a in agents}
     schedule, recent = [], []
     for _ in range(games_per_agent):
         pairs, _byes = pair_agents(agents, rng=rng,
@@ -1406,6 +1425,24 @@ def _record_result(agent_a, agent_b, outcome):
 
     outcome: 1=A勝/0=和/-1=A敗。回傳 A 實際增減分。
     """
+    # 線F33：outcome NaN 原雙方都記敗且 CR 照扣、字串/None
+    # 崩潰、同一 agent 自我對局記 1勝1敗2局；先驗證正規化
+    # 為 -1/0/1，壞值明示拋錯且不動任何統計。
+    if agent_a is agent_b or (
+            isinstance(agent_a, dict) and isinstance(agent_b, dict)
+            and agent_a.get("id") is not None
+            and agent_a.get("id") == agent_b.get("id")):
+        raise ValueError("沙盒對局雙方不可為同一 AI")
+    if isinstance(outcome, bool):
+        raise ValueError(f"沙盒對局結果無效：{outcome!r}")
+    try:
+        _oc = float(outcome)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"沙盒對局結果無效：{outcome!r}") from None
+    if _oc != _oc or abs(_oc) == float("inf"):
+        raise ValueError(f"沙盒對局結果無效：{outcome!r}")
+    outcome = 1 if _oc > 0 else -1 if _oc < 0 else 0
     from ladder_cr import update_cr
     score_a = 1.0 if outcome > 0 else 0.5 if outcome == 0 else 0.0
     # 線B24：CR/局數壞值原崩潰或 NaN 污染雙方 CR
@@ -1843,8 +1880,8 @@ def run_round(state, db, meta_pool=None,
                 agent_a = by_id[match["a_id"]]
                 agent_b = by_id[match["b_id"]]
                 featured = bool(match["featured"])
-                cr_before = (float(agent_a.get("cr") or 0),
-                             float(agent_b.get("cr") or 0))
+                cr_before = (_safe_float(agent_a.get("cr"), INITIAL_CR),
+                             _safe_float(agent_b.get("cr"), INITIAL_CR))
                 # 線B17：outcome None/NaN/壞值原崩潰或誤判
                 # 和局污染 CR，改明示跳過該局不記錄。
                 try:
@@ -1857,12 +1894,12 @@ def run_round(state, db, meta_pool=None,
                     continue
                 outcome = 1 if _oc > 0 else -1 if _oc < 0 else 0
                 first_agent = agent_a if match["a_is_first"] else agent_b
-                first_agent["first_games"] = int(
-                    first_agent.get("first_games") or 0) + 1
+                first_agent["first_games"] = max(
+                    0, _safe_int(first_agent.get("first_games"))) + 1
                 if (match["a_is_first"] and outcome > 0) or \
                         (not match["a_is_first"] and outcome < 0):
-                    first_agent["first_wins"] = int(
-                        first_agent.get("first_wins") or 0) + 1
+                    first_agent["first_wins"] = max(
+                        0, _safe_int(first_agent.get("first_wins"))) + 1
                 delta = _record_result(agent_a, agent_b, outcome)
                 if featured and isinstance(replay, dict) \
                         and replay.get("steps") is not None:
@@ -2152,7 +2189,11 @@ def user_deck_rankings(state, user_decks=None) -> list:
         decks = [{"name": r["name"], "deck_ids": r.get("deck_ids")}
                  for r in rows if r.get("origin") == "user_imported"]
     for deck in decks or []:
+        if not isinstance(deck, dict):
+            continue
         ids = deck.get("deck_ids") or []
+        if isinstance(ids, (str, bytes)):
+            ids = []
         fp = deck_fingerprint(ids) if len(ids) == 40 else None
         row = by_fp.get(fp)
         if row is None:
@@ -2263,20 +2304,23 @@ def format_leaderboard(state, top_n=20, per_class_top=3) -> str:
     counts = roster_counts(state)
     total = sum(counts.values())
     lines = [
-        f"天梯沙盒排行榜：第 {int(state.get('round') or 0)} 輪，"
-        f"累計 {int(state.get('total_games') or 0)} 局，"
+        f"天梯沙盒排行榜：第 {max(0, _safe_int(state.get('round')))} 輪，"
+        f"累計 {max(0, _safe_int(state.get('total_games')))} 局，"
         f"現役 {total} 名 AI（每職業 "
         + "、".join(f"{CLASS_NAMES_ZH[cid]} {counts[cid]}"
                     for cid in CLASS_IDS) + "）"]
     rows = leaderboard(state, limit=top_n)
     if not rows:
-        lines.append("尚無沙盒 AI：啟動天梯沙盒後自動建立"
-                     "（需先 build-meta 填滿主流構築）。")
+        if total:
+            lines.append("排行榜顯示上限為 0，未顯示任何 AI。")
+        else:
+            lines.append("尚無沙盒 AI：啟動天梯沙盒後自動建立"
+                         "（需先 build-meta 填滿主流構築）。")
         return "\n".join(lines)
     lines.append(f"全體前 {len(rows)} 名：")
     lines.extend("  " + _format_row(r) for r in rows)
     lines.append("各職業前 "
-                 f"{per_class_top} 名：")
+                 f"{max(0, _safe_int(per_class_top, 3))} 名：")
     for class_id in CLASS_IDS:
         class_rows = leaderboard(state, class_id=class_id,
                                  limit=per_class_top)
@@ -2479,13 +2523,25 @@ def _showcase_pair(state):
     rows = leaderboard(state)
     if len(rows) < 2:
         return None
-    by_id = {a["id"]: a for a in state.get("agents") or []}
-    top = by_id.get(rows[0]["id"])
+    by_id = {a["id"]: a for a in state.get("agents") or []
+             if isinstance(a, dict) and a.get("id") is not None}
+    # 線F33：無 id/壞名單排第一原整局展示失敗，跳過挑
+    # 下一名有效 AI（同 id 只取首名避免自己打自己）。
+    valid = []
+    _seen = set()
+    for row in rows:
+        cand = by_id.get(row["id"])
+        if cand is not None and row["id"] not in _seen:
+            _seen.add(row["id"])
+            valid.append(cand)
+    if len(valid) < 2:
+        return None
+    top, rows = valid[0], [{"id": a["id"]} for a in valid]
     opponent = None
     for row in rows[1:]:
         cand = by_id.get(row["id"])
-        if cand is not None and int(cand.get("class_id") or 0) != \
-                int(top.get("class_id") or 0):
+        if cand is not None and _safe_int(cand.get("class_id")) != \
+                _safe_int(top.get("class_id")):
             opponent = cand
             break
     if opponent is None:
@@ -2504,18 +2560,25 @@ def similar_cr_candidates(state, target_cr,
     全部），回 (候選 agents, 實際窗寬)；排除同指紋牌組
     （不配到自己同一套）。純函式可單測。
     """
+    # 線F33：CR 缺失/壞值原以 0 計或崩潰、target NaN 回空
+    # 候選、負/NaN window 與壞 min_candidates 行為混亂；
+    # 統一安全正規化（CR 回退起始分 1500 與排行榜一致）。
     agents = [a for a in (state or {}).get("agents") or []
-              if not (exclude_fingerprint
-                      and a.get("fingerprint")
-                      == exclude_fingerprint)]
+              if isinstance(a, dict)
+              and not (exclude_fingerprint
+                       and a.get("fingerprint")
+                       == exclude_fingerprint)]
+    window = max(0.0, _safe_float(window, 100.0))
+    target_cr = _safe_float(target_cr, INITIAL_CR)
+    min_candidates = max(1, _safe_int(min_candidates, 3))
     if not agents:
-        return [], float(window)
-    for width in (float(window), 200.0, 400.0, float("inf")):
-        if width < float(window):
+        return [], window
+    for width in (window, 200.0, 400.0, float("inf")):
+        if width < window:
             continue
         cands = [a for a in agents
-                 if abs(float(a.get("cr") or 0)
-                        - float(target_cr)) <= width]
+                 if abs(_safe_float(a.get("cr"), INITIAL_CR)
+                        - target_cr) <= width]
         if len(cands) >= min_candidates or width == float("inf"):
             return cands, width
     return agents, float("inf")
@@ -2537,14 +2600,17 @@ def pick_random_similar_cr_opponent(state, target_cr, rng=None,
 
 def format_showcase_summary(result) -> str:
     """現場推演一局的結果摘要（展示訓練成果用）。"""
-    result = result or {}
+    result = result if isinstance(result, dict) else {}
     if not result.get("ok"):
         lines = [f"現場推演未完成：{result.get('error', '未知錯誤')}"]
         if result.get("guidance"):
             lines.append(f"引導：{result['guidance']}")
         return "\n".join(lines)
-    a, b = result.get("agent_a") or {}, result.get("agent_b") or {}
-    outcome = int(result.get("outcome") or 0)
+    a = result.get("agent_a") if isinstance(
+        result.get("agent_a"), dict) else {}
+    b = result.get("agent_b") if isinstance(
+        result.get("agent_b"), dict) else {}
+    outcome = _safe_int(result.get("outcome"))
     verdict = (f"{a.get('name')} 勝" if outcome > 0 else
                f"{b.get('name')} 勝" if outcome < 0 else "和局")
     strategy = ("共用模型策略" if result.get(
@@ -2556,27 +2622,32 @@ def format_showcase_summary(result) -> str:
         f"現場推演一局（展示訓練成果，雙方同{strategy}對局，"
         "不影響 CR/名單）：",
         f"  {a.get('class_name')} {a.get('name')}"
-        f"（CR {float(a.get('cr') or 0):.0f}） vs "
+        f"（CR {_safe_float(a.get('cr'), INITIAL_CR):.0f}） vs "
         f"{b.get('class_name')} {b.get('name')}"
-        f"（CR {float(b.get('cr') or 0):.0f}）",
+        f"（CR {_safe_float(b.get('cr'), INITIAL_CR):.0f}）",
         f"  結果：{verdict}，共 {result.get('turns')} 回合、"
         f"{result.get('steps')} 步；用下方上一步/下一步"
         "逐步看手牌、場面、血量與 PP 變化"
         "（雙方手牌全公開的上帝視角，模擬對局非實戰）。",
     ]
-    match = result.get("match") or {}
+    match = result.get("match") if isinstance(
+        result.get("match"), dict) else {}
     if match:
         if match.get("selected_cr_known"):
+            _win = match.get("window", 0)
+            _win_text = ("全部" if _win == float("inf")
+                         else f"±{_safe_float(_win):.0f}")
             lines.append(
-                f"  配對：選取牌組 CR {match.get('target_cr', 0):.0f}"
-                f"，隨機相近段位對手（窗寬 ±"
-                f"{match.get('window', 0):.0f}，候選 "
+                f"  配對：選取牌組 CR "
+                f"{_safe_float(match.get('target_cr'), INITIAL_CR):.0f}"
+                f"，隨機相近段位對手（窗寬 {_win_text}，候選 "
                 f"{match.get('candidates')} 名，CR 差 "
-                f"{match.get('cr_diff', 0):.0f}）。")
+                f"{_safe_float(match.get('cr_diff')):.0f}）。")
         else:
             lines.append(
                 "  配對：選取牌組尚無沙盒 CR 紀錄（段位未知），"
-                f"以全體中位 CR {match.get('target_cr', 0):.0f} "
+                f"以全體中位 CR "
+                f"{_safe_float(match.get('target_cr'), INITIAL_CR):.0f} "
                 f"隨機配相近段位對手（候選 "
                 f"{match.get('candidates')} 名）。")
     if result.get("saved_path"):

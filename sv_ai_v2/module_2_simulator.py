@@ -78,11 +78,12 @@ AMULET_SUMMON_MAP = {
 
 # Step 17：咒術增幅機制判定快取。_effective_cost 在 legal mask /
 # encode 熱路徑反覆呼叫，原本每次掃 effects_v2 branches。
-# 以 id(card) 為鍵並保存 card 參照防 id 重用誤判；卡片
-# effects_v2 視為靜態（compile 重跑會產生新 dict 物件）。
+# 線B34：以 id(branches) 為鍵並保存 branches 參照防 id 重用
+# （clone 共享 branches 定義、卡 dict 為複本）；branches
+# 視為靜態（compile 重跑會產生新 list 物件）。
 _SPELLBOOST_MECHANIC_CACHE: dict = {}
 # Step22：靜態費用修正（cost_reduce_self/set_cost_self）掃描快取，
-# 同上以 id(card) 為鍵並保存參照防重用。
+# 同上以 id(branches) 為鍵並保存參照防重用。
 _COST_STATIC_CACHE: dict = {}
 
 
@@ -140,6 +141,47 @@ _FANFARE_TARGET_WANT = {
     "my_card": frozenset({"chosen_my_card", "chosen_any_card"}),
     "any_card": frozenset({"chosen_any_card", "chosen_opp_card",
                            "chosen_my_card"})}
+# 線B34：mask 熱路徑常數/小函數模組化（原每呼叫重建 dict/set/
+# closure）。內容與原內聯版本逐字相同，僅消除重建與屬性查找。
+_CHOSEN_MODE_MAP = {
+    "chosen_opp_follower": "opp_follower",
+    "chosen_my_follower": "my_follower",
+    "chosen_other_my_follower": "my_follower",
+    "chosen_any_follower": "any_follower",
+    "chosen_other_any_follower": "any_follower",
+    "chosen_opp_card": "opp_card",
+    "chosen_my_card": "my_card",
+    "chosen_any_card": "any_card",
+}
+_CARD_TYPE_MAP = {
+    "follower": "follower", "從者": "follower",
+    "amulet": "amulet", "護符": "amulet",
+    "countdown_amulet": "amulet", "倒數護符": "amulet",
+    "spell": "spell", "法術": "spell",
+}
+_CARD_TYPE_NUM = {1: "follower", 2: "amulet", 3: "amulet",
+                  4: "spell"}
+_ENGAGE_PARTIAL_COST_ACTS = frozenset({
+    "discard_hand", "shuffle_hand_to_deck", "swap_hands",
+    "fuse", "cost_increase_hand", "set_cost_hand"})
+
+
+def _cost_int(v) -> int:
+    """費用/減費欄位安全解析（原 _effective_cost 內 closure）。"""
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _filter_int(value) -> int:
+    """filter_cost 欄位安全解析（原 SVHeadlessEnv._filter_int）。"""
+    if isinstance(value, bool) or value is None:
+        return -1
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
 
 
 class FastRNG:
@@ -2492,6 +2534,9 @@ class SVHeadlessEnv:
         context_follower/chosen_opp 傳入；非 strike 脈絡為
         None，一律視為不滿足（不臆測發動）。"""
         ctype = br.get("condition_type", "none")
+        # 線B34：無條件分支（多數）先回傳，免門檻解析。
+        if ctype == "none":
+            return True
         # 線F10：門檻安全解析（None/bool/字串不崩潰，
         # 無法解析視為 0；同 _filter_int 慣例）
         _raw_th = br.get("condition_threshold", 0)
@@ -2502,8 +2547,6 @@ class SVHeadlessEnv:
                 thresh = int(_raw_th)
             except (TypeError, ValueError):
                 thresh = 0
-        if ctype == "none":
-            return True
         if ctype == "combo":
             # Step220（Nai）：【連擊_N】含本卡，前面先拍
             # N-1 張即可；靜態減費評估時 +1。
@@ -2612,23 +2655,37 @@ class SVHeadlessEnv:
                 # 出牌前推導指定/靜態減費須與 fanfare 執行
                 # 時（combo 已 +1）一致，否則第 N 張誤判。
                 val += 1
-            return {">=": val >= thresh, "<=": val <= thresh,
-                    ">": val > thresh, "<": val < thresh,
-                    "==": val == thresh}[op]
+            # 線B34：原 dict 字面量五種比較全算；改依 op 單算。
+            if op == ">=":
+                return val >= thresh
+            if op == "<=":
+                return val <= thresh
+            if op == ">":
+                return val > thresh
+            if op == "<":
+                return val < thresh
+            return val == thresh
         # Step23: 未知條件不臆測發動（原回 True 系統性高估）
         return False
 
     def _cost_static_actions(self, card: dict) -> list:
-        hit = _COST_STATIC_CACHE.get(id(card))
-        if hit is not None and hit[0] is card:
+        # 線B34：快取鍵改 branches list 本身。clone 的卡 dict
+        # 是複本（id(card) 每 clone 必 miss），但 branches 定義
+        # 唯讀共享（見 clone），以 id(branches) 為鍵可跨 clone
+        # 命中；保存參照防 id 重用。結果只取決於 branches。
+        branches = (card.get("effects_v2") or {}).get(
+            "branches") or []
+        if not branches:
+            return []
+        hit = _COST_STATIC_CACHE.get(id(branches))
+        if hit is not None and hit[0] is branches:
             return hit[1]
-        v2 = card.get("effects_v2") or {}
         # Step74：靜態減費只認 fanfare（手牌常駐）分支；
         # last_words 等觸發內的 cost_reduce_self 不得在
         # 手牌階段就生效。choose 群組只取第一選項避免疊加。
         result = []
         _seen_choose = set()
-        for br in v2.get("branches", []):
+        for br in branches:
             if br.get("trigger") not in ("fanfare", None, ""):
                 continue
             group = int(br.get("choose_group", 0))
@@ -2642,7 +2699,7 @@ class SVHeadlessEnv:
                     result.append((br, act))
         if len(_COST_STATIC_CACHE) >= 8192:
             _COST_STATIC_CACHE.clear()
-        _COST_STATIC_CACHE[id(card)] = (card, result)
+        _COST_STATIC_CACHE[id(branches)] = (branches, result)
         return result
 
     def _effective_cost(self, card: dict) -> int:
@@ -2652,29 +2709,25 @@ class SVHeadlessEnv:
         手牌）；舊卡無新欄位時與 Step21 完全相同。
         """
         # 線G12：費用/減費欄位 None/非數值（感知/token
-        # 缺費）不崩潰，視為 0。線C33：_ci 提升模組級
-        # _cost_int，免每呼叫建 closure。
-        _raw_cost = card.get("cost", 0)
-        cost = (_raw_cost if type(_raw_cost) is int
-                else _cost_int(_raw_cost))
+        # 缺費）不崩潰，視為 0（_cost_int）。
+        cost = _cost_int(card.get("cost", 0))
         if card.get("_eff_cost_guard"):
             return max(0, cost - _cost_int(
                 card.get("cost_reduction", 0)))
-        # 線C33：常見快路徑——靜態動作快取命中且為空、
-        # 無 _set_cost、無減費時直接回傳，免 guard 寫入與
-        # _effective_cost_inner 呼叫。欄位讀取/轉換順序與
-        # inner 相同（spellboost 先行），異常值行為不變；
-        # 快取未命中或有靜態/減費走原路徑。
-        _hit = _COST_STATIC_CACHE.get(id(card))
-        if _hit is not None and _hit[0] is card and not _hit[1] \
-                and "_set_cost" not in card:
+        # 線B34：無靜態費用動作（多數卡）直接計價，不設
+        # guard 旗標、不進 inner；公式與 inner 靜態空清單
+        # 路徑逐字等價（set_cost 先行、再扣三軌減費；
+        # spellboost_count 本就不自動減費）。
+        if not self._cost_static_actions(card):
             _cost_int(card.get("spellboost_count", 0))
-            _red = _cost_int(card.get("cost_reduction", 0))
-            _red += _cost_int(card.get("cost_reduction_temp", 0))
-            _red += _cost_int(
-                card.get("cost_reduction_opp_temp", 0))
-            if not _red:
-                return max(0, cost)
+            if "_set_cost" in card:
+                cost = _cost_int(card.get("_set_cost", cost))
+            cost -= (_cost_int(card.get("cost_reduction", 0))
+                     + _cost_int(card.get(
+                         "cost_reduction_temp", 0))
+                     + _cost_int(card.get(
+                         "cost_reduction_opp_temp", 0)))
+            return max(0, cost)
         card["_eff_cost_guard"] = True
         try:
             return self._effective_cost_inner(card, cost)
@@ -2682,15 +2735,8 @@ class SVHeadlessEnv:
             card.pop("_eff_cost_guard", None)
 
     def _effective_cost_inner(self, card: dict, cost: int) -> int:
-        # Step28C：靜態動作只查一次快取（原版查兩次）；無靜態
-        # 動作且無增幅/減費欄位時快速回傳（多數卡片路徑）。
         # 順序語意不變：set_cost 先行、再增幅/減費、最後靜態減費。
-        _hit = _COST_STATIC_CACHE.get(id(card))
-        static = (_hit[1] if _hit is not None and _hit[0] is card
-                  else self._cost_static_actions(card))
-        # 線C33：spellboost_count 不自動減費（見下方註解），
-        # 無靜態動作且無減費時不論增幅計數皆直接回傳；
-        # 欄位仍讀取轉換，異常值行為與原版相同。
+        static = self._cost_static_actions(card)
         _cost_int(card.get("spellboost_count", 0))
         reduction = _cost_int(card.get("cost_reduction", 0))
         # Step25B 本回合減費（cost_reduction_temp，回合結束到期還原；
@@ -2719,16 +2765,21 @@ class SVHeadlessEnv:
         return max(0, cost)
 
     def _has_spellboost_mechanic(self, card: dict) -> bool:
-        hit = _SPELLBOOST_MECHANIC_CACHE.get(id(card))
-        if hit is not None and hit[0] is card:
+        # 線B34：同 _cost_static_actions，快取鍵改 branches。
+        branches = (card.get("effects_v2") or {}).get(
+            "branches") or []
+        if not branches:
+            return False
+        hit = _SPELLBOOST_MECHANIC_CACHE.get(id(branches))
+        if hit is not None and hit[0] is branches:
             return hit[1]
-        v2 = card.get("effects_v2")
-        result = bool(v2) and any(
+        result = any(
             br.get("condition_type") == "spellboost"
-            for br in v2.get("branches", []))
+            for br in branches)
         if len(_SPELLBOOST_MECHANIC_CACHE) >= 8192:
             _SPELLBOOST_MECHANIC_CACHE.clear()
-        _SPELLBOOST_MECHANIC_CACHE[id(card)] = (card, result)
+        _SPELLBOOST_MECHANIC_CACHE[id(branches)] = (
+            branches, result)
         return result
 
     @staticmethod
@@ -2739,11 +2790,11 @@ class SVHeadlessEnv:
         同時存在時全部須滿足（如檢索費用範圍 min+max）。
         cost 為印刷費用，不含手牌減費/增幅修正。
         """
-        exact = SVHeadlessEnv._filter_int(act.get("filter_cost"))
+        exact = _filter_int(act.get("filter_cost"))
         if exact >= 0 and cost != exact:
             return False
-        lo = SVHeadlessEnv._filter_int(act.get("filter_cost_min"))
-        hi = SVHeadlessEnv._filter_int(act.get("filter_cost_max"))
+        lo = _filter_int(act.get("filter_cost_min"))
+        hi = _filter_int(act.get("filter_cost_max"))
         if lo >= 0 and hi >= 0 and lo > hi:
             lo, hi = hi, lo  # Step28A：反序範圍正規化，不全擋
         if lo >= 0 and cost < lo:
@@ -2752,17 +2803,9 @@ class SVHeadlessEnv:
             return False
         return True
 
-    @staticmethod
-    def _filter_int(value) -> int:
-        """filter_cost 欄位安全解析（Step28A 自查）：None/字串/
-        bool 等舊資料或 LLM 輸出不使 mask 崩潰，無法解析視為
-        不過濾（-1），與缺欄位行為一致。"""
-        if isinstance(value, bool) or value is None:
-            return -1
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            return -1
+    # 線B34：實作移至模組層 _filter_int（熱路徑免屬性查找）；
+    # 類別別名保留既有呼叫端（None/字串/bool 視為不過濾 -1）。
+    _filter_int = staticmethod(_filter_int)
 
     def _transformed_play_cost(self, card: dict, p: int) -> int | None:
         """Step111D：出牌時變身預判費用（90073110 破滅α→Ω）。
@@ -2828,16 +2871,21 @@ class SVHeadlessEnv:
 
     @staticmethod
     def _has_cost_filter(act: dict) -> bool:
-        return any(SVHeadlessEnv._filter_int(act.get(k)) >= 0
-                   for k in ("filter_cost", "filter_cost_min",
-                             "filter_cost_max", "filter_atk_min",
-                             "filter_atk_max", "filter_hp_min",
-                             "filter_hp_max", "filter_class_id")) \
-            or bool(act.get("filter_name") or act.get("filter_trait")
-                    or act.get("filter_keyword")
-                    or act.get("filter_other")
-                    or SVHeadlessEnv._filter_int(
-                        act.get("filter_evolved")) >= 0)
+        # 線B34：原 any(genexpr) 每 act 建產生器並逐鍵屬性查找；
+        # 改直接欄位檢查，判定集合與短路結果不變。
+        get = act.get
+        return (_filter_int(get("filter_cost")) >= 0
+                or _filter_int(get("filter_cost_min")) >= 0
+                or _filter_int(get("filter_cost_max")) >= 0
+                or _filter_int(get("filter_atk_min")) >= 0
+                or _filter_int(get("filter_atk_max")) >= 0
+                or _filter_int(get("filter_hp_min")) >= 0
+                or _filter_int(get("filter_hp_max")) >= 0
+                or _filter_int(get("filter_class_id")) >= 0
+                or _filter_int(get("filter_evolved")) >= 0
+                or bool(get("filter_name") or get("filter_trait")
+                        or get("filter_keyword")
+                        or get("filter_other")))
 
     @staticmethod
     def _stat_filter_ok(act: dict, follower) -> bool:
@@ -2847,7 +2895,7 @@ class SVHeadlessEnv:
                 ("filter_atk_max", follower.atk, False),
                 ("filter_hp_min", follower.hp, True),
                 ("filter_hp_max", follower.hp, False)):
-            bound = SVHeadlessEnv._filter_int(act.get(key))
+            bound = _filter_int(act.get(key))
             if bound >= 0 and (val < bound if is_min else val > bound):
                 return False
         return True
@@ -2855,7 +2903,7 @@ class SVHeadlessEnv:
     @staticmethod
     def _class_filter_ok(act: dict, follower) -> bool:
         """Step72B 職業過濾（mask 與 resolve 共用判定）。"""
-        want = SVHeadlessEnv._filter_int(act.get("filter_class_id"))
+        want = _filter_int(act.get("filter_class_id"))
         if want < 0:
             return True
         card = getattr(follower, "card_data", None) or {}
@@ -3042,6 +3090,11 @@ class SVHeadlessEnv:
         （與 my_last_words_board_count 原沉默排除一致）。"""
         if f is None or getattr(f, "silenced", False):
             return False
+        # 線H31：被移除謝幕曲（remove_keyword last_words）
+        # 者印刷/授予分支皆不算，filter/metric 同步排除
+        if "last_words" in (getattr(f, "lost_keywords", [])
+                            or []):
+            return False
         if cls._card_has_last_words(getattr(f, "card_data", None)):
             return True
         return any(br.get("trigger") == "last_words"
@@ -3157,13 +3210,18 @@ class SVHeadlessEnv:
         if want is None:
             return None, False
         # Step28C：靜態結構（fanfare branches + 各 branch 的
-        # targeted acts + choose_group）以 (id(card), tgt_mode)
-        # 快取並保存 card 參照防 id 重用；legacy 集合改模組常數
-        # （原版每次呼叫重建兩集合並重掃 branches）。條件滿足
-        # 與否仍逐次以當下狀態評估，語意不變。
-        cache_key = (id(card), tgt_mode)
+        # targeted acts + choose_group）快取；legacy 集合改模組
+        # 常數。條件滿足與否仍逐次以當下狀態評估，語意不變。
+        # 線B34：快取鍵改 (id(branches), tgt_mode)——clone 卡
+        # dict 為複本但 branches 共享，原 id(card) 鍵每 clone
+        # 必 miss 重掃；保存 branches 參照防 id 重用。
+        branches = (card.get("effects_v2") or {}).get(
+            "branches") or []
+        if not branches:
+            return None, False
+        cache_key = (id(branches), tgt_mode)
         hit = _FANFARE_FILTER_CACHE.get(cache_key)
-        if hit is not None and hit[0] is card:
+        if hit is not None and hit[0] is branches:
             branch_data = hit[1]
         else:
             # target 空字串的舊資料：依 action_type 預設指定方向
@@ -3174,7 +3232,6 @@ class SVHeadlessEnv:
                       else _LEGACY_TARGET_MY
                       if tgt_mode in ("my_follower", "my_card")
                       else _LEGACY_TARGET_OPP | _LEGACY_TARGET_MY)
-            v2 = card.get("effects_v2") or {}
             branch_data = [
                 (br,
                  [a for a in br.get("actions", [])
@@ -3182,17 +3239,22 @@ class SVHeadlessEnv:
                   or (not a.get("target")
                       and a.get("action_type") in legacy)],
                  int(br.get("choose_group", 0)))
-                for br in v2.get("branches", [])
+                for br in branches
                 if br.get("trigger") == "fanfare"]
             if len(_FANFARE_FILTER_CACHE) >= 8192:
                 _FANFARE_FILTER_CACHE.clear()
-            _FANFARE_FILTER_CACHE[cache_key] = (card, branch_data)
+            _FANFARE_FILTER_CACHE[cache_key] = (
+                branches, branch_data)
         if not branch_data:
             return None, False
 
         constraints, saw_targeted, untargeted_alt = [], False, False
         unfiltered = False
         for br, acts, group in branch_data:
+            # 線B34：無指定動作且非 choose 的分支不影響結果，
+            # 免條件評估（原每分支都算）。
+            if not acts and group <= 0:
+                continue
             # Step28A 自查：choose 無目標選項須條件滿足才算
             # alternative（原版條件未滿足亦開放無目標打出，
             # 法術可繞過指定目標限制）。
@@ -3603,17 +3665,19 @@ class SVHeadlessEnv:
         與 step 出牌分流共用，避免數字類型繞過滿場限制
         （滿場仍可拍站場卡、打出後本體消失）。"""
         raw = (card or {}).get("type", "follower")
+        # 線B34：常見正規值直接查表（原每呼叫建 dict 並
+        # strip/lower）；未命中走原正規化，結果不變。
+        if type(raw) is str:
+            hit = _CARD_TYPE_MAP.get(raw)
+            if hit is not None:
+                return hit
+        elif type(raw) is int:
+            return _CARD_TYPE_NUM.get(raw, "unknown")
         if isinstance(raw, (int, float)) and not isinstance(
                 raw, bool):
-            return {1: "follower", 2: "amulet", 3: "amulet",
-                    4: "spell"}.get(int(raw), "unknown")
+            return _CARD_TYPE_NUM.get(int(raw), "unknown")
         text = str(raw or "").strip().lower()
-        return {
-            "follower": "follower", "從者": "follower",
-            "amulet": "amulet", "護符": "amulet",
-            "countdown_amulet": "amulet", "倒數護符": "amulet",
-            "spell": "spell", "法術": "spell",
-        }.get(text, text or "unknown")
+        return _CARD_TYPE_MAP.get(text, text or "unknown")
 
     def _fanfare_chosen_mode(self, card):
         """線H10：由條件滿足的 fanfare 指定動作推導出牌
@@ -3629,34 +3693,39 @@ class SVHeadlessEnv:
         (None, False)，呼叫端沿用 card["target"]。
         """
         v2 = card.get("effects_v2") or {}
-        if not v2.get("branches"):
+        branches = v2.get("branches")
+        if not branches:
             return None, False
-        _map = {
-            "chosen_opp_follower": "opp_follower",
-            "chosen_my_follower": "my_follower",
-            "chosen_other_my_follower": "my_follower",
-            "chosen_any_follower": "any_follower",
-            "chosen_other_any_follower": "any_follower",
-            "chosen_opp_card": "opp_card",
-            "chosen_my_card": "my_card",
-            "chosen_any_card": "any_card",
-        }
+        # 線B34：對照表改模組常數；先掃分支動作、僅在分支
+        # 含指定/legacy 動作時才評估條件（原每 fanfare 分支
+        # 都算條件，普通抽牌入場曲亦然）。回傳值不變。
         modes = set()
-        for br in v2.get("branches", []):
+        for br in branches:
             if br.get("trigger") != "fanfare":
                 continue
-            if not self._condition_met(br, self.active, card, static_cost=True):
-                continue
+            _bmodes = None
+            _legacy = False
             for a in br.get("actions", []):
-                _m = _map.get(a.get("target"))
+                _m = _CHOSEN_MODE_MAP.get(a.get("target"))
                 if _m:
-                    modes.add(_m)
+                    if _bmodes is None:
+                        _bmodes = {_m}
+                    else:
+                        _bmodes.add(_m)
                 elif not a.get("target") and a.get(
                         "action_type") in (
                         _LEGACY_TARGET_OPP | _LEGACY_TARGET_MY):
-                    # target 空字串舊資料：方向不明，交回
-                    # card["target"] 決定，不推導
-                    return None, True
+                    _legacy = True
+            if _bmodes is None and not _legacy:
+                continue
+            if not self._condition_met(
+                    br, self.active, card, static_cost=True):
+                continue
+            if _legacy:
+                # target 空字串舊資料：方向不明，交回
+                # card["target"] 決定，不推導
+                return None, True
+            modes |= _bmodes
         if not modes:
             return None, True
         if len(modes) == 1:
@@ -3678,12 +3747,22 @@ class SVHeadlessEnv:
         # 線H10：場上超過 5 格（感知/匯入異常狀態）截斷，
         # 否則進化/攻擊槽位溢位污染超進化/BonusPP 等
         # 相鄰動作（第 6 格進化寫入 122 超進化槽）。
-        board = self.boards[p][:MAX_BOARD]
-        opp_board = self.boards[opp][:MAX_BOARD]
+        # 線B34：未超格時直接引用原清單（mask 不改場上清單），
+        # 免每次 slice 複製；超格截斷語意不變。
+        _my_board = self.boards[p]
+        _opp_board = self.boards[opp]
+        board = _my_board if len(_my_board) <= MAX_BOARD \
+            else _my_board[:MAX_BOARD]
+        opp_board = _opp_board if len(_opp_board) <= MAX_BOARD \
+            else _opp_board[:MAX_BOARD]
         # Step108A：迴圈不變量提出（mask 計算中不改變）：
         # 滿場判定與現有 PP 每張手牌各重算一次；語意不變。
         _board_full = self._board_full(p)
         _cur_pp = self.cur_pp[p]
+        # 線B34：合併實體清單每方只建一次（any_card 指定與
+        # 策動共用；mask 計算中實體成員不變，條件評估的
+        # 土之印/證據同步只寫計數不動實體清單）。
+        _ents_cache = {}
 
         for i, card in enumerate(hand[:MAX_HAND]):
             # Step99B：無法使用的卡（90071210/20 未來/過往之核）
@@ -3795,7 +3874,10 @@ class SVHeadlessEnv:
                     else ((p, 8),)
                 _any_targetable = False
                 for _side, _offset in _sides:
-                    _ents = self._board_entities(_side)
+                    _ents = _ents_cache.get(_side)
+                    if _ents is None:
+                        _ents = self._board_entities(_side)
+                        _ents_cache[_side] = _ents
                     _must = [j for j, (k, o) in enumerate(_ents)
                              if k == "follower" and o.hp > 0
                              and getattr(o, "must_be_targeted", False)
@@ -3853,13 +3935,17 @@ class SVHeadlessEnv:
             if can_sevo and self.sep[p] > 0 and _ok:
                 mask[122 + i] = 1.0
 
-        def _attackable(t):
-            # 線A5：hp<=0 未清理者不擋守護、不作攻擊目標
-            return t.hp > 0 and not (
+        # 線B34：可攻擊目標每敵從者只算一次（原 closure 每
+        # 攻擊者×目標重算 getattr 鏈）；判定與線A5 相同：
+        # hp<=0 未清理者不擋守護、不作攻擊目標。
+        _attackable = [
+            t.hp > 0 and not (
                 getattr(t, "cannot_be_attacked", False)
                 or getattr(t, "intimidate", False)
                 or getattr(t, "ambush", False))
-        has_ward = any(f.ward and _attackable(f) for f in opp_board)
+            for t in opp_board]
+        has_ward = any(f.ward and _attackable[j]
+                       for j, f in enumerate(opp_board))
         for i, f in enumerate(board):
             # Step111B：攻擊力 0 的從者仍可攻擊（0 傷；官方必殺
             # 說明「0 攻必殺仍可破壞敵方從者」為據）。
@@ -3870,7 +3956,7 @@ class SVHeadlessEnv:
             if (not has_ward or _ignore) and f.can_face:
                 mask[127 + i * 6 + 0] = 1.0
             for j, target in enumerate(opp_board):
-                if not _attackable(target):
+                if not _attackable[j]:
                     continue
                 if has_ward and not target.ward and not _ignore:
                     continue
@@ -3880,14 +3966,28 @@ class SVHeadlessEnv:
             mask[157] = 1.0
 
         # 策動獨立補丁：160-164 主動策動，索引=合併實體序
-        for _j, (_kind, _obj) in enumerate(
-                self._board_entities(p)):
+        _my_ents = _ents_cache.get(p)
+        if _my_ents is None:
+            _my_ents = self._board_entities(p)
+        for _j, (_kind, _obj) in enumerate(_my_ents):
             if self._engage_legal(p, _kind, _obj):
                 mask[ENGAGE_ACTION_BASE + _j] = 1.0
 
         # 融合獨立編碼：165+融合卡索引*9+素材索引（自選素材）
-        for _i in range(min(len(hand), MAX_HAND)):
-            for _j in range(min(len(hand), MAX_HAND)):
+        # 線B34：先篩融合卡（未 unusable 且有 fusion_target，
+        # 與 _fusion_legal 前置判定相同），非融合卡不進
+        # 9x9 雙迴圈（原每 mask 恆 81 次 _fusion_legal 呼叫，
+        # 多數構築手牌無融合卡全數早退）。候選仍逐格走
+        # _fusion_legal，合法判定不變。
+        _hn = min(len(hand), MAX_HAND)
+        for _i in range(_hn):
+            _fc = hand[_i]
+            if _fc.get("unusable") or not (
+                    _fc.get("effects_v2") or {}).get(
+                        "fusion_target") or (
+                    _fc.get("effects_v2") or {}).get("unusable"):
+                continue
+            for _j in range(_hn):
                 if self._fusion_legal(p, _i, _j):
                     mask[FUSION_ACTION_BASE + _i * MAX_HAND
                          + _j] = 1.0
@@ -4010,17 +4110,21 @@ class SVHeadlessEnv:
     def _engage_legal(self, side, kind, obj) -> bool:
         card = obj.card_data if kind == "follower" \
             else obj.get("card") or {}
-        info = self._engage_info(card)
-        if info is None:
+        # 線B34：act 分支只掃一次（原 _engage_info 掃一遍、
+        # 此處再掃一遍，且 _act_costs 在條件滿足時被覆寫
+        # 白算）。無 act 分支即非法，與 _engage_info 回 None
+        # 相同；repeatable 由同一清單判定。
+        _all_act = [(i, br) for i, br in enumerate(
+            (card.get("effects_v2") or {}).get("branches", []))
+            if br.get("trigger") == "act"]
+        if not _all_act:
             return False
-        cost, repeatable, ev_cost = info
+        repeatable = any(br.get("act_repeatable")
+                         for _i, br in _all_act)
         # 線H17：合法判定只計實際可執行分支。原 evolved_only
         # 未進化/unevolved_only 已進化/once_per_turn 已用/
         # sequence 未輪到/partial 代價抑制分支仍進 mask，
         # step 空轉不扣費不效果，搜尋可無限重選。
-        _all_act = [(i, br) for i, br in enumerate(
-            (card.get("effects_v2") or {}).get("branches", []))
-            if br.get("trigger") == "act"]
         _evolved = bool(kind == "follower"
                         and getattr(obj, "evolved", False))
         _has_evo_only = any(br.get("evolved_only")
@@ -4054,13 +4158,9 @@ class SVHeadlessEnv:
                         self, "once_per_turn_used", set()):
                     return False
             if br.get("partial"):
-                _cost_acts = {"discard_hand",
-                              "shuffle_hand_to_deck",
-                              "swap_hands", "fuse",
-                              "cost_increase_hand",
-                              "set_cost_hand"}
                 if int(br.get("choose_group", 0) or 0) > 0 or \
-                        any(a.get("action_type") in _cost_acts
+                        any(a.get("action_type")
+                            in _ENGAGE_PARTIAL_COST_ACTS
                             for a in br.get("actions", [])):
                     return False
             return True
@@ -4095,6 +4195,12 @@ class SVHeadlessEnv:
                 else:
                     ev_cost += _ev
             ev_cost += sum(_groups.values())
+        else:
+            # 線B34：條件全未滿足時費用/證據沿用 _engage_info
+            # 全分支彙總（與原版相同），僅在此路徑才計算。
+            cost, ev_cost = self._act_costs(
+                [br for _i, br in _all_act])
+            cost = max(0, cost)
         if cost > self.cur_pp[side]:
             return False
         if ev_cost > 0 and self._metric(
@@ -4111,14 +4217,10 @@ class SVHeadlessEnv:
             if acted:
                 return False
         # Step209：策動分支條件未滿足者不進合法 mask
-        # （原 step 回 True 空轉、可無限重複選）
-        _branches = _exec_act
-        if _branches and not any(
-                self._condition_met(
-                    br, side, card,
-                    self_follower=obj if kind == "follower"
-                    else None)
-                for br in _branches):
+        # （原 step 回 True 空轉、可無限重複選）。
+        # 線B34：_met 即同一條件判定結果（原版在此逐分支
+        # 重算一遍）；_met 空等價於原 any(...) 為 False。
+        if not _met:
             return False
         return True
 
@@ -4219,6 +4321,10 @@ class SVHeadlessEnv:
         # 再依序發謝幕曲——第一隻謝幕曲的死靈術門檻/亡者召還
         # 須讀得到同批死者（原逐隻登記+發動交錯，門檻少算）。
         for f in dead:
+            # 線H31：謝幕曲已被移除者印刷/授予分支皆不發動
+            if "last_words" in (getattr(f, "lost_keywords", [])
+                                or []):
+                continue
             self.execute_compiled_branches(
                 f.card_data, trigger="last_words", owner=side,
                 self_follower=f)
@@ -5078,10 +5184,10 @@ class SVHeadlessEnv:
                 ("filter_atk_max", 0, False),
                 ("filter_hp_min", 0, True),
                 ("filter_hp_max", 0, False)):
-            bound = SVHeadlessEnv._filter_int(act.get(key))
+            bound = _filter_int(act.get(key))
             if bound >= 0 and (val < bound if is_min else val > bound):
                 return False
-        want = SVHeadlessEnv._filter_int(act.get("filter_class_id"))
+        want = _filter_int(act.get("filter_class_id"))
         if want >= 0:
             have = card.get("class_id", card.get(
                 "clan", card.get("class", card.get("raw_class"))))
@@ -5099,7 +5205,7 @@ class SVHeadlessEnv:
         if act.get("filter_exclude_trait") and self._trait_ok(
                 card, act["filter_exclude_trait"]):
             return False
-        fe = SVHeadlessEnv._filter_int(act.get("filter_evolved"))
+        fe = _filter_int(act.get("filter_evolved"))
         if fe >= 0 and bool(fe):
             return False
         if act.get("filter_damaged"):
@@ -6213,20 +6319,33 @@ class SVHeadlessEnv:
         return [self._card_instance_key(c)
                 for c in self.hands[side]]
 
+    @staticmethod
+    def _has_trigger_branch(card, trigger) -> bool:
+        """線C35：分派預過濾——卡無此 trigger 分支時
+        execute_compiled_branches 除 _ctx_card 設定外無
+        副作用（旗標/結算清單皆入口清零出口還原），
+        呼叫端跳過並自行保留 _ctx_card 設定順序。"""
+        v2 = card.get("effects_v2") if card else None
+        if not v2:
+            return False
+        return any(br.get("trigger") == trigger
+                   for br in v2.get("branches") or [])
+
     def _fire_hand_triggers(self, side, trigger, context_card=None,
                             snapshot_keys=None):
         """線B14：事件時快照、巢狀照常分派。"""
         self._ensure_state()
         if self._trigger_depth >= 8:
             return
+        if trigger in ("unsupported", "accelerate",
+                       "crystallize", "emblem"):
+            return
         _keys = set(snapshot_keys) if snapshot_keys is not None \
             else set(self._hand_snapshot_keys(side))
         if not _keys:
             return
-        if not any(br.get("trigger") == trigger
-                   for c in self.hands[side]
-                   for br in (c.get("effects_v2") or {}).get(
-                       "branches", [])):
+        if not any(self._has_trigger_branch(c, trigger)
+                   for c in self.hands[side]):
             return
         self._trigger_depth += 1
         try:
@@ -6236,6 +6355,11 @@ class SVHeadlessEnv:
                     continue
                 _keys.discard(_key)
                 if not any(x is c for x in self.hands[side]):
+                    continue
+                if not self._has_trigger_branch(c, trigger):
+                    # 線C35：保留 execute 的 _ctx_card 設定
+                    if context_card is not None:
+                        self._ctx_card = context_card
                     continue
                 self.execute_compiled_branches(
                     c, trigger=trigger, owner=side,
@@ -6290,12 +6414,24 @@ class SVHeadlessEnv:
         self._ensure_state()
         if self._trigger_depth >= 8:
             return
+        if trigger in ("unsupported", "accelerate",
+                       "crystallize", "emblem"):
+            return
         self._trigger_depth += 1
         try:
             for f in list(self.boards[side]):
                 # 線D6：結算中離場/死亡者不幽靈觸發
                 # （比照 Step209 回合觸發守衛）
                 if f.hp > 0 and f in self.boards[side]:
+                    # 線C35：無匹配分支/沉默者跳過 execute
+                    # （沉默原在 _ctx_card 設定前返回）
+                    if getattr(f, "silenced", False):
+                        continue
+                    if not self._has_trigger_branch(
+                            f.card_data, trigger):
+                        if context_card is not None:
+                            self._ctx_card = context_card
+                        continue
                     self.execute_compiled_branches(
                         f.card_data, trigger=trigger, owner=side,
                         self_follower=f,
@@ -6304,6 +6440,11 @@ class SVHeadlessEnv:
             for entity in list(self.amulet_entities[side]):
                 if any(e is entity
                        for e in self.amulet_entities[side]):
+                    if not self._has_trigger_branch(
+                            entity["card"], trigger):
+                        if context_card is not None:
+                            self._ctx_card = context_card
+                        continue
                     self.execute_compiled_branches(
                         entity["card"], trigger=trigger,
                         owner=side,
@@ -6312,6 +6453,11 @@ class SVHeadlessEnv:
             for emblem in list(self.emblems[side]):
                 if any(e is emblem
                        for e in self.emblems[side]):
+                    if not self._has_trigger_branch(
+                            emblem, trigger):
+                        if context_card is not None:
+                            self._ctx_card = context_card
+                        continue
                     self.execute_compiled_branches(
                         emblem, trigger=trigger, owner=side,
                         context_follower=context_follower,
@@ -8333,6 +8479,11 @@ class SVHeadlessEnv:
                         if not self._cost_filter_ok(
                                 act, self._follower_cost(f)):
                             continue
+                        # 線H31：重新授予清除「已移除謝幕曲」
+                        # 記錄（同 apply_keyword 常駐授予語意）
+                        _lost = getattr(f, "lost_keywords", None)
+                        if _lost and "last_words" in _lost:
+                            _lost.remove("last_words")
                         _granted = list(getattr(
                             f, "granted_branches", []) or [])
                         _granted.append({

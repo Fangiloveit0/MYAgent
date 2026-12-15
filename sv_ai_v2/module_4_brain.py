@@ -5,6 +5,7 @@ import math
 import random
 import shutil
 import time
+from numbers import Real
 import numpy as np
 import torch
 import torch.nn as nn
@@ -238,26 +239,30 @@ POLICY_LOSS_WEIGHT = 1.0
 VALUE_LOSS_WEIGHT = 1.0
 
 
+def _strict_float(value):
+    """線F32：只認 Real 數值（涵蓋 numpy、排除 bool/
+    np.bool_/字串數字）。原 np.bool_(True) 繞過 bool 守衛
+    使 lr 變 MAX_LR、溫度/裁剪/更新次數被捏造；字串
+    數字原被 float() 解析（比照線B31/F25 嚴格型別）。"""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return None
+    try:
+        return float(value)
+    except OverflowError:  # 巨大 int（如 10**400）
+        return None
+
+
 def sanitize_lr(lr, default=DEFAULT_LR) -> float:
     """lr 防呆：非有限/<=0/非數值回預設，過大夾 MAX_LR。"""
     # 線F26：比照 shared_model（線B25）驗證 default 本身；
     # 原 default=NaN/-1/5/True 原樣進 optimizer、字串崩潰，
     # lr=True 原變 MAX_LR。
-    try:
-        _d = DEFAULT_LR if isinstance(default, bool) \
-            else float(default)
-    except (TypeError, ValueError):
-        _d = DEFAULT_LR
-    if not math.isfinite(_d) or _d <= 0:
+    _d = _strict_float(default)
+    if _d is None or not math.isfinite(_d) or _d <= 0:
         _d = DEFAULT_LR
     _d = min(_d, MAX_LR)
-    if isinstance(lr, bool):
-        return _d
-    try:
-        value = float(lr)
-    except (TypeError, ValueError):
-        return _d
-    if not math.isfinite(value) or value <= 0:
+    value = _strict_float(lr)
+    if value is None or not math.isfinite(value) or value <= 0:
         return _d
     return min(value, MAX_LR)
 # 溫度退火（僅訓練動作採樣，pi 訓練目標不變）：episode 前
@@ -315,13 +320,10 @@ def apply_dirichlet_noise(priors, alpha: float = DIRICHLET_ALPHA,
         p = np.asarray(priors, dtype=np.float64).reshape(-1).copy()
     except (TypeError, ValueError):
         return np.zeros(0, dtype=np.float64)  # 線B27：字串先驗原崩潰
-    if isinstance(alpha, bool) or isinstance(epsilon, bool):
-        return p  # 線B32：True 原變 alpha=1/epsilon=1 全噪聲
-    try:
-        alpha = float(alpha)
-        epsilon = float(epsilon)
-    except (TypeError, ValueError):
-        return p
+    alpha = _strict_float(alpha)
+    epsilon = _strict_float(epsilon)
+    if alpha is None or epsilon is None:
+        return p  # 線B32/F32：bool/np.bool_/字串不捏造噪聲
     # 線C14：alpha 非有限（NaN/Inf）dirichlet 會產出全 NaN
     # 先驗污染整棵樹；epsilon NaN 同樣停用噪聲（Inf 夾 1
     # 維持既有 >1 夾限語意）。
@@ -366,11 +368,8 @@ def temperature_for_step(step: int, temp_moves: int = TEMP_MOVES,
     # 線B20：壞 step/tau/decay 原 int(NaN) 崩潰或回傳 NaN
     # 溫度使採樣機率全 NaN；非有限回退預設值。
     def _f(v, default):
-        if isinstance(v, bool):
-            return float(default)
-        try:
-            v = float(v)
-        except (TypeError, ValueError):
+        v = _strict_float(v)
+        if v is None:
             return float(default)
         return v if math.isfinite(v) else float(default)
     step = max(0, int(_f(step, 0)))
@@ -412,11 +411,11 @@ def sample_action_from_pi(pi, tau: float = 1.0, rng=None) -> int:
     # 線B20：pi 非有限/負值清理（原 Inf 使 scaled 全 NaN
     # 採樣崩潰）；tau 壞值回退 1.0。
     p = np.where(np.isfinite(p) & (p > 0), p, 0.0)
-    try:
-        tau = 1.0 if isinstance(tau, bool) else \
-            float(tau) if tau is not None else 0.0
-    except (TypeError, ValueError):
-        tau = 1.0
+    if tau is None:
+        tau = 0.0
+    else:
+        _tau = _strict_float(tau)
+        tau = _tau if _tau is not None else 1.0
     if not math.isfinite(tau):
         tau = 1.0
     if tau <= 0 or p.sum() <= 0:
@@ -446,17 +445,11 @@ def unvisited_q(parent_q: float,
     # 線C14：NaN 父 Q/reduction 原經 min/max 夾成 1.0，
     # 未訪問動作恆最佳、搜尋退化廣度優先；NaN 父 Q 以 0、
     # NaN reduction 以預設值計。
-    try:
-        parent_q = 0.0 if isinstance(parent_q, bool) \
-            else float(parent_q)
-    except (TypeError, ValueError):
+    parent_q = _strict_float(parent_q)
+    if parent_q is None or math.isnan(parent_q):
         parent_q = 0.0
-    if math.isnan(parent_q):
-        parent_q = 0.0
-    try:
-        fpu_reduction = FPU_REDUCTION if isinstance(
-            fpu_reduction, bool) else float(fpu_reduction)
-    except (TypeError, ValueError):
+    fpu_reduction = _strict_float(fpu_reduction)
+    if fpu_reduction is None:
         fpu_reduction = FPU_REDUCTION
     if math.isnan(fpu_reduction):
         fpu_reduction = FPU_REDUCTION
@@ -473,19 +466,13 @@ def gradient_updates_for_episode(
     """
     # 線B20：壞 updates/traj 原 int(NaN/Inf/字串) 崩潰整輪
     # 訓練；壞 explicit 回退 auto、壞 traj 以 0 計（auto 下限 1）。
-    if updates_per_episode is not None and not isinstance(
-            updates_per_episode, bool):
-        try:
-            _u = float(updates_per_episode)
-        except (TypeError, ValueError):
-            _u = float("nan")
-        if math.isfinite(_u):
+    if updates_per_episode is not None:
+        _u = _strict_float(updates_per_episode)
+        if _u is not None and math.isfinite(_u):
             return max(0, min(MAX_EXPLICIT_UPDATES_PER_EPISODE,
                               int(_u)))
-    try:
-        _t = float(traj_len) if not isinstance(
-            traj_len, bool) else 0.0
-    except (TypeError, ValueError):
+    _t = _strict_float(traj_len)
+    if _t is None:
         _t = 0.0
     auto = (int(_t) if math.isfinite(_t) else 0) \
         // TRAJ_STEPS_PER_UPDATE
@@ -503,12 +490,10 @@ def clip_gradients(model, max_norm: float = GRAD_CLIP_NORM,
     """
     if max_norm is None:
         return None
-    try:
-        # 線F26：False 原當 0 停用裁剪、True 當 1.0；bool
-        # 回預設上限（顯式 0 停用語意不變）。
-        max_norm = GRAD_CLIP_NORM if isinstance(max_norm, bool) \
-            else float(max_norm)
-    except (TypeError, ValueError):
+    # 線F26/F32：bool/np.bool_/字串回預設上限（顯式 0
+    # 停用語意不變）。
+    max_norm = _strict_float(max_norm)
+    if max_norm is None:
         max_norm = GRAD_CLIP_NORM
     if not math.isfinite(max_norm):
         # NaN/Inf 傳入 clip 會使梯度全 NaN，回退預設上限
@@ -1594,19 +1579,14 @@ def format_train_progress(ep: int, episodes: int, elapsed: float,
     # 線F29：字串原崩潰、NaN/Inf/負值原印 nan/inf 進度
     # 誤導監控；壞值以 0 計、計數夾非負。
     def _count(v):
-        if isinstance(v, bool):
-            return 0
-        try:
-            f = float(v)
-        except (TypeError, ValueError):
+        f = _strict_float(v)
+        if f is None:
             return 0
         return max(0, int(f)) if math.isfinite(f) else 0
     ep = _count(ep); episodes = _count(episodes)
     buffer_size = _count(buffer_size); steps = _count(steps)
-    try:
-        elapsed = 0.0 if isinstance(elapsed, bool) \
-            else float(elapsed)
-    except (TypeError, ValueError):
+    elapsed = _strict_float(elapsed)
+    if elapsed is None:
         elapsed = 0.0
     if not math.isfinite(elapsed) or elapsed < 0:
         elapsed = 0.0
@@ -1624,21 +1604,17 @@ def lr_for_episode(base_lr: float, ep: int, episodes: int,
                    min_ratio: float = 0.1) -> float:
     """Step 14 學習率排程（純函式）：cosine decay 至 base*min_ratio。"""
     base_lr = sanitize_lr(base_lr)
-    try:
-        # 線F26：min_ratio=True 原變 1.0，cosine 衰減全失效
-        min_ratio = 0.1 if isinstance(min_ratio, bool) \
-            else float(min_ratio)
-    except (TypeError, ValueError):
+    # 線F26/F32：min_ratio bool/np.bool_/字串回 0.1，
+    # 原 True 變 1.0 使 cosine 衰減全失效。
+    min_ratio = _strict_float(min_ratio)
+    if min_ratio is None:
         min_ratio = 0.1
     if not math.isfinite(min_ratio):
         min_ratio = 0.1
     min_ratio = max(0.0, min(1.0, min_ratio))
     def _num(v, default):
-        if isinstance(v, bool):
-            return default
-        try:
-            v = float(v)
-        except (TypeError, ValueError):
+        v = _strict_float(v)
+        if v is None:
             return default
         return v if math.isfinite(v) else default
     episodes = _num(episodes, 1)
@@ -1675,14 +1651,13 @@ def save_checkpoint(model, optimizer, episode: int,
     # 崩潰，續訓計數倒退）；兩檔先寫 tmp 再依序 replace，
     # checkpoint 序列化失敗（磁碟滿）不再留下新權重+
     # 舊 checkpoint 不一致配對；tmp 唯一名防併發互踩。
-    if isinstance(episode, bool):
-        raise ValueError("episode 須為非負整數")
-    try:
-        _ep_f = float(episode)
-    except (TypeError, ValueError):
-        raise ValueError("episode 須為非負整數")
-    if _ep_f != _ep_f or _ep_f in (float("inf"), float("-inf")) \
-            or _ep_f < 0 or _ep_f != int(_ep_f):
+    # 線F32：字串 episode 原被解析存入、巨大 int 原
+    # float() OverflowError 崩潰（非 ValueError 明示）；
+    # 只認 Real 整數值且夾 episodes 上限 1e9（線B31）。
+    _ep_f = _strict_float(episode)
+    if _ep_f is None or not math.isfinite(_ep_f) \
+            or _ep_f < 0 or _ep_f > 10 ** 9 \
+            or _ep_f != int(_ep_f):
         raise ValueError("episode 須為非負整數")
     path = weights_path or MODEL_WEIGHTS_PATH
     _state = model.state_dict()
@@ -1731,11 +1706,10 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
         # 另一組權重；負 episode 原回負值使續訓計數倒退。
         _ep = ckpt.get("episode") if isinstance(ckpt, dict) \
             else None
-        if isinstance(_ep, bool) or not isinstance(
-                _ep, (int, float)) or float(_ep) != float(_ep) \
-                or float(_ep) in (float("inf"), float("-inf")) \
-                or float(_ep) < 0 \
-                or float(_ep) != int(float(_ep)):
+        _ep_f = _strict_float(_ep)
+        if _ep_f is None or not math.isfinite(_ep_f) \
+                or _ep_f < 0 or _ep_f > 10 ** 9 \
+                or _ep_f != int(_ep_f):
             print("[Brain V2] 拒載 checkpoint：episode "
                   f"欄位損壞（{_ep!r}），不續訓。", flush=True)
             return 0
@@ -1759,7 +1733,7 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
                 except Exception:
                     pass
             raise
-        return int(_ep)
+        return int(_ep_f)
     except Exception as e:
         print(f"[Brain V2] 警告：checkpoint 載入失敗（{e}），改用權重檔。")
         return 0
