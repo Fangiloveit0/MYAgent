@@ -225,6 +225,10 @@ def awr_weights(advantages, beta=AWR_BETA, w_max=AWR_W_MAX):
     _mean = float(w.mean())
     if _mean > 0 and math.isfinite(_mean):
         w = w / _mean
+    # 線AX254：正規化會突破 w_max 封頂（極端集中時
+    # beta=0.01 實測 max 127.9 > 20，封頂防主導失效）；
+    # 正規化後再夾一次，ESS 以最終權重計。
+    w = np.clip(w, 0.0, w_max)
     ess = float(w.sum() ** 2 / max(1e-12, float((w ** 2).sum())) / a.size)
     return w, ess
 
@@ -1073,6 +1077,17 @@ def _validate_arrays(arrays) -> bool:
             and arrays["opp_b"].shape == (n,) + _STATE_SHAPES[3]
             and arrays["pi"].shape == (n, _ACTION_SIZE)):
             return False
+        # 線AX254：dtype 型別守衛——load 路徑原只驗值域，
+        # bool/str/complex 陣列經 astype 靜默捏造（complex
+        # 丟虛部、字串數字解析、bool act 變 0/1 動作），
+        # 繞過線D36 寫入端型別守衛（act float64 舊檔相容
+        # 線B26 dtype 正規化，整數值由下方 floor 檢查）。
+        for _k in ("g", "hand", "my_b", "opp_b", "pi", "target"):
+            if np.asarray(arrays[_k]).dtype.kind not in "iuf":
+                return False
+        if "act" in arrays and np.asarray(
+                arrays["act"]).dtype.kind not in "iuf":
+            return False
         f = {k: arrays[k].astype(np.float32) for k in
              ("g", "hand", "my_b", "opp_b", "pi", "target")}
         # 線B28：act（若有）須為合法動作索引且非保留槽
@@ -1102,11 +1117,12 @@ def _sanitize_cumulative(value, fallback: int) -> int:
     """cumulative_added 防呆：非數值/負值/非有限回 fallback
     （現存樣本數），避免損壞 meta 使 append 拋錯卡死或
     訓練門檻永遠達不到。"""
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return max(0, int(fallback))
-    if not math.isfinite(v) or v < 0:
+    # 線AX254：bool/字串數字原解析捏造累積數（"999999"
+    # 灌水繞過 512 門檻、True 變 1），與全檔嚴格型別
+    # 慣例不一致；天文數字（1e30）亦視同損壞回 fallback。
+    v = _strict_float(value)
+    if v is None or not math.isfinite(v) or v < 0 \
+            or v > 10 ** 15:
         return max(0, int(fallback))
     return int(v)
 

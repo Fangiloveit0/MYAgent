@@ -22,7 +22,7 @@ class TestG25(unittest.TestCase):
         self.assertEqual(trig("手牌中：自己的回合結束時，抽1張牌。"),
                          (["hand_end_of_turn"], False))
         self.assertEqual(trig("手牌中，自己的回合開始時，抽1張牌。")[0],
-                         ["unsupported"])
+                         ["hand_start_of_turn"])  # 線AT254 已建模
         self.assertEqual(trig("手牌中，當自己的從者進入戰場時，抽1張牌。"),
                          (["hand_ally_entered"], False))
         self.assertEqual(trig("手牌中，當自己使用卡片時，抽1張牌。"),
@@ -31,7 +31,7 @@ class TestG25(unittest.TestCase):
                          (["hand_amulet_act"], False))
         # sim 無 hand spell/fusion 監視：安全抑制不誤歸場上
         self.assertEqual(trig("手牌中自己使用法術時，抽1張牌。")[0],
-                         ["unsupported"])
+                         ["hand_spell_played"])  # 線AT254 已建模
         self.assertEqual(trig("手牌中，當自己進行融合時，抽1張牌。")[0],
                          ["unsupported"])
         self.assertEqual(trig("手牌中，敵方的回合結束時，抽1張牌。")[0],

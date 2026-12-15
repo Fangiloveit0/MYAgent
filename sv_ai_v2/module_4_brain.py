@@ -802,43 +802,48 @@ class _DeterminizedTree:
                     "MCTS 擴展 logits 維度不足："
                     f"shape{logits_arr.shape}，合法動作最大索引 "
                     f"{int(legal.max())}（ACTION_SIZE={ACTION_SIZE}）")
-            legal_logits = logits_arr[legal]
-            # 線C14：非有限 logits 原 softmax 全 NaN 先驗，
-            # PUCT 分數 NaN 使選擇恆取第一子節點。+Inf 動作
-            # 均分質量、NaN/-Inf 質量 0、全非有限退均勻。
-            pos_inf = np.isposinf(legal_logits)
-            finite = np.isfinite(legal_logits)
-            if pos_inf.any():
-                probs = pos_inf.astype(np.float64)
-                probs /= probs.sum()
-            elif finite.any():
-                shifted = np.where(
-                    finite,
-                    legal_logits - legal_logits[finite].max(),
-                    -np.inf)
-                probs = np.exp(shifted)
-                probs /= probs.sum()
+            # 線AR254：合法子集通常僅數十個，numpy 小陣列
+            # 多次分派（isposinf/isfinite/where/exp/sum）開銷
+            # 遠大於運算本身（量測約 70us vs 純 Python 24us，
+            # 每 Alt+S 約 1120 葉）。改純 Python softmax，
+            # 語意逐項相同：線C14 非有限處理（+Inf 動作均分
+            # 質量、NaN/-Inf 質量 0、全非有限退均勻）。
+            vals = [float(logits_arr[a]) for a in legal]
+            n_pos_inf = sum(1 for v in vals if v == math.inf)
+            if n_pos_inf:
+                probs = [1.0 / n_pos_inf if v == math.inf
+                         else 0.0 for v in vals]
             else:
-                probs = np.full(len(legal), 1.0 / len(legal))
+                finite_vals = [v for v in vals
+                               if math.isfinite(v)]
+                if finite_vals:
+                    peak = max(finite_vals)
+                    exps = [math.exp(v - peak)
+                            if math.isfinite(v) else 0.0
+                            for v in vals]
+                    total = sum(exps)
+                    probs = [e / total for e in exps]
+                else:
+                    probs = [1.0 / len(vals)] * len(vals)
             if node is self.root:
                 # Step41A：僅根節點展開時混 Dirichlet 噪聲
                 # （訓練專用，預設 alpha=epsilon=0 時
                 # apply_dirichlet_noise 原樣回傳且不消耗 rng；
                 # 非根節點先驗恆為模型輸出，AlphaZero 語意）。
-                probs = apply_dirichlet_noise(
+                probs = [float(p) for p in apply_dirichlet_noise(
                     probs, self.dirichlet_alpha,
-                    self.dirichlet_epsilon, rng=self._rng)
+                    self.dirichlet_epsilon, rng=self._rng)]
             # 線C14：擴展不變量——先驗有限、非負、總和 1
             # （噪聲 rng 異常回傳亦不污染子節點）。
-            probs = np.asarray(probs, dtype=np.float64)
-            probs = np.where(np.isfinite(probs),
-                             np.maximum(probs, 0.0), 0.0)
-            if probs.sum() <= 0:
-                probs = np.full(len(legal), 1.0 / len(legal))
+            probs = [p if math.isfinite(p) and p > 0.0 else 0.0
+                     for p in probs]
+            total = sum(probs)
+            if total <= 0:
+                probs = [1.0 / len(legal)] * len(legal)
             else:
-                probs = probs / probs.sum()
+                probs = [p / total for p in probs]
             for a, prob in zip(legal, probs):
-                node.children[int(a)] = MCTSNode(float(prob))
+                node.children[int(a)] = MCTSNode(prob)
         if self.sims_done == 0:
             self.root_val = value
         self._backprop(path, value, sim.active)

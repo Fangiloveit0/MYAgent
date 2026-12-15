@@ -332,8 +332,11 @@ class TestChoose(unittest.TestCase):
     def test_choose_two_flagged(self):
         comp = C("選擇2個模式：抽1張牌；回復自己的主戰者3點生命；"
                  "或給予敵方主戰者2點傷害。")
-        self.assertTrue(comp["needs_llm"])
+        # 線AO254：choose_pick=2 建模，不再 needs_llm
+        self.assertFalse(comp["needs_llm"])
         self.assertEqual(len(comp["branches"]), 3)
+        self.assertTrue(all(b.get("choose_pick") == 2
+                            for b in comp["branches"]))
 
     def test_keyword_choice(self):
         comp = C(f"入場曲 選擇1個自己的從者，使其獲得{L}突進{R}"

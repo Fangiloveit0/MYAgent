@@ -25,11 +25,12 @@ class TestD16(unittest.TestCase):
         self.assertFalse(r["needs_llm"])
 
     def test_temporary_steal_needs_llm_not_permanent(self):
+        # 線AD254：sim 已有歸還機制，改編 duration 暫奪
         r = _compile("直到回合結束為止，奪取1個敵方從者的操控權。")
-        self.assertTrue(r["needs_llm"])
-        self.assertFalse(any(
-            a["action_type"] == "steal_follower"
-            for b in r["branches"] for a in b["actions"]))
+        self.assertFalse(r["needs_llm"])
+        a = r["branches"][0]["actions"][0]
+        self.assertEqual(a["action_type"], "steal_follower")
+        self.assertEqual(a["duration"], "until_end_of_turn")
 
     def test_steal_clears_granted_branches(self):
         e = SVHeadlessEnv([], [], seed=16)

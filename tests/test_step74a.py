@@ -75,17 +75,21 @@ class TestChooseModes(unittest.TestCase):
                             for br in r["branches"]))
 
     def test_choose_two_flagged_partial(self):
+        # 線AO254：任選2項以 choose_pick=2 建模，不再標
+        # partial/needs_llm（sim 逐項選取執行）
         for text in ("入場曲 任選2項：抽2張牌、"
                      "給予敵方主戰者3點傷害、回復自己的主戰者3點生命。",
                      "入場曲 選擇2項：抽2張牌、"
                      "給予敵方主戰者3點傷害、回復自己的主戰者3點生命。"):
             r = C(text)
-            self.assertTrue(r["needs_llm"], text)
+            self.assertFalse(r["needs_llm"], text)
             self.assertEqual(len(r["branches"]), 3, text)
             self.assertTrue(all(br["choose_group"] > 0
                                 for br in r["branches"]), text)
-            self.assertTrue(all(br.get("partial")
+            self.assertTrue(all(br.get("choose_pick") == 2
                                 for br in r["branches"]), text)
+            self.assertFalse(any(br.get("partial")
+                                 for br in r["branches"]), text)
 
 
 class TestConditions(unittest.TestCase):

@@ -113,7 +113,8 @@ _CONDITION_ZH = {
     "overflow": "覺醒", "super_evolved_state": "已超進化",
     "spellboost": "魔力增幅", "evidence": "證據",
     "rally": "連携", "fusion": "融合", "threshold": "門檻",
-    "enhance": "爆能強化", "faith": "信仰", "skybound": "奧義",
+    "enhance": "爆能強化", "enhance_below": "未爆能至該段（改為型基礎段）",
+    "faith": "信仰", "skybound": "奧義",
     "rally_this_turn": "本回合連携",
     "target_is_my_amulet": "指定目標為自己的護符卡",
     # --- Step99E 新增 ---

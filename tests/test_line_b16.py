@@ -26,7 +26,7 @@ class TestB16(unittest.TestCase):
     def test_hand_triggers(self):
         self.assertEqual(trig("手牌中自己的回合結束時，抽1張牌。"), ["hand_end_of_turn"])
         self.assertEqual(trig("手牌中，自己的回合結束時，抽1張牌。"), ["hand_end_of_turn"])
-        self.assertEqual(trig("手牌中自己的回合開始時，抽1張牌。"), ["unsupported"])
+        self.assertEqual(trig("手牌中自己的回合開始時，抽1張牌。"), ["hand_start_of_turn"])  # 線AT254 已建模
         self.assertEqual(trig("手牌中自己的從者進化時，抽1張牌。"), ["hand_ally_evolved"])
     def test_misc(self):
         self.assertEqual(trig("交戰時，抽1張牌。"), ["clash"])

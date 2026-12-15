@@ -2417,6 +2417,45 @@ SANDBOX_PARAMS_DEFAULTS = {
     "policy": "模型（預設）",
 }
 
+SANDBOX_PARAMS_SETTINGS_PREFIX = "sandbox/params/"
+
+
+def sanitize_sandbox_params(raw) -> dict:
+    """線AV254：沙盒參數還原逐欄驗證（純函式）。
+
+    保存值可能來自舊版/手改 QSettings，非法欄位只退回該欄
+    預設、不整組丟棄；合法值正規化為 UI 顯示字串。
+    """
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(SANDBOX_PARAMS_DEFAULTS)
+    try:
+        hours = float(str(raw.get("hours", "")).strip())
+        if math.isfinite(hours) and hours > 0:
+            out["hours"] = ("%g" % hours)
+    except (TypeError, ValueError):
+        pass
+    for key, lo, hi in (("games_per_agent", 1, None),
+                        ("agents_per_class",
+                         SANDBOX_AGENTS_PER_CLASS_RANGE[0],
+                         SANDBOX_AGENTS_PER_CLASS_RANGE[1])):
+        try:
+            value = int(str(raw.get(key, "")).strip())
+        except (TypeError, ValueError):
+            continue
+        if value >= lo and (hi is None or value <= hi):
+            out[key] = str(value)
+    try:
+        out["workers"] = format_workers(
+            parse_workers(raw.get("workers")))
+    except (TypeError, ValueError):
+        pass
+    policy = str(raw.get("policy") or "").strip()
+    if policy in ("模型（預設）", "model"):
+        out["policy"] = "模型（預設）"
+    elif policy in ("貪婪", "heuristic"):
+        out["policy"] = "貪婪"
+    return out
+
 
 def sandbox_params_backup_payload(hours, games, agents, workers,
                                   policy, workers_value=None,
@@ -3566,17 +3605,66 @@ class SandboxPieChart(QWidget):
 
 REPLAY_DIALOG_DEFAULT_SIZE = (960, 640)  # Step120 預設較小
 REPLAY_DIALOG_MIN_SIZE = (640, 480)
+# 線AJ254：Nai 要求回放畫面比例固定、無右邊滾輪、步進不跳。
+# 彈窗固定 10:7 尺寸（不再記憶/拖拉），戰場不進 QScrollArea，
+# 每列固定高度預留（banner/delta/紋章列恆存在），內容多寡
+# 不再改變版面幾何。
+REPLAY_DIALOG_FIXED_SIZE = (1260, 882)
+REPLAY_BOARD_ROW_HEIGHTS = {
+    "title": 26, "action": 32, "banner": 34, "delta": 26,
+    "leader": 56, "hand": 68, "board": 68, "emblem": 36,
+    "center": 24,
+}
+# 線AV254：保存尺寸無上限時，換螢幕/最大化後還原會超出
+# 可視區造成捲軸與版面跳動；夾上限（還原時再以螢幕可用
+# 區收斂，見 _restored_size）。
+REPLAY_DIALOG_MAX_SIZE = (2560, 1600)
 REPLAY_DIALOG_SETTINGS_KEY = "replayDialog/size"
 
 
-def clamp_replay_dialog_size(width, height):
-    """彈窗尺寸夾在最小值以上（純函式，可單測）。"""
+def clamp_replay_dialog_size(width, height,
+                             max_width=None, max_height=None):
+    """彈窗尺寸夾在最小/最大之間（純函式，可單測）。"""
     try:
         w, h = int(width), int(height)
     except Exception:
         return REPLAY_DIALOG_DEFAULT_SIZE
-    return (max(REPLAY_DIALOG_MIN_SIZE[0], w),
-            max(REPLAY_DIALOG_MIN_SIZE[1], h))
+    cap_w = REPLAY_DIALOG_MAX_SIZE[0]
+    cap_h = REPLAY_DIALOG_MAX_SIZE[1]
+    try:
+        if max_width:
+            cap_w = min(cap_w, int(max_width))
+        if max_height:
+            cap_h = min(cap_h, int(max_height))
+    except Exception:
+        pass
+    return (min(max(REPLAY_DIALOG_MIN_SIZE[0], w),
+                max(REPLAY_DIALOG_MIN_SIZE[0], cap_w)),
+            min(max(REPLAY_DIALOG_MIN_SIZE[1], h),
+                max(REPLAY_DIALOG_MIN_SIZE[1], cap_h)))
+
+
+def parse_replay_dialog_size(value):
+    """QSettings 保存尺寸解析（純函式）：QSize/序列/
+    "960x640" 字串/dict 皆可，無法解析回 None。"""
+    try:
+        if value is None:
+            return None
+        if hasattr(value, "width") and hasattr(value, "height"):
+            return clamp_replay_dialog_size(
+                value.width(), value.height())
+        if isinstance(value, dict):
+            return clamp_replay_dialog_size(
+                value.get("width"), value.get("height"))
+        if isinstance(value, str):
+            parts = re.split(r"[xX,\s]+", value.strip())
+            parts = [p for p in parts if p]
+            if len(parts) != 2:
+                return None
+            return clamp_replay_dialog_size(parts[0], parts[1])
+        return clamp_replay_dialog_size(value[0], value[1])
+    except Exception:
+        return None
 
 
 class ReplayPlayerDialog(QDialog if QDialog is not None else object):
@@ -3599,33 +3687,38 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
         try:
             self.setObjectName("replayDialog")
             self.setWindowTitle("對局回放（彈窗）")
-            self.setMinimumSize(*REPLAY_DIALOG_MIN_SIZE)
-            self.setSizeGripEnabled(True)  # 可拖拉縮放
-            self.resize(*self._restored_size())
+            # 線AJ254：固定尺寸/比例，禁用拖拉縮放
+            self.setFixedSize(*REPLAY_DIALOG_FIXED_SIZE)
+            self.setSizeGripEnabled(False)
         except Exception:
             pass
         layout = QVBoxLayout()
+        try:
+            layout.setContentsMargins(12, 12, 12, 12)
+            layout.setSpacing(8)
+        except Exception:
+            pass
         self.board_widget = QWidget()
         self.board_widget.setObjectName("gameBoard")
         self.board_layout = QVBoxLayout()
+        try:
+            self.board_layout.setContentsMargins(10, 8, 10, 8)
+            self.board_layout.setSpacing(4)
+        except Exception:
+            pass
         self.board_widget.setLayout(self.board_layout)
-        # Step120 內容隨視窗縮放：戰場進捲動區，小視窗不溢出
+        # 線AJ254：不使用 QScrollArea（無右邊滾輪）；固定列高
+        # 使戰場總高恆定，步進/動畫影格不跳版。
         self.board_scroll = None
-        if QScrollArea is not None:
-            try:
-                scroll = QScrollArea()
-                scroll.setWidgetResizable(True)
-                scroll.setWidget(self.board_widget)
-                self.board_scroll = scroll
-                layout.addWidget(scroll, 1)
-            except Exception:
-                self.board_scroll = None
-        if self.board_scroll is None:
-            layout.addWidget(self.board_widget, 1)
+        layout.addWidget(self.board_widget, 1)
         self.message_box = QTextEdit()
         try:
             self.message_box.setReadOnly(True)
-            self.message_box.setMaximumHeight(120)
+            # 線AJ254：訊息區固定高度，文字多寡不擠壓戰場
+            self.message_box.setFixedHeight(80)
+            self.message_box.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+                if Qt is not None else 1)
         except Exception:
             pass
         layout.addWidget(self.message_box)
@@ -3705,11 +3798,24 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
         st = self._settings()
         if st is not None:
             try:
-                v = st.value(REPLAY_DIALOG_SETTINGS_KEY)
-                if v is not None:
-                    w = v.width() if hasattr(v, "width") else v[0]
-                    h = v.height() if hasattr(v, "height") else v[1]
-                    return clamp_replay_dialog_size(w, h)
+                size = parse_replay_dialog_size(
+                    st.value(REPLAY_DIALOG_SETTINGS_KEY))
+                if size is not None:
+                    # 線AV254：不超出目前螢幕可用區，避免還原
+                    # 後視窗溢出、捲軸出現與版面跳動。
+                    try:
+                        screen = QApplication.primaryScreen() \
+                            if QApplication is not None else None
+                        geo = screen.availableGeometry() \
+                            if screen is not None else None
+                        if geo is not None:
+                            return clamp_replay_dialog_size(
+                                size[0], size[1],
+                                max_width=geo.width(),
+                                max_height=geo.height())
+                    except Exception:
+                        pass
+                    return size
             except Exception:
                 pass
         return REPLAY_DIALOG_DEFAULT_SIZE
@@ -3836,7 +3942,7 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
                                     scaled_animation_ms)
         view = replay_board_view(self.replay, self.index)
         self.panel._render_sandbox_board(
-            view, layout=self.board_layout)
+            view, layout=self.board_layout, fixed_rows=True)
         try:
             self.message_box.setPlainText(
                 format_replay_step(self.replay, self.index))
@@ -3871,7 +3977,7 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
                 self.panel._replay_anim_frame = (
                     None if frame["phase"] == "settle" else frame)
                 self.panel._render_sandbox_board(
-                    view, layout=self.board_layout)
+                    view, layout=self.board_layout, fixed_rows=True)
                 if frame["duration_ms"] > 0:
                     QTimer.singleShot(
                         scaled_animation_ms(frame["duration_ms"],
@@ -4090,9 +4196,10 @@ class ControlPanel(QWidget):
         return bar
 
     @staticmethod
-    def _workers_selector():
+    def _workers_selector(initial="自動"):
         """worker 數選擇元件：QComboBox（自動/1/2/4/8）；
-        缺席（舊 stub/環境）退回 QLineEdit，預設「自動」。"""
+        缺席（舊 stub/環境）退回 QLineEdit，預設「自動」。
+        線AV254：initial 為保存還原的顯示文字。"""
         if QComboBox is not None:
             combo = QComboBox()
             for label, value in WORKER_OPTIONS:
@@ -4100,9 +4207,15 @@ class ControlPanel(QWidget):
                     combo.addItem(label, value)
                 except Exception:
                     combo.addItem(label)
+            labels = [label for label, _v in WORKER_OPTIONS]
+            if initial in labels:
+                try:
+                    combo.setCurrentIndex(labels.index(initial))
+                except Exception:
+                    pass
             return combo
         edit = QLineEdit()
-        edit.setText("自動")
+        edit.setText(initial or "自動")
         edit.setPlaceholderText("worker 數：自動/1/2/4/8")
         return edit
 
@@ -4128,8 +4241,9 @@ class ControlPanel(QWidget):
             getattr(self, "sandbox_workers_widget", None))
 
     @staticmethod
-    def _sandbox_policy_selector():
-        """沙盒策略選擇（Step78）：模型（預設）/貪婪。"""
+    def _sandbox_policy_selector(initial="模型（預設）"):
+        """沙盒策略選擇（Step78）：模型（預設）/貪婪。
+        線AV254：initial 為保存還原的顯示文字。"""
         if QComboBox is not None:
             combo = QComboBox()
             for label, value in (("模型（預設）", "model"),
@@ -4138,9 +4252,14 @@ class ControlPanel(QWidget):
                     combo.addItem(label, value)
                 except Exception:
                     combo.addItem(label)
+            if initial == "貪婪":
+                try:
+                    combo.setCurrentIndex(1)
+                except Exception:
+                    pass
             return combo
         edit = QLineEdit()
-        edit.setText("模型（預設）")
+        edit.setText(initial or "模型（預設）")
         edit.setPlaceholderText("策略：模型（預設）/貪婪")
         return edit
 
@@ -4162,6 +4281,87 @@ class ControlPanel(QWidget):
             text = str(widget.text() or "")
         return ("heuristic" if "貪婪" in text
                 or text.strip().lower() == "heuristic" else "model")
+
+    # -- 線AV254：沙盒參數保存/還原（QSettings）--------------
+    @staticmethod
+    def _ui_settings():
+        if QSettings is None:
+            return None
+        try:
+            return QSettings("sv_ai_v2", "control_panel")
+        except Exception:
+            return None
+
+    def _load_sandbox_params(self) -> dict:
+        """讀保存的沙盒參數；無保存/損壞逐欄退預設。"""
+        st = self._ui_settings()
+        if st is None:
+            return dict(SANDBOX_PARAMS_DEFAULTS)
+        try:
+            raw = {key: st.value(
+                SANDBOX_PARAMS_SETTINGS_PREFIX + key)
+                for key in SANDBOX_PARAMS_DEFAULTS}
+        except Exception:
+            return dict(SANDBOX_PARAMS_DEFAULTS)
+        return sanitize_sandbox_params(raw)
+
+    def _current_sandbox_params(self) -> dict:
+        def _text(widget):
+            try:
+                return str(widget.text())
+            except Exception:
+                return ""
+        def _selector(widget, default):
+            current_text = getattr(widget, "currentText", None)
+            if callable(current_text):
+                try:
+                    if current_text():
+                        return str(current_text())
+                except Exception:
+                    pass
+            return _text(widget) or default
+        return {
+            "hours": _text(getattr(
+                self, "sandbox_hours_edit", None)),
+            "games_per_agent": _text(getattr(
+                self, "sandbox_games_edit", None)),
+            "agents_per_class": _text(getattr(
+                self, "sandbox_agents_edit", None)),
+            "workers": _selector(getattr(
+                self, "sandbox_workers_widget", None), "自動"),
+            "policy": _selector(getattr(
+                self, "sandbox_policy_widget", None),
+                "模型（預設）"),
+        }
+
+    def _save_sandbox_params(self, params=None):
+        """保存沙盒參數（驗證後寫入；失敗不擋 UI）。"""
+        st = self._ui_settings()
+        if st is None:
+            return False
+        clean = sanitize_sandbox_params(
+            params if params is not None
+            else self._current_sandbox_params())
+        try:
+            for key, value in clean.items():
+                st.setValue(
+                    SANDBOX_PARAMS_SETTINGS_PREFIX + key, value)
+            st.sync()
+            return True
+        except Exception:
+            return False
+
+    def closeEvent(self, event=None):
+        # 線AV254：關閉時保存沙盒參數，下次開啟還原
+        # （啟動/重設時亦保存，異常關閉不遺失已用設定）。
+        try:
+            self._save_sandbox_params()
+        except Exception:
+            pass
+        try:
+            super().closeEvent(event)
+        except Exception:
+            pass
 
     @staticmethod
     def _set_progress(bar, running):
@@ -5559,6 +5759,8 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         header_layout.addWidget(hint)
+        # 線AV254：還原上次保存的沙盒參數（無保存用預設）
+        _saved_params = self._load_sandbox_params()
         control_row = QHBoxLayout()
         control_row.setSpacing(8)
         def _compact(widget, width):
@@ -5577,14 +5779,15 @@ class ControlPanel(QWidget):
         hours_label.setObjectName("hintLabel")
         control_row.addWidget(hours_label)
         self.sandbox_hours_edit = QLineEdit()
-        self.sandbox_hours_edit.setText("8")
+        self.sandbox_hours_edit.setText(_saved_params["hours"])
         self.sandbox_hours_edit.setPlaceholderText("預設 8")
         control_row.addWidget(_compact(self.sandbox_hours_edit, 80))
         games_label = QLabel("每輪每名局數")
         games_label.setObjectName("hintLabel")
         control_row.addWidget(games_label)
         self.sandbox_games_edit = QLineEdit()
-        self.sandbox_games_edit.setText("6")
+        self.sandbox_games_edit.setText(
+            _saved_params["games_per_agent"])
         self.sandbox_games_edit.setPlaceholderText("預設 6")
         control_row.addWidget(_compact(self.sandbox_games_edit, 80))
         agents_label = QLabel("每職業 AI 數量")
@@ -5592,20 +5795,21 @@ class ControlPanel(QWidget):
         control_row.addWidget(agents_label)
         self.sandbox_agents_edit = QLineEdit()
         self.sandbox_agents_edit.setText(
-            str(SANDBOX_AGENTS_PER_CLASS_DEFAULT))
+            _saved_params["agents_per_class"])
         self.sandbox_agents_edit.setPlaceholderText("1-100")
         control_row.addWidget(_compact(self.sandbox_agents_edit, 80))
         workers_label = QLabel("同時打牌 worker 數")
         workers_label.setObjectName("hintLabel")
         control_row.addWidget(workers_label)
-        self.sandbox_workers_widget = self._workers_selector()
+        self.sandbox_workers_widget = self._workers_selector(
+            _saved_params["workers"])
         control_row.addWidget(
             _compact(self.sandbox_workers_widget, 120))
         policy_label = QLabel("推演策略")
         policy_label.setObjectName("hintLabel")
         control_row.addWidget(policy_label)
         self.sandbox_policy_widget = \
-            self._sandbox_policy_selector()
+            self._sandbox_policy_selector(_saved_params["policy"])
         control_row.addWidget(
             _compact(self.sandbox_policy_widget, 140))
         try:
@@ -6678,20 +6882,31 @@ class ControlPanel(QWidget):
     def _hand_card_text(card) -> str:
         text = f"{card.get('cost')}費 {card.get('short_name')}"
         # Step162：從者手牌必標體質（攻/血）；stats_text 缺席
-        # 時以 atk/hp 欄位補（舊 view model 相容）
-        stats = card.get("stats_text") or (
-            f"{card.get('atk')}/{card.get('hp')}"
-            if card.get("type_label") == "從者" else "")
-        if stats:
+        # 時以 atk/hp 欄位補（舊 view model 相容）。
+        # 線L254：體值只認從者——法術/護符即使舊 view 帶
+        # 佔位 stats_text（如 1/1）也不顯示，改標類型；
+        # 護符另標倒數。
+        is_follower = card.get("type_label") == "從者"
+        stats = (card.get("stats_text") or
+                 f"{card.get('atk')}/{card.get('hp')}") \
+            if is_follower else ""
+        if stats and "/" in stats:
             text += f"\n⚔{stats.split('/')[0]} ♥{stats.split('/')[1]}"
         elif card.get("type_label"):
             text += f"\n{card['type_label']}"
+            if card.get("countdown") is not None:
+                text += f"（倒數 {card['countdown']}）"
         return text
 
     def _board_label(self, text, object_name, tooltip=None,
-                     collect=True):
+                     collect=True, fixed_height=None):
         label = QLabel(text)
         label.setObjectName(object_name)
+        if fixed_height:
+            try:
+                label.setFixedHeight(int(fixed_height))
+            except Exception:
+                pass
         try:
             label.setWordWrap(True)
         except Exception:
@@ -6772,13 +6987,22 @@ class ControlPanel(QWidget):
     @staticmethod
     def _amulet_text(amulet) -> str:
         """護符顯示文字（Step112B，A 線 view model 欄位）：
-        倒數為 None 表示無倒數，不顯示、不捏造。"""
+        倒數為 None 表示無倒數，不顯示、不捏造。線B254：
+        證據護符標剩餘證據數（evidence 為 None 不顯示）。"""
         amulet = amulet or {}
         text = (amulet.get("short_name") or amulet.get("name")
                 or "護符")
-        countdown = amulet.get("countdown")
-        if countdown is not None:
-            text += f"（倒數 {countdown}）"
+        # 線L254：倒數/證據/土印攜帶數一併標在場上護符
+        # （如神域的物證（證據 3）），不必只看主戰者計數器。
+        parts = []
+        if amulet.get("countdown") is not None:
+            parts.append(f"倒數 {amulet['countdown']}")
+        if amulet.get("evidence") is not None:
+            parts.append(f"證據 {amulet['evidence']}")
+        if amulet.get("earth_sigils") is not None:
+            parts.append(f"土印 {amulet['earth_sigils']}")
+        if parts:
+            text += f"（{'、'.join(parts)}）"
         return text
 
     @staticmethod
@@ -6801,7 +7025,8 @@ class ControlPanel(QWidget):
             text += f"（倒數 {countdown}）"
         return text
 
-    def _add_player_rows(self, player, hand_first, layout=None):
+    def _add_player_rows(self, player, hand_first, layout=None,
+                         fixed_rows=False):
         """一方版面列：主戰者列/手牌列/場面列（順序依上下方）。
         Step119：layout 可傳彈窗版面，共用同一繪製。"""
         collect = layout is None
@@ -6817,7 +7042,9 @@ class ControlPanel(QWidget):
             self._anim_zone_style(
                 "leader", player.get("index"), None,
                 "leaderBarActive" if player.get("active")
-                else "leaderBar"), collect=collect)
+                else "leaderBar"), collect=collect,
+            fixed_height=(REPLAY_BOARD_ROW_HEIGHTS["leader"]
+                          if fixed_rows else None))
         hand_row = QHBoxLayout()
         if player.get("hand"):
             for hand_index, card in enumerate(player["hand"]):
@@ -6864,7 +7091,9 @@ class ControlPanel(QWidget):
         extra_row = None
         amulets = player.get("amulets") or []
         emblems = player.get("emblems") or []
-        if emblems:
+        # 線AJ254：固定列高模式紋章列恆存在（無紋章預留空列），
+        # 紋章增減不再推擠上下列。
+        if emblems or fixed_rows:
             extra_row = QHBoxLayout()
             for emblem in emblems:
                 _etext = self._emblem_text(emblem)
@@ -6873,6 +7102,9 @@ class ControlPanel(QWidget):
                     _etext if _etext == "紋章"
                     else "紋章：" + _etext,
                     "emblemCard", tooltip=emblem.get("name"), collect=collect))
+            if not emblems:
+                extra_row.addWidget(self._board_label(
+                    "", "boardDelta", collect=collect))
             try:
                 extra_row.addStretch(1)
             except Exception:
@@ -6884,14 +7116,34 @@ class ControlPanel(QWidget):
                 rows.append(extra_row)
             else:
                 rows.insert(1, extra_row)
-        for row in rows:
+        row_heights = ([REPLAY_BOARD_ROW_HEIGHTS["leader"],
+                        REPLAY_BOARD_ROW_HEIGHTS["hand"],
+                        REPLAY_BOARD_ROW_HEIGHTS["board"]]
+                       if hand_first else
+                       [REPLAY_BOARD_ROW_HEIGHTS["board"],
+                        REPLAY_BOARD_ROW_HEIGHTS["hand"],
+                        REPLAY_BOARD_ROW_HEIGHTS["leader"]])
+        if extra_row is not None:
+            row_heights.insert(
+                len(row_heights) if hand_first else 1,
+                REPLAY_BOARD_ROW_HEIGHTS["emblem"])
+        for row, height in zip(rows, row_heights):
             if isinstance(row, QHBoxLayout):
-                layout.addLayout(row)
+                if fixed_rows and QWidget is not None:
+                    holder = QWidget()
+                    try:
+                        holder.setFixedHeight(height)
+                        holder.setLayout(row)
+                    except Exception:
+                        pass
+                    layout.addWidget(holder)
+                else:
+                    layout.addLayout(row)
             else:
                 layout.addWidget(row)
 
     def _render_sandbox_board(self, view, message=None,
-                              layout=None):
+                              layout=None, fixed_rows=False):
         """繪製仿遊戲畫面：對手在上、我方在下，重要訊息即可。
 
         view 為 sandbox_replay.replay_board_view() 結果；
@@ -6910,35 +7162,59 @@ class ControlPanel(QWidget):
                            "即時打一局展示訓練成果。",
                 "boardEmpty", collect=collect))
             return view
+        _fh = (lambda key: REPLAY_BOARD_ROW_HEIGHTS[key]
+               if fixed_rows else None)
         layout.addWidget(self._board_label(
             f"{view.get('title')}｜回合 {view.get('turn')}"
-            f"｜{view.get('position_text')}", "boardTitle", collect=collect))
+            f"｜{view.get('position_text')}", "boardTitle",
+            collect=collect, fixed_height=_fh("title")))
         action = str(view.get("action_text") or "")
         if view.get("finished"):
             action += f"｜對局結束，勝者：{view.get('winner_name')}"
-        layout.addWidget(self._board_label(action, "boardAction", collect=collect))
+        layout.addWidget(self._board_label(
+            action, "boardAction", collect=collect,
+            fixed_height=_fh("action")))
         frame = getattr(self, "_replay_anim_frame", None)
+        # 線AJ254：banner 列恆預留（無 banner 空列），動畫影格
+        # 出現/消失不再推擠戰場。
         if frame and frame.get("banner"):
             layout.addWidget(self._board_label(
-                frame["banner"], "boardBanner", collect=collect))
+                frame["banner"], "boardBanner", collect=collect,
+                fixed_height=_fh("banner")))
+        elif fixed_rows:
+            layout.addWidget(self._board_label(
+                "", "boardDelta", collect=collect,
+                fixed_height=_fh("banner")))
         # Step143：開局留換分列展示（雙方起手/保留/換掉/換入）
         if view.get("mulligan_rows"):
             for _row in view["mulligan_rows"]:
                 layout.addWidget(self._board_label(
-                    _row, "boardMulligan", collect=collect))
-        elif view.get("delta_text"):
+                    _row, "boardMulligan", collect=collect,
+                    fixed_height=_fh("delta")))
+            if fixed_rows and len(view["mulligan_rows"]) < 2:
+                layout.addWidget(self._board_label(
+                    "", "boardDelta", collect=collect,
+                    fixed_height=_fh("delta")))
+        elif view.get("delta_text") or fixed_rows:
             layout.addWidget(self._board_label(
-                view["delta_text"], "boardDelta", collect=collect))
+                view.get("delta_text") or "", "boardDelta",
+                collect=collect, fixed_height=_fh("delta")))
+            if fixed_rows:
+                # 與開局留換 2 列等高預留，步進不跳
+                layout.addWidget(self._board_label(
+                    "", "boardDelta", collect=collect,
+                    fixed_height=_fh("delta")))
         self._add_player_rows(view["top"], hand_first=True,
-                              layout=layout)
+                              layout=layout, fixed_rows=fixed_rows)
         active_name = ("top" if view["top"].get("active")
                        else "bottom")
         layout.addWidget(self._board_label(
             "▲ 對手行動中 ───── 戰場 ─────"
             if active_name == "top" else
-            "───── 戰場 ───── ▼ 我方行動中", "boardCenter", collect=collect))
+            "───── 戰場 ───── ▼ 我方行動中", "boardCenter",
+            collect=collect, fixed_height=_fh("center")))
         self._add_player_rows(view["bottom"], hand_first=False,
-                              layout=layout)
+                              layout=layout, fixed_rows=fixed_rows)
         return view
 
     # -- Step119 倍速/彈窗 --------------------------------------
@@ -7656,6 +7932,8 @@ class ControlPanel(QWidget):
                 "1-100 的整數，同時打牌 worker 數須為"
                 "自動/1/2/4/8")
             return
+        # 線AV254：參數驗證通過即保存，下次開啟還原
+        self._save_sandbox_params()
         self._sandbox_stop = False
         self._sandbox_reset_armed = False
         self.sandbox_reset_btn.setText("重置沙盒")
@@ -7820,6 +8098,8 @@ class ControlPanel(QWidget):
                         defaults["workers"])
         _reset_selector(getattr(self, "sandbox_policy_widget", None),
                         defaults["policy"])
+        # 線AV254：重設亦保存，否則下次開啟又還原舊參數
+        self._save_sandbox_params(defaults)
         message = (f"沙盒參數已重設為預設值（時長 {defaults['hours']} "
                    f"小時、每輪每名 {defaults['games_per_agent']} 局、"
                    f"每職業 {defaults['agents_per_class']} 名、"

@@ -63,7 +63,8 @@ class TestTutorDraw(unittest.TestCase):
         self.assertEqual([c["name"] for c in env.burned_cards[0]],
                          ["檢索目標"])
         self.assertEqual(env.decks[0], [])
-        self.assertEqual(env.drawn_this_turn[0], 0)
+        # 線AB254：燒牌計入本回合抽牌（貪婪含滿手破壞）
+        self.assertEqual(env.drawn_this_turn[0], 1)
 
     def test_add_to_hand_tutor_not_draw(self):
         env = _env()

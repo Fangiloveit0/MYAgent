@@ -7,7 +7,9 @@ from config import (ACTION_SIZE, ENGAGE_ACTION_BASE,
                     ROI_MAP, board_slot_boxes)
 from module_1_database import CardDatabase
 from token_stats import lookup_token
-from effect_overrides import apply_override, find_override_by_name
+from effect_overrides import (apply_override,
+                              find_override_by_name,
+                              load_overrides)
 from mulligan import mulligan_replace_indices
 
 # Step111E：回合上限（訓練用人工上限，非官方規則——官方無回合
@@ -76,6 +78,43 @@ AMULET_SUMMON_MAP = {
                      {"action_type": "dmg_face",
                       "target": "opp_leader", "value": 3}]}]}},
 }
+
+
+# 線N254：具名生成/召喚護符本體 effects 查表快取（mtime 失效）。
+# 原 summon amulet 只認 AMULET_SUMMON_MAP 4 張、_generated_card
+# 護符只認神域的物證，其餘具名護符（魔女的鍊金釜/海蝕三叉戟/
+# 理想鄉‧尼坎赫亞等策動護符）生成後 branches=[]、target_mode
+# 遺失，legal_mask 永遠不給策動槽。override 本體條目即身分來源。
+_AMULET_OVERRIDE_CACHE = {"mtime": None, "index": {}}
+
+
+def _override_amulet_effects(name):
+    """依卡名查 override 本體 effects（deepcopy），無則 None。"""
+    if not name:
+        return None
+    import os as _os
+    from effect_overrides import OVERRIDES_PATH, normalize_name
+    try:
+        mtime = _os.path.getmtime(OVERRIDES_PATH)
+    except OSError:
+        return None
+    if _AMULET_OVERRIDE_CACHE["mtime"] != mtime:
+        index = {}
+        for entry in load_overrides():
+            if entry.get("mode", "replace") != "replace":
+                continue
+            for n in entry.get("names") or []:
+                index.setdefault(normalize_name(n), entry)
+        _AMULET_OVERRIDE_CACHE.update(mtime=mtime, index=index)
+    entry = _AMULET_OVERRIDE_CACHE["index"].get(normalize_name(name))
+    if entry is None:
+        return None
+    effects = copy.deepcopy(entry.get("effects") or {})
+    effects.setdefault("target_mode", "none")
+    effects.setdefault("keywords", [])
+    effects.setdefault("is_earth_sigil", False)
+    effects.setdefault("branches", [])
+    return effects
 
 # Step 17：咒術增幅機制判定快取。_effective_cost 在 legal mask /
 # encode 熱路徑反覆呼叫，原本每次掃 effects_v2 branches。
@@ -284,6 +323,7 @@ class Follower:
         # Step72B：沉默（失去所有能力）與本回合進場（突進/疾馳
         # 被沉默或變身後重算攻擊權用）
         "silenced", "entered_this_turn", "temp_silence_state",
+        "silence_gen",  # 線U254 沉默世代（進化分支結算中再沉默判定）
         "attacked_this_turn",  # Step74 攻擊刷新防護
         # 線A226：進場當回合進化授予的攻擊敵從者權
         # （進化系統規則，非疾馳/突進關鍵字；沉默或
@@ -327,6 +367,9 @@ class Follower:
         # 複本互相擋下）；clone 複製跟隨、持有者回合開始
         # 清空、新實例（複製/變身/回手重打）重新計算。
         "once_used_branches",
+        # 線AD254：暫時奪取歸還方（None=非暫奪；回合結束
+        # 仍在奪取方場上時歸還此方，狀態保留同實例）
+        "temp_steal_return_to",
     )
 
     def __init__(self, card: dict, summon_sick: bool = True):
@@ -400,12 +443,14 @@ class Follower:
             "vanish_on_leave", card.get("vanish_on_leave", False)))
         self.extra_attack_used = False
         self.silenced = bool(card.get("silenced", False))
+        self.silence_gen = 0
         self.temp_silence_state = None
         self.entered_this_turn = bool(summon_sick)
         self.temp_keywords = []
         self.perm_keywords = []
         self.lost_keywords = []  # Step199：卡面常駐已失去
         self.once_used_branches = set()  # Step184
+        self.temp_steal_return_to = None  # 線AD254
         self.temp_buffs = []
         # Step103 A1：到敵方回合結束為止的暫時關鍵字（見 apply_keyword）
         self.temp_keywords_opp_end = []
@@ -884,6 +929,8 @@ class Follower:
                 getattr(self, "lost_keywords", []))
             self.temp_silence_state["_track"] = _track
         self.silenced = True
+        self.silence_gen = int(getattr(
+            self, "silence_gen", 0) or 0) + 1  # 線U254
         self.ward = self.bane = self.drain = False
         self.ambush = self.intimidate = self.barrier = False
         self.untargetable = self.immune_damage = False
@@ -984,6 +1031,7 @@ class Follower:
             f.vanish_on_leave = self.vanish_on_leave
             f.entered_recorded = self.entered_recorded
             f.silenced = self.silenced
+            f.silence_gen = self.silence_gen
             f.entered_this_turn = self.entered_this_turn
             f.attacked_this_turn = self.attacked_this_turn
             f.evo_attack_this_turn = self.evo_attack_this_turn
@@ -994,6 +1042,7 @@ class Follower:
             f.ignore_ward = self.ignore_ward
             f.light_rune = self.light_rune
             f.vanish_at_own_turn_end = self.vanish_at_own_turn_end
+            f.temp_steal_return_to = self.temp_steal_return_to
             # Step99E：授予分支深複製跟隨（分支 dict 含 actions
             # 巢狀 list；淺複製會使兩分支共用同一 dict，
             # 一方授予/沉默改寫污染另一方）。
@@ -1066,6 +1115,8 @@ class Follower:
             f.entered_recorded = getattr(
                 self, "entered_recorded", False)
             f.silenced = getattr(self, "silenced", False)
+            f.silence_gen = int(getattr(
+                self, "silence_gen", 0) or 0)
             f.entered_this_turn = getattr(
                 self, "entered_this_turn", False)
             f.attacked_this_turn = getattr(
@@ -1082,6 +1133,8 @@ class Follower:
             f.light_rune = getattr(self, "light_rune", False)
             f.vanish_at_own_turn_end = getattr(
                 self, "vanish_at_own_turn_end", False)
+            f.temp_steal_return_to = getattr(
+                self, "temp_steal_return_to", None)
             # Step108A：同 try 分支，空清單免 deepcopy。
             _gb = getattr(self, "granted_branches", [])
             f.granted_branches = copy.deepcopy(_gb) if _gb else []
@@ -1535,6 +1588,8 @@ _KNOWN_METRICS = frozenset({
     "my_ep", "my_sep", "opp_ep", "opp_sep",
     # 線C36：敵方信仰/連擊計數（原無 metric，compile 誤讀自己）
     "opp_faith_count", "opp_combo_count",
+    # 線X254：敵方連携/敵方本回合連携（原無 metric，compile 誤讀自己）
+    "opp_rally_count", "opp_rally_this_turn",
 })
 
 
@@ -1552,7 +1607,8 @@ class SVHeadlessEnv:
         # Step22: rng（隨機目標/棄牌，determinized 語意：clone 複製
         # rng 狀態，同一搜尋分支的隨機結果一致）、WB 計數器與
         # 策動待觸發佇列、主戰者生命上限。預設值皆為舊行為。
-        "rng", "max_hp_leader", "evidence_count", "rally_count",
+        "rng", "max_hp_leader", "leader_barrier",
+        "evidence_count", "rally_count",
         "fusion_count", "fusion_cost_sum", "pending_act", "_trigger_depth",
         # Step23 Gemini 修正欄位（Step25E 自 step23 移植）
         "pp_lock_next", "rally_this_turn", "drawn_this_turn",
@@ -1634,6 +1690,11 @@ class SVHeadlessEnv:
         self.rng = FastRNG(
             seed if seed is not None else random.getrandbits(64))
         self.max_hp_leader = [20, 20]
+        # 線AL254：主戰者屏障（GameWith 屏障定義含主戰者：
+        # 下一次傷害變0後失去、不可疊加）。現行覆寫無授予
+        # 卡，狀態先承載供 gain_keyword target=leader 使用；
+        # 觀測編碼未含（契約32不動，整合時留意）。
+        self.leader_barrier = [False, False]
         # Step136：證據是場上證據護符攜帶的證據數，不是
         # 每回合累積的計數器；開局場上無證據護符，故為 0。
         # evidence_count 僅為場上實體的同步快取（感知快照
@@ -1875,6 +1936,8 @@ class SVHeadlessEnv:
         # 複製，從不原地改寫），免每次 clone 配置預設 list/set/dict。
         _z, _f, _e = (0, 0), (False, False), ([], [])
         env.max_hp_leader = list(getattr(self, "max_hp_leader", (20, 20)))
+        env.leader_barrier = list(getattr(
+            self, "leader_barrier", _f))
         env.evidence_count = list(getattr(self, "evidence_count", _z))
         env.rally_count = list(getattr(self, "rally_count", _z))
         env.fusion_count = list(getattr(self, "fusion_count", _z))
@@ -1982,6 +2045,7 @@ class SVHeadlessEnv:
             self.rng = FastRNG(random.getrandbits(64))
         for attr, default in (
                 ("max_hp_leader", [20, 20]),
+                ("leader_barrier", [False, False]),
                 ("evidence_count", [0, 0]),
                 ("rally_count", [0, 0]),
                 ("rally_this_turn", [0, 0]),
@@ -2089,6 +2153,10 @@ class SVHeadlessEnv:
             return int(self.rally_count[p])
         if name == "rally_this_turn":
             return int(getattr(self, "rally_this_turn", [0, 0])[p])
+        if name == "opp_rally_count":
+            return int(self.rally_count[opp])
+        if name == "opp_rally_this_turn":
+            return int(getattr(self, "rally_this_turn", [0, 0])[opp])
         if name == "drawn_this_turn":
             return int(getattr(self, "drawn_this_turn", [0, 0])[p])
         if name == "fusion_count":
@@ -2583,6 +2651,20 @@ class SVHeadlessEnv:
                 return self.cur_pp[p] >= thresh
             return bool(card) and self.cur_pp[p] + \
                 self._effective_cost(card) >= thresh
+        if ctype == "enhance_below":
+            # 線F254：爆能「改為」型互斥基礎段——未付到
+            # threshold 段才發動，爆能段寫全量單段結算
+            # （取代基礎+delta 分段：屏障只擋一段、傷害
+            # 上限以全量判定、致死後不續打新進場者）。
+            # 已鎖定段數（_enhance_tier）優先；無鎖定時以
+            # 打出前 PP 估計（同 enhance 的反面）。
+            tier = (card or {}).get("_enhance_tier")
+            if tier is not None:
+                return int(tier or 0) < thresh
+            if static_cost:
+                return self.cur_pp[p] < thresh
+            return bool(card) and self.cur_pp[p] + \
+                self._effective_cost(card) < thresh
         if ctype == "faith":
             return getattr(self, "faith_count", [0, 0])[p] >= thresh
         if ctype == "skybound":
@@ -2774,8 +2856,17 @@ class SVHeadlessEnv:
         hit = _SPELLBOOST_MECHANIC_CACHE.get(id(branches))
         if hit is not None and hit[0] is branches:
             return hit[1]
+        # 線AP254：X 成長型（暴風噴射：base_value +
+        # value_source=spellboost_count）無門檻條件、無
+        # hand_spellboost 觸發，原判定無增幅機制而永不
+        # 累積計數，X 恆為基礎值。讀計數的動作同屬
+        # 【魔力增幅】機制，須累積。
         result = any(
             br.get("condition_type") == "spellboost"
+            or any(a.get("value_source") == "spellboost_count"
+                   or a.get("secondary_source")
+                   == "spellboost_count"
+                   for a in br.get("actions") or [])
             for br in branches)
         if len(_SPELLBOOST_MECHANIC_CACHE) >= 8192:
             _SPELLBOOST_MECHANIC_CACHE.clear()
@@ -2859,6 +2950,32 @@ class SVHeadlessEnv:
                     return int(tpl["cost"])
                 return int(act.get("value", 0) or 0)
         return None
+
+    def _play_cost_preview(self, card: dict, p: int) -> int:
+        """線AC254：打出總付預覽（mask 合法性與 step 扣費共用）。
+
+        爆能費用取代原費用（shadowverse.gg Glossary：Enhance
+        cost replaces normal cost；官方 PP 上限10見
+        shadowverse-wb.com battle 說明）：費用增減不平移
+        爆能總付。舊版 mask 以有效費用擋牌、step 先扣有效
+        費用再於 fanfare 退差額——增費使有效費用高於爆能
+        值時，PP 足付爆能值卻打不出，且結算中途 cur_pp
+        可為負。現預覽即總付：有可付爆能段取最高段值，
+        否則有效費用（變身預判優先，行為不變）。
+        """
+        transformed = self._transformed_play_cost(card, p)
+        if transformed is not None:
+            return transformed
+        tiers = [int(b.get("condition_threshold", 0) or 0)
+                 for b in (card.get("effects_v2") or {}).get(
+                     "branches", [])
+                 if b.get("trigger") == "fanfare"
+                 and b.get("condition_type") == "enhance"
+                 and int(b.get("condition_threshold", 0) or 0)
+                 <= self.cur_pp[p]]
+        if tiers:
+            return max(tiers)
+        return self._effective_cost(card)
 
     @staticmethod
     def _follower_cost(f) -> int:
@@ -3484,6 +3601,7 @@ class SVHeadlessEnv:
         if fire_triggers:
             self.execute_compiled_branches(
                 card, trigger="banished", owner=side)
+            self._fire_left_field(side, card)
             self._fire_board_triggers(
                 side, "ally_card_vanished", context_card=card)
             self._fire_board_triggers(
@@ -3503,6 +3621,20 @@ class SVHeadlessEnv:
         非證據護符滿場回 None。回傳新實體 dict。
         """
         self._ensure_state()
+        # 線K254：倒數身分統一在此補齊——呼叫端未傳倒數時
+        # 由卡本體推導（原 fanfare 補登記路徑漏傳，倒數
+        # 護符永不遞減）；實體倒數寫回卡本體原始值，使
+        # 回手重打/已破壞池複本召喚不遺失倒數（實體遞減
+        # 不回寫，卡上恆為印刷倒數）。
+        if countdown is None:
+            countdown = self._card_countdown(card)
+        if countdown is not None:
+            if card.get("countdown") is None:
+                card["countdown"] = countdown
+            _v2 = card.get("effects_v2")
+            if isinstance(_v2, dict) and \
+                    _v2.get("countdown") is None:
+                _v2["countdown"] = countdown
         is_evidence = self._is_evidence_card(card)
         # Step137：土之印與證據同理——護符實體攜帶數量，
         # 新土之印護符進場使舊者消失並合計（官方土之印
@@ -3547,6 +3679,7 @@ class SVHeadlessEnv:
             for old_card in banished_cards:
                 self.execute_compiled_branches(
                     old_card, trigger="banished", owner=side)
+                self._fire_left_field(side, old_card)
                 self._fire_board_triggers(
                     side, "ally_card_vanished",
                     context_card=old_card)
@@ -3772,9 +3905,7 @@ class SVHeadlessEnv:
             if card.get("unusable") or \
                     (card.get("effects_v2") or {}).get("unusable"):
                 continue
-            _cost_preview = self._transformed_play_cost(card, p)
-            if (_cost_preview if _cost_preview is not None
-                    else self._effective_cost(card)) > _cur_pp:
+            if self._play_cost_preview(card, p) > _cur_pp:
                 continue
             # Step 24/174: 從者/護符同樣佔場上格，滿場完全
             # 不可打出，必須先空出空間（法術/紋章不佔格可打；
@@ -4042,8 +4173,10 @@ class SVHeadlessEnv:
                                  _back)
         else:
             # 融合素材不成為影子（身分留 graveyard_cards
-            # 供參照，不計墓地數量、不入已破壞池）
-            self.graveyard_cards[p].append(mat)
+            # 供參照，不計墓地數量、不入已破壞池）；
+            # 線Z254：標記未計數，回收此身分不扣墓地數
+            self.graveyard_cards[p].append(
+                {**mat, "_graveyard_uncounted": True})
         card["fused_count"] = int(card.get("fused_count", 0)) + 1
         self.fusion_count[p] += 1
         _mat_cost = int(mat.get("cost", 0) or 0)
@@ -4239,10 +4372,25 @@ class SVHeadlessEnv:
                 return card.get("effects", {}).get("draw", 0) > 0
         return False
 
+    def _fire_left_field(self, side, card, self_follower=None):
+        """線AK254：離場時觸發（left_field）。
+
+        官方用語集「場を離れる」：場上卡被破壞/消滅/移動至
+        其他場所而移除；變身不視為離場。相對序（官方未查得
+        同時誘發選序原文，固定近似）：破壞時謝幕曲先、離場
+        後；消失時 banished 先、離場後；回手入手機後分派。
+        沉默守衛由 execute_compiled_branches 統一處理。
+        """
+        if card:
+            self.execute_compiled_branches(
+                card, trigger="left_field", owner=side,
+                self_follower=self_follower)
+
     def _process_vanished(self, side, f):
         self._ensure_state()
         self._last_vanished_opp_follower = \
             self._snapshot_vanished(f)
+        self._fire_left_field(side, f.card_data, f)
         self._fire_board_triggers(
             side, "ally_card_vanished", context_follower=f)
         self._fire_board_triggers(
@@ -4259,6 +4407,7 @@ class SVHeadlessEnv:
         self.execute_compiled_branches(
             f.card_data, trigger="banished",
             owner=side, self_follower=f)
+        self._fire_left_field(side, f.card_data, f)
         self._fire_board_triggers(
             side, "ally_card_vanished", context_follower=f)
         self._fire_board_triggers(
@@ -4271,7 +4420,8 @@ class SVHeadlessEnv:
             self._process_vanished(side, f)
 
     def _cleanup_dead_followers(self, side: int,
-                                _defer_vanish: bool = False):
+                                _defer_vanish: bool = False,
+                                _defer_destroyed_watchers: bool = False):
         alive = []
         dead = []
         for f in self.boards[side]:
@@ -4293,7 +4443,9 @@ class SVHeadlessEnv:
         for f in dead:
             self.graveyard[side] += 1
             self._ensure_state()
-            self.graveyard_cards[side].append(f.card_data)
+            _gy_entry = dict(f.card_data or {})
+            _gy_entry.pop("_graveyard_uncounted", None)
+            self.graveyard_cards[side].append(_gy_entry)
             # Step136：亡者召還池只收「已被破壞的從者」。
             # 此漏斗是唯一破壞離場路徑（戰鬥/效果破壞
             # 皆 hp<=0 後經此清理）；捨棄、融合素材、燒牌、
@@ -4322,9 +4474,12 @@ class SVHeadlessEnv:
         # 再依序發謝幕曲——第一隻謝幕曲的死靈術門檻/亡者召還
         # 須讀得到同批死者（原逐隻登記+發動交錯，門檻少算）。
         for f in dead:
-            # 線H31：謝幕曲已被移除者印刷/授予分支皆不發動
+            # 線H31：謝幕曲已被移除者印刷/授予分支皆不發動；
+            # 線AK254：離場時為不同能力，移除謝幕曲不擋離場，
+            # 且相對序謝幕曲先、離場後。
             if "last_words" in (getattr(f, "lost_keywords", [])
                                 or []):
+                self._fire_left_field(side, f.card_data, f)
                 continue
             self.execute_compiled_branches(
                 f.card_data, trigger="last_words", owner=side,
@@ -4343,8 +4498,27 @@ class SVHeadlessEnv:
                     {"effects_v2": {"branches": _granted}},
                     trigger="last_words", owner=side,
                     self_follower=f, context_follower=f)
+            self._fire_left_field(side, f.card_data, f)
+        # 線AF254：同時破壞分段——雙方謝幕曲全數結算後才
+        # 分派「被破壞時」監視（官方順序：謝幕曲先、其他
+        # 卡被破壞時後）；_cleanup_dead_both 延後此段。
+        if not _defer_destroyed_watchers:
+            self._fire_destroyed_watchers(side, dead)
+        if _vanished:
+            if _defer_vanish:
+                if not hasattr(self, "_pending_vanish"):
+                    self._pending_vanish = []
+                self._pending_vanish.extend(
+                    (side, f) for f in _vanished)
+            else:
+                for f in _vanished:
+                    self._process_vanished(side, f)
+        return dead
+
+    def _fire_destroyed_watchers(self, side, dead):
         # Step22: 我方從者被破壞觸發（倖存者，含謝幕曲新召喚者）；
-        # depth 守衛防連鎖觸發無限遞迴。
+        # depth 守衛防連鎖觸發無限遞迴。結算中離場/死亡的
+        # 監視源不幽靈觸發（場上成員檢查）。
         if dead and self._trigger_depth < 8:
             self._trigger_depth += 1
             try:
@@ -4380,15 +4554,24 @@ class SVHeadlessEnv:
                 self._fire_board_triggers(
                     1 - side, "opp_follower_destroyed",
                     context_follower=_df)
-        if _vanished:
-            if _defer_vanish:
-                if not hasattr(self, "_pending_vanish"):
-                    self._pending_vanish = []
-                self._pending_vanish.extend(
-                    (side, f) for f in _vanished)
-            else:
-                for f in _vanished:
-                    self._process_vanished(side, f)
+
+    def _cleanup_dead_both(self, first_side):
+        """線AF254：雙方同時破壞分段結算。
+
+        順序：回合玩家方謝幕曲→對方謝幕曲→雙方「被破壞
+        時」監視（同序）→消失（破壞先、消失後 Step190）。
+        原逐方 cleanup 使非回合方（side0）謝幕曲先行，且
+        一方監視夾在對方謝幕曲之前。
+        """
+        dead_by_side = {}
+        for side in (first_side, 1 - first_side):
+            dead_by_side[side] = self._cleanup_dead_followers(
+                side, _defer_vanish=True,
+                _defer_destroyed_watchers=True)
+        for side in (first_side, 1 - first_side):
+            self._fire_destroyed_watchers(
+                side, dead_by_side.get(side) or [])
+        self._flush_pending_vanish()
 
     @staticmethod
     def _spellboost_count(card) -> int:
@@ -4607,6 +4790,19 @@ class SVHeadlessEnv:
                 return []
             return [(side, max(cand, key=lambda x: x[1].atk + x[1].hp)[1])]
 
+        def must_pool():
+            # 線AA254：必指限制與 legal mask 對齊——必指者
+            # 存在（未被潛行/光紋封鎖）即限制敵方指定只能
+            # 選必指者，即使必指者不合本動作 filter（費用等）
+            # 亦不得改選其他敵從者（mask 此時無合法敵槽位，
+            # 原執行以 eligible 篩 must 後改選他人不一致）。
+            # 回傳 (限制清單, 其中合 filter 可選者)。
+            _all = [f for f in self.boards[opp]
+                    if getattr(f, "hp", 0) > 0
+                    and getattr(f, "must_be_targeted", False)
+                    and not self._enemy_target_blocked(f)]
+            return _all, [f for f in _all if eligible(f)]
+
         if target == "self":
             if self_follower is not None and (
                     eligible(self_follower)
@@ -4626,26 +4822,24 @@ class SVHeadlessEnv:
             idx = chosen_opp
             if idx is None or idx < 0:
                 idx = t_idx - 2 if 2 <= t_idx <= 6 else -1
-            must = [f for f in self.boards[opp]
-                    if getattr(f, "must_be_targeted", False)
-                    and not self._enemy_target_blocked(f)
-                    and eligible(f)]
+            must_all, must = must_pool()
             got = []
             if 0 <= idx < len(self.boards[opp]):
                 f = self.boards[opp][idx]
                 ok = eligible(f) and not self._enemy_target_blocked(f) \
-                    and (not must or f in must)
+                    and (not must_all or f in must)
                 if ok:
                     got = [(opp, f)]
             elif not strict:
-                got = [(opp, must[0])] if must else best(
-                    self.boards[opp], opp)
+                got = ([(opp, must[0])] if must else
+                       [] if must_all else best(
+                           self.boards[opp], opp))
             # Step70 多指定：其餘名額選最佳合法目標（不重複）
             if count > 1 and got:
                 pool = [f for f in self.boards[opp]
                         if f is not got[0][1] and eligible(f)
                         and not self._enemy_target_blocked(f)
-                        and (not must or f in must)]
+                        and (not must_all or f in must)]
                 pool.sort(key=lambda f: f.atk + f.hp, reverse=True)
                 got += [(opp, f) for f in pool[:count - 1]]
             return got
@@ -4683,13 +4877,10 @@ class SVHeadlessEnv:
                     t_idx - 8 if 8 <= t_idx <= 12 else -1)
             if 0 <= _oi < len(self.boards[opp]):
                 _f = self.boards[opp][_oi]
-                _must = [f for f in self.boards[opp]
-                         if getattr(f, "must_be_targeted", False)
-                         and not self._enemy_target_blocked(f)
-                         and eligible(f)]
+                _must_all, _must = must_pool()
                 if eligible(_f) and not \
                         self._enemy_target_blocked(_f) and (
-                        not _must or _f in _must):
+                        not _must_all or _f in _must):
                     got = [(opp, _f)]
                 else:
                     return []
@@ -4702,22 +4893,24 @@ class SVHeadlessEnv:
                     return []
             if not got:
                 # 無明確索引（非出牌觸發）：最佳敵方、
-                # 次弱我方近似
-                got = best(self.boards[opp], opp)
+                # 次弱我方近似。線AA254：必指者存在時
+                # 啟發式亦只能選必指者（原 best 忽略必指，
+                # 會改選大怪）；必指不合 filter 時敵方無
+                # 合法指定，落到下方我方近似。
+                _must_all, _must = must_pool()
+                got = ([(opp, _must[0])] if _must else
+                       [] if _must_all else best(
+                           self.boards[opp], opp))
             if got:
                 if count > 1:
                     # Step193：多指定後續名額與首名額同封鎖
                     # （潛行/光紋/無法指定、必指優先），原只
                     # 擋 untargetable，潛行者可被指定。
-                    _must = [f for f in self.boards[opp]
-                             if getattr(
-                                 f, "must_be_targeted", False)
-                             and not self._enemy_target_blocked(f)
-                             and eligible(f)]
+                    _must_all, _must = must_pool()
                     pool = [f for f in self.boards[opp]
                             if f is not got[0][1] and eligible(f)
                             and not self._enemy_target_blocked(f)
-                            and (not _must or f in _must)]
+                            and (not _must_all or f in _must)]
                     pool.sort(key=lambda f: f.atk + f.hp,
                               reverse=True)
                     got += [(opp, f) for f in pool[:count - 1]]
@@ -4749,7 +4942,8 @@ class SVHeadlessEnv:
             # 在此直接略過護符實體，不回傳。
             _can_amulet = act.get("action_type") in (
                 "destroy_follower", "destroy_opp_follower",
-                "banish_follower", "bounce_follower")  # 線C5
+                "banish_follower", "bounce_follower",
+                "transform_follower")  # 線C5/AE254 護符變身
 
             def _is_self(kind, obj):
                 if kind == "follower":
@@ -4777,10 +4971,13 @@ class SVHeadlessEnv:
             def _must_followers(side):
                 # Step111B：現行僅以 opp 呼叫；若日後以我方呼叫，
                 # 須改為僅擋 untargetable（潛行／光紋只擋敵方）。
+                # 線AA254：限制清單不以 eligible 篩（與 mask
+                # 對齊，必指不合 filter 時其餘敵實體仍不可選）；
+                # 可選子集由呼叫端以 eligible 再篩。
                 return [f for f in self.boards[side]
-                        if getattr(f, "must_be_targeted", False)
+                        if getattr(f, "hp", 0) > 0
+                        and getattr(f, "must_be_targeted", False)
                         and not self._enemy_target_blocked(f)
-                        and eligible(f)
                         and not _is_self("follower", f)]
 
             def _value(kind, obj):
@@ -4823,11 +5020,18 @@ class SVHeadlessEnv:
                 sides = (opp, p) if target == "chosen_any_card" \
                     else (got[0][0],)
                 pool = []
+                _must_all = _must_followers(opp)
                 for side in sides:
                     ents = [(k, o) for k, o in
                             self._board_entities(side)
                             if all(o is not g[1] for g in got)
-                            and _ent_eligible(k, o)]
+                            and _ent_eligible(k, o)
+                            # 線AA254：補名額同受必指限制
+                            # （原 _fill_count 未查必指，多指定
+                            # 第二名額可改選其他敵實體/護符）
+                            and (side != opp or not _must_all
+                                 or (k == "follower"
+                                     and o in _must_all))]
                     ents.sort(key=lambda x: _value(*x),
                               reverse=(side == opp))
                     pool += [(side, o) for _, o in ents]
@@ -4902,12 +5106,15 @@ class SVHeadlessEnv:
                                     _own_amus,
                                     key=lambda o: _value("amulet", o)))])
                 if target in ("chosen_opp_card", "chosen_any_card"):
-                    _must = _must_followers(opp)
+                    _must_all = _must_followers(opp)
+                    _must = [f for f in _must_all
+                             if _ent_eligible("follower", f)]
                     if _must:
                         return _fill_count([(opp, _must[0])])
-                    _best = _best_entity(opp)
-                    if _best is not None:
-                        return _fill_count([_best])
+                    if not _must_all:
+                        _best = _best_entity(opp)
+                        if _best is not None:
+                            return _fill_count([_best])
                 if target in ("chosen_my_card", "chosen_any_card"):
                     _weak = _weakest_entity(p)
                     if _weak is not None:
@@ -4960,15 +5167,12 @@ class SVHeadlessEnv:
         if target == "chosen_other_any_follower":
             # 線A12：敵方必指者存在時指定只能選必指者
             # （原忽略 must_be_targeted，可改選大怪）。
-            _must = [f for f in self.boards[opp]
-                     if getattr(f, "must_be_targeted", False)
-                     and eligible(f)
-                     and not self._enemy_target_blocked(f)]
+            _must_all, _must = must_pool()
             pool = ([(opp, f) for f in self.boards[opp]
                      if eligible(f)
                      and not self._enemy_target_blocked(f)
-                     and (not _must or f in _must)]
-                    + ([] if _must else
+                     and (not _must_all or f in _must)]
+                    + ([] if _must_all else
                        [(p, f) for f in self.boards[p]
                         if f is not self_follower and eligible(f)
                         and not getattr(
@@ -5100,7 +5304,7 @@ class SVHeadlessEnv:
                 # Step142：增幅計數綁手牌實例，區域變更清除
                 "spellboost_count",
                 # 線A：爆能段數綁本次打出，區域變更清除
-                "_enhance_tier",
+                "_enhance_tier", "_paid_play_cost",
                 # Step203：手牌觸發 set_cost 覆寫
                 "_set_cost",
                 # Step207：融合計數綁手牌實例，區域變更清除
@@ -5252,6 +5456,7 @@ class SVHeadlessEnv:
             self._sync_earth_sigils(side, force=True)
         self.execute_compiled_branches(
             entity["card"], trigger="last_words", owner=side)
+        self._fire_left_field(side, entity["card"])
         self._fire_board_triggers(
             side, "ally_amulet_destroyed",
             context_card=entity["card"])
@@ -5356,6 +5561,11 @@ class SVHeadlessEnv:
                 _burned = self._reset_cost_mods(
                     dict(self.decks[player].pop()))
                 self.burned_cards[player].append(_burned)
+                # 線AB254：燒牌仍是「抽到」——貪婪/本回合
+                # 抽牌張數含手牌上限破壞者（官方貪婪定義
+                # 含滿手破壞）；card_drawn 觸發維持不發
+                # （Step196 定版）。
+                self.drawn_this_turn[player] += 1
                 continue
             if self.decks[player] and len(self.hands[player]) < MAX_HAND:
                 _nc = self._stamp_skybound(
@@ -5429,6 +5639,12 @@ class SVHeadlessEnv:
                        "keywords": kws}
                 if hit.get("cost") is not None:
                     tpl["cost"] = int(hit["cost"])
+                # 線M254：具名 token 身分（tribes/class）隨模板
+                # 攜帶，變身/召喚/回手不靠卡名子字串判定特徵
+                if hit.get("tribes"):
+                    tpl["tribes"] = list(hit["tribes"])
+                if hit.get("class_id") is not None:
+                    tpl["class_id"] = int(hit["class_id"])
                 if hit.get("effects_v2"):
                     tpl["effects_v2"] = hit["effects_v2"]
                 return tpl
@@ -5445,6 +5661,10 @@ class SVHeadlessEnv:
         if hit:
             if hit.get("cost") is not None:
                 tpl["cost"] = int(hit["cost"])
+            if hit.get("tribes"):
+                tpl["tribes"] = list(hit["tribes"])
+            if hit.get("class_id") is not None:
+                tpl["class_id"] = int(hit["class_id"])
             if hit.get("effects_v2"):
                 tpl["effects_v2"] = hit["effects_v2"]
         return tpl
@@ -5463,11 +5683,27 @@ class SVHeadlessEnv:
         if cost < 0:
             cost = int(act.get("filter_cost_min", -1))
         atk, hp, keywords = 1, 1, []
+        # 線O254：明示 filter_type 為法術/護符（隨機池生成）
+        # 時身分以明示為準——體值歸零，且 compile 嵌入的
+        # hp_value / token 表從者身材不得把法術翻成從者
+        # （原隨機法術帶 1/1、嵌 hp 時甚至變 follower 進場）。
+        _explicit_nonfollower = act.get("filter_type") in (
+            "spell", "amulet", "countdown_amulet")
+        if _explicit_nonfollower:
+            atk, hp = 0, 0
         embedded_hp = int(act.get("hp_value", 0) or 0)
-        if embedded_hp > 0:
+        if embedded_hp > 0 and not _explicit_nonfollower:
             atk = max(0, int(act.get("secondary_value", 0) or 0))
             hp, ftype = embedded_hp, "follower"
-        else:
+            # 線J254：嵌入身材（secondary/hp_value）時仍查
+            # token 表印刷費用——原跳過查表落入 1 費佔位，
+            # 絢爛的創造物（印刷 3 費）生成入手變 1 費。
+            _hit = lookup_token(act.get("token_name"))
+            if _hit:
+                keywords = list(_hit.get("keywords") or [])
+                if cost < 0 and _hit.get("cost") is not None:
+                    cost = int(_hit["cost"])
+        elif not _explicit_nonfollower:
             hit = lookup_token(act.get("token_name"))
             if hit:
                 atk, hp, ftype = hit["atk"], hit["hp"], "follower"
@@ -5488,7 +5724,13 @@ class SVHeadlessEnv:
         # Step71：具名生成卡保留查表 effects_v2（如實驗體加入
         # 手牌後打出仍檢查同名進場歷史），關鍵字同步合併。
         hit = lookup_token(act.get("token_name"))
-        if hit and hit.get("effects_v2"):
+        # 線M254：生成卡攜帶 token 身分（融合素材特徵/職業）
+        if hit and hit.get("tribes"):
+            generated["tribes"] = list(hit["tribes"])
+        if hit and hit.get("class_id") is not None:
+            generated["class_id"] = int(hit["class_id"])
+        if hit and hit.get("effects_v2") and \
+                not _explicit_nonfollower:
             generated["effects_v2"] = hit["effects_v2"]
             for token_kw in hit.get("keywords") or []:
                 if token_kw not in generated["keywords"]:
@@ -5555,7 +5797,8 @@ class SVHeadlessEnv:
         # 線D2：同名生成（琳庫露洗10張同名入牌堆、盜匪
         # 謝幕曲加同名入手）複製來源卡身分欄位，cost/
         # class_id/身材/職業種族/效果照原卡，不落入
-        # 1費佔位。generated_cost 覆寫由呼叫端後處理。
+        # 1費佔位。generated_cost 於本函式尾段以
+        # cost_reduction 表達（線J254，保留印刷費用）。
         if source_card and _gname and \
                 _gname == source_card.get("name"):
             for _k in ("id", "card_id", "cost", "class_id",
@@ -5601,6 +5844,104 @@ class SVHeadlessEnv:
                             {"action_type": "draw", "value": 1},
                             {"action_type": "gain_evidence",
                              "value": -1}]}]}})
+        elif _gname == "聽取遺言":
+            # 線C254：聽取遺言（11052310）是 1費法術，不是
+            # 從者（GameWith stats 1/0/0；repo 本體條目效果
+            # 為召喚神域的物證+加1張神域的物證入手）。此前
+            # 生成端無 filter_type，落入 1費1/1 從者佔位。
+            generated.update({
+                "type": "spell", "cost": 1, "atk": 0, "hp": 0,
+                "effects_v2": {
+                    "target_mode": "none", "keywords": [],
+                    "is_earth_sigil": False,
+                    "branches": [{
+                        "trigger": "fanfare",
+                        "condition_type": "none",
+                        "actions": [
+                            {"action_type": "summon_follower",
+                             "filter_type": "amulet",
+                             "hp_value": 0, "secondary_value": 1,
+                             "side": "my",
+                             "token_name": "神域的物證",
+                             "value": 0},
+                            {"action_type": "add_to_hand",
+                             "source": "generated",
+                             "token_name": "神域的物證",
+                             "value": 1}]}]}})
+        elif _gname in ("未來之核", "過往之核"):
+            # 線M254：未來/過往之核是 1費創造物護符、無法
+            # 使用、被當融合素材時變身留手（official_cht
+            # 90071210/20，覆寫條目同）。具名生成（如入場曲
+            # 增加『過往之核』到手牌）原落入 1/1 從者佔位，
+            # 無 tribes 使其甚至不能融進進攻/堡壘的創造物。
+            _core_target = ("進攻的創造物" if _gname == "未來之核"
+                            else "堡壘的創造物")
+            _core_atk, _core_hp = ((5, 1) if _gname == "未來之核"
+                                   else (1, 5))
+            generated.update({
+                "type": "amulet", "cost": 1, "atk": 0, "hp": 0,
+                "tribes": [14], "class_id": 7,
+                "effects_v2": {
+                    "target_mode": "none", "keywords": [],
+                    "is_earth_sigil": False, "unusable": True,
+                    "fusion_target": "創造物‧護符卡",
+                    "branches": [{
+                        "trigger": "hand_fused_as_material",
+                        "condition_type": "none",
+                        "actions": [{
+                            "action_type":
+                                "transform_self_in_hand",
+                            "token_name": _core_target,
+                            "value": _core_atk,
+                            "hp_value": _core_hp,
+                            "target": "self"}]}]}})
+        # 線N254：具名生成護符補本體 effects（策動分支/
+        # target_mode/土印旗標），體值歸零；神域的物證已由
+        # 上方特例處理。查無本體維持佔位不臆測。
+        if ftype in ("amulet", "countdown_amulet") \
+                and _gname != "神域的物證":
+            _fx = _override_amulet_effects(_gname)
+            if _fx is not None:
+                generated.update({
+                    "type": "amulet", "atk": 0, "hp": 0,
+                    "keywords": list(_fx.get("keywords") or []),
+                    "effects_v2": _fx})
+        elif _gname in ("大地之魔片", "大地の魔片",
+                        "Magic Sediment"):
+            # 線Y254：大地之魔片是 1 費土之印護符（tribes 8，
+            # Step137 官方土之印說明），生成入手後打出須走
+            # 土印合併；舊版落入 1費1/1 從者佔位。
+            generated.update({
+                "type": "amulet", "cost": 1, "atk": 0, "hp": 0,
+                "tribes": [8],
+                "effects_v2": {
+                    "target_mode": "none", "keywords": [],
+                    "is_earth_sigil": True, "branches": []}})
+        elif _gname in ("理想鄉‧尼坎赫亞", "理想鄉·尼坎赫亞",
+                        "理想郷・ニーゲルヘリア"):
+            # 線Y254：理想鄉是證據護符（override 11003210
+            # reading_notes：消失回復2、策動1抽1證據-1），
+            # 生成入手舊版落入 1費1/1 從者佔位。費用未查證
+            # 維持佔位 1，不臆測。
+            generated.update({
+                "type": "amulet", "atk": 0, "hp": 0,
+                "tribes": [21],
+                "effects_v2": {
+                    "target_mode": "none", "keywords": [],
+                    "is_earth_sigil": False,
+                    "branches": [
+                        {"trigger": "banished",
+                         "condition_type": "none",
+                         "actions": [{
+                             "action_type": "heal", "value": 2,
+                             "target": "my_leader"}]},
+                        {"trigger": "act", "act_cost": 1,
+                         "act_repeatable": True,
+                         "condition_type": "none",
+                         "actions": [
+                             {"action_type": "draw", "value": 1},
+                             {"action_type": "gain_evidence",
+                              "value": -1}]}]}})
         # Step159 同名自複製：add_to_hand/add_to_deck 的
         # token_name 與執行卡同名（如天書的深淵 90064320
         # 「增加1張『天書的深淵』到手牌」）時，複本須帶
@@ -5620,6 +5961,60 @@ class SVHeadlessEnv:
                     source_card["effects_v2"])})
             if source_card.get("tribes"):
                 generated["tribes"] = list(source_card["tribes"])
+        # 線K254：具名生成護符身分——召喚表四張（海賊旗/
+        # 新約黑白/月影指環）入手生成原落 1/1 空效果佔位，
+        # 倒數/謝幕曲/關鍵字全遺失；套召喚表身分。通用
+        # 護符生成體值歸零、類型正規化，倒數取動作明示值。
+        _am = AMULET_SUMMON_MAP.get(_gname or "")
+        if _am is not None and not (
+                source_card and _gname
+                and _gname == source_card.get("name")):
+            generated.update({
+                "type": "amulet", "atk": 0, "hp": 0,
+                "countdown": _am["countdown"],
+                "keywords": list(
+                    _am["effects_v2"].get("keywords") or []),
+                "effects_v2": copy.deepcopy(_am["effects_v2"])})
+            generated["effects_v2"]["countdown"] = \
+                _am["countdown"]
+            if _am.get("cost") is not None and \
+                    int(act.get("filter_cost", -1)) < 0:
+                generated["cost"] = int(_am["cost"])
+            if "light_rune" in generated["keywords"]:
+                generated["light_rune"] = True
+                generated["effects_v2"]["light_rune"] = True
+        elif _gname in ("大地之魔片", "大地の魔片",
+                        "Magic Sediment"):
+            generated.update({
+                "type": "amulet", "atk": 0, "hp": 0,
+                "tribes": [8], "is_earth_sigil": True})
+            generated["effects_v2"]["is_earth_sigil"] = True
+        elif ftype in ("amulet", "countdown_amulet"):
+            generated.update({"type": "amulet",
+                              "atk": 0, "hp": 0})
+            _cd = act.get("countdown")
+            if isinstance(_cd, int) and _cd >= 0:
+                generated["countdown"] = _cd
+                generated["effects_v2"]["countdown"] = _cd
+        # 線J254：generated_cost 是有效費用（消費變為 N），
+        # 不是印刷費用——原由呼叫端直接覆寫 cost，印刷
+        # 費用遺失，原始消費 metric／_follower_cost 全以
+        # 減費後費用計（授予天刀印刷 4→2、焚盡之緣
+        # 3→1、黃金 loot 1→0）。改保留 cost=印刷費用，
+        # 差額走 cost_reduction（_effective_cost 扣減、
+        # self_cost 讀有效費用，焚盡之緣防連鎖不變）。
+        # generated_cost 高於已知印刷費用時（印刷未知，
+        # 如返照紋章生成）維持以 generated_cost 為 cost，
+        # 不捏造印刷費用。
+        _gen_cost = int(act.get("generated_cost", -1))
+        if _gen_cost >= 0:
+            _printed = int(generated.get("cost", 0) or 0)
+            if _printed > _gen_cost:
+                generated["cost_reduction"] = (
+                    int(generated.get("cost_reduction", 0) or 0)
+                    + _printed - _gen_cost)
+            elif _printed < _gen_cost:
+                generated["cost"] = _gen_cost
         return generated
 
     # --- Step25B 局面價值評估（choose-one / 策動閘門共用）---
@@ -5697,90 +6092,119 @@ class SVHeadlessEnv:
         score += 0.03 * (len(self.decks[p]) - len(self.decks[opp]))
         return score
 
-    def _pick_choose_branch(self, candidates, card, p, trigger, t_idx,
-                            owner, self_follower, chosen_opp, chosen_my,
-                            context_follower, context_card=None,
-                            fanfare_refire=False,
-                            candidate_indices=None):
-        """choose-one 分支評估取 max（Step25B，取代固定第一選項）。
+    def _pick_choose_branches(self, candidates, card, p, trigger, t_idx,
+                              owner, self_follower, chosen_opp, chosen_my,
+                              context_follower, context_card=None,
+                              fanfare_refire=False,
+                              candidate_indices=None, pick=1):
+        """choose 分支評估取 max（Step25B，取代固定第一選項）。
 
         每個選項在 clone 上實際執行後以 _evaluate_state 評分；
         條件不滿足/素材不足/策動 PP 不足的選項不列入；同分取
         先出現者（舊行為）。clone 的 rng 與本體相同，隨機選項
         的評估結果與實際執行一致（determinized）。
-        回傳選中 branch 的 id()，無可執行選項回 None。
+        線AO254：choose_pick>1（任選2項）逐項貪婪選取——
+        已選選項先在 clone 執行再評下一項，邊際價值正確；
+        原 choose-two 被標 partial 整組抑制、效果全失。
+        回傳選中 branch id 集合，無可執行選項回空集合。
         """
         # Step74：partial 選項不列入評估（與主迴圈抑制一致，
         # 原選中 partial 後整組失效）
-        candidates = [b for b in candidates if not b.get("partial")]
-        if not candidates:
-            return None
-        if len(candidates) == 1:
-            return id(candidates[0])
+        pairs = [(i, b) for i, b in enumerate(candidates)
+                 if not b.get("partial")]
+        if not pairs:
+            return set()
+        pick = max(1, int(pick or 1))
+        if len(pairs) <= pick:
+            return {id(b) for _i, b in pairs}
         if self._trigger_depth >= 6:
-            return id(candidates[0])  # 連鎖觸發深度守衛：退回第一選項
+            # 連鎖觸發深度守衛：退回先出現的合法選項——原無條件
+            # 取第一選項，首選條件不滿足時主迴圈跳過整組，
+            # 其餘合法選項一併失效（線AO254 實測）。
+            legal = [b for _i, b in pairs
+                     if self._condition_met(
+                         b, p, card, self_follower=self_follower)]
+            return {id(b) for b in legal[:pick]}
         # 線G13：先烙實例鍵，fake 複本才與本體共用
         # once_per_turn/sequence 鍵（原 fake 自烙新 uid，
         # 護符/紋章已用選項在 clone 誤判可執行）。
         self._card_instance_key(card)
-        best_id, best_score = None, None
+        chosen_pairs = []
+        remaining = list(pairs)
         self._trigger_depth += 1
         try:
-            for _ci, br in enumerate(candidates):
-                clone = self.clone()
+            while remaining and len(chosen_pairs) < pick:
+                best_pair, best_score = None, None
+                for _ci, br in remaining:
+                    clone = self.clone()
 
-                def _map_follower(fol):
-                    # 線F9：雙方場上皆映射（奪取/敵方持有者）；
-                    # 已離場者（謝幕曲 self、交戰後 context）
-                    # 以獨立複本傳入，保留 evolved/silenced 等
-                    # 身分供 evolved_only/沉默守衛判定——原傳
-                    # None 使 clone 與本體判定不一致，選中本體
-                    # 會跳過的模式，整組模式全不執行。
-                    if fol is None:
-                        return None
-                    for _side in (0, 1):
-                        for i, f in enumerate(self.boards[_side]):
-                            if f is fol and i < len(
-                                    clone.boards[_side]):
-                                return clone.boards[_side][i]
-                    return fol.clone()
+                    def _map_follower(fol):
+                        # 線F9：雙方場上皆映射（奪取/敵方持有者）；
+                        # 已離場者（謝幕曲 self、交戰後 context）
+                        # 以獨立複本傳入，保留 evolved/silenced 等
+                        # 身分供 evolved_only/沉默守衛判定——原傳
+                        # None 使 clone 與本體判定不一致，選中本體
+                        # 會跳過的模式，整組模式全不執行。
+                        if fol is None:
+                            return None
+                        for _side in (0, 1):
+                            for i, f in enumerate(self.boards[_side]):
+                                if f is fol and i < len(
+                                        clone.boards[_side]):
+                                    return clone.boards[_side][i]
+                        return fol.clone()
 
-                clone_follower = _map_follower(self_follower)
-                # Step72B：context_follower（攻擊者等）須映射到
-                # clone，否則 choose 評估會改到本體從者。
-                clone_context = _map_follower(context_follower)
-                fake = dict(card)
-                # 線G13：保留原 branch 索引（once_key 含
-                # _br_idx），原 fake 單分支索引恆 0，已用
-                # 選項在 clone 誤判可執行、選中後本體跳過
-                # 整組不執行。
-                _idx = (candidate_indices[_ci]
-                        if candidate_indices else 0)
-                fake["effects_v2"] = {
-                    **(card.get("effects_v2") or {}),
-                    "branches": (
-                        [{"trigger": "__none__", "actions": []}]
-                        * _idx
-                        + [{**br, "choose_group": 0}])}
-                # 線F9：context_card（事件對象）與 fanfare
-                # 重發旗標須一併傳入，否則 event_filter 模式
-                # 在 clone 全被過濾、整組不執行；重發評估亦
-                # 會誤付爆能。
-                executed = clone.execute_compiled_branches(
-                    fake, trigger=trigger, t_idx=t_idx, owner=owner,
-                    self_follower=clone_follower, chosen_opp=chosen_opp,
-                    chosen_my=chosen_my,
-                    context_follower=clone_context,
-                    context_card=context_card,
-                    _fanfare_refire=fanfare_refire)
-                if not executed:
-                    continue
-                score = clone._evaluate_state(p)
-                if best_score is None or score > best_score + 1e-9:
-                    best_id, best_score = id(br), score
+                    clone_follower = _map_follower(self_follower)
+                    # Step72B：context_follower（攻擊者等）須映射到
+                    # clone，否則 choose 評估會改到本體從者。
+                    clone_context = _map_follower(context_follower)
+                    fake = dict(card)
+                    # 線G13：保留原 branch 索引（once_key 含
+                    # _br_idx），原 fake 單分支索引恆 0，已用
+                    # 選項在 clone 誤判可執行、選中後本體跳過
+                    # 整組不執行。已選選項一併置於原索引先執行，
+                    # 評估候選的邊際價值（choose_pick>1）。
+                    def _orig_idx(pair):
+                        return (candidate_indices[pair[0]]
+                                if candidate_indices else pair[0])
+                    _slots = {}
+                    for _pair in chosen_pairs + [(_ci, br)]:
+                        _slots[_orig_idx(_pair)] = {
+                            **_pair[1], "choose_group": 0}
+                    fake["effects_v2"] = {
+                        **(card.get("effects_v2") or {}),
+                        "branches": [
+                            _slots.get(
+                                _i, {"trigger": "__none__",
+                                     "actions": []})
+                            for _i in range(max(_slots) + 1)]}
+                    # 線F9：context_card（事件對象）與 fanfare
+                    # 重發旗標須一併傳入，否則 event_filter 模式
+                    # 在 clone 全被過濾、整組不執行；重發評估亦
+                    # 會誤付爆能。
+                    executed = clone.execute_compiled_branches(
+                        fake, trigger=trigger, t_idx=t_idx, owner=owner,
+                        self_follower=clone_follower,
+                        chosen_opp=chosen_opp,
+                        chosen_my=chosen_my,
+                        context_follower=clone_context,
+                        context_card=context_card,
+                        _fanfare_refire=fanfare_refire)
+                    # 已選選項在 clone 亦執行，executed 須超過
+                    # 已選數才算候選本身可執行。
+                    if executed <= len(chosen_pairs):
+                        continue
+                    score = clone._evaluate_state(p)
+                    if best_score is None or score > best_score + 1e-9:
+                        best_pair, best_score = (_ci, br), score
+                if best_pair is None:
+                    break
+                chosen_pairs.append(best_pair)
+                remaining = [pr for pr in remaining
+                             if pr is not best_pair]
         finally:
             self._trigger_depth -= 1
-        return best_id
+        return {id(b) for _i, b in chosen_pairs}
 
     def _tutor_score(self, card: dict, p: int) -> float:
         """檢索目標評分（Step25B）：費用曲線/手牌需求優先。
@@ -6050,13 +6474,25 @@ class SVHeadlessEnv:
                 break
         return executed
 
-    def _damage_leader(self, side, amount) -> int:
+    def _damage_leader(self, side, amount, combat=False) -> int:
         """Step72B 統一主戰者傷害並觸發 leader_damaged。
 
         原版只有 dmg_face action 觸發，戰鬥打臉/舊版直傷/
         超進化打臉皆不觸發。amount<=0 不觸發。
+        線AL254：主戰者屏障使下一次傷害變0並失去屏障
+        （GameWith 屏障定義含主戰者、不可疊加）；戰鬥0傷
+        亦消耗（比照從者屏障），能力0傷不消耗。屏障擋下
+        時實傷0、不觸發 leader_damaged。
         """
-        if amount <= 0:
+        self._ensure_state()
+        if amount < 0:
+            return 0
+        if amount == 0 and not combat:
+            return 0
+        if self.leader_barrier[side]:
+            self.leader_barrier[side] = False
+            return 0
+        if amount == 0:
             return 0
         self.hp[side] -= amount
         if self.hp[side] <= 0:
@@ -6177,12 +6613,20 @@ class SVHeadlessEnv:
         return bool(getattr(follower, "super_evolved", False)
                     and not getattr(follower, "silenced", False))
 
-    def _damage_follower(self, side, follower, amount) -> int:
-        """Step70 統一從者傷害：免傷/障壁（首次歸零並失去）。"""
-        if amount <= 0 or getattr(follower, "immune_damage", False) \
+    def _damage_follower(self, side, follower, amount,
+                         combat=False) -> int:
+        """Step70 統一從者傷害：免傷/障壁（首次歸零並失去）。
+
+        線S254：戰鬥傷害交換即使攻擊力 0 仍算受到傷害，
+        障壁照樣消耗（GameWith 障壁說明）；能力 0 傷不算
+        傷害實例，不消耗。免傷/超進化無敵（自己回合傷害
+        歸零且不被能力破壞，官方規則）先攔截，障壁保留。
+        """
+        if amount < 0 or getattr(follower, "immune_damage", False) \
                 or self._is_invincible(side, follower):
             return 0
-        if getattr(follower, "barrier", False):
+        if getattr(follower, "barrier", False) and \
+                (amount > 0 or combat):
             follower.barrier = False
             # Step166：障壁消耗後常駐登記一併移除，之後暫時
             # 授予障壁到期須正常清除，不誤保留。
@@ -6194,12 +6638,16 @@ class SVHeadlessEnv:
             if "barrier" not in _lost:
                 _lost.append("barrier")
             return 0
+        if amount == 0:
+            return 0
         # Step154：傷害上限（巨化熊：受到4點以上轉變為3點，
         # 每次皆然、戰鬥/能力傷害皆經此路徑；障壁先歸零、
         # 免傷/無敵先攔截，沉默後 damage_cap 已清除）。
         _cap = getattr(follower, "damage_cap", None)
         if _cap and amount >= _cap[0]:
-            amount = _cap[1]
+            amount = max(0, _cap[1])
+        if amount == 0:
+            return 0
         follower.hp -= amount
         # Step199：全體/分配傷害同時結算——受傷觸發延後至
         # 全部傷害與死亡清理後分派，先受傷者 buff/障壁不救
@@ -6229,8 +6677,7 @@ class SVHeadlessEnv:
             return
         deferred = getattr(self, "_deferred_damaged", None) or []
         self._deferred_damaged = None
-        self._cleanup_dead_followers(0)
-        self._cleanup_dead_followers(1)
+        self._cleanup_dead_both(self.active)
         for side, f in deferred:
             if f.hp > 0 and f in self.boards[side] \
                     and self._trigger_depth < 8:
@@ -6241,8 +6688,7 @@ class SVHeadlessEnv:
                         owner=side, self_follower=f)
                 finally:
                     self._trigger_depth -= 1
-        self._cleanup_dead_followers(0)
-        self._cleanup_dead_followers(1)
+        self._cleanup_dead_both(self.active)
 
     def _record_follower_entered(self, side, entered,
                                  fire_ally: bool = True,
@@ -6255,9 +6701,22 @@ class SVHeadlessEnv:
         既有從者的 ally/opp entered。重複登記同一實例不重複計數。
         """
         if entered is None:
-            return
+            return None
         self._ensure_state()
         _hand_snap = self._hand_snapshot_keys(side)
+        # 線AG254：進場監視者快照——只有進場當下已在場者
+        # 接收 ally/opp entered。原 _fire_entered_triggers
+        # 分派時才掃當前場面，打出者入場曲（或 self_entered）
+        # 中途召喚/獲得的監視者會誤收「打出者進場」觸發
+        # （進場時它尚不在場）；手牌觸發 Step152 已有快照，
+        # 場上監視者比照。回傳快照供打出路徑 fanfare 後分派。
+        _watchers = (
+            [f for f in self.boards[side] if f is not entered],
+            list(self.amulet_entities[side]),
+            list(self.emblems[side]),
+            list(self.boards[1 - side]),
+            list(self.amulet_entities[1 - side]),
+            list(self.emblems[1 - side]))
         # Step171：進場紀錄（同名卡入場須走完整進場流程：
         # self_entered/ally/opp entered/連携/手牌進場觸發，
         # 不是僅僅把身材放上戰場；via 供回放標示來源）
@@ -6285,7 +6744,10 @@ class SVHeadlessEnv:
                 entered.card_data, trigger="self_entered",
                 owner=side, self_follower=entered)
         if fire_ally:
-            self._fire_entered_triggers(side, entered, snapshot_keys=_hand_snap)
+            self._fire_entered_triggers(
+                side, entered, snapshot_keys=_hand_snap,
+                watchers=_watchers)
+        return _watchers
 
     def _note_overflow_vanish(self, side, name, via):
         """Step172 滿場溢出消失：官方用語集「場に出す」——
@@ -6299,7 +6761,8 @@ class SVHeadlessEnv:
             log.append({"player": int(side), "name": name,
                         "via": via})
 
-    def _fire_entered_triggers(self, side, entered, snapshot_keys=None):
+    def _fire_entered_triggers(self, side, entered, snapshot_keys=None,
+                               watchers=None):
         """Step70 從者進場觸發：場上既有從者（排除進場者）。
         Step103B/D：護符／紋章同樣接收進場觸發（與
         _fire_board_triggers 同例）。此前只分派場上從者，
@@ -6311,45 +6774,57 @@ class SVHeadlessEnv:
             return
         _hand_snap = snapshot_keys if snapshot_keys is not None \
             else self._hand_snapshot_keys(side)
+        if watchers is None:
+            # 直接呼叫（無進場快照）：以呼叫當下場面為準，
+            # 行為同舊版。
+            watchers = (
+                [f for f in self.boards[side] if f is not entered],
+                list(self.amulet_entities[side]),
+                list(self.emblems[side]),
+                list(self.boards[1 - side]),
+                list(self.amulet_entities[1 - side]),
+                list(self.emblems[1 - side]))
+        (_ally_f, _ally_a, _ally_e,
+         _opp_f, _opp_a, _opp_e) = watchers
         self._trigger_depth += 1
         try:
             # 線B13：結算中離場/死亡監視者不幽靈觸發
             # （比照 _fire_board_triggers 線D6 守衛；原入場
             # 分派只看快照，監視者被前一監視者回手/破壞後
             # 仍發動）。
-            for f in list(self.boards[side]):
-                if f is not entered and f.hp > 0 \
+            for f in _ally_f:
+                if f.hp > 0 \
                         and f in self.boards[side]:
                     self.execute_compiled_branches(
                         f.card_data, trigger="ally_follower_entered",
                         owner=side, self_follower=f,
                         context_follower=entered)
-            for entity in list(self.amulet_entities[side]):
+            for entity in _ally_a:
                 if any(e is entity
                        for e in self.amulet_entities[side]):
                     self.execute_compiled_branches(
                         entity["card"],
                         trigger="ally_follower_entered",
                         owner=side, context_follower=entered)
-            for emblem in list(self.emblems[side]):
+            for emblem in _ally_e:
                 if any(e is emblem for e in self.emblems[side]):
                     self.execute_compiled_branches(
                         emblem, trigger="ally_follower_entered",
                         owner=side, context_follower=entered)
-            for f in list(self.boards[1 - side]):
+            for f in _opp_f:
                 if f.hp > 0 and f in self.boards[1 - side]:
                     self.execute_compiled_branches(
                         f.card_data, trigger="opp_follower_entered",
                         owner=1 - side, self_follower=f,
                         context_follower=entered)
-            for entity in list(self.amulet_entities[1 - side]):
+            for entity in _opp_a:
                 if any(e is entity
                        for e in self.amulet_entities[1 - side]):
                     self.execute_compiled_branches(
                         entity["card"],
                         trigger="opp_follower_entered",
                         owner=1 - side, context_follower=entered)
-            for emblem in list(self.emblems[1 - side]):
+            for emblem in _opp_e:
                 if any(e is emblem
                        for e in self.emblems[1 - side]):
                     self.execute_compiled_branches(
@@ -6575,9 +7050,20 @@ class SVHeadlessEnv:
         return cand[self.rng.randrange(len(cand))]
 
     def _discard_card_at(self, side, idx):
-        """Step87 統一捨棄：觸發 discarded（不計墓地）。"""
+        """Step87 統一捨棄：觸發 discarded（不計墓地）。
+
+        線AT254：捨棄後另分派 hand_discarded 給捨棄當下仍在
+        手牌的監視卡（快照為捨棄前手牌扣除被捨棄卡本身；
+        被捨棄卡走 discarded，不再收監視觸發）。順序為先
+        discarded 後監視，官方同時誘發選序未查證（未知）。
+        """
+        _watch_keys = set(self._hand_snapshot_keys(side))
         card = self.hands[side].pop(idx)
-        self.graveyard_cards[side].append(card)
+        # 線Z254：捨棄不計墓地（Step194），身分標記
+        # 未計數，回收此身分不扣墓地數
+        self.graveyard_cards[side].append(
+            {**card, "_graveyard_uncounted": True})
+        _watch_keys.discard(self._card_instance_key(card))
         self.last_discarded_count[side] = getattr(
             self, "last_discarded_count", [0, 0])[side] + 1
         if self._trigger_depth < 8 and any(
@@ -6594,6 +7080,9 @@ class SVHeadlessEnv:
             finally:
                 self._trigger_depth -= 1
                 self._in_discarded_trigger = _prev_disc
+        self._fire_hand_triggers(
+            side, "hand_discarded", context_card=card,
+            snapshot_keys=_watch_keys)
         return card
 
     def _expire_emblem(self, side, emblem):
@@ -6726,8 +7215,18 @@ class SVHeadlessEnv:
         # Step72B 沉默：被沉默從者的所有能力分支不執行
         # （謝幕曲/攻擊時/回合觸發等皆然）。self_follower
         # 為 None 的法術/護符/紋章不受影響。
+        # 線U254：先沉默後（超）進化，【進化時】/【超進化時】
+        # 為進化形態新獲得能力（同 evo_keywords 與 Step207
+        # 超進化特性皆生效），不被先前沉默擋下；本體其他
+        # 分支仍沉默。結算中再受沉默（silence_gen 變化）
+        # 則後續分支停止。
+        _evo_trigger = trigger in ("evolve", "super_evolve")
+        _silence_gen0 = int(getattr(
+            self_follower, "silence_gen", 0) or 0) \
+            if self_follower is not None else 0
         if self_follower is not None and getattr(
-                self_follower, "silenced", False):
+                self_follower, "silenced", False) \
+                and not _evo_trigger:
             return 0
         p = self.active if owner is None else owner
         opp = 1 - p
@@ -6790,7 +7289,8 @@ class SVHeadlessEnv:
         elif trigger == "fanfare":
             # 打出前 PP = 現 PP（基礎費已扣）+ 已付有效費用；
             # 減費/增費不平移爆能門檻，總付 = 爆能值。
-            _enhance_base_cost = self._effective_cost(card)
+            _enhance_base_cost = int(card.pop(
+                "_paid_play_cost", self._effective_cost(card)))
             _pp_before = self.cur_pp[p] + _enhance_base_cost
             _affordable = [
                 int(b.get("condition_threshold", 0))
@@ -6830,8 +7330,11 @@ class SVHeadlessEnv:
             if getattr(self, "_deck_out", None) is not None:
                 break
             if self_follower is not None and getattr(
-                    self_follower, "silenced", False):
-                break  # 執行中被沉默：後續分支不再發動
+                    self_follower, "silenced", False) and (
+                    not _evo_trigger or int(getattr(
+                        self_follower, "silence_gen", 0) or 0)
+                    != _silence_gen0):
+                break  # 執行中被（再）沉默：後續分支不再發動
             if br.get("trigger") != trigger:
                 continue
             # Step111D：多段爆能只取預選段數（見上方 _chosen_enhance）；
@@ -6844,6 +7347,15 @@ class SVHeadlessEnv:
                          or int(br.get(
                              "condition_threshold", 0) or 0)
                          != _chosen_enhance)):
+                continue
+            # 線F254：enhance_below 互斥基礎段——已付到該段
+            # 時不發（爆能段全量單段取代）；未付到（含付不
+            # 起、重發未爆能）照常發，基礎段回復 PP 不翻案。
+            if (trigger == "fanfare"
+                    and br.get("condition_type") == "enhance_below"
+                    and _chosen_enhance is not None
+                    and _chosen_enhance >= int(br.get(
+                        "condition_threshold", 0) or 0)):
                 continue
             # Step75 F2：進化形態分支（evolved_only）只在已
             # 進化時生效；已進化且有同 trigger 進化形態分支
@@ -6990,15 +7502,21 @@ class SVHeadlessEnv:
                             v2.get("branches", []))
                         if b.get("trigger") == trigger
                         and int(b.get("choose_group", 0)) == group]
-                    chosen_choose[group] = self._pick_choose_branch(
-                        [b for _i, b in _cand_pairs], card, p,
-                        trigger, t_idx, owner,
-                        self_follower, chosen_opp, chosen_my,
-                        context_follower, context_card=context_card,
-                        fanfare_refire=_fanfare_refire,
-                        candidate_indices=[
-                            i for i, _b in _cand_pairs])
-                if id(br) != chosen_choose[group]:
+                    chosen_choose[group] = \
+                        self._pick_choose_branches(
+                            [b for _i, b in _cand_pairs], card, p,
+                            trigger, t_idx, owner,
+                            self_follower, chosen_opp, chosen_my,
+                            context_follower,
+                            context_card=context_card,
+                            fanfare_refire=_fanfare_refire,
+                            candidate_indices=[
+                                i for i, _b in _cand_pairs],
+                            pick=max(
+                                (int(b.get("choose_pick", 0) or 0)
+                                 for _i, b in _cand_pairs),
+                                default=0))
+                if id(br) not in chosen_choose[group]:
                     continue  # choose-one：只執行評估最佳選項
             # Step99C：random_group 隨機挑選（與 choose_group
             # 的 clone 擇優選一不同）：同 random_group 的候選
@@ -7044,7 +7562,7 @@ class SVHeadlessEnv:
                     thresh = 0
             # 線F10：消耗型門檻負值不反增資源
             if ctype in ("earth_rite", "necromancy", "faith",
-                         "enhance"):
+                         "enhance", "enhance_below"):
                 thresh = max(0, thresh)
             # Step26D（simulator 小修正，Gemini 審查 Step25）：
             # fuse 素材檢查前置於消耗型條件扣除之前，素材
@@ -7084,9 +7602,14 @@ class SVHeadlessEnv:
                     # 墓地中的卡片身分不消失（亡者召還/複製
                     # 類效果仍可參照）；舊版刪除最舊身分錯誤。
                     # destroyed_followers 歷史亦不動。
-            elif not (ctype == "enhance" and (
+            elif not ((ctype == "enhance" and (
                       _fanfare_refire
-                      or _chosen_enhance is not None)) and not \
+                      or _chosen_enhance is not None))
+                      # 線F254：fanfare 的 enhance_below 已由
+                      # 上方預選段數判定，不再以當下 PP 重判
+                      # （基礎段回復 PP 不得使基礎段消失）。
+                      or (ctype == "enhance_below"
+                          and trigger == "fanfare")) and not \
                     self._condition_met(
                         br, p, card, self_follower=self_follower,
                         strike_vs_follower=_strike_vs_follower):
@@ -7154,7 +7677,9 @@ class SVHeadlessEnv:
                             act["value_source"], p, card,
                             self_follower=self_follower) * (val or 1)
                 if act.get("secondary_source"):
-                    sec = self._metric(
+                    # 線AU254：secondary 偏移（+X/+X 且 X=來源+N）
+                    sec = int(act.get("secondary_base_value", 0)
+                              or 0) + self._metric(
                         act["secondary_source"], p, card,
                         self_follower=self_follower) * (sec or 1)
                 if act.get("target_count_source"):
@@ -7441,8 +7966,7 @@ class SVHeadlessEnv:
                     # Step111B：潛行從者以能力對敵方從者造成傷害後解除。
                     if _dealt and self_follower is not None:
                         self_follower.lose_ambush()
-                    self._cleanup_dead_followers(p)
-                    self._cleanup_dead_followers(opp)
+                    self._cleanup_dead_both(p)
                 elif atype == "heal":
                     # Step169：opp/both 回復亦分派該方
                     # leader_healed（統一走 _heal_leader）
@@ -7463,8 +7987,7 @@ class SVHeadlessEnv:
                                     min(f.max_hp, f.hp + val))
                         # Step199：負值回復致 hp<=0 立即清理，
                         # 不留殭屍從者佔格/守護。
-                        self._cleanup_dead_followers(p)
-                        self._cleanup_dead_followers(opp)
+                        self._cleanup_dead_both(p)
                 elif atype == "ramp":
                     # 線G12：side=opp 作用敵方；max_pp 夾
                     # 0..10（負值不使上限變負）
@@ -7545,8 +8068,7 @@ class SVHeadlessEnv:
                             self.execute_compiled_branches(
                                 f.card_data, trigger="self_buffed",
                                 owner=_side, self_follower=f)
-                    self._cleanup_dead_followers(p)
-                    self._cleanup_dead_followers(opp)
+                    self._cleanup_dead_both(p)
                 elif atype in ("destroy_opp_follower", "destroy_follower"):
                     # Step102A：chosen_*_card 可解析出護符實體
                     # （dict）；依實體類型分派——護符走單體護符破壞
@@ -7569,8 +8091,7 @@ class SVHeadlessEnv:
                                 False) and not self._is_invincible(
                                 _side, f):
                             f.hp = 0
-                    self._cleanup_dead_followers(p)
-                    self._cleanup_dead_followers(opp)
+                    self._cleanup_dead_both(p)
                     # Step99A：破壞的是從者，指定目標不是自己
                     # 的護符卡（target_is_my_amulet 讀取；置於
                     # cleanup 之後，巢狀謝幕曲不覆寫——見
@@ -7649,6 +8170,8 @@ class SVHeadlessEnv:
                                         self._reset_cost_mods(
                                             dict(_card)), side)
                                     self.hands[side].append(_bc)
+                                    self._fire_left_field(
+                                        side, _card)
                                     if side == p:
                                         _bounced_own.append(_bc)
                             continue
@@ -7681,16 +8204,51 @@ class SVHeadlessEnv:
                             _back_card = self._stamp_skybound(
                                 self._reset_cost_mods(_back), side)
                             self.hands[side].append(_back_card)
+                            if not _lw_self:
+                                self._fire_left_field(
+                                    side, f.card_data, f)
                             if side == p:
                                 _bounced_own.append(_back_card)
                     self._last_added_hand = _bounced_own
                 elif atype == "transform_follower":
+                    # 線AE254：(1) 指定戰場任意卡（chosen_*_card）
+                    # 可變身護符實體——舊版 targets 回護符 dict
+                    # 後以 boards 成員判定跳過，靜默無效。護符
+                    # 變身不觸發謝幕曲/消失（變身≠破壞/消失），
+                    # 證據/土印計數依剩餘實體同步。(2) source=
+                    # deck_copy/opp_deck_copy：變身為牌堆隨機
+                    # 從者卡的複製（複製不移除牌堆真卡、每名
+                    # 目標獨立隨機、身分重置費用修正/進化/沉默，
+                    # 如壯美明越花全體變身）。牌堆無從者時不變身。
                     for side, f in targets("chosen_opp_follower"):
-                        if f not in self.boards[side]:
+                        _is_amulet = isinstance(f, dict)
+                        if _is_amulet:
+                            if f not in self.amulet_entities[side]:
+                                continue
+                        elif f not in self.boards[side]:
                             continue
-                        idx = self.boards[side].index(f)
-                        tpl = self._token_template(act, val, kw,
-                                                   "變身衍生物")
+                        if act.get("source") in (
+                                "deck_copy", "opp_deck_copy"):
+                            _deck = self.decks[
+                                opp if act.get("source")
+                                == "opp_deck_copy" else p]
+                            _pool = [c for c in _deck
+                                     if self._normalized_card_type(c)
+                                     == "follower"
+                                     and self._card_filter_ok(act, c)]
+                            if not _pool:
+                                continue
+                            tpl = self._fresh_hand_copy(
+                                _pool[self.rng.randrange(
+                                    len(_pool))], side)
+                            for _k in ("evolved", "super_evolved",
+                                       "silenced",
+                                       "_entered_field",
+                                       "_instance_uid"):
+                                tpl.pop(_k, None)
+                        else:
+                            tpl = self._token_template(
+                                act, val, kw, "變身衍生物")
                         new_f = Follower(tpl, summon_sick=True)
                         # Step211（推翻 Step72B，pending-batch 查證）：
                         # WB 術語表「変身する」不繼承受傷/效果/
@@ -7704,7 +8262,22 @@ class SVHeadlessEnv:
                             f, "entered_recorded", False)
                         new_f.attacked_this_turn = False
                         new_f.acted_this_turn = False
-                        self.boards[side][idx] = new_f
+                        if _is_amulet:
+                            _acard = f.get("card") or {}
+                            _was_ev = self._is_evidence_card(_acard)
+                            _was_sig = self._is_earth_sigil_card(
+                                _acard)
+                            self._remove_amulet_entity(side, f)
+                            if _was_ev:
+                                self._sync_evidence_count(
+                                    side, force=True)
+                            if _was_sig:
+                                self._sync_earth_sigils(
+                                    side, force=True)
+                            self.boards[side].append(new_f)
+                        else:
+                            idx = self.boards[side].index(f)
+                            self.boards[side][idx] = new_f
                 elif atype == "transform_hand_card":
                     # Step99E（10602210 蒙受侵略的世界，護符策動）：
                     # 指定 1 張自己手牌中的卡片，原地改寫為敵方
@@ -7776,6 +8349,14 @@ class SVHeadlessEnv:
                     if "fused_kinds" in card:
                         _tpl["fused_kinds"] = list(
                             card["fused_kinds"])
+                    # 線M254：變身模板缺職業/特徵時沿用原卡
+                    # 身分（核→進攻/堡壘、α→Ω 同職業同特徵），
+                    # 回手/再融合判定不遺失
+                    for _k in ("class_id", "tribes"):
+                        if _k not in _tpl and card.get(_k):
+                            _tpl[_k] = (list(card[_k])
+                                        if _k == "tribes"
+                                        else card[_k])
                     card.clear()
                     card.update(_tpl)
                 elif atype == "steal_follower":
@@ -7814,12 +8395,33 @@ class SVHeadlessEnv:
                             # 奪取後不繼承），原同實例移動
                             # 殘留授予謝幕曲等。
                             f.granted_branches = []
+                            # 線AD254：暫時奪取（duration=
+                            # until_end_of_turn）記歸還方，
+                            # 回合結束歸還；永久奪取清舊標記
+                            # （暫奪後再被永久奪取不歸還）。
+                            f.temp_steal_return_to = (
+                                opp if act.get("duration")
+                                == "until_end_of_turn" else None)
                             f.entered_recorded = False
                             self._record_follower_entered(
                                 p, f, via="奪取")
                 elif atype == "summon_follower" and (
-                        act.get("filter_type") == "amulet"
-                        or act.get("token_name") == "神域的物證"):
+                        # 線I254/Y254：已知護符 token 即使舊資料/
+                        # compile 缺 filter_type 亦登記護符實體，
+                        # 不建成 1/1 從者
+                        act.get("filter_type") in (
+                            "amulet", "countdown_amulet")
+                        or act.get("token_name")
+                        in AMULET_SUMMON_MAP
+                        or act.get("token_name") in (
+                            "神域的物證", "理想鄉‧尼坎赫亞",
+                            "理想鄉·尼坎赫亞",
+                            "理想郷・ニーゲルヘリア",
+                            "大地之魔片", "大地の魔片",
+                            "Magic Sediment")):
+                    # 線Y254：具名證據/土之印護符召喚不依賴
+                    # filter_type（舊版僅神域的物證特例，大地
+                    # 之魔片/理想鄉被召喚成 1/1 從者）。
                     # Step87 護符衍生物召喚（如神域的物證）：
                     # 登記護符實體而非從者；證據護符策動抽1、
                     # 證據-1（官網原文）
@@ -7838,8 +8440,17 @@ class SVHeadlessEnv:
                                 if int(act.get("filter_cost", -1)) >= 0
                                 else 1),
                             "atk": 0, "hp": 0, "keywords": [],
-                            "tribes": [21] if act.get(
-                                "token_name") == "神域的物證" else [],
+                            "tribes": (
+                                [21] if act.get("token_name") in (
+                                    "神域的物證",
+                                    "理想鄉‧尼坎赫亞",
+                                    "理想鄉·尼坎赫亞",
+                                    "理想郷・ニーゲルヘリア")
+                                else [8] if act.get(
+                                    "token_name") in (
+                                        "大地之魔片", "大地の魔片",
+                                        "Magic Sediment")
+                                else []),
                             "effects_v2": {
                                 "target_mode": "none",
                                 "keywords": [], "branches": (
@@ -7852,9 +8463,31 @@ class SVHeadlessEnv:
                                           {"action_type":
                                            "gain_evidence",
                                            "value": -1}]}]
-                                    if act.get("token_name")
-                                    == "神域的物證" else [])},
+                                    if act.get("token_name") in (
+                                        "神域的物證",
+                                        "理想鄉‧尼坎赫亞",
+                                        "理想鄉·尼坎赫亞",
+                                        "理想郷・ニーゲルヘリア")
+                                    else []),
+                                "is_earth_sigil": act.get(
+                                    "token_name") in (
+                                        "大地之魔片", "大地の魔片",
+                                        "Magic Sediment")},
                         }
+                        if act.get("token_name") in (
+                                "理想鄉‧尼坎赫亞",
+                                "理想鄉·尼坎赫亞",
+                                "理想郷・ニーゲルヘリア"):
+                            # 線Y254：消失回復2（override
+                            # 11003210），召喚版同帶 banished。
+                            amulet_card["effects_v2"][
+                                "branches"].insert(0, {
+                                    "trigger": "banished",
+                                    "condition_type": "none",
+                                    "actions": [{
+                                        "action_type": "heal",
+                                        "value": 2,
+                                        "target": "my_leader"}]})
                         _am = AMULET_SUMMON_MAP.get(
                             act.get("token_name") or "")
                         if _am is not None:
@@ -7864,6 +8497,32 @@ class SVHeadlessEnv:
                             # 3費，原預設1費誤計原始消費條件）
                             if _am.get("cost") is not None:
                                 amulet_card["cost"] = int(_am["cost"])
+                            # 線K254：關鍵字同步到卡頂層（月影
+                            # 指環光紋原只在 effects_v2，指定
+                            # 過濾/顯示讀頂層 keywords 時遺失）
+                            amulet_card["keywords"] = list(
+                                amulet_card["effects_v2"].get(
+                                    "keywords") or [])
+                            if "light_rune" in \
+                                    amulet_card["keywords"]:
+                                amulet_card["light_rune"] = True
+                                amulet_card["effects_v2"][
+                                    "light_rune"] = True
+                        # 線N254：具名召喚護符補本體 effects
+                        # （策動分支/target_mode）；召喚不觸發
+                        # 入場曲，fanfare 分支去除（同
+                        # AMULET_SUMMON_MAP 語意）。查無本體
+                        # 維持原 branches（神域特例/空）。
+                        _fx = (_override_amulet_effects(
+                            act.get("token_name"))
+                            if _am is None else None)
+                        if _fx is not None:
+                            _fx["branches"] = [
+                                b for b in _fx.get("branches") or []
+                                if b.get("trigger") != "fanfare"]
+                            amulet_card["effects_v2"] = _fx
+                            amulet_card["keywords"] = list(
+                                _fx.get("keywords") or [])
                         # Step136：經 _enter_amulet_entity 登記；
                         # 神域的物證進場使舊證據護符合併消失、
                         # 證據數合計（+1），不再自由計數 +1；
@@ -7878,7 +8537,14 @@ class SVHeadlessEnv:
                                 side, amulet_card.get("name"),
                                 "召喚護符")
                             continue
-                        self.pending_act[side].append(amulet_card)
+                        # 線AM254：無策動分支護符（海賊旗等
+                        # 召喚表）不入 pending_act 佇列污染
+                        if any(br.get("trigger") == "act"
+                               for br in (amulet_card.get(
+                                   "effects_v2") or {}).get(
+                                       "branches", [])):
+                            self.pending_act[side].append(
+                                amulet_card)
                 elif atype == "summon_follower":
                     side = opp if act.get("side") == "opp" else p
                     count = max(0, sec) if (
@@ -7957,8 +8623,12 @@ class SVHeadlessEnv:
                     # （徒姬 value=0/sec=2 召喚 2 種，舊版只拉 1）
                     _pull_count = sec if sec > 0 else val
                     for _ in range(max(1, _pull_count)):
-                        if self._board_full(_dest_p):
-                            break
+                        # 線AM254：滿場拉怪原則不移動（Step173），
+                        # 但證據/土之印護符與場上舊者合併消失
+                        # 騰格、淨佔格不變（同打出/召喚/已破壞
+                        # 池複本路徑），滿場時池只留可合併者；
+                        # 無可合併者 pool 空 break 留原區域。
+                        _full = self._board_full(_dest_p)
                         pool = []
                         for i, c in enumerate(zone):
                             # 線D31：filter_type=amulet/
@@ -7977,6 +8647,16 @@ class SVHeadlessEnv:
                                     c.get("name") in excluded_names:
                                 continue
                             if not self._card_filter_ok(act, c):
+                                continue
+                            if _full and not (
+                                    self._normalized_card_type(c)
+                                    == "amulet" and (
+                                        (self._is_evidence_card(c)
+                                         and self._evidence_entities(
+                                             _dest_p))
+                                        or (self._is_earth_sigil_card(c)
+                                            and self._earth_sigil_entities(
+                                                _dest_p)))):
                                 continue
                             if want_class >= 0:
                                 have = next(
@@ -8303,10 +8983,14 @@ class SVHeadlessEnv:
                             break
                         if act.get("source") == "graveyard":
                             # Step212D：墓地數只計被破壞從者；
-                            # 回收法術/護符身分不需也不扣墓地數
+                            # 回收法術/護符身分不需也不扣墓地數。
+                            # 線Z254：捨棄/融合的未計數從者身分
+                            # 同理（入池時未增計數，回收不扣、
+                            # 計數為 0 亦可回收真身分）
                             if self.graveyard[p] <= 0 and not any(
                                     self._normalized_card_type(c)
                                     != "follower"
+                                    or c.get("_graveyard_uncounted")
                                     for c in self.graveyard_cards[p]):
                                 break
                             # Step72B：墓地有身分時回收真卡
@@ -8321,19 +9005,32 @@ class SVHeadlessEnv:
                                                 "filter_type")}))
                                     and (not act.get("token_name")
                                          or c.get("name") == act.get(
-                                             "token_name"))]
+                                             "token_name"))
+                                    # 線Z254：計數為 0 時只回收
+                                    # 不扣數身分（法術/未計數），
+                                    # 不隨機抽中計數身分整段失敗
+                                    and (self.graveyard[p] > 0
+                                         or self._normalized_card_type(
+                                             c) != "follower"
+                                         or c.get(
+                                             "_graveyard_uncounted"))]
                             if pool:
                                 chosen = pool[self.rng.randrange(
                                     len(pool))]
                                 if self._normalized_card_type(
-                                        chosen) == "follower":
+                                        chosen) == "follower" and \
+                                        not chosen.get(
+                                            "_graveyard_uncounted"):
                                     if self.graveyard[p] <= 0:
                                         break
                                     self.graveyard[p] -= 1
                                 self.graveyard_cards[p].remove(chosen)
+                                _rec_src = dict(chosen)
+                                _rec_src.pop(
+                                    "_graveyard_uncounted", None)
                                 _rec = self._stamp_skybound(
                                     self._reset_cost_mods(
-                                        dict(chosen)), p)
+                                        _rec_src), p)
                                 self.hands[p].append(_rec)
                                 _added.append(_rec)
                                 continue
@@ -8347,7 +9044,9 @@ class SVHeadlessEnv:
                                         1 for _c in
                                         self.graveyard_cards[p]
                                         if self._normalized_card_type(
-                                            _c) == "follower")
+                                            _c) == "follower"
+                                        and not _c.get(
+                                            "_graveyard_uncounted"))
                                     and (not act.get("filter_type")
                                          or self._normalized_card_type(
                                              {"type": act.get(
@@ -8363,8 +9062,6 @@ class SVHeadlessEnv:
                             else:
                                 self.graveyard[p] -= 1
                         _gen = self._generated_card(act, card)
-                        if int(act.get("generated_cost", -1)) >= 0:
-                            _gen["cost"] = int(act["generated_cost"])
                         _gen["atk"] = int(_gen.get("atk", 0) or 0) \
                             + int(act.get("bonus_atk", 0) or 0)
                         _gen["hp"] = int(_gen.get("hp", 0) or 0) \
@@ -8434,6 +9131,11 @@ class SVHeadlessEnv:
                             if len(self.hands[p]) >= MAX_HAND:
                                 self.burned_cards[p].append(
                                     _hit_card)
+                                # 線AB254：counts_as_draw 燒牌
+                                # 同 _draw_cards 計入本回合
+                                # 抽牌張數（貪婪）。
+                                if _as_draw:
+                                    self.drawn_this_turn[p] += 1
                                 continue
                             self.hands[p].append(_hit_card)
                             _tutored.append(_hit_card)
@@ -8450,7 +9152,15 @@ class SVHeadlessEnv:
                     p = _executor
                     self._last_added_hand = _own_tutored
                 elif atype == "gain_keyword" and kw:
-                    if target:
+                    got = []
+                    if kw == "barrier" and target in (
+                            "my_leader", "opp_leader",
+                            "leader", "self_leader"):
+                        # 線AL254：主戰者屏障授予（不可疊加）
+                        self._ensure_state()
+                        _ls = opp if target == "opp_leader" else p
+                        self.leader_barrier[_ls] = True
+                    elif target:
                         got = targets("self")
                     elif 8 <= t_idx <= 12 and (t_idx - 8) < len(self.boards[p]):
                         got = [(p, self.boards[p][t_idx - 8])]  # 舊行為
@@ -8793,7 +9503,11 @@ class SVHeadlessEnv:
                         if sup:
                             f.super_evolved = True
                             f.super_traits_active = True  # Step207
-                            f.immune_turn = True
+                            # 線P254：immune_turn 為編碼通道，
+                            # 只在控制者回合為真（效果於敵方
+                            # 回合超進化時保護尚未生效）。
+                            f.immune_turn = self._is_invincible(
+                                side, f)
                             self.has_super_evolved[side] = True
                         self.evolve_count[side] += 1
                         self._fire_evolved_watchers(side, f, sup)
@@ -8838,6 +9552,16 @@ class SVHeadlessEnv:
                                    "silenced"):
                             tpl.pop(_k, None)  # Step212D
                         tpl["type"] = "follower"
+                        # 線AQ254：亡者召還複本獲得「死者」
+                        # 特徵（Departed，tribes 6；官方職業
+                        # 說明「作為死者復甦」/GameWith 亡者
+                        # 召還機制）。原特徵保留、聯集加入；
+                        # 原版缺此步，死者進場監視（如卡戎
+                        # 給守護）對召還的非死者從者不觸發。
+                        _tribes = list(tpl.get("tribes") or [])
+                        if 6 not in _tribes:
+                            _tribes.append(6)
+                        tpl["tribes"] = _tribes
                         new_f = Follower(tpl, summon_sick=True)
                         self.boards[p].append(new_f)
                         self._last_summoned.append(new_f)
@@ -9003,6 +9727,8 @@ class SVHeadlessEnv:
                             self.execute_compiled_branches(
                                 entity["card"],
                                 trigger="last_words", owner=side)
+                            self._fire_left_field(
+                                side, entity["card"])
                             # Step99 D2：護符被破壞——謝幕曲後
                             # 分派 ally_amulet_destroyed（10964120；
                             # 仿 _cleanup_dead_followers 先謝幕曲
@@ -9284,6 +10010,8 @@ class SVHeadlessEnv:
                                         entity["card"],
                                         trigger="last_words",
                                         owner=side)
+                                    self._fire_left_field(
+                                        side, entity["card"])
                                     # Step99 D2：倒數歸零破壞亦分派
                                     # ally_amulet_destroyed（同上）
                                     self._fire_board_triggers(
@@ -9320,37 +10048,68 @@ class SVHeadlessEnv:
                     remaining = val
                     include_leader = target in (
                         "all_opp_followers_and_leader",
+                        "all_my_followers_and_leader",
                         "all_followers_and_leaders")
+                    # 線AH254：自方/雙方分配原忽略 target 一律
+                    # 誤打敵方。己方場面自己視角右到左＝進場
+                    # 順序反序；雙方序官方未定版[近似]：先敵方
+                    # 右到左、再己方右到左，含主戰者餘量先打
+                    # 敵主戰者（all_my 則打自己主戰者）。
+                    if target in ("all_my_followers",
+                                  "all_my_followers_and_leader"):
+                        _sides = [(p, list(reversed(
+                            self.boards[p])))]
+                        _leader_side = p
+                    elif target in ("all_followers",
+                                    "all_followers_and_leaders",
+                                    "all_other_followers"):
+                        _sides = [(opp, list(self.boards[opp])),
+                                  (p, list(reversed(
+                                      self.boards[p])))]
+                        _leader_side = opp
+                    else:
+                        _sides = [(opp, list(self.boards[opp]))]
+                        _leader_side = opp
                     _alloc = []
-                    for f in list(self.boards[opp]):
-                        if remaining <= 0:
-                            break
-                        if f.hp <= 0:
-                            continue
-                        # Step199：免傷/超進化無敵比照障壁只分
-                        # 1 點，餘額往左/打主戰者，不整額浪費。
-                        _capped = getattr(f, "barrier", False) or \
-                            getattr(f, "immune_damage", False) or \
-                            self._is_invincible(opp, f)
-                        dmg = min(remaining, 1 if _capped else f.hp)
-                        _alloc.append([f, dmg])
-                        remaining -= dmg
+                    for _side, _board in _sides:
+                        for f in _board:
+                            if remaining <= 0:
+                                break
+                            if f.hp <= 0:
+                                continue
+                            if target == "all_other_followers" \
+                                    and f is self_follower:
+                                continue
+                            # Step199：免傷/超進化無敵比照障壁只分
+                            # 1 點，餘額往左/打主戰者，不整額浪費。
+                            # 超進化無敵僅控制者自己回合（官方：
+                            # 自己回合傷害歸零且不被能力破壞），
+                            # _is_invincible 已含 side==active。
+                            _capped = getattr(f, "barrier", False) or \
+                                getattr(f, "immune_damage", False) or \
+                                self._is_invincible(_side, f)
+                            dmg = min(remaining,
+                                      1 if _capped else f.hp)
+                            _alloc.append([_side, f, dmg])
+                            remaining -= dmg
                     if remaining > 0 and _alloc \
                             and not include_leader:
-                        _alloc[-1][1] += remaining
+                        _alloc[-1][2] += remaining
                         remaining = 0
                     _sim_owner = self._begin_simultaneous_damage()
-                    for f, dmg in _alloc:
+                    for _side, f, dmg in _alloc:
                         dealt = self._damage_follower(
-                            opp, f, dmg)
+                            _side, f, dmg)
                         _dist_dealt = _dist_dealt or dealt > 0
                         # 線A14（Step212 Nai）：分配傷害同屬
                         # 能力傷害，必殺破壞實際受傷的敵從者
-                        # （障壁/免傷實傷 0 不破壞）。
-                        if dealt > 0 and self_follower is not None \
+                        # （障壁/免傷實傷 0 不破壞；己方從者
+                        # 不因己方必殺來源被破壞）。
+                        if dealt > 0 and _side == opp \
+                                and self_follower is not None \
                                 and getattr(self_follower,
                                             "bane", False) \
-                                and not self._is_invincible(opp, f) \
+                                and not self._is_invincible(_side, f) \
                                 and not getattr(
                                     f,
                                     "cannot_be_destroyed_by_effects",
@@ -9358,7 +10117,7 @@ class SVHeadlessEnv:
                             f.hp = 0
                     self._flush_simultaneous_damage(_sim_owner)
                     if remaining > 0 and include_leader:
-                        self._damage_leader(opp, remaining)
+                        self._damage_leader(_leader_side, remaining)
                         _dist_dealt = True
                     if _dist_dealt and self_follower is not None:
                         self_follower.lose_ambush()
@@ -9367,8 +10126,7 @@ class SVHeadlessEnv:
                         if getattr(self_follower, "drain", False):
                             self._heal_leader(
                                 p, self_follower.atk)
-                    self._cleanup_dead_followers(p)
-                    self._cleanup_dead_followers(opp)
+                    self._cleanup_dead_both(p)
                 elif atype == "swap_atk_hp":
                     if self_follower is not None:
                         self_follower.atk, self_follower.hp = (
@@ -9376,8 +10134,7 @@ class SVHeadlessEnv:
                         self_follower.max_hp = max(
                             self_follower.max_hp, self_follower.hp)
                         # Step199：互換後 hp<=0（0 攻）立即破壞
-                        self._cleanup_dead_followers(p)
-                        self._cleanup_dead_followers(opp)
+                        self._cleanup_dead_both(p)
                     else:
                         card["atk"], card["hp"] = (
                             int(card.get("hp", 0) or 0),
@@ -9386,8 +10143,6 @@ class SVHeadlessEnv:
                     # 線B11：value<=0 不生成、不洗牌
                     for _ in range(max(0, val)):
                         gen = self._generated_card(act, card)
-                        if int(act.get("generated_cost", -1)) >= 0:
-                            gen["cost"] = int(act["generated_cost"])
                         self.decks[p].append(gen)
                     if val > 0:
                         self.rng.shuffle(self.decks[p])
@@ -9629,8 +10384,11 @@ class SVHeadlessEnv:
                             self.hands[p].append(_back)
                         else:
                             # Step147：融合素材不成為影子
-                            # （不計墓地數），身分保留供參照
-                            self.graveyard_cards[p].append(_mat)
+                            # （不計墓地數），身分保留供參照；
+                            # 線Z254：標記未計數，回收不扣數
+                            self.graveyard_cards[p].append(
+                                {**_mat,
+                                 "_graveyard_uncounted": True})
                     # Step74：只計實際消耗素材
                     self.fusion_count[p] += len(_fused)
                     self.fusion_cost_sum[p] += _fused_cost
@@ -9771,9 +10529,9 @@ class SVHeadlessEnv:
             # Step111D：變身預判費用（90073110 破滅α→Ω 計 10 費；
             # 見 _transformed_play_cost）。非變身者回傳 None，行為不變。
             _cost_preview = self._transformed_play_cost(card, p)
-            self.cur_pp[p] -= _cost_preview \
-                if _cost_preview is not None \
-                else self._effective_cost(card)
+            _paid = self._play_cost_preview(card, p)
+            card["_paid_play_cost"] = _paid
+            self.cur_pp[p] -= _paid
             # Step99E：記錄本局已使用的卡片原始消費（10903210
             # 崩亂的監獄‧阿茲弗特條件用；印刷費用 cost，不含
             # 手牌減費/增幅修正；融合素材、召喚複本、策動皆
@@ -9811,6 +10569,7 @@ class SVHeadlessEnv:
                             card.get("countdown") is None:
                         card["countdown"] = _cd
                     self.graveyard_cards[p].append(card)
+            _entered_amulet = None
             if c_type == "amulet":
                 # Step72B：紋章不佔格/不計護符；土之印只計
                 # earth_sigils（fanfare 執行時 +1），原版同時
@@ -9823,7 +10582,7 @@ class SVHeadlessEnv:
                     # Step136：證據護符打出進場合併消失舊
                     # 證據護符並合計證據數（_enter_amulet_
                     # entity）；滿場騰格情境 legal mask 已放行。
-                    self._enter_amulet_entity(
+                    _entered_amulet = self._enter_amulet_entity(
                         p, card,
                         countdown=self._card_countdown(card))
             summoned_follower = None
@@ -9833,7 +10592,7 @@ class SVHeadlessEnv:
                 # Step71：先登記進場歷史並觸發 self_entered；
                 # fanfare 入場曲隨後執行，ally entered 維持
                 # fanfare 後觸發的既有順序。
-                self._record_follower_entered(
+                _entered_watchers = self._record_follower_entered(
                     p, summoned_follower, fire_ally=False)
             # 策動近似（Step25B）：護符/法術的 act 能力於下個自己
             # 回合開始自動觸發，扣 act_cost PP 且經價值閘門；
@@ -9842,7 +10601,12 @@ class SVHeadlessEnv:
             v2 = card.get("effects_v2") or {}
             if c_type != "follower" and any(
                     br.get("trigger") == "act"
-                    for br in v2.get("branches", [])):
+                    for br in v2.get("branches", [])) and not (
+                        # 線AM254：護符滿場未進場（mask 正常
+                        # 擋下，skip_validation 旁路）不登記策動
+                        c_type == "amulet"
+                        and not self._is_emblem_card(card)
+                        and _entered_amulet is None):
                 self.pending_act[p].append(card)
 
             if card.get("effects_v2"):
@@ -9855,7 +10619,9 @@ class SVHeadlessEnv:
             else:
                 self._execute_legacy_effects(card, t_idx)
             if summoned_follower is not None:
-                self._fire_entered_triggers(p, summoned_follower)
+                self._fire_entered_triggers(
+                    p, summoned_follower,
+                    watchers=_entered_watchers)
             # Step70 使用法術/卡片觸發（場上既有從者）
             # Step115C：走出牌時快照（見上方），不含結算中新進場者。
             if self._trigger_depth < 8:
@@ -9905,6 +10671,13 @@ class SVHeadlessEnv:
             self._fire_hand_triggers(
                 p, "hand_card_played", context_card=card,
                 snapshot_keys=_play_snap)
+            # 線AT254：手牌中「自己使用法術時」監視（原 compile
+            # 抑制 unsupported）；僅法術觸發，同出牌快照，
+            # 剛使用的法術已離手不自我觸發。
+            if c_type == "spell":
+                self._fire_hand_triggers(
+                    p, "hand_spell_played", context_card=card,
+                    snapshot_keys=_play_snap)
 
         elif 117 <= action <= 121:
             self.ep[p] -= 1
@@ -10020,8 +10793,7 @@ class SVHeadlessEnv:
                 if defender is not None and defender.hp <= 0 \
                         and self._super_traits(attacker):
                     self._damage_leader(opp, 1)
-                self._cleanup_dead_followers(p)
-                self._cleanup_dead_followers(opp)
+                self._cleanup_dead_both(p)
             elif attacker.hp <= 0:
                 # Step111C：同上——攻擊者於觸發階段死亡、
                 # 防禦者亦被其效果擊殺時，追擊 1 傷仍應發。
@@ -10032,8 +10804,11 @@ class SVHeadlessEnv:
                 if defender is not None and defender.hp <= 0:
                     self._cleanup_dead_followers(opp)
             elif tgt_idx == 0:
-                self._damage_leader(opp, attacker.atk)
-                if attacker.drain:
+                _dealt = self._damage_leader(
+                    opp, attacker.atk, combat=True)
+                # 線AL254：吸血看實傷（屏障擋下不回復，比照
+                # 交戰吸血打屏障）；回復量仍看攻擊力 Step212
+                if attacker.drain and _dealt > 0:
                     self._heal_leader(p, attacker.atk)
             elif defender is None or defender.hp <= 0:
                 # Step23: strike/attacked 已擊殺 defender，不幽靈反擊，
@@ -10043,8 +10818,7 @@ class SVHeadlessEnv:
                 # 綁超進化身分（原只綁 immune_turn 戰鬥擊殺）
                 if defender_died and self._super_traits(attacker):
                     self._damage_leader(opp, 1)
-                self._cleanup_dead_followers(p)
-                self._cleanup_dead_followers(opp)
+                self._cleanup_dead_both(p)
                 if defender_died and attacker.hp > 0:
                     self.execute_compiled_branches(
                         attacker.card_data, trigger="strike_destroy",
@@ -10056,11 +10830,11 @@ class SVHeadlessEnv:
                 _atk_atk, _def_atk = attacker.atk, defender.atk
                 _simul = self._begin_simultaneous_damage()
                 dealt = self._damage_follower(
-                    opp, defender, _atk_atk)
+                    opp, defender, _atk_atk, combat=True)
                 _def_dealt = 0
                 if not self._is_invincible(p, attacker):
                     _def_dealt = self._damage_follower(
-                        p, attacker, _def_atk)
+                        p, attacker, _def_atk, combat=True)
                     # Step111B：必殺不看實際傷害——0 傷（攻擊力 0
                     # 或障壁抵銷）仍在傷害交換後破壞對方從者
                     # （GameWith 必殺說明／SV Evolve 綜合規則
@@ -10093,11 +10867,7 @@ class SVHeadlessEnv:
                     self._heal_leader(opp, defender.atk)
                 if defender_died and self._super_traits(attacker):
                     self._damage_leader(opp, 1)
-                self._cleanup_dead_followers(
-                    p, _defer_vanish=True)
-                self._cleanup_dead_followers(
-                    opp, _defer_vanish=True)
-                self._flush_pending_vanish()
+                self._cleanup_dead_both(p)
                 self._flush_simultaneous_damage(_simul)
                 if defender_died and attacker.hp > 0 \
                         and attacker in self.boards[p]:
@@ -10162,7 +10932,8 @@ class SVHeadlessEnv:
             for f in _end_boards[0]:
                 if f in self.boards[p] and f.hp > 0:
                     self.execute_compiled_branches(f.card_data, trigger="end_of_turn", owner=p, self_follower=f)
-                f.immune_turn = False
+                # 線V254：結束階段仍屬 p 回合，超進化保護
+                # 不在此提前清除；切換後由回合開始刷新雙方
             for f in _end_boards[1]:
                 if f in self.boards[opp] and f.hp > 0:
                     self.execute_compiled_branches(f.card_data, trigger="opp_end_of_turn", owner=opp, self_follower=f)
@@ -10217,6 +10988,25 @@ class SVHeadlessEnv:
             # 至其自己回合結束才消失；且 end_of_turn 觸發已
             # 在本步先執行，被標記者的回合結束效果先結算再
             # 消失（順序近似，見報告）。
+            # 線AD254：暫時奪取到期歸還——仍在奪取方場上者
+            # 同實例移回原控制者（受傷/增益/進化狀態保留，
+            # 非新進場、不重觸發入場監視；歸還方場滿時官方
+            # 處置未查證，保守保留標記下回合結束再試，不
+            # 捏造破壞/消失）。已離場/被永久奪取者標記已清
+            # 或不在場，自動跳過。
+            for _sd in (p, opp):
+                for f in list(self.boards[_sd]):
+                    _back_to = getattr(
+                        f, "temp_steal_return_to", None)
+                    if _back_to is None or _back_to == _sd:
+                        continue
+                    if self._board_full(_back_to):
+                        continue
+                    self.boards[_sd].remove(f)
+                    f.temp_steal_return_to = None
+                    f.can_attack = False
+                    f.can_face = False
+                    self.boards[_back_to].append(f)
             for f in list(self.boards[p]):
                 # 線B36：前一消失者的 banished/消失監視已使
                 # 後一標記者離場（回手/放逐/奪取）者不幽靈
@@ -10283,9 +11073,15 @@ class SVHeadlessEnv:
                 f.entered_this_turn = False
                 f.attacked_this_turn = False
                 f.evo_attack_this_turn = False
-                f.immune_turn = bool(getattr(
-                    f, "super_evolved", False)
-                    and not getattr(f, "silenced", False))
+            # 線V254：immune_turn 與 _is_invincible 同步刷新
+            # 雙方——以 _super_traits 判定（先沉默後超進化
+            # 特性仍生效，原以 silenced 誤清旗標）；非行動方
+            # 超進化者保護關閉、旗標熄滅。
+            for _side in (0, 1):
+                for f in self.boards[_side]:
+                    f.immune_turn = bool(
+                        _side == self.active
+                        and self._super_traits(f))
 
             # Step211：每回合一次/式神累計重置與紋章護符快照
             # 移至回合抽牌之前——回合抽牌的 card_drawn 觸發屬
@@ -10310,6 +11106,10 @@ class SVHeadlessEnv:
             # 本回合開始不觸發（原現取清單會誤發）。
             _turn_start_boards = (list(self.boards[_a0]),
                                   list(self.boards[_o0]))
+            # 線AT254：手牌回合開始監視快照（抽牌前；本回合
+            # 抽到的牌不在快照內，不觸發 hand_start_of_turn）
+            _turn_start_hand_keys = \
+                self._hand_snapshot_keys(_a0)
             self._activate_next_cost(_a0)
             # Step111A：回合開始抽牌一律走 _draw_cards——牌庫空
             # 即判負、手牌滿即燒牌（見 _draw_cards；Step72B：
@@ -10352,6 +11152,13 @@ class SVHeadlessEnv:
                         self.execute_compiled_branches(
                             emblem, trigger="start_of_turn",
                             owner=a)
+                # 線AT254：手牌中「自己回合開始時」監視（原
+                # compile 抑制 unsupported）；場上開始觸發後、
+                # 敵方 opp_start 前分派，官方同時誘發選序
+                # 未查證（未知，固定順序近似）。
+                self._fire_hand_triggers(
+                    a, "hand_start_of_turn",
+                    snapshot_keys=_turn_start_hand_keys)
                 for f in _turn_start_boards[1]:
                     if f.hp > 0 and f in self.boards[o]:
                         self.execute_compiled_branches(
@@ -10405,6 +11212,7 @@ class SVHeadlessEnv:
                     self.execute_compiled_branches(
                         entity["card"], trigger="last_words",
                         owner=a)
+                    self._fire_left_field(a, entity["card"])
                     # Step99 D2：倒數歸零破壞亦分派
                     # ally_amulet_destroyed（同上）
                     self._fire_board_triggers(

@@ -136,14 +136,42 @@ def _card_type_id(card) -> int:
     return _int(raw)
 
 
+_EVIDENCE_AMULET_NAMES = ("神域的物證", "理想鄉‧尼坎赫亞",
+                          "理想鄉·尼坎赫亞")
+
+
+def _is_evidence_amulet(card, entity=None) -> bool:
+    """顯示層證據護符判定（鏡像 sim _is_evidence_card）。"""
+    card = card or {}
+    if entity is not None and entity.get("evidence") is not None:
+        return True
+    v2 = card.get("effects_v2") or {}
+    if card.get("is_evidence") or v2.get("is_evidence"):
+        return True
+    if 21 in set(card.get("tribes") or []):
+        return True
+    return str(card.get("name") or "") in _EVIDENCE_AMULET_NAMES
+
+
 def snapshot_hand_card(card) -> dict:
     card = card or {}
+    type_id = _card_type_id(card)
+    # 線L254：法術/護符無體值。生成卡佔位 atk/hp（如法術
+    # 誤帶 1/1）不進快照，避免回放顯示假體值；費用照存
+    # （0 費法術顯示 0 費，不被預設值吃掉）。
+    countdown = card.get("countdown")
+    if countdown is None:
+        v2_cd = (card.get("effects_v2") or {}).get("countdown")
+        countdown = v2_cd if isinstance(v2_cd, int) \
+            and v2_cd >= 0 else None
     return {"card_id": str(card.get("id") or ""),
             "name": _card_name(card),
             "cost": _int(card.get("cost")),
-            "atk": _int(card.get("atk")),
-            "hp": _int(card.get("hp")),
-            "type": _card_type_id(card)}
+            "atk": _int(card.get("atk")) if type_id == 1 else 0,
+            "hp": _int(card.get("hp")) if type_id == 1 else 0,
+            "type": type_id,
+            "countdown": (_int(countdown)
+                          if countdown is not None else None)}
 
 
 def snapshot_follower(follower) -> dict:
@@ -163,19 +191,69 @@ def snapshot_follower(follower) -> dict:
             "keywords": keywords}
 
 
+# 線B254：具名證據護符（與 sim _is_evidence_card 同判定：
+# tribes 含證據 21／is_evidence 明示／具名兩張，手刻與生成卡
+# 可能缺 tribes）。舊回放快照護符無 evidence 欄位時，view
+# 層以玩家 evidence 計數回退顯示（合併後恆單一實體）。
+_EVIDENCE_AMULET_NAMES = ("神域的物證", "理想鄉‧尼坎赫亞",
+                          "理想鄉·尼坎赫亞")
+
+
+def _is_evidence_amulet(card) -> bool:
+    card = card or {}
+    v2 = card.get("effects_v2") or {}
+    if card.get("is_evidence") or v2.get("is_evidence"):
+        return True
+    if 21 in set(card.get("tribes") or []):
+        return True
+    return str(card.get("name") or "") in _EVIDENCE_AMULET_NAMES
+
+
+def _amulet_evidence(amulet, player_evidence=None,
+                     fallback_ok=True):
+    """護符攜帶證據數（顯示用）；非證據護符回 None 不顯示。
+
+    新快照直接帶 evidence；舊快照無此欄位時，具名證據護符
+    以玩家 evidence 計數回退（fallback_ok 由呼叫端保證場上
+    僅一張證據護符，避免總數重複標在多張上）。
+    """
+    amulet = amulet or {}
+    if amulet.get("evidence") is not None:
+        return max(0, _int(amulet.get("evidence")))
+    if (fallback_ok and player_evidence
+            and str(amulet.get("name") or "")
+            in _EVIDENCE_AMULET_NAMES):
+        return max(0, _int(player_evidence))
+    return None
+
+
 def snapshot_amulet(entity) -> dict:
     """護符實體快照（env.amulet_entities 元素 {card, countdown}）。
 
     只取顯示欄位；countdown 為 None 表示無倒數（JSON null，
-    不捏造 -1）。Step112 A 新增。
+    不捏造 -1）。Step112 A 新增。線B254：證據護符加記實體
+    攜帶證據數 evidence（sim 進場登記恆寫入，缺鍵時比照
+    sim 同步語意預設 1）；非證據護符為 None 不顯示。
     """
     entity = entity or {}
     card = entity.get("card") or {}
     countdown = entity.get("countdown")
+    # 線L254：證據/土印護符攜帶數進快照，回放場上護符
+    # 直接標剩餘數（Nai 指正：只在主戰者列看計數器不夠）。
+    # sim 實體缺 evidence 鍵時預設自帶 1（_enter_amulet_entity
+    # 語意）；非證據護符為 None，不捏造。
+    evidence = entity.get("evidence")
+    if evidence is None and _is_evidence_amulet(card):
+        evidence = 1
+    earth = entity.get("earth_sigils")
     return {"card_id": str(card.get("id") or ""),
             "name": _card_name(card),
             "countdown": (_int(countdown)
-                          if countdown is not None else None)}
+                          if countdown is not None else None),
+            "evidence": (_int(evidence)
+                         if evidence is not None else None),
+            "earth_sigils": (_int(earth)
+                             if earth is not None else None)}
 
 
 def snapshot_emblem(emblem) -> dict:
@@ -633,11 +711,48 @@ def _format_board(board) -> str:
     return "、".join(parts)
 
 
+def _amulet_suffix(amulet, info=None) -> str:
+    """護符後綴：倒數/證據/土印攜帶數（線L254）。
+
+    舊快照護符無 evidence 鍵時，證據護符以該方 evidence
+    計數回填（合併後恆單一實體，計數即攜帶數）；無計數
+    不捏造。
+    """
+    amulet = amulet or {}
+    parts = []
+    if amulet.get("countdown") is not None:
+        parts.append(f"倒數 {amulet['countdown']}")
+    evidence = amulet.get("evidence")
+    if evidence is None and info is not None and \
+            str(amulet.get("name") or "") in _EVIDENCE_AMULET_NAMES:
+        evidence = info.get("evidence") or None
+    if evidence is not None:
+        parts.append(f"證據 {evidence}")
+    if amulet.get("earth_sigils") is not None:
+        parts.append(f"土印 {amulet['earth_sigils']}")
+    return f"（{'、'.join(parts)}）" if parts else ""
+
+
 def _format_hand(hand) -> str:
     if not hand:
         return "（無手牌）"
-    return "、".join(f"{c.get('cost')}費{c.get('name')}"
-                      for c in hand)
+    parts = []
+    for c in hand:
+        # 線L254：文字版手牌標類型；從者標體值，法術/護符
+        # 只標類型（護符另標倒數），不顯示佔位體值。
+        type_id = _card_type_id(c)
+        text = f"{c.get('cost')}費{c.get('name')}"
+        if type_id == 1:
+            text += f" {_int(c.get('atk'))}/{_int(c.get('hp'))}"
+        elif type_id == 4:
+            text += "（法術）"
+        elif type_id in (2, 3):
+            text += "（護符"
+            if c.get("countdown") is not None:
+                text += f"，倒數 {c['countdown']}"
+            text += "）"
+        parts.append(text)
+    return "、".join(parts)
 
 
 def _snapshot_lines(replay, snapshot) -> list:
@@ -659,10 +774,14 @@ def _snapshot_lines(replay, snapshot) -> list:
             f"  場面：{_format_board(info.get('board') or [])}")
         # Step112 A：護符／紋章（舊快照無此鍵時不顯示，不補假資料）
         if info.get("amulets"):
+            # 線B254：證據護符標剩餘證據數；舊快照無 evidence
+            # 欄位時以玩家計數回退（僅一張具名證據護符時）
+            _ev_names = [a for a in info["amulets"]
+                         if str(a.get("name") or "")
+                         in _EVIDENCE_AMULET_NAMES]
             lines.append(
                 "  護符：" + "、".join(
-                    f"{a.get('name')}"
-                    f"{'（倒數 ' + str(a.get('countdown')) + '）' if a.get('countdown') is not None else ''}"
+                    f"{a.get('name')}{_amulet_suffix(a, info)}"
                     for a in info["amulets"]))
         if info.get("emblems"):
             # 線F253：標籤已含「紋章：」，名稱用裸名防雙前綴
@@ -681,6 +800,54 @@ def _snapshot_lines(replay, snapshot) -> list:
         if counters:
             lines.append("  計數器：" + "、".join(counters))
     return lines
+
+
+def _bare_emblem_name(name) -> str:
+    """紋章裸名（線H254）：重複去除「紋章：」前綴。
+
+    sim／舊回放名稱可能帶一至多層前綴，變化行組
+    「紋章進場：X」時用裸名，避免「紋章：紋章：X」。
+    """
+    text = str(name or "").strip()
+    while text.startswith("紋章："):
+        text = text[len("紋章："):].strip()
+    return text or "紋章"
+
+
+def _entity_delta_texts(old_items, new_items, label,
+                        bare_name=False) -> list:
+    """護符／紋章增減與倒數變化文字（線H254）。
+
+    同名以多重集合比對進場／消失；倒數以同名出現序
+    配對（進場離場造成索引位移時不誤報他人倒數）。
+    """
+    def key(item):
+        name = str((item or {}).get("name") or label)
+        return _bare_emblem_name(name) if bare_name else name
+
+    texts = []
+    for _index, item in _multiset_added(
+            old_items, new_items, key):
+        texts.append(f"{label}進場：{key(item)}")
+    for _index, item in _multiset_added(
+            new_items, old_items, key):
+        texts.append(f"{label}消失：{key(item)}")
+    old_by_name = {}
+    for item in old_items or []:
+        old_by_name.setdefault(key(item), []).append(item)
+    seen = {}
+    for item in new_items or []:
+        name = key(item)
+        order = seen.get(name, 0)
+        seen[name] = order + 1
+        olds = old_by_name.get(name) or []
+        if order < len(olds) and \
+                olds[order].get("countdown") != \
+                item.get("countdown"):
+            texts.append(
+                f"{name} 倒數 {olds[order].get('countdown')}"
+                f"→{item.get('countdown')}")
+    return texts
 
 
 def _delta_lines(replay, before, after) -> list:
@@ -705,6 +872,19 @@ def _delta_lines(replay, before, after) -> list:
         new_board = len(new.get("board") or [])
         if old_board != new_board:
             changes.append(f"{name}場面 {old_board}→{new_board} 隻")
+        # 線H254：護符／紋章進場消失與倒數、證據數變化
+        # （此前變化行全缺，只看得到血量/PP/手牌/牌庫/場面隻數）
+        for text in _entity_delta_texts(
+                old.get("amulets"), new.get("amulets"), "護符"):
+            changes.append(f"{name}{text}")
+        for text in _entity_delta_texts(
+                old.get("emblems"), new.get("emblems"), "紋章",
+                bare_name=True):
+            changes.append(f"{name}{text}")
+        if _int(old.get("evidence")) != _int(new.get("evidence")):
+            changes.append(
+                f"{name}證據 {_int(old.get('evidence'))}"
+                f"→{_int(new.get('evidence'))}")
     return ["變化：" + "；".join(changes)] if changes else []
 
 
@@ -810,17 +990,23 @@ def _player_view(replay, snapshot, player) -> dict:
     hand = []
     for card in info.get("hand") or []:
         cost = _int(card.get("cost"))
+        type_id = _card_type_id(card)
         hand.append({
             "name": str(card.get("name") or "未知卡"),
             "short_name": _truncate(card.get("name") or "未知卡", 9),
             "cost": cost,
-            "atk": _int(card.get("atk")), "hp": _int(card.get("hp")),
-            "type_label": _TYPE_LABELS.get(
-                _card_type_id(card), ""),
+            # 線L254：舊快照法術/護符佔位體值在此歸零，
+            # view 層不外洩假 atk/hp 給 UI。
+            "atk": _int(card.get("atk")) if type_id == 1 else 0,
+            "hp": _int(card.get("hp")) if type_id == 1 else 0,
+            "type_label": _TYPE_LABELS.get(type_id, ""),
+            "countdown": (card.get("countdown")
+                          if card.get("countdown") is not None
+                          else None),
             # Step162：從者手牌明示體質（攻/血），法術/護符空
             "stats_text": (
                 f"{_int(card.get('atk'))}/{_int(card.get('hp'))}"
-                if _card_type_id(card) == 1 else ""),
+                if type_id == 1 else ""),
             # 行動中且費用付得起才亮框（仿遊戲可打出手牌提示）
             "playable": bool(active and cost <= cur_pp),
         })
@@ -848,12 +1034,22 @@ def _player_view(replay, snapshot, player) -> dict:
     a_is_first = bool((replay or {}).get("a_is_first", True))
     is_first = (player == 0) == a_is_first
     # Step112 A：護符／紋章（舊快照無此鍵時為空列）
+    # 線B254：evidence 傳遞至 view；舊快照無欄位時具名證據
+    # 護符以玩家 evidence 計數回退（僅一張時，避免重複標總數）
+    _raw_amulets = info.get("amulets") or []
+    _ev_named = [a for a in _raw_amulets
+                 if str(a.get("name") or "")
+                 in _EVIDENCE_AMULET_NAMES]
     amulets = [{
         "name": str(a.get("name") or "護符"),
         "short_name": _truncate(a.get("name") or "護符", 11),
+        "type_label": "護符",
         "countdown": (a.get("countdown")
                       if a.get("countdown") is not None else None),
-    } for a in info.get("amulets") or []]
+        "evidence": _amulet_evidence(
+            a, info.get("evidence"),
+            fallback_ok=len(_ev_named) == 1),
+    } for a in _raw_amulets]
     # 線F253：name 單前綴正規形（tooltip 用）；short_name 為
     # 裸名，UI 組「紋章：」+ _emblem_text 時不雙前綴，
     # 且截斷額度不被前綴吃掉（舊回放雙前綴亦收斂）
@@ -1065,6 +1261,8 @@ def board_changes(before, after, played=None) -> list:
     回 [{player, zone, index, kind, name, text}]：
     - board entered/left/changed（新進場、離場、攻防/關鍵字變化）
     - amulet entered/left/changed（護符進場/消失/倒數變化）
+    - emblem entered/left/changed（紋章進場/消失/倒數，線H254）
+    - counter evidence_changed（證據數變化，線H254）
     - hand drawn/added（牌庫減少張數內的新手牌=抽牌，其餘
       為效果加入手牌；不把生成卡誤標抽牌）
     index 為 after 版面位置（left 為 before 位置，僅供文字）。
@@ -1121,16 +1319,76 @@ def board_changes(before, after, played=None) -> list:
                 "player": player, "zone": "amulet", "index": index,
                 "kind": "left", "name": am.get("name"),
                 "text": f"護符消失：{am.get('name')}"})
-        for index, (old, new) in enumerate(zip(b_am, a_am)):
-            if old.get("name") == new.get("name") and \
-                    old.get("countdown") != new.get("countdown"):
+        # 線H254：倒數以同名出現序配對（進場/消失造成
+        # 索引位移時，zip 配對會誤報或漏報）
+        _am_old_by_name = {}
+        for _am in b_am:
+            _am_old_by_name.setdefault(
+                _am.get("name"), []).append(_am)
+        _am_seen = {}
+        for index, new in enumerate(a_am):
+            _name = new.get("name")
+            _order = _am_seen.get(_name, 0)
+            _am_seen[_name] = _order + 1
+            _olds = _am_old_by_name.get(_name) or []
+            if _order < len(_olds) and \
+                    _olds[_order].get("countdown") != \
+                    new.get("countdown"):
                 changes.append({
                     "player": player, "zone": "amulet",
                     "index": index, "kind": "changed",
-                    "name": new.get("name"),
-                    "text": f"{new.get('name')} 倒數 "
-                            f"{old.get('countdown')}→"
+                    "name": _name,
+                    "text": f"{_name} 倒數 "
+                            f"{_olds[_order].get('countdown')}→"
                             f"{new.get('countdown')}"})
+        # 線H254：紋章進場/消失/倒數（此前動畫變化全缺，
+        # 紋章增減在回放橫幅無任何提示）
+        b_em, a_em = b.get("emblems") or [], a.get("emblems") or []
+        for index, em in _multiset_added(
+                b_em, a_em,
+                lambda x: _bare_emblem_name(x.get("name"))):
+            changes.append({
+                "player": player, "zone": "emblem", "index": index,
+                "kind": "entered",
+                "name": _bare_emblem_name(em.get("name")),
+                "text": "紋章進場："
+                        f"{_bare_emblem_name(em.get('name'))}"})
+        for index, em in _multiset_added(
+                a_em, b_em,
+                lambda x: _bare_emblem_name(x.get("name"))):
+            changes.append({
+                "player": player, "zone": "emblem", "index": index,
+                "kind": "left",
+                "name": _bare_emblem_name(em.get("name")),
+                "text": "紋章消失："
+                        f"{_bare_emblem_name(em.get('name'))}"})
+        _em_old_by_name = {}
+        for _em in b_em:
+            _em_old_by_name.setdefault(
+                _bare_emblem_name(_em.get("name")), []).append(_em)
+        _em_seen = {}
+        for index, new in enumerate(a_em):
+            _name = _bare_emblem_name(new.get("name"))
+            _order = _em_seen.get(_name, 0)
+            _em_seen[_name] = _order + 1
+            _olds = _em_old_by_name.get(_name) or []
+            if _order < len(_olds) and \
+                    _olds[_order].get("countdown") != \
+                    new.get("countdown"):
+                changes.append({
+                    "player": player, "zone": "emblem",
+                    "index": index, "kind": "changed",
+                    "name": _name,
+                    "text": f"紋章：{_name} 倒數 "
+                            f"{_olds[_order].get('countdown')}→"
+                            f"{new.get('countdown')}"})
+        # 線H254：證據數變化（場上剩幾個證據的增減提示）
+        if _int(b.get("evidence")) != _int(a.get("evidence")):
+            changes.append({
+                "player": player, "zone": "counter", "index": 0,
+                "kind": "evidence_changed", "name": "證據",
+                "text": f"證據 {_int(b.get('evidence'))}"
+                        f"→{_int(a.get('evidence'))}"})
         # 手牌離開（Step170 區分消失/捨棄/破壞）：打出者
         # （played=(player, before索引)）不計；其餘離開手牌
         # 者依墓地/牌庫變化區分——墓地未增且牌庫未增＝消失
