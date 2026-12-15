@@ -458,3 +458,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step273
 模型訓練進度驗證（Nai 2026-12-15 要求改 UI 第5功能，線KO255）：新增 model_progress.py 固定 seed（20261215）基準評估——14 套主流確定性輪替配對（同配對交換先後手）、模型 vs 隨機/啟發式貪婪/凍結舊快照（model_backups 最新備份，無則明示跳過、可一鍵凍結目前模型為基準快照）、每對手局數 50/100/200/400 預設 200、指標勝-敗-和/勝率/Wilson 95%CI/和局率/均回合/先後攻勝率、結果 append data/model_progress_history.jsonl（含模型指紋時間/buffer 樣本/train 步數）與上次比對判讀進步/停滯/退步/首次基準（指紋相同判停滯、vs 快照 CI 完全離開 50% 優先、綜合分差門檻 ±3pp）。UI 第5頁新增評估區塊（一鍵評估背景執行+逐局進度、結果表格列高 42 不裁切、判讀框、歷史曲線框）。後端 policy 可注入，無 torch 以假模型驗證：新測試 test_line_ko255 15項 OK、synthetic 14套每對手50局（假模型=啟發式）150局23秒 vs隨機92%/vs啟發式46%、既有 UI 測試 step44/108_b2/114_c 42項 OK、test_line_* 全量1919項失敗2（a3/c_countdown既有基準）。核心契約246/32/24未動。待 Nai 本機真模型實跑首次基準（評估時勿同時跑沙盒）。
+
+## Step274
+第5頁模型下拉選單（Nai 2026-12-15 追問，線KP255）：模型進度驗證新增「被評估模型」與「對手快照模型」雙下拉，列出現役+model_backups 全部備份（名稱/時間/大小，來源 model_registry.list_model_options 含舊 .bak 慣例），預設現役 vs 最新備份；可選任一舊模型作主體或對手、對手可選「不比快照」、刷新模型清單按鈕（refresh_status/評估完成/凍結快照後自動刷新保留原選，凍結後自動選新快照為對手）。後端 model_progress 新增 list_model_choices，run_model_progress 支援 model_path/snapshot_path（None=預設、""=不比快照、指定缺檔明示失敗不默默換模型；預設對手排除主體本身防鏡像，鏡像對打明示註記）；紀錄/判讀框/表格列顯示主體與快照名稱。下拉最小高36/寬340+tooltip 防裁切，評估中停用選單。新測試 test_line_kp255 11項 OK（含指定主體/對手、預設現役vs最新備份、不比快照、缺檔明示、清單排序label），ko255 15項回歸 OK，test_line_* 全量1930項失敗2（a3/c_countdown既有基準；step114_c/108_b2 stub錯誤乾淨base同樣17/8項非本線引入）。核心契約246/32/24未動。

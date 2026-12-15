@@ -3530,8 +3530,14 @@ MODEL_PROGRESS_DEFAULT_GAMES = 200
 
 
 def run_model_progress_for_ui(base_dir=None, games=200,
-                              progress_callback=None, runner=None):
-    """一鍵基準評估轉接：runner 可注入（測試）；失敗明示不捏造。"""
+                              progress_callback=None, runner=None,
+                              model_path=None, snapshot_path=None):
+    """一鍵基準評估轉接：runner 可注入（測試）；失敗明示不捏造。
+
+    線KP255：model_path 指定被評估主體（None=現役）、
+    snapshot_path 指定對手快照模型（None=最新備份、""=不比、
+    路徑=任一舊模型），原樣傳後端。
+    """
     try:
         games = int(games)
     except (TypeError, ValueError):
@@ -3540,14 +3546,31 @@ def run_model_progress_for_ui(base_dir=None, games=200,
         games = MODEL_PROGRESS_DEFAULT_GAMES
     try:
         if runner is not None:
+            kwargs = {}
+            if model_path is not None:
+                kwargs["model_path"] = model_path
+            if snapshot_path is not None:
+                kwargs["snapshot_path"] = snapshot_path
             return runner(base_dir=base_dir, games=games,
-                          progress_callback=progress_callback)
+                          progress_callback=progress_callback,
+                          **kwargs)
         from model_progress import run_model_progress
         return run_model_progress(
             base_dir=base_dir, games=games,
-            progress_callback=progress_callback)
+            progress_callback=progress_callback,
+            model_path=model_path, snapshot_path=snapshot_path)
     except Exception as e:
         return {"ok": False, "error": f"評估執行失敗：{e}"}
+
+
+def load_model_progress_model_choices(base_dir=None):
+    """線KP255：下拉選單模型清單（現役+全部備份，含名稱/
+    時間/大小 label）；模組缺席/無模型回 []。"""
+    try:
+        from model_progress import list_model_choices
+        return list_model_choices(base_dir=base_dir)
+    except Exception:
+        return []
 
 
 def freeze_model_snapshot_for_ui(base_dir=None, runner=None):
@@ -3594,7 +3617,18 @@ def model_progress_table_rows(record):
     if not isinstance(record, dict) or not record.get("ok"):
         return rows
     labels = {"random": "隨機", "heuristic": "啟發式貪婪",
-              "snapshot": "凍結舊快照"}
+              "snapshot": "對手快照模型"}
+    snapshot_label = ((record.get("snapshot") or {}).get("label")
+                      or "")
+    if snapshot_label:
+        # 表格欄寬有限：顯示檔名（完整 label 在判讀框）
+        name = snapshot_label
+        for prefix in ("備份 ", "現役模型（"):
+            if name.startswith(prefix):
+                name = name[len(prefix):]
+        name = name.split("（")[0].split(" · ")[0].strip()
+        if name:
+            labels["snapshot"] = f"快照：{name}"
 
     def pct(v):
         return "—" if v is None else f"{v * 100:.1f}%"
@@ -4907,6 +4941,135 @@ class ControlPanel(QWidget):
             return int(match.group())
         return MODEL_PROGRESS_DEFAULT_GAMES
 
+    # -- 線KP255：第5頁模型下拉選單（主體/對手快照）----------
+    def _model_progress_model_selector(self, kind):
+        """模型下拉：現役+model_backups 全部備份（名稱/時間/
+        大小）；kind="subject" 預設現役、"snapshot" 預設最新
+        備份並多一項「不比快照」。QComboBox 缺席退文字輸入
+        （填路徑，空=預設）。列高/寬度防文字裁切。"""
+        if QComboBox is None:
+            edit = QLineEdit()
+            edit.setPlaceholderText(
+                "模型路徑（空=現役）" if kind == "subject"
+                else "對手模型路徑（空=最新備份）")
+            try:
+                edit.setMinimumHeight(36)
+            except Exception:
+                pass
+            return edit
+        combo = QComboBox()
+        try:
+            combo.setMinimumHeight(36)
+            combo.setMinimumWidth(340)
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToContents)
+        except Exception:
+            pass
+        self._fill_model_progress_combo(combo, kind)
+        return combo
+
+    def _fill_model_progress_combo(self, combo, kind,
+                                   keep_path=None):
+        """（重新）填模型下拉並選預設/保留原選；回選中路徑。"""
+        choices = load_model_progress_model_choices(self.base_dir)
+        if keep_path is None:
+            keep_path = self._combo_current_data(combo)
+        try:
+            combo.clear()
+        except Exception:
+            pass
+        if kind == "snapshot":
+            try:
+                combo.addItem("不比快照（只比隨機/啟發式）", "")
+            except Exception:
+                combo.addItem("不比快照（只比隨機/啟發式）")
+        if not choices:
+            try:
+                combo.addItem("尚無模型（現役與備份皆無）", "")
+            except Exception:
+                combo.addItem("尚無模型（現役與備份皆無）")
+        for choice in choices:
+            try:
+                combo.addItem(choice["label"], choice["path"])
+            except Exception:
+                combo.addItem(choice["label"])
+        # 預設：主體=現役（無現役取第一筆）、對手=最新備份
+        # （無備份選「不比快照」）；keep_path 仍在清單則保留。
+        paths = [c["path"] for c in choices]
+        if keep_path and keep_path in paths:
+            target = keep_path
+        elif kind == "subject":
+            current = [c["path"] for c in choices
+                       if c.get("is_current")]
+            target = current[0] if current else \
+                (paths[0] if paths else "")
+        else:
+            backups = [c["path"] for c in choices
+                       if not c.get("is_current")]
+            target = backups[0] if backups else ""
+        offset = 1 if kind == "snapshot" else 0
+        try:
+            if target in paths:
+                combo.setCurrentIndex(paths.index(target) + offset)
+            else:
+                combo.setCurrentIndex(0)
+            combo.setToolTip(combo.currentText())
+        except Exception:
+            pass
+        return target
+
+    @staticmethod
+    def _combo_current_data(combo):
+        current_data = getattr(combo, "currentData", None)
+        if callable(current_data):
+            try:
+                data = current_data()
+            except Exception:
+                return None
+            return data if isinstance(data, str) else None
+        return None
+
+    def _refresh_model_progress_model_selectors(self):
+        """刷新主體/對手下拉（保留仍存在的原選）。"""
+        for attr, kind in (
+                ("model_progress_subject_widget", "subject"),
+                ("model_progress_snapshot_widget", "snapshot")):
+            widget = getattr(self, attr, None)
+            if widget is not None and QComboBox is not None \
+                    and isinstance(widget, QComboBox):
+                self._fill_model_progress_combo(widget, kind)
+
+    def _selected_model_progress_path(self, kind):
+        """選中模型路徑：主體回路徑或 None（現役預設/無模型）；
+        對手回路徑、""（不比快照）或 None（無下拉時預設最新
+        備份）。白名單：路徑須仍在清單內，失效退預設。"""
+        attr = ("model_progress_subject_widget"
+                if kind == "subject"
+                else "model_progress_snapshot_widget")
+        widget = getattr(self, attr, None)
+        if widget is None:
+            return None
+        if QComboBox is None or not isinstance(widget, QComboBox):
+            text = ""
+            if hasattr(widget, "text"):
+                try:
+                    text = str(widget.text() or "").strip()
+                except Exception:
+                    text = ""
+            if kind == "subject":
+                return text or None
+            return text or None
+        data = self._combo_current_data(widget)
+        if data is None:
+            return None
+        if data == "":
+            return None if kind == "subject" else ""
+        valid = {c["path"] for c in
+                 load_model_progress_model_choices(self.base_dir)}
+        if data not in valid:
+            return None
+        return data
+
     # -- 線AV254：沙盒參數保存/還原（QSettings）--------------
     @staticmethod
     def _ui_settings():
@@ -5945,14 +6108,36 @@ class ControlPanel(QWidget):
             "模型訓練進度驗證（固定基準評估）"))
         progress_hint = QLabel(
             "固定 seed、14 套主流牌組輪替（同配對交換先後手），"
-            "模型分別對隨機、啟發式貪婪、凍結舊快照（若有備份）"
-            "各打所選局數；結果存入歷史並與上次比對，判讀進步/"
+            "被評估模型（預設現役，可選任一舊備份）分別對隨機、"
+            "啟發式貪婪、對手快照模型（預設最新備份，可選任一"
+            "舊模型或不比）各打所選局數；結果存入歷史並與上次"
+            "比對，判讀進步/"
             "停滯/退步。沙盒 CR 對手一直變不可比，請以此基準為準。"
             "評估期間請勿同時跑沙盒/訓練（會搶 CPU/GPU 且模型"
             "可能中途更新）。每對手 200 局約需數分鐘，背景執行"
             "不卡 UI。")
         progress_hint.setObjectName("hintLabel")
         layout.addWidget(progress_hint)
+        # 線KP255：被評估模型/對手快照模型下拉（現役+全部備份）
+        subject_row = QHBoxLayout()
+        subject_row.addWidget(QLabel("被評估模型"))
+        self.model_progress_subject_widget = \
+            self._model_progress_model_selector("subject")
+        subject_row.addWidget(
+            self.model_progress_subject_widget, 1)
+        layout.addLayout(subject_row)
+        snapshot_row = QHBoxLayout()
+        snapshot_row.addWidget(QLabel("對手快照模型"))
+        self.model_progress_snapshot_widget = \
+            self._model_progress_model_selector("snapshot")
+        snapshot_row.addWidget(
+            self.model_progress_snapshot_widget, 1)
+        self.model_progress_refresh_btn = QPushButton(
+            "刷新模型清單")
+        self.model_progress_refresh_btn.clicked.connect(
+            self._refresh_model_progress_model_selectors)
+        snapshot_row.addWidget(self.model_progress_refresh_btn)
+        layout.addLayout(snapshot_row)
         progress_row = QHBoxLayout()
         progress_row.addWidget(QLabel("每對手局數"))
         self.model_progress_games_widget = \
@@ -5988,7 +6173,7 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         for col, width in enumerate(
-                (130, 110, 90, 170, 90, 90, 110, 110)):
+                (230, 110, 90, 170, 90, 90, 110, 110)):
             try:
                 self.model_progress_table.setColumnWidth(col, width)
             except Exception:
@@ -6057,6 +6242,8 @@ class ControlPanel(QWidget):
         if curve_box is not None:
             curve_box.setPlainText(format_training_curve(
                 load_training_curve(self.base_dir)))
+        # 線KP255：模型下拉同步刷新（保留原選）
+        self._refresh_model_progress_model_selectors()
         # 線KO255：模型進度歷史同步刷新（最新一筆填表格/判讀）
         history_box = getattr(
             self, "model_progress_history_box", None)
@@ -6107,9 +6294,23 @@ class ControlPanel(QWidget):
                 "模型進度評估進行中，請等目前這次完成")
             return
         games = self._selected_model_progress_games()
+        model_path = self._selected_model_progress_path("subject")
+        snapshot_path = self._selected_model_progress_path(
+            "snapshot")
         self._model_progress_ran = True
         self.model_progress_btn.setEnabled(False)
         self.model_snapshot_btn.setEnabled(False)
+        for _w in (getattr(self, "model_progress_subject_widget",
+                           None),
+                   getattr(self, "model_progress_snapshot_widget",
+                           None),
+                   getattr(self, "model_progress_refresh_btn",
+                           None)):
+            if _w is not None:
+                try:
+                    _w.setEnabled(False)
+                except Exception:
+                    pass
         self.model_progress_status_label.setText(
             f"評估進行中：每對手 {games} 局（隨機/啟發式/快照），"
             "背景執行，請勿同時跑沙盒/訓練…")
@@ -6119,6 +6320,8 @@ class ControlPanel(QWidget):
         def work():
             result = run_model_progress_for_ui(
                 base_dir=self.base_dir, games=games,
+                model_path=model_path,
+                snapshot_path=snapshot_path,
                 progress_callback=lambda done, total, label:
                 self._msg_queue.put(
                     ("model_progress_progress",
@@ -9961,6 +10164,22 @@ class ControlPanel(QWidget):
                 self._apply_model_progress_result(payload)
                 self.model_progress_btn.setEnabled(True)
                 self.model_snapshot_btn.setEnabled(True)
+                for _w in (
+                        getattr(self,
+                                "model_progress_subject_widget",
+                                None),
+                        getattr(self,
+                                "model_progress_snapshot_widget",
+                                None),
+                        getattr(self,
+                                "model_progress_refresh_btn",
+                                None)):
+                    if _w is not None:
+                        try:
+                            _w.setEnabled(True)
+                        except Exception:
+                            pass
+                self._refresh_model_progress_model_selectors()
                 if not (isinstance(payload, dict)
                         and payload.get("ok")):
                     self.model_progress_status_label.setText(
@@ -9972,11 +10191,21 @@ class ControlPanel(QWidget):
                     format_model_progress_history(history))
             elif kind == "model_snapshot_done":
                 self.model_snapshot_btn.setEnabled(True)
+                # 線KP255：新快照入清單並選為對手
+                _snap_widget = getattr(
+                    self, "model_progress_snapshot_widget", None)
+                if _snap_widget is not None and QComboBox \
+                        is not None and isinstance(
+                            _snap_widget, QComboBox):
+                    self._fill_model_progress_combo(
+                        _snap_widget, "snapshot",
+                        keep_path=(payload or {}).get("path")
+                        if isinstance(payload, dict) else None)
                 if isinstance(payload, dict) and payload.get("ok"):
                     self.model_progress_status_label.setText(
                         "已凍結基準快照："
                         + os.path.basename(payload.get("path") or "")
-                        + "；之後訓練再評估將自動比對此快照")
+                        + "；已選為對手快照模型，之後評估將比對此快照")
                 else:
                     self.model_progress_status_label.setText(
                         "凍結快照未成功："
