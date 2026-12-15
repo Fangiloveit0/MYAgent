@@ -5182,11 +5182,21 @@ def _extract_actions(segment: str, token_stat_map=None):
             acts.append(_act("add_to_hand", _n(num), source="graveyard",
                              filter_type="follower" if kind == "從者"
                              else "spell"))
-        elif m := re.search(r"將" + _NUM + r"張「([^」]+)」加入(?:自己的)?手牌"
-                            r"|將「([^」]+)」" + _NUM + r"張加入(?:自己的)?手牌"
-                            r"|加入" + _NUM + r"張「([^」]+)」到(?:自己的)?手牌"
-                            # 線A35：無張數將「X」加入手牌原無動作
-                            r"|將「([^」]+)」加入(?:自己的)?手牌", seg):
+        elif m := re.search(
+                # 線H33：官方『X』/《X》引號原 token_name 含引號
+                # 查表必 miss；「增加N張『X』到自己的手牌中」
+                # （深淵系官方句式）原整段無動作。動詞將/增加、
+                # 目的地加入手牌/到手牌中一併承載，群組序不變。
+                r"(?:將|增加)" + _NUM
+                + r"張[「『《]([^」』》]+)[」』》]"
+                r"(?:加入(?:自己的)?手牌|到(?:自己的)?手牌中?)"
+                r"|(?:將|增加)[「『《]([^」』》]+)[」』》]" + _NUM
+                + r"張(?:加入(?:自己的)?手牌|到(?:自己的)?手牌中?)"
+                r"|加入" + _NUM + r"張[「『《]([^」』》]+)[」』》]"
+                r"到(?:自己的)?手牌中?"
+                # 線A35：無張數將「X」加入手牌原無動作
+                r"|(?:將|增加)[「『《]([^」』》]+)[」』》]"
+                r"(?:加入(?:自己的)?手牌|到(?:自己的)?手牌中?)", seg):
             # Step34A 語序變體正規化為 (張數, 名稱)
             _pairs = [(m.group(1), m.group(2)), (m.group(4), m.group(3)),
                       (m.group(5), m.group(6)), ("1", m.group(7))]
@@ -5215,6 +5225,24 @@ def _extract_actions(segment: str, token_stat_map=None):
             acts.append(_act("add_to_hand", _n(m.group(1)), source="generated",
                              filter_type=ftype,
                              **_filter_cost_kwargs(m.group(0))))
+        elif m := re.search(
+                # 線H33：「將1張1費法術加入手牌」無「的」原落入
+                # 無引號具名，token_name=「1費法術」查表 miss 後
+                # sim 預設 1費1/1 從者（法術身分遺失）。裸 N費
+                # +類型為通用生成，filter_type/cost 明示承載；
+                # generated_cost 同步（0 費 _act 丟棄，sim 讀
+                # filter_cost=0 仍正確）。
+                r"(?:將|增加)" + _NUM
+                + r"張(\d+|[一二兩三四五六七八九十])費"
+                r"(倒數護符|從者|法術|護符)(?:卡片|卡)?"
+                r"(?:加入(?:自己的)?手牌|到(?:自己的)?手牌中?)", seg):
+            _gcost = _n(m.group(2))
+            acts.append(_act(
+                "add_to_hand", _n(m.group(1)), source="generated",
+                filter_type={"從者": "follower", "法術": "spell",
+                             "護符": "amulet",
+                             "倒數護符": "countdown_amulet"}[m.group(3)],
+                filter_cost=_gcost, generated_cost=_gcost))
         elif (m := re.search(r"將" + _NUM + r"張([^。；;，,]{1,12}?)加入(?:自己的)?手牌", seg)) \
                 and not (copied and "複製" in m.group(2)):
             # Step34A：無引號具名生成卡先查 token 表，查到不標記
@@ -10487,7 +10515,10 @@ def fill_token_stats(compiled: dict, token_stat_map=None) -> dict:
                 kws = hit.get("keywords") or []
                 if kws and not act.get("keyword"):
                     act["keyword"] = kws[0]
-            elif atype == "add_to_hand" and not act.get("hp_value"):
+            elif atype == "add_to_hand" and not act.get("hp_value") \
+                    and not act.get("secondary_value"):
+                # 線H33：覆寫明文 secondary_value（ATK）不被查表
+                # 覆寫（fill 改在套覆寫後執行，見 process_single_card）
                 act["secondary_value"] = hit["atk"]
                 act["hp_value"] = hit["hp"]
                 if hit.get("cost") is not None \
@@ -10729,6 +10760,9 @@ def process_single_card(cid: str, card: dict, provider: str, model_name: str,
         try:
             empty_schema = apply_manual_override(
                 card, empty_schema, overrides)
+            # 線H33：覆寫的具名 add_to_hand/summon 亦須回填
+            # token 身材（原空卡文路徑完全不 fill）
+            fill_token_stats(empty_schema, token_stat_map)
         except ValueError as e:
             return cid, card, str(e)
         sync_legacy_effects(card, empty_schema)
@@ -10744,10 +10778,13 @@ def process_single_card(cid: str, card: dict, provider: str, model_name: str,
                 compiled = compile_with_openai(user_prompt, model_name)
             else:
                 compiled = compile_card_rule_based(card, token_stat_map)
-            fill_token_stats(compiled, token_stat_map)
             # Step79：人工覆寫優先於自動/LLM 解析；覆寫寫錯
             # 拋 ValueError 走下方重試後明示錯誤，不靜默退回
             compiled = apply_manual_override(card, compiled, overrides)
+            # 線H33：fill 須在套覆寫後——原順序覆寫整段取代
+            # branches，覆寫的具名 add_to_hand 永遠補不到
+            # secondary/hp/filter_cost（查得到身材亦遺失）
+            fill_token_stats(compiled, token_stat_map)
             sync_legacy_effects(card, compiled)
             card["needs_llm"] = bool(compiled.get("needs_llm"))
             return cid, card, None
@@ -10788,7 +10825,8 @@ def _clamp_positive(value, default: int) -> int:
         return max(1, int(default))
 
 
-def _apply_overrides_to_db(cards_db: dict, entries=None) -> int:
+def _apply_overrides_to_db(cards_db: dict, entries=None,
+                           token_stat_map=None) -> int:
     """對卡池全體補套人工覆寫，回傳實際變更張數。
 
     已編譯卡改覆寫檔後不需 --force 全量重編；覆寫與現有
@@ -10806,6 +10844,10 @@ def _apply_overrides_to_db(cards_db: dict, entries=None) -> int:
             continue
         compiled = apply_manual_override(
             card, card.get("effects_v2") or {}, entries)
+        # 線H33：補套路徑同步回填具名 token 身材（原不 fill，
+        # 改覆寫檔不重編時身分欄位遺失；fill 確定性冪等，
+        # 第二次補套不誤報變更）
+        fill_token_stats(compiled, token_stat_map)
         if compiled != card.get("effects_v2"):
             sync_legacy_effects(card, compiled)
             card["needs_llm"] = bool(compiled.get("needs_llm"))
@@ -10892,9 +10934,15 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
              or (provider != "local" and info.get("needs_llm")))
     ]
     print(f"[Compiler] 總卡數: {len(cards_db)} | 待編譯卡數: {len(targets)} | 引擎: {provider} ({model_name})")
+    # Step26A：卡池（含衍生物）建 token 身材表供具名召喚查表
+    # 線H33：提前建表，無待編譯補套覆寫時亦可回填身材
+    token_stat_map, ambiguous_tokens = build_token_stat_map(cards_db)
+    print(f"[Compiler] token 身材表: {len(token_stat_map)} 種"
+          f"（同名衝突排除 {len(ambiguous_tokens)} 種）")
     if not targets:
         # Step79：無待編譯仍補套人工覆寫（改覆寫檔不需 --force）
-        changed = _apply_overrides_to_db(cards_db, overrides)
+        changed = _apply_overrides_to_db(
+            cards_db, overrides, token_stat_map)
         if skipped_changed or changed:
             atomic_write_json(CARDS_DB_PATH, cards_db)
         print("[Compiler] 所有卡片皆已完成 v2 編譯，若需重新編譯請加上 --force 參數。")
@@ -10904,10 +10952,6 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
         _emit_needs_llm_report(cards_db)
         return True
 
-    # Step26A：卡池（含衍生物）建 token 身材表供具名召喚查表
-    token_stat_map, ambiguous_tokens = build_token_stat_map(cards_db)
-    print(f"[Compiler] token 身材表: {len(token_stat_map)} 種"
-          f"（同名衝突排除 {len(ambiguous_tokens)} 種）")
     completed = 0
     errors = 0
     with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -10930,7 +10974,7 @@ def batch_compile_database(provider: str, model_name: str, workers: int, force: 
                 print(f"[Compiler] 進度: {completed}/{len(targets)} (失敗: {errors}) -> 已存檔")
 
     # Step79：非待編譯卡（已編譯/舊彈跳過）補套人工覆寫
-    if _apply_overrides_to_db(cards_db, overrides):
+    if _apply_overrides_to_db(cards_db, overrides, token_stat_map):
         atomic_write_json(CARDS_DB_PATH, cards_db)
     print(f"\n[Compiler] 批次編譯完成！成功: {completed - errors} 張，失敗: {errors} 張。")
     # Step 7: 覆蓋率統計印在最後（以編譯後卡表重算），避免捲走

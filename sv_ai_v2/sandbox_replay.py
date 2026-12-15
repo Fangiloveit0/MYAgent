@@ -94,6 +94,25 @@ def _card_name(card) -> str:
                or "未知卡")
 
 
+def emblem_bare_name(name) -> str:
+    """紋章裸名（線F253）：重複去除「紋章：」前綴。
+
+    sim gain_emblem 產出的 name 已含單層前綴（線H11 正規化），
+    舊回放甚至存雙層；顯示層再加標籤前須先去前綴，否則
+    UI 組出「紋章：紋章：X」。無名／只有前綴回空字串。
+    """
+    bare = str(name or "").strip()
+    while bare.startswith("紋章："):
+        bare = bare[len("紋章："):].strip()
+    return "" if bare == "紋章" else bare
+
+
+def emblem_display_name(name) -> str:
+    """紋章顯示名：恰一層「紋章：」前綴（無名只回「紋章」）。"""
+    bare = emblem_bare_name(name)
+    return f"紋章：{bare}" if bare else "紋章"
+
+
 def _int(value, default=0) -> int:
     try:
         return int(value)
@@ -169,7 +188,8 @@ def snapshot_emblem(emblem) -> dict:
     emblem = emblem or {}
     countdown = emblem.get("countdown")
     return {"card_id": str(emblem.get("id") or ""),
-            "name": str(emblem.get("name") or "紋章"),
+            # 線F253：存恰一層前綴（舊 sim 雙前綴名在此收斂）
+            "name": emblem_display_name(emblem.get("name")),
             "countdown": (_int(countdown)
                           if countdown is not None else None)}
 
@@ -346,7 +366,10 @@ def record_game(deck_ids_a, deck_ids_b, cards, policy,
                     table["amulets"][cid] = _copy.deepcopy(fx)
             for emblem in emblems[side]:
                 fx = (emblem or {}).get("effects_v2")
-                name = str((emblem or {}).get("name") or "")
+                # 線F253：對照表鍵與快照名同為單前綴正規形
+                name = (emblem_display_name(
+                    (emblem or {}).get("name"))
+                    if (emblem or {}).get("name") else "")
                 if fx is not None and name \
                         and name not in table["emblems"]:
                     table["emblems"][name] = _copy.deepcopy(fx)
@@ -642,9 +665,11 @@ def _snapshot_lines(replay, snapshot) -> list:
                     f"{'（倒數 ' + str(a.get('countdown')) + '）' if a.get('countdown') is not None else ''}"
                     for a in info["amulets"]))
         if info.get("emblems"):
+            # 線F253：標籤已含「紋章：」，名稱用裸名防雙前綴
+            # （舊回放存雙前綴名亦在此收斂）
             lines.append(
                 "  紋章：" + "、".join(
-                    f"{e.get('name')}"
+                    f"{emblem_bare_name(e.get('name')) or '紋章'}"
                     f"{'（倒數 ' + str(e.get('countdown')) + '）' if e.get('countdown') is not None else ''}"
                     for e in info["emblems"]))
         counters = []
@@ -829,9 +854,13 @@ def _player_view(replay, snapshot, player) -> dict:
         "countdown": (a.get("countdown")
                       if a.get("countdown") is not None else None),
     } for a in info.get("amulets") or []]
+    # 線F253：name 單前綴正規形（tooltip 用）；short_name 為
+    # 裸名，UI 組「紋章：」+ _emblem_text 時不雙前綴，
+    # 且截斷額度不被前綴吃掉（舊回放雙前綴亦收斂）
     emblems = [{
-        "name": str(e.get("name") or "紋章"),
-        "short_name": _truncate(e.get("name") or "紋章", 11),
+        "name": emblem_display_name(e.get("name")),
+        "short_name": _truncate(
+            emblem_bare_name(e.get("name")) or "紋章", 11),
         "countdown": (e.get("countdown")
                       if e.get("countdown") is not None else None),
     } for e in info.get("emblems") or []]

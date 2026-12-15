@@ -605,6 +605,9 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_cost": 0,
+        "filter_type": "spell",
+        "generated_cost": 0,
         "source": "generated",
         "token_name": "閃耀的金幣",
         "value": 2
@@ -618,6 +621,9 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_cost": 0,
+        "filter_type": "spell",
+        "generated_cost": 0,
         "source": "generated",
         "token_name": "閃耀的金幣",
         "value": 2
@@ -655,6 +661,9 @@
        },
        {
         "action_type": "add_to_hand",
+        "filter_cost": 0,
+        "filter_type": "spell",
+        "generated_cost": 0,
         "source": "generated",
         "token_name": "閃耀的金幣",
         "value": 1
@@ -672,6 +681,9 @@
           "actions": [
            {
             "action_type": "add_to_hand",
+            "filter_cost": 0,
+            "filter_type": "spell",
+            "generated_cost": 0,
             "source": "generated",
             "token_name": "閃耀的金幣",
             "value": 1
@@ -1762,7 +1774,10 @@
         "action_type": "add_to_hand",
         "source": "generated",
         "token_name": "天槍的深淵",
-        "value": 1
+        "value": 1,
+        "filter_type": "spell",
+        "filter_cost": 1,
+        "generated_cost": 1
        },
        {
         "action_type": "gain_emblem",
@@ -2010,6 +2025,9 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_cost": 0,
+        "filter_type": "spell",
+        "generated_cost": 0,
         "source": "generated",
         "token_name": "天劍的深淵",
         "value": 1
@@ -2629,6 +2647,7 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     10642310
    ],
@@ -2793,6 +2812,9 @@
        },
        {
         "action_type": "add_to_hand",
+        "filter_cost": 1,
+        "filter_type": "spell",
+        "generated_cost": 1,
         "source": "generated",
         "token_name": "赤色奔流",
         "value": 2
@@ -2847,7 +2869,10 @@
         "action_type": "add_to_hand",
         "source": "generated",
         "token_name": "天刀的深淵",
-        "value": 1
+        "value": 1,
+        "filter_type": "spell",
+        "filter_cost": 2,
+        "generated_cost": 2
        }
       ],
       "condition_type": "none",
@@ -2859,7 +2884,10 @@
         "action_type": "add_to_hand",
         "source": "generated",
         "token_name": "天刀的深淵",
-        "value": 2
+        "value": 2,
+        "filter_type": "spell",
+        "filter_cost": 2,
+        "generated_cost": 2
        }
       ],
       "condition_type": "none",
@@ -3800,7 +3828,10 @@
         "action_type": "add_to_hand",
         "source": "generated",
         "token_name": "天斧的深淵",
-        "value": 1
+        "value": 1,
+        "filter_type": "spell",
+        "filter_cost": 0,
+        "generated_cost": 0
        }
       ],
       "condition_metric": "my_board_original_cost_ge5_count",
@@ -4498,6 +4529,9 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_cost": 0,
+        "filter_type": "spell",
+        "generated_cost": 0,
         "source": "generated",
         "token_name": "森林的奧祕",
         "value": 2
@@ -4527,6 +4561,9 @@
           "actions": [
            {
             "action_type": "add_to_hand",
+            "filter_cost": 0,
+            "filter_type": "spell",
+            "generated_cost": 0,
             "source": "generated",
             "token_name": "森林的奧祕",
             "value": 1
@@ -8076,6 +8113,7 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_type": "spell",
         "source": "generated",
         "token_name": "亡命者的槍擊",
         "value": 1
@@ -8405,9 +8443,12 @@
       "actions": [
        {
         "action_type": "add_to_hand",
-        "value": 2,
+        "filter_cost": 1,
+        "filter_type": "spell",
+        "generated_cost": 1,
+        "source": "generated",
         "token_name": "馬納歷亞魔彈",
-        "source": "generated"
+        "value": 2
        }
       ]
      },
@@ -8538,6 +8579,9 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_cost": 1,
+        "filter_type": "spell",
+        "generated_cost": 1,
         "source": "generated",
         "token_name": "蒼奏之四",
         "value": 1
@@ -8551,6 +8595,9 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_cost": 1,
+        "filter_type": "spell",
+        "generated_cost": 1,
         "source": "generated",
         "token_name": "宏大的回歸",
         "value": 1
@@ -11051,9 +11098,12 @@
       "actions": [
        {
         "action_type": "add_to_hand",
-        "value": 1,
+        "filter_cost": 1,
+        "filter_type": "spell",
+        "generated_cost": 1,
+        "source": "generated",
         "token_name": "黃金之靴",
-        "source": "generated"
+        "value": 1
        }
       ]
      }
@@ -11114,9 +11164,12 @@
        },
        {
         "action_type": "add_to_hand",
-        "value": 1,
+        "filter_cost": 1,
+        "filter_type": "spell",
+        "generated_cost": 1,
+        "source": "generated",
         "token_name": "黃金之杯",
-        "source": "generated"
+        "value": 1
        }
       ]
      }
@@ -11226,6 +11279,8 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_cost": 0,
+        "filter_type": "spell",
         "generated_cost": 0,
         "source": "generated",
         "token_name": "黃金短劍",
@@ -11233,6 +11288,8 @@
        },
        {
         "action_type": "add_to_hand",
+        "filter_cost": 0,
+        "filter_type": "spell",
         "generated_cost": 0,
         "source": "generated",
         "token_name": "黃金首飾",
@@ -13759,6 +13816,7 @@
        },
        {
         "action_type": "add_to_hand",
+        "filter_type": "amulet",
         "source": "generated",
         "token_name": "神域的物證",
         "value": 2
@@ -14091,6 +14149,9 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_cost": 0,
+        "filter_type": "spell",
+        "generated_cost": 0,
         "source": "generated",
         "token_name": "森林的奧祕",
         "value": 1
@@ -14468,6 +14529,9 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_cost": 1,
+        "filter_type": "spell",
+        "generated_cost": 1,
         "source": "generated",
         "token_name": "黃金首飾",
         "value": 1
@@ -14904,6 +14968,9 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_cost": 0,
+        "filter_type": "spell",
+        "generated_cost": 0,
         "source": "generated",
         "token_name": "閃耀的金幣",
         "value": 1
@@ -14921,6 +14988,8 @@
           "actions": [
            {
             "action_type": "add_to_hand",
+            "filter_cost": 0,
+            "filter_type": "spell",
             "generated_cost": 0,
             "source": "generated",
             "token_name": "黃金短劍",
@@ -14935,6 +15004,8 @@
           "actions": [
            {
             "action_type": "add_to_hand",
+            "filter_cost": 0,
+            "filter_type": "spell",
             "generated_cost": 0,
             "source": "generated",
             "token_name": "黃金之杯",
@@ -15479,6 +15550,7 @@
        },
        {
         "action_type": "add_to_hand",
+        "filter_type": "amulet",
         "source": "generated",
         "token_name": "神域的物證",
         "value": 2
@@ -15742,6 +15814,7 @@
        },
        {
         "action_type": "add_to_hand",
+        "filter_type": "amulet",
         "source": "generated",
         "token_name": "神域的物證",
         "value": 1
@@ -15917,6 +15990,7 @@
        },
        {
         "action_type": "add_to_hand",
+        "filter_type": "amulet",
         "source": "generated",
         "token_name": "神域的物證",
         "value": 1
@@ -16491,8 +16565,9 @@
            },
            {
             "action_type": "add_to_hand",
-            "value": 1,
-            "token_name": "神域的物證"
+            "filter_type": "amulet",
+            "token_name": "神域的物證",
+            "value": 1
            }
           ]
          }
@@ -17449,6 +17524,7 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90014330
    ],
@@ -17477,6 +17553,49 @@
    ],
    "reading_notes": "逐段理解:法術，指定自己戰場上1張進化前的從者卡使其進化（效果進化+2/+2，不耗EP，不觸發進化時分支）。filter_evolved=0限定進化前。官方原文：official_cht/ja 90014330，技能『指定1張自己戰場上進化前的從者卡。使其進化。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step90"
+  },
+  {
+   "identity": {"type": "spell", "cost": 0},
+   "card_ids": [],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "target_count": 1,
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "target_count": 1,
+        "value": 2
+       }
+      ],
+      "condition_type": "enhance",
+      "condition_threshold": 1,
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "opp_follower"
+   },
+   "mode": "replace",
+   "names": [
+    "天劍的深淵",
+    "天剣の深淵"
+   ],
+   "reading_notes": "逐段理解:0費法術（皇家護衛傳說token，古老天劍‧伊朵梅塔入場曲生成），指定1張敵方戰場上的從者卡給予1點傷害；爆能強化1改為3點傷害。爆能門檻為總付PP（基礎費0、爆能總付1，非額外+1後總付2）；「改為」以基礎1+爆能額外2等值編碼（分段結算近似）。card_id 未查證（90024330 為別張卡），以名稱比對，不猜編號。查證：GameWith JP 天剣の深淵/Game8 エンハンス一覧（0コスト・スペル・相手フォロワー1枚に1ダメージ、エンハンス_1で3ダメージ）、GameWith EN Depths of the Eld Sword（Stats 0、Enhance_1 deal 3 instead；其 1-Cost 說法指爆能總付1）。官方原文未取得。",
+   "source": "GameWith JP/Game8 查證 2026-12-15（Nai 截圖指正，線A253）"
   },
   {
    "card_ids": [
@@ -17592,6 +17711,7 @@
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
   {
+   "identity": {"type": "spell"},
    "card_ids": [
     90024330
    ],
@@ -17689,6 +17809,7 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90031310
    ],
@@ -17885,6 +18006,7 @@
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
   {
+   "identity": {"type": "spell", "cost": 6},
    "card_ids": [
     90034330
    ],
@@ -17921,6 +18043,7 @@
    "source": "Step100 官方原文"
   },
   {
+   "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90034340
    ],
@@ -17951,6 +18074,7 @@
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step90"
   },
   {
+   "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90034350
    ],
@@ -18077,6 +18201,7 @@
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
   {
+   "identity": {"type": "spell", "cost": 2},
    "card_ids": [
     90044330
    ],
@@ -18293,6 +18418,36 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "spell", "cost": 1},
+   "card_ids": [
+    90054330
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "mode": "replace",
+   "names": [
+    "天眼的深淵",
+    "天眼の深淵"
+   ],
+   "reading_notes": "逐段理解:1費法術，抽2張卡。線B253補本體條目（此前僅生成端 filter spell/cost1，生成卡 branches=[] 打出無效果）；古老天眼‧畢巴笛 10654120 進化時加入手牌。來源:official_cht 90054330（生成端註記）+GameWith/shadowverse.gg Depths of the Eld Sight 交叉核對（1費法術 Draw 2）。",
+   "source": "線B253 GameWith/shadowverse.gg 90054330 核對"
+  },
+  {
    "card_ids": [
     90061140
    ],
@@ -18414,6 +18569,7 @@
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step93"
   },
   {
+   "identity": {"type": "spell", "cost": 1},
    "card_ids": [
     90064320
    ],
@@ -19080,6 +19236,7 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "spell", "cost": 0},
    "card_ids": [
     90074320
    ],
@@ -19090,7 +19247,8 @@
        {
         "action_type": "copy_to_hand",
         "filter_cost_min": 5,
-        "target": "chosen_my_follower"
+        "target": "chosen_my_follower",
+        "value": 1
        },
        {
         "action_type": "cost_reduce_hand",

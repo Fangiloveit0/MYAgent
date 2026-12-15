@@ -428,3 +428,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step252
 八線彙整（base Step251）：b34 legal_mask 熱路徑（融合預篩、策動單次掃描、靜態快取鍵改 branches 跨 clone、費用快速路徑；與 c33 聯集保留 spellboost 驗證，交錯量測 mask 約-44%）、c35 觸發分派預過濾（board 無匹配約-75%）、e33 守護五輪（本回合中/下回合開始期間、牌庫授予不誤歸 self、手牌全體、ignore_ward 變體、關鍵字過濾回手/消失/進化；與 h29 聯集）、f32 訓練更新六輪（np.bool_/字串數字嚴格型別、計數上限、checkpoint episode 驗證）、f33 沙盒三輪（worker 上限16對齊 Step249、outcome 壞值不雙敗/自打拒絕、賽程/配對/格式守衛）、g37 compile 費用八輪（中文數字/介於與和之間/最多最少最高最低為/手牌職業關鍵字特徵限定減費；與 g35 低於高於/小於等於/不少於/~-/裸數字費聯集）、h31 謝幕曲三輪（失去/移除謝幕曲 compile+sim 擋分派重新授予恢復、謝幕曲發動監視抑制、被破壞標記變體；雙標頭已由 h30 承載不重複）、h32 compile 觸發七輪（友方主語監視、手牌中友方 hand trigger、護符/證據策動主語變體、每個自己/敵方回合、下一個回合抑制）。a37 與 b34、C34/D36perf 與 c35 重疊未重套。新測試+相關 69 項 OK，test_line_* 全量 1061 項失敗 2（a3/c_countdown 既有基準）。核心契約 246/32/24 未動。
+
+## Step253
+八線彙整（Nai 截圖指正：天劍的深淵/亡命者的槍擊等生成法術變1費1/1從者進場）：根因具名生成卡身分遺失落入預設佔位。通用機制：override 條目新增 identity{type,cost}、find_override_by_name 名稱索引，_generated_card 套 identity+覆寫 effects，明示 filter_type 者法術/護符攻血歸零並套 effects，未知者標 generated_identity_unknown 不臆測。七張深淵法術（天槍1/天劍0爆能1打3/天晶6/天刀2/天眼1抽2/天書1/天斧0）與亡命者的槍擊等12種生成法術補身分/費用，天劍/天眼補本體條目（覆寫398→400筆）；compile 具名入手引號變體/通用N費類型生成/fill 改套覆寫後；回放紋章雙重前綴顯示修正。E線 GENERATED_CARD_MAP 與 A/B 線特例表未重套（通用 identity 取代）。新測試 a/b/c/d/f/g253+h33 共34項 OK，test_line_* 全量1095項失敗2（a3/c_countdown 既有基準）。核心契約246/32/24未動。未知：loot等6種生成法術無本體條目效果分支仍空、亡命者的槍擊費用未知、天劍爆能分段傷害近似，續開8線處理。
