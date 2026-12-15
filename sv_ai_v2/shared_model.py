@@ -115,6 +115,20 @@ GUARD_OFF_STEPS = 10000   # 退火至下限步數
 # 意義動作才可空過，強烈保留意圖仍可空過（護控制牌），
 # 弱偏好空過被遮罩。pi封頂同步0.05->0.3875。
 GUARD_MIN = 0.25
+# 線LH255 空過率降不下根因修法（論文見 STATUS Step292）：
+# guard=0.25 只擋 end logit 未勝最佳有意義動作 3.75 者；
+# Nai 截圖空過率仍 0.30 表示 end logit 邊際已 >3.75，
+# 罰分（滿PP合計約 -0.08）經 target clamp 與 AWR 標準化
+# 後權重比僅約 exp(0.16)=1.17，且 AWR 為正權重加權 BC，
+# 勝局空過仍被強化、敗局空過權重趨近 0 但永不反向壓低。
+# 修法三件：1) 真閒置（T>=4 滿PP未用且可攻擊或可鋪
+# 從者/護符）條件式 action masking（Huang & Ontanon
+# 2022：masking 優於罰分），法術留解不擋；2) AWR 空過
+# 樣本降權；3) 有攻擊可打卻空過樣本加 unlikelihood
+# （Welleck et al. 2020）直接壓低 end 機率。
+IDLE_PASS_MIN_TURN = 4
+PASS_AWR_DAMPEN = 0.25
+PASS_UNLIKELIHOOD_COEF = 0.25
 # Step135 Gemini hydrogen 三次諮詢採納（AWR 階段一）
 AWR_BETA = 0.5            # advantage 溫度
 AWR_W_MAX = 20.0          # 權重封頂防少數樣本主導
@@ -650,7 +664,111 @@ def meaningful_actions(legal_mask):
                                 or a >= 160)]
 
 
-def choose_model_action(logits, legal_mask, guard=1.0) -> int:
+def _card_type_name(card) -> str:
+    raw = (card or {}).get("type", "follower") if isinstance(
+        card, dict) else "unknown"
+    if isinstance(raw, bool):
+        return "unknown"
+    if isinstance(raw, (int, float)):
+        return {1: "follower", 2: "amulet", 3: "amulet",
+                4: "spell"}.get(int(raw), "unknown")
+    text = str(raw or "").strip().lower()
+    return {"follower": "follower", "amulet": "amulet",
+            "spell": "spell", "從者卡": "follower",
+            "護符卡": "amulet", "倒數護符卡": "amulet",
+            "法術卡": "spell"}.get(text, text or "unknown")
+
+
+def idle_pass_state(env, actor, legal_mask=None) -> bool:
+    """真閒置判定（線LH255）：T>=4 且（打臉攻擊合法，或
+    滿PP未用且有攻擊/可鋪場從者/護符）。僅法術可打
+    （留解）、僅進化/策動/融合可動者非閒置，保留控制
+    牌空間；損壞輸入回 False 不捏造遮罩。"""
+    try:
+        actor = int(actor)
+        turn = int(getattr(env, "turn", 0) or 0)
+        cur = float(env.cur_pp[actor]); mx = float(env.max_pp[actor])
+    except Exception:
+        return False
+    if turn < IDLE_PASS_MIN_TURN or mx <= 0:
+        return False
+    mask = legal_mask
+    if mask is None:
+        try:
+            mask = env.get_legal_mask()
+        except Exception:
+            return False
+    try:
+        m = np.asarray(mask, dtype=np.float64).reshape(-1)
+    except Exception:
+        return False
+    if len(m) <= END_TURN_ACTION or m[END_TURN_ACTION] <= 0:
+        return False
+    # 打臉攻擊合法（無守護阻擋）卻空過：免費傷害閒置，
+    # 不論 PP 是否已花（截圖多數空過在花部分 PP 後）。
+    if any(127 + i * 6 < len(m) and m[127 + i * 6] > 0
+           for i in range(5)):
+        return True
+    if cur < mx:
+        return False
+    if any(m[a] > 0 for a in range(127, min(157, len(m)))):
+        return True
+    try:
+        hand = env.hands[actor]
+    except Exception:
+        return False
+    for i, card in enumerate(list(hand)[:9]):
+        if _card_type_name(card) not in ("follower", "amulet"):
+            continue
+        base = i * 13
+        if any(base + t < len(m) and m[base + t] > 0
+               for t in range(13)):
+            return True
+    return False
+
+
+def pass_sample_flags(pi, act):
+    """buffer 樣本空過標記（純函式）：回 (有牌空過, 有攻空過)
+    bool 陣列。pi 支撐=合法集（training_pi masked），act=158
+    且支撐含 meaningful 動作為有牌空過；支撐含攻擊動作為
+    有攻空過（unlikelihood 對象）。形狀損壞回空陣列。"""
+    try:
+        p = np.asarray(pi, dtype=np.float64)
+        a = np.asarray(act).reshape(-1)
+    except Exception:
+        return np.zeros(0, dtype=bool), np.zeros(0, dtype=bool)
+    if p.ndim != 2 or p.shape[0] != a.shape[0] \
+            or p.shape[1] <= END_TURN_ACTION:
+        return (np.zeros(0, dtype=bool),
+                np.zeros(0, dtype=bool))
+    sup = p > 0
+    meaningful = np.zeros(p.shape[1], dtype=bool)
+    meaningful[:117] = True
+    meaningful[127:157] = True
+    meaningful[160:] = True
+    is_end = a == END_TURN_ACTION
+    return (is_end & (sup & meaningful).any(axis=1),
+            is_end & sup[:, 127:157].any(axis=1))
+
+
+def apply_pass_dampen(weights, pass_flags,
+                      dampen=PASS_AWR_DAMPEN):
+    """AWR 空過樣本降權（純函式）：勝局拖延空過不再等權
+    強化。回新陣列不改輸入；壞值回原權重複本。"""
+    try:
+        w = np.asarray(weights, dtype=np.float64).reshape(-1).copy()
+        f = np.asarray(pass_flags, dtype=bool).reshape(-1)
+        d = float(dampen)
+    except Exception:
+        return np.asarray(weights, dtype=np.float64)
+    if w.shape != f.shape or not np.isfinite(d):
+        return w
+    w[f] *= max(0.0, min(1.0, d))
+    return w
+
+
+def choose_model_action(logits, legal_mask, guard=1.0,
+                        idle_pass=False) -> int:
     """Step133防空過+Step134熱身退火：guard=1有可打/可攻遮罩
     結束回合；guard遞減後結束回合須以(1-guard)*5 logit邊際
     勝過最佳有意義動作才可空過；guard=0完全解除。"""
@@ -662,7 +780,7 @@ def choose_model_action(logits, legal_mask, guard=1.0) -> int:
     scores = np.where(np.isfinite(scores), scores, 0.0)
     scores[mask <= 0] = -1e18
     acts = meaningful_actions(mask)
-    g = _sanitize_guard(guard)
+    g = 1.0 if idle_pass else _sanitize_guard(guard)
     if acts and mask[END_TURN_ACTION] > 0:
         if g >= 1.0:
             scores[END_TURN_ACTION] = -1e18
@@ -673,7 +791,8 @@ def choose_model_action(logits, legal_mask, guard=1.0) -> int:
     return int(np.argmax(scores)) if (mask > 0).any() else END_TURN_ACTION
 
 def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
-                        explore=None, total_steps=0) -> int:
+                        explore=None, total_steps=0,
+                        idle_pass=False) -> int:
     """探索採樣（Step135）：(1-explore) argmax、explore 以
     T=0.5 masked softmax 採樣；guard 遮罩結束回合同
     choose_model_action，探索不重蹈空過。rng 可注入重現。"""
@@ -700,16 +819,18 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
         if not math.isfinite(_u):
             raise ValueError("non-finite rng")
     except Exception:
-        return choose_model_action(logits, legal_mask, guard=guard)
+        return choose_model_action(logits, legal_mask, guard=guard,
+                                   idle_pass=idle_pass)
     if rate <= 0 or _u >= rate:
-        return choose_model_action(logits, legal_mask, guard=guard)
+        return choose_model_action(logits, legal_mask, guard=guard,
+                                   idle_pass=idle_pass)
     _coerced = _coerce_action_inputs(logits, legal_mask)
     if _coerced is None:
         return END_TURN_ACTION
     scores, mask = _coerced
     scores = np.where(np.isfinite(scores), scores, 0.0)
     acts = meaningful_actions(mask)
-    g = _sanitize_guard(guard)
+    g = 1.0 if idle_pass else _sanitize_guard(guard)
     if acts and mask[END_TURN_ACTION] > 0 and g > 0.0:
         best = max(scores[a] for a in acts)
         if g >= 1.0 or scores[END_TURN_ACTION] < best + (1.0 - g) * 5.0:
@@ -717,7 +838,8 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
     pi = masked_policy_distribution(
         scores, mask, temperature=EXPLORE_TEMPERATURE)
     if pi.sum() <= 0:
-        return choose_model_action(logits, legal_mask, guard=guard)
+        return choose_model_action(logits, legal_mask, guard=guard,
+                                   idle_pass=idle_pass)
     try:
         _act = r.choices(range(len(pi)), weights=pi.tolist())[0]
         if isinstance(_act, bool):
@@ -727,13 +849,17 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
             raise ValueError("action out of range")
         return _act
     except Exception:
-        return choose_model_action(logits, legal_mask, guard=guard)
+        return choose_model_action(logits, legal_mask, guard=guard,
+                                   idle_pass=idle_pass)
 
 
-def training_pi(logits, legal_mask, temperature=1.0, guard=1.0):
-    """pi目標：結束回合質量封頂隨guard退火0.05→0.50。"""
+def training_pi(logits, legal_mask, temperature=1.0, guard=1.0,
+                idle_pass=False):
+    """pi目標：結束回合質量封頂隨guard退火0.05→0.50；
+    真閒置封頂 0.05（線LH255，不教空過質量）。"""
     pi = masked_policy_distribution(logits, legal_mask, temperature).astype(np.float64)
-    cap = 0.05 + (1.0-_sanitize_guard(guard))*0.45
+    _g = 1.0 if idle_pass else _sanitize_guard(guard)
+    cap = 0.05 + (1.0-_g)*0.45
     if meaningful_actions(legal_mask) and pi[END_TURN_ACTION] > cap:
         excess = pi[END_TURN_ACTION] - cap
         pi[END_TURN_ACTION] = cap
@@ -859,7 +985,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "lethal_opportunities":0,"lethal_taken":0,
                "lethal_missed":0,"two_turn_windows":0,
                "two_turn_progress":0,"two_turn_missed":0,
-               "opp_bonus_sum":0.0,"opp_bonus_n":0,
+               "opp_bonus_sum":0.0,"opp_bonus_n":0,"idle_pass_states":0,
                "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
         return {"results": results, "samples": samples,
@@ -1016,13 +1142,20 @@ def play_model_games_batched(matches, cards, db, evaluator,
             env = game["env"]
             actor = int(env.active)
             mask = np.asarray(env.get_legal_mask())
-            pi = training_pi(logits, mask, temperature=temperature, guard=guard)
+            _idle = idle_pass_state(env, actor, mask)
+            if _idle:
+                metrics["idle_pass_states"] = metrics.get(
+                    "idle_pass_states", 0) + 1
+            pi = training_pi(logits, mask, temperature=temperature,
+                             guard=guard, idle_pass=_idle)
             # Step135 探索採樣；錄製回放局維持貪婪展示
-            action = (choose_model_action(logits, mask, guard=guard)
+            action = (choose_model_action(logits, mask, guard=guard,
+                                          idle_pass=_idle)
                       if game["replay"] is not None else
                       sample_model_action(logits, mask, guard=guard,
                                           rng=game["rng"], explore=explore,
-                                          total_steps=total_steps))
+                                          total_steps=total_steps,
+                                          idle_pass=_idle))
             # 線LE255 算斬殺：估計閘門通過才跑精確搜尋。
             # 有斬殺線時 pi 一熱教首招；回放/推演局直接
             # 選斬殺首招，訓練局保留採樣動作並以把握/
@@ -1232,6 +1365,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "two_turn_progress": metrics["two_turn_progress"],
            "two_turn_missed": metrics["two_turn_missed"],
            "opp_model_bonus_avg": round(metrics["opp_bonus_sum"]/metrics["opp_bonus_n"],5) if metrics["opp_bonus_n"] else None,
+           "idle_pass_state_rate": round(metrics.get("idle_pass_states",0)/metrics["decisions"],4) if metrics["decisions"] else None,
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
     return {"results": results, "samples": samples,
@@ -1287,7 +1421,9 @@ def make_model_greedy_policy(db, evaluator):
             pass
         mask = np.asarray(env.get_legal_mask())
         logits, _ = evaluator([env.encode_structured_state(db)])
-        return choose_model_action(logits[0], mask)
+        return choose_model_action(
+            logits[0], mask,
+            idle_pass=idle_pass_state(env, player, mask))
     return policy
 
 
@@ -1963,7 +2099,7 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         _rec_w = recency_weights(n)
         _rec_p = _rec_w / _rec_w.sum()
         ent_c = entropy_coef(_state.get("total_steps") or 0)
-        ess_list = []; _ev_z = []; _ev_v = []; _pl = []; _vl = []; _ent = []; _aux = []
+        ess_list = []; _ev_z = []; _ev_v = []; _pl = []; _vl = []; _ent = []; _aux = []; _ul = []; _pass_rate = []
         model.train()
         for _step_i in range(max(1, int(steps))):
             # 線E11：batch 內不放回抽樣（原 integers 放回，
@@ -1980,6 +2116,12 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             # pi 自我蒸餾；+entropy bonus+Huber value
             adv = (z - v.detach()).cpu().numpy()
             w_np, ess = awr_weights(adv)
+            # 線LH255：空過樣本 AWR 降權（勝局拖延不強化）
+            _pass_flags, _atk_pass_flags = pass_sample_flags(
+                arrays["pi"][idx], arrays["act"][idx])
+            if len(_pass_flags) == len(w_np):
+                w_np = apply_pass_dampen(w_np, _pass_flags)
+                _pass_rate.append(float(_pass_flags.mean()))
             ess_list.append(ess)
             _ev_z.append(z.detach().cpu().numpy())
             _ev_v.append(v.detach().cpu().numpy())
@@ -1991,6 +2133,18 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             logp = F.log_softmax(logits, dim=-1)
             policy_loss = -(w * logp.gather(
                 1, act.unsqueeze(1)).squeeze(1)).mean()
+            # 線LH255 unlikelihood：有攻擊可打卻空過的樣本
+            # 直接壓低 end 機率（AWR 正權重永不反向學習）。
+            _ul_loss = logits.new_zeros(())
+            if len(_atk_pass_flags) == len(w_np) \
+                    and _atk_pass_flags.any():
+                _p_end = logp[:, END_TURN_ACTION].exp().clamp(
+                    max=1.0 - 1e-6)
+                _ul_mask = torch.tensor(
+                    _atk_pass_flags, device=device)
+                _ul_loss = -(torch.log1p(-_p_end[_ul_mask])
+                             ).mean()
+            _ul.append(float(_ul_loss.detach()))
             # 線F11：entropy bonus 只算 pi 支撐（合法動作，
             # pi 對非法恆 0）；舊版對全部 246 logits 攤平，
             # 系統性把機率推向非法動作且 train_entropy
@@ -2013,7 +2167,8 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                 _win_prob, _win_label)
             loss = (policy_loss - ent_c * entropy
                     + VALUE_LOSS_WEIGHT * _value_loss
-                    + OUTCOME_AUX_WEIGHT * _aux_loss)
+                    + OUTCOME_AUX_WEIGHT * _aux_loss
+                    + PASS_UNLIKELIHOOD_COEF * _ul_loss)
             _pl.append(float(policy_loss.detach()))
             _vl.append(float(_value_loss.detach()))
             _aux.append(float(_aux_loss.detach()))
@@ -2066,6 +2221,8 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                      "policy_loss": round(sum(_pl)/len(_pl),4) if _pl else None,
                      "value_loss": round(sum(_vl)/len(_vl),4) if _vl else None,
                      "outcome_aux_loss": round(sum(_aux)/len(_aux),4) if _aux else None,
+                     "pass_unlikelihood": round(sum(_ul)/len(_ul),4) if _ul else None,
+                     "pass_sample_rate": round(sum(_pass_rate)/len(_pass_rate),4) if _pass_rate else None,
                      "win_pred_brier": (round(float(np.mean(
                          ((_v_all + 1.0) / 2.0
                           - (_z_all > 0).astype(np.float64)) ** 2)), 4)

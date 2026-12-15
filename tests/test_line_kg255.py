@@ -22,8 +22,10 @@ import reward_system as rs  # noqa
 
 
 def _run(deck_len=60, max_steps=None):
+    # 線LH255：真閒置 masking 會逼從者鋪場/攻擊不再和局；
+    # 改法術卡（留解不擋）保留雙方空過拖和的測試意圖。
     cards = {f"1{i:04d}": {"name": str(i), "cost": 1,
-                           "class_id": 1, "type": 1,
+                           "class_id": 1, "type": 4,
                            "atk": 3, "hp": 3}
              for i in range(60)}
     db = types.SimpleNamespace(

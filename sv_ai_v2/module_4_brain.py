@@ -89,11 +89,72 @@ class ResBlock(nn.Module):
         return F.gelu(x + self.dropout(self.block(x)))
 
 
+class EntityAttentionAdapter(nn.Module):
+    """線LH255 entity Transformer 融入（AlphaStar entity
+    encoder 設計縮小版）：手牌9+我場5+敵場5 共19 token
+    跨集合自注意力，補 DeepSets 三集合互不注意的缺口
+    （手牌解牌 vs 敵場威脅、攻擊者 vs 守護牆關係原只能
+    經池化向量間接學）。單層 4 head、dim64、type embedding
+    區分來源；輸出投影 zero-init，初始為恆等殘差，舊權重
+    缺 adapter 鍵時以零投影載入（_load_weights 明示允許），
+    函數與舊模型完全一致、漸進學新關係，不擴契約
+    246/32/24、buffer schema 不變。參數約 19k。"""
+
+    def __init__(self, dim: int = 64, heads: int = 4):
+        super().__init__()
+        self.dim = dim
+        self.heads = heads
+        self.type_emb = nn.Embedding(3, dim)
+        self.qkv = nn.Linear(dim, dim * 3)
+        self.out = nn.Linear(dim, dim)
+        self.norm = nn.LayerNorm(dim)
+        with torch.no_grad():
+            self.out.weight.zero_()
+            self.out.bias.zero_()
+
+    def forward(self, hand_items, my_items, opp_items,
+                hand_mask, my_mask, opp_mask):
+        tokens = torch.cat([hand_items, my_items, opp_items],
+                           dim=1)  # (B,19,64)
+        masks = torch.cat([hand_mask, my_mask, opp_mask],
+                          dim=1)  # (B,19,1)
+        types = torch.cat([
+            torch.zeros(hand_items.shape[1], dtype=torch.long,
+                        device=tokens.device),
+            torch.ones(my_items.shape[1], dtype=torch.long,
+                       device=tokens.device),
+            torch.full((opp_items.shape[1],), 2,
+                       dtype=torch.long, device=tokens.device)])
+        x = self.norm(tokens + self.type_emb(types).unsqueeze(0))
+        qkv = self.qkv(x).reshape(
+            x.shape[0], x.shape[1], 3, self.heads,
+            self.dim // self.heads)
+        q = qkv[:, :, 0].transpose(1, 2)
+        k = qkv[:, :, 1].transpose(1, 2)
+        v = qkv[:, :, 2].transpose(1, 2)
+        attn = torch.matmul(q, k.transpose(-1, -2)) / math.sqrt(
+            self.dim // self.heads)
+        key_mask = masks.squeeze(-1).unsqueeze(1).unsqueeze(2)
+        attn = attn.masked_fill(key_mask <= 0, -1e9)
+        weights = F.softmax(attn, dim=-1) * key_mask
+        weights = weights / weights.sum(
+            dim=-1, keepdim=True).clamp(min=1e-9)
+        ctx = torch.matmul(weights, v).transpose(1, 2).reshape(
+            x.shape[0], x.shape[1], self.dim)
+        residual = self.out(ctx) * masks
+        n_hand = hand_items.shape[1]
+        n_my = my_items.shape[1]
+        return (hand_items + residual[:, :n_hand],
+                my_items + residual[:, n_hand:n_hand + n_my],
+                opp_items + residual[:, n_hand + n_my:])
+
+
 class SVAlphaNetV2(nn.Module):
     def __init__(self, hidden_dim: int = 256,
                  dropout_rate: float = DEFAULT_DROPOUT_RATE):
         self.dropout_rate = clamp_dropout(dropout_rate)
         super().__init__()
+        self.entity_adapter = EntityAttentionAdapter(64)
         self.hand_enc = SetEncoder(ITEM_DIM, 64)
         self.my_board_enc = SetEncoder(ITEM_DIM, 64)
         self.opp_board_enc = SetEncoder(ITEM_DIM, 64)
@@ -130,9 +191,12 @@ class SVAlphaNetV2(nn.Module):
         self.value_head = nn.Sequential(nn.Linear(hidden_dim, 64), nn.GELU(), nn.Linear(64, 1), nn.Tanh())
 
     def forward(self, g_vec, hand_mat, my_b_mat, opp_b_mat):
-        hand_items, _ = self.hand_enc.encode_items(hand_mat)
-        my_items, _ = self.my_board_enc.encode_items(my_b_mat)
-        opp_items, _ = self.opp_board_enc.encode_items(opp_b_mat)
+        hand_items, hand_mask = self.hand_enc.encode_items(hand_mat)
+        my_items, my_mask = self.my_board_enc.encode_items(my_b_mat)
+        opp_items, opp_mask = self.opp_board_enc.encode_items(opp_b_mat)
+        hand_items, my_items, opp_items = self.entity_adapter(
+            hand_items, my_items, opp_items,
+            hand_mask, my_mask, opp_mask)
         h_hand = self.hand_enc(hand_mat)
         h_my_b = self.my_board_enc(my_b_mat)
         h_opp_b = self.opp_board_enc(opp_b_mat)
@@ -1633,7 +1697,11 @@ def _state_dict_mismatch(model, state) -> str | None:
     if not isinstance(state, dict):
         return f"權重不是 state_dict（{type(state).__name__}）"
     current = model.state_dict()
-    missing = sorted(set(current) - set(state))
+    # 線LH255：entity adapter zero-init 恆等，舊權重缺
+    # adapter 鍵可安全載入（函數不變）；其他缺鍵照拒。
+    missing = sorted(
+        k for k in set(current) - set(state)
+        if not k.startswith("entity_adapter."))
     unexpected = sorted(set(state) - set(current))
     common = set(current) & set(state)
     bad_shape = sorted(
@@ -1831,6 +1899,13 @@ def _load_weights(model, path, device) -> bool:
         # 線BB255 拒載為主：dtype 不符/非有限值已由上方
         # _state_dict_mismatch 拒載，載入路徑不做 BK 轉存。
         backup = copy.deepcopy(model.state_dict())
+        # 線LH255：補齊缺失的 zero-init adapter 鍵（舊權重
+        # 續訓，初始函數與舊模型一致）
+        for _k, _v in backup.items():
+            if _k.startswith("entity_adapter.") \
+                    and _k not in state:
+                state = dict(state)
+                state[_k] = copy.deepcopy(_v)
         try:
             model.load_state_dict(state)
         except Exception:
