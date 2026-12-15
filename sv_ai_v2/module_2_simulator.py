@@ -8558,7 +8558,12 @@ class SVHeadlessEnv:
                     if target in ("chosen_my_follower",
                                   "chosen_my_card",
                                   "random_my_follower",
-                                  "all_my_followers", "self"):
+                                  "all_my_followers", "self",
+                                  # 線G32：其他自己護符/其他
+                                  # 自己全體護符原落預設（同側
+                                  # 巧合正確，明示承載）
+                                  "chosen_other_my_follower",
+                                  "all_other_my_followers"):
                         sides = [p]
                     elif target in ("chosen_opp_follower",
                                     "chosen_opp_card",
@@ -8566,10 +8571,16 @@ class SVHeadlessEnv:
                                     "all_opp_followers"):
                         sides = [opp]
                     elif target in ("chosen_any_follower",
-                                    "chosen_any_card"):
+                                    "chosen_any_card",
+                                    # 線G32：其他任一護符原落
+                                    # 預設只拆自己
+                                    "chosen_other_any_follower"):
                         sides = [opp] if self.amulet_count[opp] \
                             else [p]
-                    elif target == "all_followers":
+                    elif target in ("all_followers",
+                                    # 線G32：自身以外全部護符
+                                    # 含雙方，原落預設只拆自己
+                                    "all_other_followers"):
                         # 線C10：全部護符含雙方（編譯器
                         # 「破壞全部護符」），原落入預設只拆自己。
                         sides = [p, opp]

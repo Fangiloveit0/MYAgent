@@ -1876,6 +1876,60 @@ def handle_regression_weights(model, old_state=None,
     return result
 
 
+def _normalize_seed(seed):
+    """線B31：seed 正規化（純函式）。
+
+    原 seed="x"/1.5/NaN 在 np.random.seed(seed % 2**32)
+    直接崩潰整輪訓練（且在任何明示前）；bool 原當 seed=1
+    捏造可重現性。只認整數值（int/numpy 整數/整數值
+    float），其餘視同未指定回 None（不假裝固定種子）。
+    """
+    if seed is None or isinstance(seed, bool):
+        return None
+    if isinstance(seed, (int, np.integer)):
+        return int(seed)
+    if isinstance(seed, (float, np.floating)) \
+            and math.isfinite(float(seed)) \
+            and float(seed).is_integer():
+        return int(seed)
+    return None
+
+
+def _normalize_count(value, default, lo, hi):
+    """線B31：計數參數正規化（純函式）。
+
+    bool/字串/NaN/Inf/非整數 float 回 default（不捏造、
+    不崩潰）；合法整數值夾至 [lo, hi]，防 eval/val
+    局數或 sims 天文數字使訓練/評估永不結束。
+    """
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, np.integer)):
+        return max(lo, min(hi, int(value)))
+    if isinstance(value, (float, np.floating)) \
+            and math.isfinite(float(value)) \
+            and float(value).is_integer():
+        return max(lo, min(hi, int(value)))
+    return default
+
+
+def _normalize_fraction(value, default=0.25, hi=0.5):
+    """線B31：比例參數正規化（純函式）。
+
+    原 sandbox_buffer_fraction=NaN 經 max/min 夾成上限
+    0.5（沙盒舊樣本佔比翻倍）、True 同樣 0.5、字串在
+    ingest 中途 float() 崩潰。只認有限數值夾 [0, hi]，
+    其餘回 default。
+    """
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, np.integer, np.floating)):
+        return default
+    value = float(value)
+    if not math.isfinite(value):
+        return default
+    return max(0.0, min(hi, value))
+
+
 def run_train_evaluation(db: CardDatabase, decks: list, model, device,
                          old_state=None, eval_games: int = 30,
                          seed: int = None, weights_path: str = None,
@@ -1903,6 +1957,14 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
     不回補假值）。
     結果 append data/train_eval.jsonl。回傳評估 record。
     """
+    # 線B31：壞 seed/eval_games/episodes 原在評估中途或
+    # record 組裝時 int()/seed+100003 崩潰，訓練成果已
+    # 完成卻整段報錯；入口正規化。curriculum 非 dict 同理。
+    seed = _normalize_seed(seed)
+    eval_games = _normalize_count(eval_games, 30, 1, 10000)
+    episodes = _normalize_count(episodes, 0, 0, 10 ** 9)
+    if not isinstance(curriculum, dict):
+        curriculum = None
     from curriculum import normalize_curriculum
     curr = normalize_curriculum(
         (curriculum or {}).get("enabled", True),
@@ -2143,6 +2205,24 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         if isinstance(_val, bool) or not isinstance(_val, int) \
                 or _val < 1:
             raise ValueError(f"{_name} 須為正整數：{_val!r}")
+    # 線B31：入口參數正規化（副作用前）。原 seed 壞值
+    # np.random.seed 崩潰、eval_games 壞值訓練完成後才
+    # int() 崩潰、sims/val_games 天文數字永不結束、
+    # sandbox fraction NaN 夾成上限 0.5、patience/min_delta
+    # 壞值 EarlyStopper 崩潰或永不早停。
+    seed = _normalize_seed(seed)
+    eval_games = _normalize_count(eval_games, 0, 0, 10000) \
+        if eval_games is not None else 0
+    sims = _normalize_count(sims, 32, 1, 4096)
+    val_games = _normalize_count(
+        val_games, DEFAULT_VAL_GAMES, 1, 10000)
+    early_stop_patience = _normalize_count(
+        early_stop_patience, DEFAULT_EARLY_STOP_PATIENCE, 1, 1000)
+    early_stop_min_delta = _normalize_fraction(
+        early_stop_min_delta,
+        default=DEFAULT_EARLY_STOP_MIN_DELTA, hi=1.0)
+    sandbox_buffer_fraction = _normalize_fraction(
+        sandbox_buffer_fraction)
     if seed is not None:
         random.seed(seed)
         np.random.seed(seed % (2 ** 32))
@@ -2330,7 +2410,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     _initial_state = copy.deepcopy(model.state_dict())
     _best_state = [copy.deepcopy(_initial_state)]
     _val_every = validation_interval(episodes, val_every)
-    _val_games = max(1, int(val_games or DEFAULT_VAL_GAMES))
+    _val_games = val_games  # 線B31 入口已正規化
     _stopper = EarlyStopper(patience=early_stop_patience,
                             min_delta=early_stop_min_delta,
                             enabled=early_stopping)
@@ -2522,7 +2602,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         "enabled": bool(sandbox_replay_buffer),
         "available": 0, "loaded": 0, "used_draws": 0,
         "updates_with_sandbox": 0,
-        "fraction": float(sandbox_buffer_fraction or 0),
+        "fraction": sandbox_buffer_fraction,
         "extra_opponents": list(_extra_opponents_added),
         "error": None}
     if sandbox_replay_buffer:
@@ -2617,7 +2697,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             print(f"[Brain V2] Step78 沙盒回饋：載入 "
                   f"{len(_sandbox_samples)} 筆沙盒模型對局樣本，"
                   f"梯度 batch 混入 "
-                  f"{float(sandbox_buffer_fraction or 0) * 100:.0f}%"
+                  f"{sandbox_buffer_fraction * 100:.0f}%"
                   + (f"；沙盒高 CR 對手 "
                      f"{len(_extra_opponents_added)} 套加入輪替"
                      if _extra_opponents_added else "")
@@ -2869,8 +2949,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             for _ in range(n_updates):
                 # Step78：batch 混入沙盒回饋樣本（比例夾
                 # 0..0.5，避免舊策略樣本淹沒 MCTS 新樣本）
-                fraction = max(0.0, min(
-                    0.5, float(sandbox_buffer_fraction or 0)))
+                fraction = sandbox_buffer_fraction
                 n_sandbox = min(
                     len(_sandbox_samples),
                     int(round(128 * fraction)))
@@ -3139,7 +3218,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     # 實際模式（量測值，非保證加速比）。Step114：使用者停止
     # 時以實際完成局數計，不拿要求局數冒充。
     _train_elapsed = time.monotonic() - train_start
-    _done_episodes = (_episodes_done[0] if _user_stop_flag[0]
+    # 線B31：早停同理以實際完成局數計。原早停於 ep<episodes
+    # 仍回報完成 episodes 局、episodes/sec 與評估 record
+    # episodes 全以要求局數冒充，checkpoint 卻只到早停點。
+    _done_episodes = (_episodes_done[0]
+                      if (_user_stop_flag[0]
+                          or _early_stop_flag[0])
                       else episodes)
     _mode = ("parallel" if _collector is not None
              and _collector.mode == "parallel"
@@ -3150,11 +3234,13 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         "effective_workers": _effective_workers,
         "cpu_count": _worker_info["cpu_count"],
         "mode": _mode, "fallback_reason": _fallback_reason,
-        "episodes": _done_episodes, "elapsed_sec": _train_elapsed,
+        "episodes": _done_episodes,
+        "early_stopped": bool(_early_stop_flag[0]),
+        "elapsed_sec": _train_elapsed,
         "episodes_per_sec": (_done_episodes / _train_elapsed
                              if _train_elapsed > 0 else 0.0)}
     print(f"[Brain V2] 訓練"
-          f"{'已停止' if _user_stop_flag[0] else '完成'}："
+          f"{'已停止' if _user_stop_flag[0] else '早停完成' if _early_stop_flag[0] else '完成'}："
           f"{_done_episodes} episodes，"
           f"總耗時 {_train_elapsed:.0f}s"
           f"（{format_throughput(_done_episodes, _train_elapsed, _effective_workers)}"
@@ -3197,14 +3283,15 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     # Step114：使用者停止時 model 帶旗標，供
     # targeted_training 判定 stopped。
     model._user_stopped = bool(_user_stop_flag[0])
+    model._early_stopped = bool(_early_stop_flag[0])
     # Step 18: 結束自動評估；退步時還原舊權重（見 run_train_evaluation）
     # Step114：使用者停止時不跑結束自動評估（已要求停就停到底）。
-    if eval_games and int(eval_games) > 0 and not _user_stop_flag[0]:
+    if eval_games > 0 and not _user_stop_flag[0]:
         try:
             run_train_evaluation(
                 db, decks, model, device, old_state=old_state,
-                eval_games=int(eval_games), seed=seed,
-                episodes=start_episode + episodes,
+                eval_games=eval_games, seed=seed,
+                episodes=start_episode + _done_episodes,
                 deck_names=([USER_DECK_NAME] if user_deck else [])
                 + [f"meta#{i}" for i in range(
                     len(decks) - (1 if user_deck else 0))],

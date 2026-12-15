@@ -55,8 +55,9 @@ except Exception:
 
 
 def _coerce_int(value):
+    # 線B31：bool 原當 1（workers=True/episodes=True 捏造計數）
     if isinstance(value, bool):
-        return int(value)
+        return None
     try:
         return int(value)
     except (TypeError, ValueError, OverflowError):
@@ -116,6 +117,8 @@ def resolve_worker_count(workers, cpu_count=None) -> int:
 
 def episodes_per_second(episodes, elapsed_sec) -> float:
     """episodes/sec（純函式）；elapsed<=0 回 0.0 不除零。"""
+    if isinstance(elapsed_sec, bool) or isinstance(episodes, bool):
+        return 0.0  # 線B31：bool 原捏造 1 局/1 秒吞吐
     try:
         elapsed = float(elapsed_sec)
         count = float(episodes)
@@ -210,18 +213,24 @@ def validate_episode_result(result) -> list:
             problems.append(f"缺少欄位 {key}")
     # 線B27：episode/winner/steps 型別未驗，bool/字串原放行
     # 進統計與排序（episode 字串使彙總排序崩潰）
+    # 線B31：episode 負值、winner 0.0/"0"、steps 0.0 原放行
+    # 進統計/排序/梯度次數，型別與範圍一併嚴格驗證。
     if not isinstance(result.get("episode"), int) or isinstance(
-            result.get("episode"), bool):
-        problems.append("episode 不是整數")
-    if result.get("winner") not in (0, 1, None) or isinstance(
-            result.get("winner"), bool):
+            result.get("episode"), bool) \
+            or result.get("episode", 0) < 1:
+        problems.append("episode 不是正整數")
+    if result.get("winner") is not None and (
+            not isinstance(result.get("winner"), int)
+            or isinstance(result.get("winner"), bool)
+            or result.get("winner") not in (0, 1)):
         problems.append("winner 不是 0/1/None")
     samples = result.get("samples")
     if not isinstance(samples, list):
         problems.append("samples 不是 list")
         return problems
-    if result.get("steps") != len(samples) or isinstance(
-            result.get("steps"), bool):
+    if not isinstance(result.get("steps"), int) or isinstance(
+            result.get("steps"), bool) \
+            or result.get("steps") != len(samples):
         problems.append("steps 與 samples 長度不一致")
     for idx, sample in enumerate(samples):
         if not (isinstance(sample, (tuple, list))
@@ -234,6 +243,15 @@ def validate_episode_result(result) -> list:
             problems.append(f"samples[{idx}] state 不是四元組")
             continue
         for part, shape in zip(state, STATE_SHAPES):
+            # 線B31：bool/字串數字 state 原鑄 float 放行，
+            # 與 buffer 嚴格 dtype 語意不一致；只認數值 kind。
+            try:
+                _kind = np.asarray(part).dtype.kind
+            except (TypeError, ValueError):
+                _kind = "O"  # ragged 陣列原驗證本身崩潰
+            if _kind not in "fiu":
+                problems.append(f"samples[{idx}] state 非數值")
+                continue
             try:
                 arr = np.asarray(part, dtype=np.float64)
             except (TypeError, ValueError):
@@ -250,6 +268,13 @@ def validate_episode_result(result) -> list:
                 problems.append(
                     f"samples[{idx}] state 含非有限值")
         try:
+            _pi_kind = np.asarray(pi).dtype.kind
+        except (TypeError, ValueError):
+            _pi_kind = "O"
+        if _pi_kind not in "fiu":
+            problems.append(f"samples[{idx}] pi 非數值")
+            continue
+        try:
             pi_arr = np.asarray(pi, dtype=np.float64).reshape(-1)
         except (TypeError, ValueError):
             problems.append(f"samples[{idx}] pi 非數值")
@@ -262,12 +287,13 @@ def validate_episode_result(result) -> list:
         elif not (abs(pi_arr.sum() - 1.0) < 1e-3
                   or pi_arr.sum() == 0.0):
             problems.append(f"samples[{idx}] pi 總和不是約 1")
-        try:
-            if isinstance(target, bool) or not (
-                    -1.0 <= float(target) <= 1.0):
-                problems.append(f"samples[{idx}] target 超出 [-1,1]")
-        except (TypeError, ValueError):
+        # 線B31：target="0.5" 原 float() 放行進 buffer，
+        # 與 B30 buffer 拒字串 target 語意不一致。
+        if isinstance(target, bool) or not isinstance(
+                target, (int, float, np.integer, np.floating)):
             problems.append(f"samples[{idx}] target 不是數值")
+        elif not (-1.0 <= float(target) <= 1.0):
+            problems.append(f"samples[{idx}] target 超出 [-1,1]")
         if len(problems) > 20:  # 避免異常時訊息爆炸
             break
     return problems
@@ -643,9 +669,16 @@ class ParallelCollector:
 
     def __init__(self, workers, initializer=None, initargs=(),
                  log=print, pool_factory=None):
-        self.workers = max(1, int(workers))
+        # 線B31：workers="x"/Inf 原 int() 崩潰、workers=100
+        # 直接建 100 個 pool 程序（繞過 resolve 上限）；
+        # 壞值退單程序、夾至 MAX_WORKERS。initargs 字串原
+        # 逐字元拆成參數，改單一參數傳遞。
+        _w = _coerce_int(workers)
+        self.workers = max(1, min(MAX_WORKERS, _w or 1))
         self._initializer = initializer
-        self._initargs = tuple(initargs)
+        self._initargs = (tuple(initargs)
+                          if isinstance(initargs, (list, tuple))
+                          else (initargs,))
         self._log = log or (lambda *a, **k: None)
         self._pool_factory = pool_factory
         self._pool = None
@@ -735,6 +768,12 @@ class ParallelCollector:
         循序執行同一批任務；循序執行本身再失敗則拋出
         （蒐集邏輯錯誤不掩蓋）。
         """
+        # 線B31：tasks 為字串/dict 原逐字元/逐鍵當任務，
+        # 錯誤訊息誤導且可能誤跑；明示 ValueError。
+        if isinstance(tasks, (str, bytes, dict)) or tasks is None:
+            raise ValueError("collect tasks 須為任務清單")
+        if not callable(worker_fn):
+            raise ValueError("collect worker_fn 不可呼叫")
         tasks = list(tasks)
         if not tasks:
             return []
