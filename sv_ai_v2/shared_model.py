@@ -129,6 +129,21 @@ GUARD_MIN = 0.25
 IDLE_PASS_MIN_TURN = 4
 PASS_AWR_DAMPEN = 0.25
 PASS_UNLIKELIHOOD_COEF = 0.25
+# 線LI255 論文機制再引入（Ross et al.2011 DAgger；
+# AlphaStar Nature2019 模仿+KL錨）：模型已塌向空過時，
+# 純BC暖啟動要重訓且有covariate shift；改在沙盒收集
+# 模型自己到達的空過狀態，以機率beta查詢一步前瞻
+# heuristic教師、教師非空過才糾正執行與樣本act，
+# pi混入教師一熱（DAgger資料聚合，不改buffer schema）。
+# beta隨訓練步退火但保留下限，防教師偏差永久主導。
+# KL錨：每輪沙盒訓練以輪初權重為錨，合法支撐上
+# KL(anchor||current)小權重信託域，防單輪64步漂移塌陷；
+# 非AlphaStar式SL錨（無人類示範），明示為trust-region。
+TEACHER_CORRECTION_START = 0.50
+TEACHER_CORRECTION_FLOOR = 0.20
+TEACHER_CORRECTION_DECAY_STEPS = 50000
+TEACHER_PI_MIX = 0.50
+KL_ANCHOR_COEF = 0.01
 # Step135 Gemini hydrogen 三次諮詢採納（AWR 階段一）
 AWR_BETA = 0.5            # advantage 溫度
 AWR_W_MAX = 20.0          # 權重封頂防少數樣本主導
@@ -284,6 +299,81 @@ def entropy_coef(total_steps=0) -> float:
     t = max(0.0, _t) if _t is not None else 0.0
     if not math.isfinite(t): t = 0.0  # 線B20：同 guard 壞步數回 0
     return 0.015 - 0.010 * min(1.0, t / 10000.0)
+
+def teacher_correction_rate(total_steps=0) -> float:
+    """DAgger教師糾正機率beta：0.50線性退火至0.20下限
+    （5萬步）。壞步數回起點值，不捏造已退火。"""
+    t = _strict_float(total_steps)
+    if t is None or not math.isfinite(t) or t < 0:
+        t = 0.0
+    frac = min(1.0, t / TEACHER_CORRECTION_DECAY_STEPS)
+    return (TEACHER_CORRECTION_START
+            - (TEACHER_CORRECTION_START
+               - TEACHER_CORRECTION_FLOOR) * frac)
+
+
+def teacher_query_state(env, actor, legal_mask=None) -> bool:
+    """值得查教師的空過狀態：T>=4且有攻擊合法，或有
+    可打從者/護符（鋪場閒置）。僅法術留解/進化/策動/
+    融合不查，保留控制牌合法保留；壞輸入回False。"""
+    try:
+        actor = int(actor)
+        turn = int(getattr(env, "turn", 0) or 0)
+    except Exception:
+        return False
+    if turn < IDLE_PASS_MIN_TURN:
+        return False
+    mask = legal_mask
+    if mask is None:
+        try:
+            mask = env.get_legal_mask()
+        except Exception:
+            return False
+    try:
+        m = np.asarray(mask, dtype=np.float64).reshape(-1)
+    except Exception:
+        return False
+    if len(m) <= END_TURN_ACTION or m[END_TURN_ACTION] <= 0:
+        return False
+    if any(m[a] > 0 for a in range(127, min(157, len(m)))):
+        return True
+    try:
+        hand = env.hands[actor]
+    except Exception:
+        return False
+    for i, card in enumerate(list(hand)[:9]):
+        if _card_type_name(card) not in ("follower", "amulet"):
+            continue
+        base = i * 13
+        if any(base + t < len(m) and m[base + t] > 0
+               for t in range(13)):
+            return True
+    return False
+
+
+def blend_teacher_pi(pi, teacher_action,
+                     mix=TEACHER_PI_MIX):
+    """pi混入教師一熱（純函式）：(1-mix)*pi+mix*onehot，
+    正規化回float32；壞輸入回原pi複本不捏造。"""
+    try:
+        p = np.asarray(pi, dtype=np.float64).reshape(-1).copy()
+        a = int(teacher_action)
+        w = float(mix)
+    except Exception:
+        return pi
+    if (p.size == 0 or not 0 <= a < p.size
+            or not math.isfinite(w)):
+        return p.astype(np.float32)
+    w = max(0.0, min(1.0, w))
+    p = np.where(np.isfinite(p) & (p > 0), p, 0.0)
+    if p.sum() <= 0:
+        p[a] = 1.0
+        return p.astype(np.float32)
+    p /= p.sum()
+    p *= (1.0 - w)
+    p[a] += w
+    return (p / p.sum()).astype(np.float32)
+
 
 def explore_rate(total_steps=0) -> float:
     """課程探索率：P1(<=2000步)0.15、P2 0.10、P3(>=10000)0.05。"""
@@ -986,6 +1076,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "lethal_missed":0,"two_turn_windows":0,
                "two_turn_progress":0,"two_turn_missed":0,
                "opp_bonus_sum":0.0,"opp_bonus_n":0,"idle_pass_states":0,
+               "teacher_queries":0,"teacher_corrections":0,
                "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
         return {"results": results, "samples": samples,
@@ -1104,6 +1195,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 sample_weak_flags.append(bool(game.get(
                     "weak_a" if _is_a else "weak_b")))
 
+    _teacher_policy = [None]  # 線LI255 DAgger教師懶載入
     while next_index < len(matches) or active:
         while next_index < len(matches) \
                 and len(active) < batch_size:
@@ -1233,6 +1325,32 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                         metrics[
                                             "two_turn_missed"
                                         ] += 1
+                except Exception:
+                    pass
+            # 線LI255 DAgger：模型自己到達的空過狀態查
+            # heuristic教師（beta退火），教師非空過才糾正
+            # 執行動作與樣本act、pi混教師一熱；回放局不糾正
+            # （展示模型原行為），斬殺線優先不覆蓋。
+            if (collect_training and game["replay"] is None
+                    and not _line
+                    and action == END_TURN_ACTION
+                    and teacher_query_state(env, actor, mask)
+                    and game["rng"].random()
+                    < teacher_correction_rate(total_steps)):
+                try:
+                    if _teacher_policy[0] is None:
+                        from evolution import (
+                            make_heuristic_greedy_policy)
+                        _teacher_policy[0] = (
+                            make_heuristic_greedy_policy())
+                    metrics["teacher_queries"] += 1
+                    _ta = int(_teacher_policy[0](env, actor))
+                    if (_ta != END_TURN_ACTION
+                            and 0 <= _ta < len(mask)
+                            and mask[_ta] > 0):
+                        action = _ta
+                        pi = blend_teacher_pi(pi, _ta)
+                        metrics["teacher_corrections"] += 1
                 except Exception:
                     pass
             _p=np.asarray(pi,dtype=np.float64); _p=_p[_p>0]
@@ -1366,6 +1484,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "two_turn_missed": metrics["two_turn_missed"],
            "opp_model_bonus_avg": round(metrics["opp_bonus_sum"]/metrics["opp_bonus_n"],5) if metrics["opp_bonus_n"] else None,
            "idle_pass_state_rate": round(metrics.get("idle_pass_states",0)/metrics["decisions"],4) if metrics["decisions"] else None,
+           "teacher_queries": metrics.get("teacher_queries",0),
+           "teacher_corrections": metrics.get("teacher_corrections",0),
+           "teacher_correction_rate": teacher_correction_rate(total_steps),
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
     return {"results": results, "samples": samples,
@@ -2083,6 +2204,18 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             info["error"] = "權重載入失敗"
             return info
         before = [p.detach().clone() for p in model.parameters()]
+        # 線LI255 KL錨（AlphaStar KL正則的trust-region版）：
+        # 輪初權重凍結副本，合法支撐上KL(anchor||current)
+        # 小權重防單輪漂移；錨建立失敗明示降級無錨不假裝。
+        _anchor = None
+        try:
+            import copy as _copy
+            _anchor = _copy.deepcopy(model)
+            _anchor.eval()
+            for _ap in _anchor.parameters():
+                _ap.requires_grad_(False)
+        except Exception:
+            _anchor = None
         opt = torch.optim.AdamW(model.parameters(), lr=lr,
                                 weight_decay=1e-4)
         # 線E11：seed 固定使每輪抽到相同索引序列（buffer
@@ -2099,7 +2232,7 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         _rec_w = recency_weights(n)
         _rec_p = _rec_w / _rec_w.sum()
         ent_c = entropy_coef(_state.get("total_steps") or 0)
-        ess_list = []; _ev_z = []; _ev_v = []; _pl = []; _vl = []; _ent = []; _aux = []; _ul = []; _pass_rate = []
+        ess_list = []; _ev_z = []; _ev_v = []; _pl = []; _vl = []; _ent = []; _aux = []; _ul = []; _pass_rate = []; _kl = []
         model.train()
         for _step_i in range(max(1, int(steps))):
             # 線E11：batch 內不放回抽樣（原 integers 放回，
@@ -2165,10 +2298,25 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             _win_prob = ((v + 1.0) / 2.0).clamp(1e-6, 1.0 - 1e-6)
             _aux_loss = F.binary_cross_entropy(
                 _win_prob, _win_label)
+            _kl_loss = logits.new_zeros(())
+            if _anchor is not None:
+                with torch.no_grad():
+                    _alogits, _av = _anchor(
+                        t("g"), t("hand"), t("my_b"), t("opp_b"))
+                _sup_m = pi > 0
+                _a_logp = F.log_softmax(
+                    _alogits.masked_fill(~_sup_m, -1e9), dim=-1)
+                _c_logp = F.log_softmax(
+                    logits.masked_fill(~_sup_m, -1e9), dim=-1)
+                _kl_loss = (_sup_m * _a_logp.exp()
+                            * (_a_logp - _c_logp)).sum(-1).mean()
+                _kl_loss = _kl_loss.clamp(min=0.0)
+            _kl.append(float(_kl_loss.detach()))
             loss = (policy_loss - ent_c * entropy
                     + VALUE_LOSS_WEIGHT * _value_loss
                     + OUTCOME_AUX_WEIGHT * _aux_loss
-                    + PASS_UNLIKELIHOOD_COEF * _ul_loss)
+                    + PASS_UNLIKELIHOOD_COEF * _ul_loss
+                    + KL_ANCHOR_COEF * _kl_loss)
             _pl.append(float(policy_loss.detach()))
             _vl.append(float(_value_loss.detach()))
             _aux.append(float(_aux_loss.detach()))
@@ -2223,6 +2371,8 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                      "outcome_aux_loss": round(sum(_aux)/len(_aux),4) if _aux else None,
                      "pass_unlikelihood": round(sum(_ul)/len(_ul),4) if _ul else None,
                      "pass_sample_rate": round(sum(_pass_rate)/len(_pass_rate),4) if _pass_rate else None,
+                     "kl_anchor_loss": round(sum(_kl)/len(_kl),6) if _kl else None,
+                     "kl_anchor_coef": KL_ANCHOR_COEF if _anchor is not None else 0.0,
                      "win_pred_brier": (round(float(np.mean(
                          ((_v_all + 1.0) / 2.0
                           - (_z_all > 0).astype(np.float64)) ** 2)), 4)

@@ -55,12 +55,18 @@ class SetEncoder(nn.Module):
         mask = (x.abs().sum(dim=-1, keepdim=True) > 1e-6).float()
         return self.phi(x) * mask, mask
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h, mask = self.encode_items(x)
+    def pool_items(self, h, mask) -> torch.Tensor:
+        """池化已編碼逐項向量（線LI255：entity adapter
+        輸出須進池化，否則 trunk/value/misc（含結束回合）
+        看不到跨實體關係，adapter 只影響 slot head）。"""
         mean_pool = h.sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
         max_pool = h.masked_fill(mask == 0, -1e9).max(dim=1)[0]
         max_pool = torch.where(mask.sum(dim=1) > 0, max_pool, torch.zeros_like(max_pool))
         return self.rho(torch.cat([mean_pool, max_pool], dim=-1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h, mask = self.encode_items(x)
+        return self.pool_items(h, mask)
 
 
 def _make_dropout(rate: float):
@@ -197,9 +203,12 @@ class SVAlphaNetV2(nn.Module):
         hand_items, my_items, opp_items = self.entity_adapter(
             hand_items, my_items, opp_items,
             hand_mask, my_mask, opp_mask)
-        h_hand = self.hand_enc(hand_mat)
-        h_my_b = self.my_board_enc(my_b_mat)
-        h_opp_b = self.opp_board_enc(opp_b_mat)
+        # 線LI255：池化 adapter 後逐項向量（zero-init 時
+        # 與舊池化恆等，舊權重函數不變；學起來後 trunk/
+        # value/結束回合 logit 同享跨實體關係）
+        h_hand = self.hand_enc.pool_items(hand_items, hand_mask)
+        h_my_b = self.my_board_enc.pool_items(my_items, my_mask)
+        h_opp_b = self.opp_board_enc.pool_items(opp_items, opp_mask)
         x = torch.cat([g_vec, h_hand, h_my_b, h_opp_b], dim=-1)
         feat = self.res(self.stem(x))
         ctx = self.ctx_proj(feat)  # (B,64) 全域脈絡
