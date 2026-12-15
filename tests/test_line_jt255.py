@@ -349,13 +349,13 @@ class TestOverrides(unittest.TestCase):
         self.assertFalse(act[0]["act_repeatable"])
 
     def test_discard_and_thirst_notes_marked_approx(self):
-        for cid in (10642110, 10642310, 10643110, 10653110):
+        for cid in (10642110, 10642310, 10643110):  # JW255 渴命已解除近似
             notes = _override(cid)["reading_notes"]
             self.assertIn("[近似]", notes, cid)
             self.assertIn("指定", notes, cid)
         self.assertNotIn("隨機捨棄",
                          _override(10642110)["reading_notes"])
-        self.assertIn("未開放無目標",
+        self.assertIn("optional_target",
                       _override(10653110)["reading_notes"])
 
 

@@ -17,6 +17,110 @@ from mulligan import mulligan_replace_indices
 # 與規則稽核應排除此分支。
 TURN_LIMIT = 40
 
+# 線JW255：信仰開局實體（官方 specific_effect_type=4 原文：
+# 「信仰值由0開始」+ 各自累積條件；牌組含對應卡時開局即在
+# 領袖區，GameWith Faith 頁同載）。key=來源卡 card_id，
+# value=(來源卡名, 累積觸發分支)。指定內 4 張（10354110
+# 非指定不列，依 Nai 指定範圍定版）。
+FAITH_SOURCES = {
+    10614120: ("古老天槍‧賽瑟妮特", [
+        {"trigger": "ally_evolved", "condition_type": "none",
+         "actions": [{"action_type": "gain_faith", "value": 1}]}]),
+    10624120: ("古老天劍‧伊朵梅塔", [
+        {"trigger": "enhance_played", "condition_type": "none",
+         "actions": [{"action_type": "gain_faith", "value": 1}]}]),
+    10634120: ("古老天晶‧卡邇基登斯拉", [
+        {"trigger": "ally_follower_entered",
+         "condition_type": "none",
+         "event_filter_name": "天晶的魔手",
+         "actions": [{"action_type": "gain_faith", "value": 1}]}]),
+    10664120: ("古老天書‧莉安托絲", [
+        {"trigger": "ally_amulet_destroyed",
+         "condition_type": "none",
+         "actions": [{"action_type": "gain_faith", "value": 1}]}]),
+}
+
+# 線JW255：結晶（type2 護符形態）/激奏（type3 法術形態）
+# 替代出牌形態。官方 API skill_text 不載關鍵字，形態與費用
+# 在 specific_effect_card_info（cost=替代費用，2026-12-15
+# 實抓 cht/ja/en 一致）。指定內共 10 張。PP 不足本體費用
+# 且足替代費用時以替代形態打出（不動 ACTION 246：出牌槽
+# t=0，替代效果皆無指定目標）。PP 足本體時能否自選替代
+# 形態官方原文未查證，屬編碼語意變更，待 Nai 核准，未實作。
+# value=(kind, alt_cost, countdown, branches)
+def _crystallize(cd, name, atk, hp, engage=False):
+    branches = [{"trigger": "last_words", "condition_type": "none",
+                 "actions": [{"action_type": "summon_follower",
+                              "value": atk, "secondary_value": 1,
+                              "hp_value": hp, "side": "my",
+                              "token_name": name}]}]
+    if engage:
+        branches.append(
+            {"trigger": "act", "condition_type": "none",
+             "act_cost": 1,
+             "actions": [{"action_type": "adjust_countdown",
+                          "target": "self", "value": -1}]})
+    return ("crystallize", cd, branches)
+
+
+ALT_FORMS = {
+    10962120: (1,) + _crystallize(3, "奇蹟的月兔妖", 2, 1,
+                                  engage=True),
+    10662110: (1,) + _crystallize(3, "崇敬的塗抹者", 5, 3),
+    10661110: (2,) + _crystallize(3, "崇奉的怯懦者", 4, 5),
+    10952110: (2,) + _crystallize(4, "淵底上校", 4, 6),
+    10663110: (1,) + _crystallize(3, "崇拜的聖騎士", 2, 4),
+    10901110: (1, "accelerate", None, [
+        {"trigger": "fanfare", "condition_type": "none",
+         "actions": [{"action_type": "dmg_follower",
+                      "target": "random_opp_follower",
+                      "value": 2}]}]),
+    10672110: (3, "accelerate", None, [
+        {"trigger": "fanfare", "condition_type": "none",
+         "actions": [{"action_type": "summon_follower",
+                      "value": 2, "secondary_value": 2,
+                      "hp_value": 1, "side": "my",
+                      "token_name": "拙劣的人偶"}]}]),
+    10671110: (2, "accelerate", None, [
+        {"trigger": "fanfare", "condition_type": "none",
+         "actions": [{"action_type": "summon_follower",
+                      "value": 1, "secondary_value": 1,
+                      "hp_value": 3, "side": "my",
+                      "token_name": "粗劣的玩具"}]}]),
+    10673110: (4, "accelerate", None, [
+        {"trigger": "fanfare", "condition_type": "none",
+         "actions": [{"action_type": "summon_follower",
+                      "value": 3, "secondary_value": 1,
+                      "hp_value": 4, "side": "my",
+                      "token_name": "愚劣的兵器"}]}]),
+    10844120: (3, "accelerate", None, [
+        {"trigger": "fanfare", "condition_type": "none",
+         "actions": [{"action_type": "ramp", "value": 1}]}]),
+}
+# ALT_FORMS 值正規化：(alt_cost, kind, countdown, branches)
+ALT_FORMS = {k: (v[0], v[1], v[2], v[3])
+             for k, v in ALT_FORMS.items()}
+_ALT_FORM_NAMES = {
+    "奇蹟的月兔妖": 10962120, "崇敬的塗抹者": 10662110,
+    "崇奉的怯懦者": 10661110, "淵底上校": 10952110,
+    "崇拜的聖騎士": 10663110,
+    "邃古的獄卒": 10901110, "拙劣的人偶": 10672110,
+    "粗劣的玩具": 10671110, "愚劣的兵器": 10673110,
+    "金銀絢爛‧璐米歐兒＆雅爾貞特": 10844120,
+}
+_FAITH_NAMES = {v[0]: k for k, v in FAITH_SOURCES.items()}
+
+
+def _card_source_id(card):
+    for k in ("card_id", "id"):
+        v = card.get(k)
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            continue
+    name = str(card.get("name") or "")
+    return _ALT_FORM_NAMES.get(name) or _FAITH_NAMES.get(name)
+
 # 線D35：clone getattr 共享預設（僅讀/複製，勿原地改寫）
 _EMPTY_SET = frozenset()
 _EMPTY_DICT = {}
@@ -1818,6 +1922,30 @@ class SVHeadlessEnv:
         self.hands = [[self._stamp_skybound(c, side)
                        for c in self.hands[side]]
                       for side in (0, 1)]
+        # 線JW255：信仰開局實體——牌組（含起手）含信仰來源卡
+        # 時，開局即在領袖區累積（官方 specific type4）。
+        # 以紋章實體承載（同領袖區上限5/觸發分派），is_faith
+        # 標記供 remove_emblems 排除（信仰非紋章，不可被
+        # 紋章破壞效果移除；官方原文未明載移除手段，保守）。
+        for _side in (0, 1):
+            _seen = set()
+            for _c in list(self.decks[_side]) + \
+                    list(self.hands[_side]):
+                _cid = _card_source_id(_c)
+                if _cid in FAITH_SOURCES and _cid not in _seen:
+                    _seen.add(_cid)
+                    _fname, _fbranches = FAITH_SOURCES[_cid]
+                    self.emblems[_side].append({
+                        "name": f"信仰：{_fname}",
+                        "is_faith": True,
+                        "faith_source_id": _cid,
+                        "type": "amulet", "cost": 0,
+                        "countdown": -1,
+                        "effects_v2": {
+                            "target_mode": "none",
+                            "keywords": [],
+                            "branches": copy.deepcopy(
+                                _fbranches)}})
         self.boards: list[list[Follower]] = [[], []]
         self.done = False
         self.winner = -1
@@ -3114,6 +3242,18 @@ class SVHeadlessEnv:
                 return int(act.get("value", 0) or 0)
         return None
 
+    def _alt_form(self, card: dict, p: int):
+        """線JW255：PP 不足本體、足替代費用時回替代形態
+        (alt_cost, kind, countdown, branches)，否則 None。"""
+        spec = ALT_FORMS.get(_card_source_id(card))
+        if spec is None:
+            return None
+        if self.cur_pp[p] >= self._play_cost_preview(card, p):
+            return None
+        if self.cur_pp[p] < spec[0]:
+            return None
+        return spec
+
     def _play_cost_preview(self, card: dict, p: int) -> int:
         """線AC254：打出總付預覽（mask 合法性與 step 扣費共用）。
 
@@ -3601,6 +3741,9 @@ class SVHeadlessEnv:
             if not self._condition_met(br, self.active, card, static_cost=True):
                 continue
             if group > 0 and not acts:
+                untargeted_alt = True
+            # 線JW255：optional target 可不指定打出（t=0）
+            if any(a.get("optional_target") for a in acts):
                 untargeted_alt = True
             if not acts:
                 continue
@@ -4126,6 +4269,13 @@ class SVHeadlessEnv:
             # 見 validate_action；step 另有出牌前守衛）。
             if card.get("unusable") or \
                     (card.get("effects_v2") or {}).get("unusable"):
+                continue
+            _alt = self._alt_form(card, p)
+            if _alt is not None:
+                # 線JW255：替代形態無指定目標；結晶護符佔格
+                if _alt[1] == "crystallize" and _board_full:
+                    continue
+                mask[i * 13 + 0] = 1.0
                 continue
             if self._play_cost_preview(card, p) > _cur_pp:
                 continue
@@ -4926,6 +5076,12 @@ class SVHeadlessEnv:
         opp = 1 - p
         target = act.get("target", "") or default_target
         strict = not act.get("target", "")
+        # 線JW255：optional target（「指定…如果完成指定」）——
+        # 出牌 t=0 明示不指定，不啟發式代選（不動 ACTION：
+        # t=0 本就是無目標槽）。非 fanfare 觸發不適用。
+        if act.get("optional_target") and trigger == "fanfare" \
+                and t_idx == 0:
+            return []
         # Step99 D1：target_count 允許 0（舊版 max(1, …) 使
         # target_count_source=0（如 board_count_diff X<=0、
         # last_discarded_count 無捨棄）仍強制選 1 個目標，
@@ -4933,7 +5089,7 @@ class SVHeadlessEnv:
         # 會打 8 傷）。0 僅影響計數型目標（random_*/多指定
         # chosen_*、highest/lowest）；self/attacker/all_* 等
         # 不計數目標不受影響；預設 target_count=1 行為不變。
-        count = max(0, int(act.get("target_count", 1)))
+        count = max(0, int(act.get("target_count") or 0)) if "target_count" in act and act.get("target_count") is not None else 1  # 線JX255 None 防禦
         # chosen_* 單指定分支不看 count 即回傳 1 個目標，
         # count==0 時亦須回空（random_* 等已由 sample 的
         # min(count, …) 自然回空）。
@@ -10152,7 +10308,7 @@ class SVHeadlessEnv:
                         # 隨機目標 count=0 語意）；未填維持 1。
                         n = total if str(target).startswith("all") \
                             else min(total, max(
-                                0, int(act.get("target_count", 1))))
+                                0, int(act["target_count"]) if act.get("target_count") is not None else 1))  # 線JX255
                         # 線G19：self 自毀身分守衛——執行卡非場上
                         # 護符實體（從者破壞這張卡片等）時不誤拆
                         # 最後登記的其他護符。
@@ -10396,8 +10552,10 @@ class SVHeadlessEnv:
                     for side in sides:
                         _matched = [
                             e for e in self.emblems[side]
-                            if not act.get("filter_name")
-                            or act["filter_name"] in e.get("name", "")]
+                            if not e.get("is_faith")
+                            and (not act.get("filter_name")
+                                 or act["filter_name"]
+                                 in e.get("name", ""))]
                         if act.get("destroy_emblem"):
                             # 線JQ255：破壞紋章觸發謝幕曲（難眠魔女）
                             for _e in _matched:
@@ -11088,6 +11246,28 @@ class SVHeadlessEnv:
             _play_amulets_opp = list(self.amulet_entities[1 - p])
             _play_emblems_opp = list(self.emblems[1 - p])
             card = self.hands[p].pop(c_idx)
+            # 線JW255：替代形態打出（結晶護符/激奏法術）——
+            # 換形態 dict 走既有護符/法術路徑，保留原 card_id
+            # 與印刷費用（墓地/回收身分、Kandima 原費用判定）。
+            _alt = self._alt_form(card, p)
+            if _alt is not None:
+                _alt_cost, _alt_kind, _alt_cd, _alt_br = _alt
+                card = dict(card)
+                card["original_cost"] = card.get("cost")
+                card["cost"] = _alt_cost
+                card["type"] = ("amulet"
+                                if _alt_kind == "crystallize"
+                                else "spell")
+                card["atk"] = 0
+                card["hp"] = 0
+                if _alt_cd is not None:
+                    card["countdown"] = _alt_cd
+                card["alt_form"] = _alt_kind
+                card["effects_v2"] = {
+                    "target_mode": "none", "keywords": [],
+                    "branches": copy.deepcopy(_alt_br)}
+                if _alt_cd is not None:
+                    card["effects_v2"]["countdown"] = _alt_cd
             # 線D8：奧義計數前提為手牌（Nai確認），打出
             # 離手即凍結，之後回合/進化不再累加（場上
             # 後續分支不續漲至解放）。

@@ -1506,6 +1506,11 @@ def _act(action_type, value=0, secondary=0, keyword="", **extra):
     d = {"action_type": action_type, "value": int(value),
          "secondary_value": int(secondary), "keyword": keyword}
     for k, v in extra.items():
+        # 線JX255：target_count=None 原被保留（None 不在
+        # ("",0,1,-1) 內），sim int(None) 崩潰（孤高的鍛鍊
+        # 實跑重現）。None 一律視為未指定不寫入。
+        if v is None:
+            continue
         if v not in ("", 0, 1 if k == "target_count" else None, -1):
             d[k] = v
         elif k in ("base_value", "secondary_base_value") and v != 0:
@@ -12213,6 +12218,8 @@ _OVERRIDE_ACTION_FIELDS = {
     "filter_cost_in",
     # 線JU255B：隨機未指定者（排除同分支指定實體）
     "exclude_chosen",
+    # 線JW255：可選指定（t=0 不指定）
+    "optional_target",
 }
 # Step91：double_attack 納入可授予關鍵字（90034350 宏大的回歸以
 # gain_keyword 授予指定從者；sim 的 Follower.apply_keyword 與
