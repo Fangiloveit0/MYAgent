@@ -10744,6 +10744,13 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                 acts.append(_act("evolve_follower", target="self"))
         return acts
     pending_cond = None  # 觸發標記前的條件前綴（連擊_2 入場曲…）
+    # 線KK255：結晶/激奏替代形態標頭之後整段皆替代形態
+    # 文字（倒數/謝幕曲召喚自己/策動），原僅標頭段被
+    # pending_cond 抑制、倒數段把 pending 消耗掉後，謝幕
+    # 曲段變無條件編入本體（月兔妖本體帶謝幕曲召喚自己
+    # 無限重生，Nai 回放實測）。標頭後所有段強制
+    # unsupported（sim 不執行），替代形態由 ALT_FORMS 建模。
+    _alt_tail = False
     pending_once = False  # 線CN255：獨立段的每自己回合限1次子句
     _pending_applied = None  # 線H30：雙標頭複製段同套前綴條件
     choose_counter = 0
@@ -10760,6 +10767,10 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         else:
             _segments.append((_trig, _seg))
     for _seg_idx, (trigger, segment) in enumerate(_segments):
+        # 線KK255：替代形態尾段強制抑制（見 _alt_tail 註）
+        _force_unsupported = _alt_tail
+        if re.match(r"\s*(?:結晶|激奏)[_\s]*\d+", segment):
+            _alt_tail = True
         # 線JT255：模式爆能轉全部段（10623310/10633310
         # 「爆能強化_N由原本的指定1個轉變為全部」）本身無
         # 動作，記錄段數供迴圈後把基礎 choose 群組改
@@ -10924,6 +10935,11 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         if not multi_cond and cond_type != "unsupported":
             multi_cond = _has_multiple_conditions(segment)
         if multi_cond:
+            cond_type, cond_val, cond_metric, cond_op = \
+                "unsupported", 0, "", ">="
+            cond_fields = {}
+        if _force_unsupported:
+            # 線KK255：替代形態尾段不編入本體（見 _alt_tail）
             cond_type, cond_val, cond_metric, cond_op = \
                 "unsupported", 0, "", ">="
             cond_fields = {}
