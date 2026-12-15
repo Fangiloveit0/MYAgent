@@ -29,7 +29,8 @@ from reward_system import (SHAPING_CAP, empty_reward_stats,
                            episode_rewards, format_reward_summary,
                            outcome_reward, reward_stats_summary,
                            state_shaping, update_reward_stats,
-                           value_target)
+                           aggression_reward,
+                           aggression_snapshot, value_target)
 
 
 class SetEncoder(nn.Module):
@@ -3119,17 +3120,40 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 dirichlet_alpha=dirichlet_alpha,
                 dirichlet_epsilon=dirichlet_epsilon)
             step_idx = len(traj)
-            # pi 訓練目標維持 visits 分布（溫度只影響採樣）
-            traj.append((env.encode_structured_state(db), pi, env.active,
-                         reward_shaping(env, env.active)))
+            # 線LD255 進攻性獎勵：行動前快照+有意義動作
+            # 判定，step 後算逐動作 credit（與沙盒同公式）。
+            _actor = env.active
+            _agg_before = aggression_snapshot(env, _actor)
+            try:
+                _mask = env.get_legal_mask()
+                _meaningful = bool(any(
+                    _mask[i] > 0 for i in range(len(_mask))
+                    if i != 158))
+            except Exception:
+                _meaningful = False
+            _state_tuple = env.encode_structured_state(db)
+            _shaping = reward_shaping(env, _actor)
             # Step41A 溫度退火：前期依 pi 採樣探索、後期近
             # argmax（見 temperature_for_step）
             tau = temperature_for_step(
                 step_idx, temp_moves=temp_moves,
                 tau_init=tau_init, tau_final=tau_final)
-            if not env.step(sample_action_from_pi(pi, tau)):
+            _action = sample_action_from_pi(pi, tau)
+            if not env.step(_action):
+                _agg = aggression_reward(
+                    _agg_before, _agg_before, 158,
+                    meaningful=_meaningful)
+                traj.append((_state_tuple, pi, _actor,
+                             _shaping, _agg))
                 if not env.step(158):
                     break
+            else:
+                _agg = aggression_reward(
+                    _agg_before,
+                    aggression_snapshot(env, _actor), _action,
+                    meaningful=_meaningful)
+                traj.append((_state_tuple, pi, _actor,
+                             _shaping, _agg))
             # episode 內心跳：CPU 單局可能很久，每 15 秒報一次步數
             now = time.monotonic()
             if now - last_heartbeat >= 15.0:
@@ -3142,7 +3166,9 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             traj = []  # 線B22：截斷局勝負未知，樣本不進訓練
         samples = []
         skipped_opponent = 0
-        for state_tuple, pi, player, shaping in traj:
+        for _entry in traj:
+            state_tuple, pi, player, shaping = _entry[:4]
+            _agg = _entry[4] if len(_entry) > 4 else 0.0
             # Step54：歷史局凍結對手樣本不訓練（舊策略 pi）
             if main_side is not None and player != main_side:
                 skipped_opponent += 1
@@ -3150,7 +3176,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             # Step55：零和獎勵 target（勝+1/敗-1/和0 +
             # shaping + 回合效率，正反方對稱）
             target = value_target(env.winner, player, shaping,
-                                  env.turn)
+                                  env.turn, aggression=_agg)
             samples.append((state_tuple, pi, target))
         return {"episode": ep, "i0": i0, "i1": i1,
                 "opp_idx": opp_idx, "opp_name": opp_name,

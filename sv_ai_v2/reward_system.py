@@ -34,6 +34,25 @@ DRAW_REWARD = -1.0  # 和局雙方各扣（非零和；Nai 2026-12-15 定版，�
 HP_SHAPING_WEIGHT = 0.15  # Step133 進攻加強
 BOARD_SHAPING_WEIGHT = 0.10  # Step133 進攻加強
 PASS_PENALTY = 0.02  # Step135 降至0.02且僅T>=4滿PP未用才扣（護控制牌）
+# 線LD255 進攻性獎勵（Nai 2026-12-15 明示：要有進攻性
+# 獎勵不然互拖）：逐動作 credit，夾 [-0.10, +0.15]，
+# 勝局最差仍 >0.6、敗局最好仍 <=-0.6，不壓過勝負 ±1，
+# 和局 -1 基礎不變。三路（沙盒/一般/針對性）共用
+# aggression_reward + value_target(aggression=)。
+AGGRESSION_CAP = 0.15
+AGGRESSION_FLOOR = -0.10
+FACE_DAMAGE_WEIGHT = 0.012  # 每點主戰者傷害
+FACE_DAMAGE_CAP = 0.08
+ATTACK_ACTION_BONUS = 0.01  # 主動攻擊（127-156）
+LETHAL_BONUS = 0.04  # 斬殺/場攻已達斬殺線
+LOW_HP_BONUS = 0.015  # 打進敵血 <=5
+BOARD_PRESSURE_WEIGHT = 0.004  # 場攻差變化每點
+BOARD_PRESSURE_CAP = 0.04
+PP_SPEND_WEIGHT = 0.02  # 用掉 PP 比例
+PASS_WITH_PLAY_PENALTY = 0.025  # 有牌空過基礎扣
+IDLE_PP_PENALTY = 0.035  # 空過時未用 PP 比例加扣
+TURN_DRAG_PER_TURN = 0.002  # 第11回合起結束回合拖延扣
+TURN_DRAG_CAP = 0.02
 TURN_EFFICIENCY_WEIGHT = 0.10  # Step132 加強
 MAX_TURNS = 60  # 線KI255：與 sim TURN_LIMIT 同步
 EFFICIENCY_HORIZON = 20  # 多數對局10回合內分勝負，效率以20回合遞減
@@ -45,7 +64,10 @@ SHAPING_CAP = round(STATE_SHAPING_CAP + TURN_EFFICIENCY_WEIGHT, 10)
 REWARD_MECHANISM_HINT = (
     "獎勵機制（正反方零和對稱）：勝+1／敗-1／和-1（雙方各扣防拖，等同敗局），"
     "加血量差 shaping（±0.15）、場面 shaping（±0.10）"
-    "與回合效率獎勵（越早分勝負幅度越大，上限±0.10）；"
+    "與回合效率獎勵（越早分勝負幅度越大，上限±0.10）、"
+    "進攻性逐動作獎勵（主戰者傷害/斬殺接近/場面壓制/"
+    "費用利用/主動攻擊為正，有牌空過/滿PP閒置/拖回合"
+    "為負，夾[-0.10,+0.15]不壓過勝負）；"
     "勝負分量雙方互為相反數（和局雙方各扣），同一套公式學習。")
 
 
@@ -265,8 +287,134 @@ def turn_efficiency(winner, player, turn,
     return sign * TURN_EFFICIENCY_WEIGHT * remaining
 
 
+def aggression_snapshot(env, actor) -> dict:
+    """進攻獎勵用狀態快照（行動前/後各取一次）。
+
+    只讀 env 公開欄位（hp/boards/cur_pp/max_pp/turn），
+    損壞值以 0 計不崩潰；場攻只計存活從者 atk。
+    """
+    if not _valid_side(actor):
+        return {}
+    def _pair(name):
+        try:
+            v = getattr(env, name, None)
+            return (_finite(v[actor]), _finite(v[1 - actor]))
+        except Exception:
+            return (0.0, 0.0)
+    my_hp, opp_hp = _pair("hp")
+    my_pp, _ = _pair("cur_pp")
+    my_max_pp, _ = _pair("max_pp")
+    def _atk(side):
+        total = 0.0
+        try:
+            entries = env.boards[side]
+        except Exception:
+            return 0.0
+        if not isinstance(entries, (list, tuple)):
+            return 0.0
+        for f in entries:
+            try:
+                if _finite(getattr(f, "hp", 0)) > 0:
+                    total += min(max(0.0, _finite(
+                        getattr(f, "atk", 0))), 1000.0)
+            except Exception:
+                continue
+        return total
+    return {"my_hp": my_hp, "opp_hp": opp_hp,
+            "my_atk": _atk(actor), "opp_atk": _atk(1 - actor),
+            "cur_pp": my_pp, "max_pp": my_max_pp,
+            "turn": _finite(getattr(env, "turn", 0))}
+
+
+def aggression_breakdown(before, after, action,
+                         meaningful=False) -> dict:
+    """逐動作進攻性獎勵分解（純函式，線LD255）。
+
+    before/after 為 aggression_snapshot dict；action 為
+    ACTION246 索引（攻擊 127-156、結束回合 158）；
+    meaningful 表示結束回合當下仍有有意義合法動作。
+    分量：主戰者傷害 +0.012/點（上限 0.08）、斬殺或
+    場攻達斬殺線 +0.04、打進敵血<=5 +0.015、主動攻擊
+    +0.01、場攻差變化 ±0.004/點（上限 ±0.04）、用掉
+    PP 比例 +0.02；有牌空過 -(0.025+0.035*未用PP比)
+    （第4回合前減半，護開局留牌）、第11回合起結束
+    回合拖延扣至 -0.02。總和夾 [-0.10, +0.15]。
+    斬殺接近只在該動作造成傷害或場攻增加時給，防
+    低血局面反覆刷分；損壞輸入回全 0 不捏造。
+    """
+    zero = {"face_damage": 0.0, "lethal": 0.0, "attack": 0.0,
+            "board_pressure": 0.0, "pp_spend": 0.0,
+            "pass_penalty": 0.0, "turn_drag": 0.0,
+            "total": 0.0}
+    if not isinstance(before, dict) or not isinstance(after, dict) \
+            or not before or not after:
+        return zero
+    if isinstance(action, bool) or not isinstance(action, Integral):
+        return zero
+    def _g(d, k):
+        return _finite(_safe_get(d, k))
+    dmg = max(0.0, _g(before, "opp_hp") - _g(after, "opp_hp"))
+    face = min(FACE_DAMAGE_CAP, FACE_DAMAGE_WEIGHT * dmg)
+    my_atk_after = _g(after, "my_atk")
+    atk_gain = my_atk_after - _g(before, "my_atk")
+    opp_hp_after = _g(after, "opp_hp")
+    lethal = 0.0
+    if opp_hp_after <= 0 and dmg > 0:
+        lethal = LETHAL_BONUS
+    elif dmg > 0 or atk_gain > 0:
+        if 0 < opp_hp_after <= my_atk_after:
+            lethal = LETHAL_BONUS
+        elif dmg > 0 and opp_hp_after <= 5:
+            lethal = LOW_HP_BONUS
+    attack = ATTACK_ACTION_BONUS if 127 <= int(action) <= 156 else 0.0
+    pressure_delta = ((my_atk_after - _g(after, "opp_atk"))
+                      - (_g(before, "my_atk")
+                         - _g(before, "opp_atk")))
+    pressure = _clamp(BOARD_PRESSURE_WEIGHT * pressure_delta,
+                      -BOARD_PRESSURE_CAP, BOARD_PRESSURE_CAP)
+    max_pp = _g(before, "max_pp")
+    pp_spend = 0.0
+    pass_pen = 0.0
+    drag = 0.0
+    turn = _g(before, "turn")
+    if int(action) == 158:  # 結束回合
+        if meaningful:
+            idle_ratio = (_clamp(_g(before, "cur_pp") / max_pp,
+                                 0.0, 1.0) if max_pp > 0 else 0.0)
+            pass_pen = -(PASS_WITH_PLAY_PENALTY
+                         + IDLE_PP_PENALTY * idle_ratio)
+            if turn < 4:
+                pass_pen *= 0.5
+        if turn >= 11:
+            drag = -min(TURN_DRAG_CAP,
+                        TURN_DRAG_PER_TURN * (turn - 10))
+    elif max_pp > 0:
+        spent = max(0.0, _g(before, "cur_pp")
+                    - _g(after, "cur_pp"))
+        pp_spend = PP_SPEND_WEIGHT * _clamp(spent / max_pp, 0.0, 1.0)
+    total = _clamp(face + lethal + attack + pressure
+                   + pp_spend + pass_pen + drag,
+                   AGGRESSION_FLOOR, AGGRESSION_CAP)
+    return {"face_damage": round(face, 6),
+            "lethal": round(lethal, 6),
+            "attack": round(attack, 6),
+            "board_pressure": round(pressure, 6),
+            "pp_spend": round(pp_spend, 6),
+            "pass_penalty": round(pass_pen, 6),
+            "turn_drag": round(drag, 6),
+            "total": round(total, 6)}
+
+
+def aggression_reward(before, after, action,
+                      meaningful=False) -> float:
+    """逐動作進攻性獎勵總量（夾 [-0.10, +0.15]）。"""
+    return aggression_breakdown(
+        before, after, action, meaningful)["total"]
+
+
+
 def reward_breakdown(winner, player, hp, board_values, turn,
-                     shaping=None) -> dict:
+                     shaping=None, aggression=0.0) -> dict:
     """單方終局獎勵分解（純函式）。
 
     shaping 明確給定時用之（訓練樣本以該狀態當下的
@@ -292,7 +440,10 @@ def reward_breakdown(winner, player, hp, board_values, turn,
     else:
         shaping_value = _clamp(shaping, -STATE_SHAPING_CAP,
                                STATE_SHAPING_CAP)
-    raw = outcome + shaping_value + efficiency
+    aggression_value = (_clamp(_finite(aggression),
+                               AGGRESSION_FLOOR, AGGRESSION_CAP)
+                        if _valid_side(player) else 0.0)
+    raw = outcome + shaping_value + efficiency + aggression_value
     _result = ("draws" if not _valid_side(winner)
                or not _valid_side(player)
                else "wins" if winner == player else "losses")
@@ -300,17 +451,20 @@ def reward_breakdown(winner, player, hp, board_values, turn,
             "hp_shaping": hp_term,
             "board_shaping": board_term,
             "efficiency": efficiency,
+            "aggression": aggression_value,
             "shaping": shaping_value,
             "raw": raw, "target": _clamp(raw)}
 
 
-def value_target(winner, player, shaping, turn, pass_penalty=0.0) -> float:
+def value_target(winner, player, shaping, turn, pass_penalty=0.0,
+                 aggression=0.0) -> float:
     """訓練樣本 value target（純函式）。
 
     outcome(+1/-1/和-1) + 狀態 shaping(±0.25) +
-    回合效率(+0.10/-0.10、和局至 -0.05) - 空過懲罰，
-    clamp 至 [-1, 1]。勝負局雙方 target 互為相反數
-    （shaping 對稱、無空過懲罰前提下）。
+    回合效率(+0.10/-0.10、和局至 -0.05) - 空過懲罰
+    + 進攻性逐動作獎勵（夾 [-0.10, +0.15]，線LD255），
+    clamp 至 [-1, 1]。進攻獎勵不翻轉勝負：勝局最差
+    仍 >0.6、敗局最好仍 <=-0.6、和局基礎 -1 不變。
     """
     if not _valid_side(player):
         # 線F28：無效視角不加 shaping/pass 懲罰捏造 target。
@@ -319,7 +473,9 @@ def value_target(winner, player, shaping, turn, pass_penalty=0.0) -> float:
            + _clamp(shaping, -STATE_SHAPING_CAP,
                     STATE_SHAPING_CAP)
            + turn_efficiency(winner, player, turn)
-           - _clamp(_finite(pass_penalty), 0.0, PASS_PENALTY))
+           - _clamp(_finite(pass_penalty), 0.0, PASS_PENALTY)
+           + _clamp(_finite(aggression),
+                    AGGRESSION_FLOOR, AGGRESSION_CAP))
     return _clamp(raw)
 
 
@@ -340,6 +496,7 @@ def empty_reward_stats() -> dict:
         "games": 0, "wins": 0, "losses": 0, "draws": 0,
         "outcome_sum": 0.0, "hp_shaping_sum": 0.0,
         "board_shaping_sum": 0.0, "efficiency_sum": 0.0,
+        "aggression_sum": 0.0,
         "raw_sum": 0.0, "target_sum": 0.0}
     return {"games": 0, "main": side(), "opponent": side(),
             "avg_turn": None, "_turn_sum": 0.0,
@@ -373,7 +530,7 @@ def _update_side(stats_side, breakdown):
                "losses" if outcome < -0.9 else "draws")
     stats_side[key] = _safe_count(_safe_get(stats_side, key)) + 1
     for field in ("outcome", "hp_shaping", "board_shaping",
-                  "efficiency", "raw", "target"):
+                  "efficiency", "aggression", "raw", "target"):
         # 線F28：損壞 breakdown 天文數字原使總和溢位 inf，
         # 平均再歸 0；合法分量恆在 ±2 內，貢獻夾限且
         # 總和非有限時保留舊值。
@@ -462,7 +619,7 @@ def _side_averages(side) -> dict:
     avg = {"games": games, "wins": _wins,
            "losses": _losses, "draws": _draws}
     for field in ("outcome", "hp_shaping", "board_shaping",
-                  "efficiency", "raw", "target"):
+                  "efficiency", "aggression", "raw", "target"):
         avg[f"avg_{field}"] = round(_clamp(
             _finite(_safe_get(side, f"{field}_sum")) / games,
             -2.0, 2.0), 4)
@@ -554,6 +711,13 @@ def format_reward_summary(stats) -> str:
         f"場面 {_safe_get(opponent, 'avg_board_shaping'):+.3f}、"
         f"回合效率 {_safe_get(opponent, 'avg_efficiency'):+.3f}；"
         f"{_wld(opponent)}）")
+    _agg_main = _strict_float(_safe_get(main, "avg_aggression"))
+    _agg_opp = _strict_float(_safe_get(opponent, "avg_aggression"))
+    if _agg_main is not None and _agg_opp is not None \
+            and math.isfinite(_agg_main) and math.isfinite(_agg_opp) \
+            and abs(_agg_main) <= 2.0 and abs(_agg_opp) <= 2.0:
+        text += (f"；進攻獎勵平均 正方 {_agg_main:+.3f}"
+                 f"／反方 {_agg_opp:+.3f}")
     _avg_turn = _strict_float(_safe_get(summary, "avg_turn"))
     if _avg_turn is not None and math.isfinite(_avg_turn) \
             and 0 <= _avg_turn <= 100:

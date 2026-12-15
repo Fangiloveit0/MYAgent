@@ -596,7 +596,9 @@ def collect_episode_task(task) -> dict:
                                 run_single_determinized_tree,
                                 sample_action_from_pi,
                                 temperature_for_step)
-    from reward_system import value_target
+    from reward_system import (aggression_reward,
+                               aggression_snapshot,
+                               value_target)
     env = SVHeadlessEnv(decks[task["i0"]], decks[task["i1"]])
     traj = []
     while not env.done and len(traj) < MAX_SELF_PLAY_STEPS:
@@ -612,23 +614,46 @@ def collect_episode_task(task) -> dict:
             fpu_reduction=ctx.get("fpu_reduction", 0.2),
             dirichlet_alpha=ctx.get("dirichlet_alpha", 0.0),
             dirichlet_epsilon=ctx.get("dirichlet_epsilon", 0.0))
-        traj.append((env.encode_structured_state(db), pi,
-                     env.active, reward_shaping(env, env.active)))
+        # 線LD255 進攻性獎勵（與單程序/沙盒同公式）
+        _actor = env.active
+        _agg_before = aggression_snapshot(env, _actor)
+        try:
+            _mask = env.get_legal_mask()
+            _meaningful = bool(any(
+                _mask[i] > 0 for i in range(len(_mask))
+                if i != 158))
+        except Exception:
+            _meaningful = False
+        _state_tuple = env.encode_structured_state(db)
+        _shaping = reward_shaping(env, _actor)
         tau = temperature_for_step(
-            len(traj) - 1, temp_moves=ctx.get("temp_moves", 30),
+            len(traj), temp_moves=ctx.get("temp_moves", 30),
             tau_init=ctx.get("tau_init", 1.0),
             tau_final=ctx.get("tau_final", 0.1))
-        if not env.step(sample_action_from_pi(pi, tau)):
+        _action = sample_action_from_pi(pi, tau)
+        if not env.step(_action):
+            traj.append((_state_tuple, pi, _actor, _shaping,
+                         aggression_reward(
+                             _agg_before, _agg_before, 158,
+                             meaningful=_meaningful)))
             # 線B22：非法動作 step 為 no-op，原忽略會同狀態
             # 無限迴圈；強制結束回合，仍失敗即截斷本局
             if not env.step(158):
                 break
+        else:
+            traj.append((_state_tuple, pi, _actor, _shaping,
+                         aggression_reward(
+                             _agg_before,
+                             aggression_snapshot(env, _actor),
+                             _action, meaningful=_meaningful)))
     truncated = not env.done
     if truncated:
         traj = []  # 截斷局勝負未知，樣本不進訓練（不假裝和局目標）
     samples = []
     skipped_opponent = 0
-    for state_tuple, pi, player, shaping in traj:
+    for _entry in traj:
+        state_tuple, pi, player, shaping = _entry[:4]
+        _agg = _entry[4] if len(_entry) > 4 else 0.0
         # Step54：歷史局凍結對手樣本不訓練（pi 為舊策略）
         if main_side is not None and player != main_side:
             skipped_opponent += 1
@@ -636,7 +661,7 @@ def collect_episode_task(task) -> dict:
         # Step55：零和獎勵 target（勝+1/敗-1/和0+shaping
         # +回合效率），與單程序完全一致
         target = value_target(env.winner, player, shaping,
-                              env.turn)
+                              env.turn, aggression=_agg)
         samples.append((state_tuple, pi, target))
     return {"episode": task["episode"], "i0": task["i0"],
             "i1": task["i1"], "opp_idx": task.get("opp_idx"),
