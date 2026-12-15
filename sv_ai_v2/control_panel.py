@@ -351,7 +351,7 @@ QWidget#gameBoard { background:#20384a; border:1px solid #16283a;
 QLabel#boardTitle { color:#ffffff; font-size:16px; font-weight:700;
   background:transparent; }
 QLabel#boardAction { color:#ffd60a; font-size:15px; font-weight:600;
-  background:#16283a; border-radius:10px; padding:8px 12px; }
+  background:#16283a; border-radius:10px; padding:4px 12px; }
 QLabel#boardDelta { color:#a7c4d8; font-size:13px;
   background:transparent; }
 QLabel#leaderBar { color:#ffffff; font-size:15px; font-weight:600;
@@ -388,7 +388,7 @@ QLabel#emblemCard { color:#1c1c1e; font-size:13px;
 /* Step76 回放動畫：行動高亮/血量變化/進化特效 */
 QLabel#boardBanner { color:#ffffff; font-size:20px; font-weight:800;
   background:#7d3ff2; border:2px solid #ffd60a; border-radius:12px;
-  padding:8px 12px; }
+  padding:4px 12px; }
 QDialog#replayDialog { background:#f2f2f7; }
 /* 線KA255：禁止彈窗 blanket 字級覆寫卡片 label（18px 覆寫
   12/13px 卡片字級，固定列高下文字被垂直裁切）；僅位置列大字 */
@@ -3847,11 +3847,14 @@ REPLAY_DIALOG_MIN_SIZE = (640, 480)
 # 不再改變版面幾何。
 REPLAY_DIALOG_FIXED_SIZE = (1260, 882)
 REPLAY_BOARD_ROW_HEIGHTS = {
-    # 線KA255：hand/board/emblem 加高容折行兩至三行，delta/
-    # leader/banner 回收預算，總高仍進 1260x882 無滾輪
-    "title": 26, "action": 32, "banner": 32, "delta": 40,
-    "leader": 44, "hand": 72, "board": 72, "emblem": 40,
-    "center": 24,
+    # 線KA255：hand/board/emblem 加高容折行兩至三行。
+    # 線KB255：banner(20px字)/action(15px字) 列高須容字級行距
+    # +垂直 padding+border，32px 必裁；banner/action 垂直
+    # padding 8->4 並加高至 40/36，預算由 title/leader/center
+    # 回收（各仍容其字級+留白），總高不變進 1260x882 無滾輪
+    "title": 24, "action": 36, "banner": 40, "delta": 40,
+    "leader": 40, "hand": 72, "board": 72, "emblem": 40,
+    "center": 22,
 }
 # 線AV254：保存尺寸無上限時，換螢幕/最大化後還原會超出
 # 可視區造成捲軸與版面跳動；夾上限（還原時再以螢幕可用
@@ -3928,8 +3931,10 @@ def parse_replay_dialog_size(value):
 # 行距，DPI/字型替代（微軟正黑體行高較大）時不被固定列高裁切。
 REPLAY_LABEL_VERTICAL_PADDING = {
     "leaderBar": 20, "leaderBarActive": 20, "leaderBarHit": 20,
-    "leaderBarHeal": 20, "boardAction": 20, "boardBanner": 20,
+    "leaderBarHeal": 20, "boardAction": 8, "boardBanner": 12,
     "boardEmpty": 36,
+    # 線KB255：boardAction padding4+4 無邊框=8；
+    # boardBanner padding4+4+border2+2=12
 }
 _REPLAY_CARD_PADDING = 16  # 卡片類 padding 6+6 / 4+4 + border
 
