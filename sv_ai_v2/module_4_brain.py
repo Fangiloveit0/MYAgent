@@ -2794,7 +2794,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                                 if current_is_first
                                 else [initial_policy, current_policy])
                     steps = 0
-                    while not env.done and steps < 600:
+                    while not env.done and steps < 1000:  # 線KI255
                         action = int(policies[env.active](
                             env, env.active))
                         if not env.step(action):

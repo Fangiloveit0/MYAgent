@@ -9,7 +9,7 @@ SIM = open(os.path.join(ROOT, "sv_ai_v2", "module_2_simulator.py"),
 
 class T(unittest.TestCase):
     def test_turn_limit_and_adjudication(self):
-        self.assertIn("TURN_LIMIT = 40", SIM)
+        self.assertIn("TURN_LIMIT = 60", SIM)  # 線KI255
         self.assertIn("超限依血量裁定", SIM)
         self.assertIn("self.hp[0] > self.hp[1]", SIM)
 

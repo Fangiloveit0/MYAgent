@@ -252,7 +252,7 @@ class SimulatorDrawTest(unittest.TestCase):
 
     def test_turn_cap_is_draw_not_second_player_win(self):
         env = self._env()
-        env.turn = 41; env.hp = [10, 10]
+        env.turn = 61; env.hp = [10, 10]  # 線KI255 上限60
         env.step(158)
         self.assertTrue(env.done)
         self.assertEqual(env.winner, -1)

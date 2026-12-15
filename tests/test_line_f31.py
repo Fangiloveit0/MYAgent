@@ -63,7 +63,7 @@ class TestF31(unittest.TestCase):
             self.assertAlmostEqual(
                 r.turn_efficiency(0, 0, 5, max_turns=bad), 0.075)
             self.assertAlmostEqual(
-                r.turn_efficiency(-1, 0, 20, max_turns=bad), -0.025)
+                r.turn_efficiency(-1, 0, 20, max_turns=bad), -0.05*20/60)  # 線KI255
 
     def test_raising_containers_no_crash(self):
         class BadSeq:

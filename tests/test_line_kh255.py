@@ -30,9 +30,9 @@ class TestKH255(unittest.TestCase):
         self.assertIn("和-0.8", rs.REWARD_MECHANISM_HINT)
 
     def test_value_target_draw_near_loss(self):
-        # 無 shaping、回合 40：-0.8 - 0.05 拖延 = -0.85
-        self.assertAlmostEqual(rs.value_target(-1, 0, 0.0, 40), -0.85)
-        self.assertAlmostEqual(rs.value_target(-1, 1, 0.0, 40), -0.85)
+        # 無 shaping、回合 60（線KI255 上限）：-0.8 - 0.05 = -0.85
+        self.assertAlmostEqual(rs.value_target(-1, 0, 0.0, 60), -0.85)
+        self.assertAlmostEqual(rs.value_target(-1, 1, 0.0, 60), -0.85)
         # 和局最好仍高於敗局最好、和局最差低於敗局最好
         self.assertGreater(rs.value_target(-1, 0, 0.15, 1),
                            rs.value_target(1, 0, 0.15, 40))
