@@ -702,6 +702,10 @@ class _DeterminizedTree:
         self.root = MCTSNode(1.0)
         self.root_val = 0.0
         self.sims_done = 0
+        # 線BC255：節點量觀測（預算稽核）。每 sim 至多展開
+        # 1 節點，節點總數 <= 1 + sims x 合法動作數；
+        # 計數供 deadline 降級時回報實際搜尋量。
+        self.nodes_created = 1
         self._pending = None  # (sim, node, path, mask)
 
     @property
@@ -843,7 +847,8 @@ class _DeterminizedTree:
             else:
                 probs = [p / total for p in probs]
             for a, prob in zip(legal, probs):
-                node.children[int(a)] = MCTSNode(prob)
+                node.children[int(a)] = MCTSNode(float(prob))
+            self.nodes_created += len(legal)
         if self.sims_done == 0:
             self.root_val = value
         self._backprop(path, value, sim.active)
@@ -928,12 +933,33 @@ def _evaluator_rows(evaluator, states):
     return logits, values
 
 
+def _valid_deadline(deadline):
+    """線BC255：deadline 須為有限數值（perf_counter 絕對時刻）；
+    bool/字串/NaN/Inf 一律視為無預算，不崩潰不誤截斷。"""
+    if isinstance(deadline, bool):
+        return None
+    try:
+        value = float(deadline)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _fill_budget_info(budget_info, trees, deadline_hit):
+    if isinstance(budget_info, dict):
+        budget_info["deadline_hit"] = bool(deadline_hit)
+        budget_info["sims_done"] = [t.sims_done for t in trees]
+        budget_info["sims_planned"] = [t.sims for t in trees]
+        budget_info["nodes_created"] = sum(
+            t.nodes_created for t in trees)
+
+
 def run_single_determinized_tree(
     root_env: SVHeadlessEnv, model: SVAlphaNetV2, db: CardDatabase,
     device: torch.device, hidden_pool: list[dict], sims: int = 30,
     evaluator=None, fpu_reduction: float = FPU_REDUCTION,
     dirichlet_alpha: float = 0.0, dirichlet_epsilon: float = 0.0,
-    rng=None,
+    rng=None, deadline=None, budget_info=None,
 ) -> tuple:
     """在固定一組貝葉斯抽樣對手手牌的平行宇宙中執行 MCTS（循序版）。
 
@@ -947,12 +973,24 @@ def run_single_determinized_tree(
         fpu_reduction=fpu_reduction,
         dirichlet_alpha=dirichlet_alpha,
         dirichlet_epsilon=dirichlet_epsilon, rng=rng)
+    # 線BC255：逾時降級——deadline 到且已完成至少 1 sim
+    # （根節點已展開、pi 至少有先驗/visits）即停，以部分
+    # 搜尋結果回傳；未給 deadline（訓練路徑）語意不變。
+    # 逾時上限約 1 次 evaluator 呼叫，無法中斷 evaluator
+    # 本身（同步推論），此為降級粒度下限。
+    deadline = _valid_deadline(deadline)
+    deadline_hit = False
     while not tree.done:
+        if deadline is not None and tree.sims_done >= 1 \
+                and time.perf_counter() >= deadline:
+            deadline_hit = True
+            break
         state = tree.request_leaf()
         if state is None:
             break
         logits, values = _evaluator_rows(evaluator, [state])
         tree.apply_leaf(logits[0], float(values[0]))
+    _fill_budget_info(budget_info, [tree], deadline_hit)
     return tree.result()
 
 
@@ -962,7 +1000,7 @@ def run_parallel_determinized_trees(
     evaluator=None, return_stats: bool = False,
     fpu_reduction: float = FPU_REDUCTION,
     dirichlet_alpha: float = 0.0, dirichlet_epsilon: float = 0.0,
-    rng=None,
+    rng=None, deadline=None, budget_info=None,
 ) -> list:
     """多棵決定化樹平行搜尋，葉節點合併批次評估（batch<=len(pools)）。
 
@@ -992,7 +1030,19 @@ def run_parallel_determinized_trees(
         dirichlet_alpha=dirichlet_alpha,
         dirichlet_epsilon=dirichlet_epsilon, rng=rng)
         for pool in hidden_pools]
+    # 線BC255：逾時降級（同 run_single）。每輪開始前檢查；
+    # 至少完成 1 輪（每樹根展開）才允許截斷，避免 pi 全零。
+    # 原預算僅在 plan_turn_safe 步與步之間檢查，首步
+    # 8 樹 x sims 葉評估可獨自超 target 數十倍（實測
+    # target50ms/慢 evaluator 首步 2068ms）。
+    deadline = _valid_deadline(deadline)
+    deadline_hit = False
     while not all(t.done for t in trees):
+        if deadline is not None and trees \
+                and all(t.sims_done >= 1 for t in trees) \
+                and time.perf_counter() >= deadline:
+            deadline_hit = True
+            break
         pending = []
         states = []
         for tree in trees:
@@ -1005,6 +1055,7 @@ def run_parallel_determinized_trees(
         logits, values = _evaluator_rows(evaluator, states)
         for i, tree in enumerate(pending):
             tree.apply_leaf(logits[i], float(values[i]))
+    _fill_budget_info(budget_info, trees, deadline_hit)
     if return_stats:
         # Step 24: 附 root 動作 visits/Q，供結束回合防呆判定
         # 「搜尋是否明確評估結束回合最佳」。
@@ -1313,7 +1364,7 @@ def load_archetype_decks_named(db: CardDatabase, path: str = None):
     if not os.path.exists(path):
         return [], [f"找不到 {path}，訓練改用隨機牌組"]
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             archetypes = json.load(f)
     except Exception as e:
         return [], [f"meta_archetypes 讀取失敗（{e}），訓練改用隨機牌組"]
@@ -1398,7 +1449,7 @@ def load_user_deck(db: CardDatabase, path: str = None):
     if not _os.path.exists(path):
         return None, [f"找不到使用者牌組 {path}，訓練僅用主流構築"]
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             text = f.read()
     except Exception as e:
         return None, [f"使用者牌組讀取失敗（{e}），訓練僅用主流構築"]
@@ -1441,7 +1492,7 @@ def load_training_decks(db: CardDatabase, dir_path: str = None):
     for path in sorted(_glob.glob(os.path.join(dir_path, "*.txt"))):
         name = os.path.splitext(os.path.basename(path))[0]
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8-sig") as f:
                 text = f.read()
         except Exception as e:
             warnings.append(f"[訓練牌組 {name}] 讀取失敗（{e}），略過")
@@ -1528,20 +1579,227 @@ def episode_reward(env: SVHeadlessEnv) -> dict:
 def _state_dict_mismatch(model, state) -> str | None:
     """模型線D：載入前完整比對鍵名/形狀，維度不符回錯誤
     說明、相符回 None。先驗證再載入，避免 load_state_dict
-    部分寫入後才報錯，模型混入舊權重卻假裝載入成功。"""
+    部分寫入後才報錯，模型混入舊權重卻假裝載入成功。
+
+    線BB255：加 dtype 與有限值檢查——load_state_dict 的
+    copy_ 會靜默轉型（float64/int/bool 權重被截斷載入），
+    NaN/Inf 權重更會讓推論全滅卻假裝載入成功；兩者皆
+    在載入前拒載。非張量值（list/字串/None）無 dtype，
+    一併以 dtype 不符拒載。"""
+    def _nonfinite_value(value) -> bool:
+        """線BB255：浮點/複數張量含 NaN/Inf 回 True。
+
+        不依賴 torch/numpy 全域（測試以假 tensor 抽段執行）：
+        以 dtype.kind（numpy）或 is_floating_point/is_complex
+        （torch）判浮點，tolist 攤平後以內建比較查有限值。
+        整數/布林張量恆有限；無法判讀者交 dtype 檢查拒載。"""
+        dtype = getattr(value, "dtype", None)
+        kind = getattr(dtype, "kind", None)
+        if kind is not None:
+            if kind not in "fc":
+                return False
+        else:
+            is_float = getattr(value, "is_floating_point", None)
+            is_complex = getattr(value, "is_complex", None)
+            try:
+                floating = bool(is_float()) if callable(is_float) \
+                    else False
+                complex_ = bool(is_complex()) \
+                    if callable(is_complex) else False
+            except Exception:
+                return True
+            if not (floating or complex_):
+                return False
+        try:
+            flat = value.tolist()
+        except Exception:
+            return True
+        stack = [flat]
+        inf = float("inf")
+        while stack:
+            item = stack.pop()
+            if isinstance(item, (list, tuple)):
+                stack.extend(item)
+            elif isinstance(item, complex):
+                if item.real != item.real or item.imag != item.imag \
+                        or item.real in (inf, -inf) \
+                        or item.imag in (inf, -inf):
+                    return True
+            elif isinstance(item, float):
+                if item != item or item in (inf, -inf):
+                    return True
+        return False
     if not isinstance(state, dict):
         return f"權重不是 state_dict（{type(state).__name__}）"
     current = model.state_dict()
     missing = sorted(set(current) - set(state))
     unexpected = sorted(set(state) - set(current))
+    common = set(current) & set(state)
     bad_shape = sorted(
-        k for k in set(current) & set(state)
+        k for k in common
         if tuple(getattr(state[k], "shape", ())) !=
         tuple(current[k].shape))
-    if missing or unexpected or bad_shape:
+    bad_dtype = sorted(
+        k for k in common
+        if getattr(state[k], "dtype", None) is None
+        or getattr(state[k], "dtype", None) !=
+        getattr(current[k], "dtype", None))
+    bad_value = sorted(
+        k for k in common if _nonfinite_value(state[k]))
+    if missing or unexpected or bad_shape or bad_dtype \
+            or bad_value:
+        example = (bad_value or bad_dtype or bad_shape
+                   or missing or unexpected)[:3]
         return (f"維度/架構不符（缺 {len(missing)}、多 "
-                f"{len(unexpected)}、形狀不符 {len(bad_shape)}"
-                f"；例：{(bad_shape or missing or unexpected)[:3]}）")
+                f"{len(unexpected)}、形狀不符 {len(bad_shape)}、"
+                f"dtype 不符 {len(bad_dtype)}、"
+                f"非有限值 {len(bad_value)}；例：{example}）")
+    return None
+
+
+def _coerce_weights_dtype(model, state, check_finite=True):
+    """線BK255：明確轉存時將 dtype 安全轉至模型現行 dtype。
+
+    載入路徑不呼叫本函式：dtype 不符由線BB255
+    _state_dict_mismatch 直接拒載，不靜默轉型載入；
+    本函式僅供明確轉存（如 save_checkpoint 存檔正規化）。
+
+    float16→float32 為精確加寬、float64→float32 捨入，
+    原 load_state_dict copy_ 靜默 cast：float16 已溢位的
+    Inf、NaN、float64 超 float32 上限溢位成 Inf 皆靜默
+    載入污染 live；非浮點（int/bool/字串）同形狀亦通過
+    形狀檢查，載入中途才報錯可能部分寫入。改載入前逐
+    張量驗證：來源須浮點、有限（check_finite 時），轉換
+    後仍有限才回新 dict；任一不符回 (None, 說明) 全拒，
+    模型不變。numpy 與 torch tensor 皆支援（stub 測試）。
+    存檔路徑 check_finite=False 只正規化 dtype 不擋存檔。
+    回 (converted, None) 或 (None, error)。
+    """
+    current = model.state_dict()
+    converted = {}
+    for key, target in current.items():
+        src = state[key]
+        tname = str(getattr(target, "dtype", "float32"))
+        if isinstance(src, np.ndarray):
+            if src.dtype.kind != "f":
+                return None, (f"{key} 非浮點權重"
+                              f"（{src.dtype}），拒載不捏造")
+            if check_finite and not np.isfinite(src).all():
+                return None, f"{key} 含 NaN/Inf，拒載污染權重"
+            want = (np.float64 if "float64" in tname
+                    else np.float16 if "float16" in tname
+                    else np.float32)
+            with np.errstate(over="ignore", invalid="ignore"):
+                out = src.astype(want, copy=True)
+            if check_finite and not np.isfinite(out).all():
+                return None, (f"{key} 轉 {want.__name__} 溢位"
+                              "成 Inf，拒載")
+            converted[key] = out
+        elif hasattr(src, "is_floating_point"):
+            if not src.is_floating_point():
+                return None, (f"{key} 非浮點權重"
+                              f"（{src.dtype}），拒載不捏造")
+            if check_finite and not bool(
+                    torch.isfinite(src).all()):
+                return None, f"{key} 含 NaN/Inf，拒載污染權重"
+            out = src.to(dtype=target.dtype)
+            if check_finite and not bool(
+                    torch.isfinite(out).all()):
+                return None, (f"{key} 轉 {target.dtype} 溢位"
+                              "成 Inf，拒載")
+            converted[key] = out
+        else:
+            return None, (f"{key} 不是張量"
+                          f"（{type(src).__name__}），拒載")
+    return converted, None
+
+
+def _optimizer_state_mismatch(optimizer, state) -> str | None:
+    """線BQ255：optimizer state 載入前驗證 dtype/形狀/超參。
+
+    torch Optimizer.load_state_dict 只驗 param_groups 組數與
+    每組參數數，state tensor 形狀不符照單全收（(1,) 對
+    (n,) 甚至 step 時廣播靜默污染動量）、dtype 不符自動
+    cast 截斷（float64→float32、int→float）、lr 等超參
+    型別損壞要到 step 才崩。先驗證再載入，損壞整包拒載，
+    避免模型已載入新權重卻配損壞動量假裝續訓成功。
+    state 缺某參數條目（未 step 過）為合法，不拒。"""
+    if not isinstance(state, dict) or not state:
+        return "optimizer state 不是非空 dict"
+    groups = state.get("param_groups")
+    entries = state.get("state")
+    cur_groups = getattr(optimizer, "param_groups", None)
+    if not isinstance(groups, list) or not isinstance(entries, dict) \
+            or not isinstance(cur_groups, list) or not cur_groups:
+        return "optimizer state 缺 param_groups/state 或 optimizer 異常"
+    if len(groups) != len(cur_groups):
+        return (f"optimizer param_groups 組數不符"
+                f"（{len(groups)} != {len(cur_groups)}）")
+    params = []
+    for gi, (group, cur) in enumerate(zip(groups, cur_groups)):
+        if not isinstance(group, dict) or not isinstance(cur, dict):
+            return f"optimizer param_groups[{gi}] 不是 dict"
+        saved_params = group.get("params")
+        cur_params = cur.get("params")
+        if not isinstance(saved_params, (list, tuple)) \
+                or not isinstance(cur_params, (list, tuple)) \
+                or len(saved_params) != len(cur_params):
+            return f"optimizer param_groups[{gi}] 參數數不符"
+        for key in ("lr", "eps", "weight_decay"):
+            if key in group:
+                v = group[key]
+                if isinstance(v, bool) \
+                        or not isinstance(v, (int, float)) \
+                        or v != v or abs(v) == float("inf") \
+                        or v < 0 or (key == "eps" and v == 0):
+                    return f"optimizer {key} 損壞（{v!r}）"
+        if "betas" in group:
+            betas = group["betas"]
+            if not isinstance(betas, (list, tuple)) \
+                    or len(betas) != 2 or any(
+                        isinstance(b, bool)
+                        or not isinstance(b, (int, float))
+                        or b != b or not 0 <= b < 1
+                        for b in betas):
+                return f"optimizer betas 損壞（{betas!r}）"
+        for key in ("amsgrad", "maximize", "capturable",
+                    "differentiable", "fused", "foreach"):
+            if key in group and group[key] is not None \
+                    and not isinstance(group[key], bool):
+                return f"optimizer {key} 損壞（{group[key]!r}）"
+        params.extend(cur_params)
+    for idx, entry in entries.items():
+        if isinstance(idx, bool) or not isinstance(idx, int) \
+                or not 0 <= idx < len(params):
+            return f"optimizer state 索引損壞（{idx!r}）"
+        if not isinstance(entry, dict):
+            return f"optimizer state[{idx}] 不是 dict"
+        param = params[idx]
+        p_shape = tuple(getattr(param, "shape", ()))
+        p_dtype = str(getattr(param, "dtype", ""))
+        for key, value in entry.items():
+            if key == "step":
+                shape = getattr(value, "shape", None)
+                if shape is not None:
+                    if tuple(shape) != ():
+                        return f"optimizer step 形狀損壞（{tuple(shape)}）"
+                    continue
+                if isinstance(value, bool) \
+                        or not isinstance(value, (int, float)) \
+                        or value != value \
+                        or abs(value) == float("inf") or value < 0:
+                    return f"optimizer step 損壞（{value!r}）"
+                continue
+            shape = getattr(value, "shape", None)
+            dtype = getattr(value, "dtype", None)
+            if shape is None or dtype is None:
+                return f"optimizer state[{idx}].{key} 不是 tensor"
+            if tuple(shape) != p_shape:
+                return (f"optimizer state[{idx}].{key} 形狀不符"
+                        f"（{tuple(shape)} != {p_shape}）")
+            if str(dtype) != p_dtype:
+                return (f"optimizer state[{idx}].{key} dtype 不符"
+                        f"（{dtype} != {p_dtype}）")
     return None
 
 
@@ -1551,22 +1809,37 @@ def _load_weights(model, path, device) -> bool:
     模型線D（推翻 Step83 部分載入）：特徵/動作維度已變更
     （GLOBAL 32/ITEM 24/ACTION 246），舊權重部分載入會混入
     污染參數且呼叫端誤判已載入用於 live/沙盒。一律完整
-    相符才載入，否則明示刪除舊檔從零重訓。"""
+    相符才載入，否則明示刪除舊檔從零重訓。
+
+    線BB255：只用 weights_only=True 載入，移除 TypeError
+    時退回預設 pickle 的不安全回退（舊 torch 不支援該
+    參數即拒載，不以任意代碼執行換相容）；load_state_dict
+    前先備份現行權重，寫入中途失敗還原備份，模型不留
+    半新半舊的混雜權重。"""
     if not os.path.exists(path):
         return False
     try:
-        try:
-            state = torch.load(path, map_location=device,
-                               weights_only=True)
-        except TypeError:
-            state = torch.load(path, map_location=device)
+        state = torch.load(path, map_location=device,
+                           weights_only=True)
         mismatch = _state_dict_mismatch(model, state)
         if mismatch:
             print(f"[Brain V2] 拒載舊權重：{mismatch}。"
                   "請刪除/備份舊權重後從零重訓，"
                   "不部分載入。", flush=True)
             return False
-        model.load_state_dict(state)
+        # 線BB255 拒載為主：dtype 不符/非有限值已由上方
+        # _state_dict_mismatch 拒載，載入路徑不做 BK 轉存。
+        backup = copy.deepcopy(model.state_dict())
+        try:
+            model.load_state_dict(state)
+        except Exception:
+            try:
+                model.load_state_dict(backup)
+            except Exception as restore_error:
+                print("[Brain V2] 警告：權重載入失敗且備份"
+                      f"還原失敗（{restore_error}），模型權重"
+                      "可能不一致，請重啟。", flush=True)
+            raise
         return True
     except Exception as e:
         print(f"[Brain V2] 警告：權重載入失敗（{e}），改從零訓練。"
@@ -1665,7 +1938,21 @@ def save_checkpoint(model, optimizer, episode: int,
             or _ep_f != int(_ep_f):
         raise ValueError("episode 須為非負整數")
     path = weights_path or MODEL_WEIGHTS_PATH
-    _state = model.state_dict()
+    # 線BK255：存檔正規化 float32（模型若被 half/double，
+    # 不把 float16 精度損失/float64 膨脹寫回權重檔）；
+    # 只轉 dtype 不擋存檔（有限性由訓練迴圈既有守衛）。
+    _state, _dtype_err = _coerce_weights_dtype(
+        model, model.state_dict(), check_finite=False)
+    if _dtype_err:
+        # 只正規化不擋存檔：非張量 buffer 等原樣存
+        _state = model.state_dict()
+    _state = {
+        k: (v.astype(np.float32) if isinstance(v, np.ndarray)
+            else v.float()
+            if hasattr(v, "float")
+            and str(getattr(v, "dtype", "")) != "torch.float32"
+            else v)
+        for k, v in _state.items()}
     payloads = (
         (path, _state),
         (checkpoint_path(path),
@@ -1718,6 +2005,19 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
             print("[Brain V2] 拒載 checkpoint：episode "
                   f"欄位損壞（{_ep!r}），不續訓。", flush=True)
             return 0
+        # 線BQ255：optimizer state 先驗 dtype/形狀/超參再載入；
+        # 原損壞 state（形狀廣播、dtype cast、lr 型別）被
+        # torch 照單全收，空 dict 甚至被 truthiness 靜默跳過
+        # 卻回傳 episode 假裝續訓。optimizer=None（存檔時無
+        # optimizer）維持合法，權重+episode 續訓、動量重起。
+        if optimizer is not None \
+                and ckpt.get("optimizer") is not None:
+            _opt_mismatch = _optimizer_state_mismatch(
+                optimizer, ckpt["optimizer"])
+            if _opt_mismatch:
+                print(f"[Brain V2] 拒載 checkpoint："
+                      f"{_opt_mismatch}，不續訓。", flush=True)
+                return 0
         _backup = copy.deepcopy(model.state_dict())
         _opt_backup = None
         if optimizer is not None:
@@ -1728,7 +2028,8 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
                 _opt_backup = None
         try:
             model.load_state_dict(ckpt["model"])
-            if optimizer is not None and ckpt.get("optimizer"):
+            if optimizer is not None \
+                    and ckpt.get("optimizer") is not None:
                 optimizer.load_state_dict(ckpt["optimizer"])
         except Exception:
             model.load_state_dict(_backup)
@@ -1764,22 +2065,16 @@ def archive_rejected_weights(weights_path: str = None,
     stamp = time.strftime("%Y%m%d-%H%M%S",
                           time.localtime(now))
     root, ext = os.path.splitext(path)
-    dst = f"{root}.bak-{stamp}{ext}"
-    seq = 2
-    while os.path.exists(dst):
-        dst = f"{root}.bak-{stamp}-{seq}{ext}"
-        seq += 1
-    tmp = dst + ".tmp"
-    try:
-        shutil.copyfile(path, tmp)
-        os.replace(tmp, dst)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-    return dst
+
+    def candidate(seq):
+        suffix = "" if seq == 1 else f"-{seq}"
+        return f"{root}.bak-{stamp}{suffix}{ext}"
+
+    # 線CT255：唯一 tmp + 原子搶名，同秒並發封存不共用
+    # tmp、不覆寫先到封存（函式內 import 避免頂層耦合）。
+    from io_utils import copy_file_unique
+    return copy_file_unique(path, candidate,
+                            copy_fn=shutil.copyfile)
 
 
 def candidate_weights_path(weights_path: str = None) -> str:
@@ -3456,16 +3751,26 @@ class TacticalBrainV2:
             else:
                 hidden_pools = [belief.sample_hidden_pool()
                                 for _ in range(num_trees)]
+            # 線BC255：live（sims 未手動指定）把整段規劃的
+            # 剩餘時間預算傳入搜尋，首步亦可逾時降級以部分
+            # 結果先顯示；手動 sims（bench 量測）不截斷。
+            _budget_info = {}
+            _deadline = (plan_start + _target_ms / 1000.0
+                         if sims is None else None)
             try:
                 results = run_parallel_determinized_trees(
                     sim_env, self.model, self.db, self.device,
                     hidden_pools, sims=use_sims, evaluator=evaluator,
-                    return_stats=True)
+                    return_stats=True, deadline=_deadline,
+                    budget_info=_budget_info)
             except TypeError:
                 # 測試替身/舊簽名不支援 return_stats 時降級
                 results = run_parallel_determinized_trees(
                     sim_env, self.model, self.db, self.device,
                     hidden_pools, sims=use_sims, evaluator=evaluator)
+            if _budget_info.get("deadline_hit"):
+                self.last_plan_truncated = True
+            self.last_search_budget = _budget_info
             votes = np.zeros(ACTION_SIZE, dtype=np.float32)
             vals = []
             q_sum: dict = {}

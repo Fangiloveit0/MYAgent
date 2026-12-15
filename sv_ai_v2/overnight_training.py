@@ -23,6 +23,7 @@ data/overnight_state.json + log data/overnight_log.txt，
 自我對局相對指標，非實戰成績。
 """
 import json
+import math
 import os
 import time
 
@@ -63,7 +64,7 @@ def default_state() -> dict:
 
 def load_state(base_dir=None) -> dict:
     try:
-        with open(state_path(base_dir), encoding="utf-8") as f:
+        with open(state_path(base_dir), encoding="utf-8-sig") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return default_state()
@@ -100,41 +101,62 @@ def _append_log(base_dir, message):
         pass  # log 失敗不中斷訓練
 
 
+def _finite_or_none(value):
+    """線CM255：摘要顯示用有限 float（bool/NaN/Inf/壞值回
+    None）；狀態檔 JSON 字面 NaN 原印 nan 小時/CR/inf%。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def format_overnight_summary(result) -> str:
     """睡眠訓練結果顯示（純函式）。"""
-    result = result or {}
+    result = result if isinstance(result, dict) else {}
     lines = []
     if result.get("error"):
         lines.append(f"睡眠持續訓練未完成：{result['error']}")
         if result.get("guidance"):
             lines.append(f"引導：{result['guidance']}")
         return "\n".join(lines)
+    elapsed = _finite_or_none(result.get("elapsed_hours", 0))
+    elapsed_text = (f"{elapsed:.2f} 小時"
+                    if elapsed is not None else "—")
     lines.append(
         f"睡眠持續訓練結束（{result.get('stop_reason', '完成')}）："
         f"本夜 {result.get('rounds_run', 0)} 輪、"
         f"{result.get('episodes_run', 0)} episodes、"
-        f"耗時 {result.get('elapsed_hours', 0):.2f} 小時")
-    state = result.get("state") or {}
+        f"耗時 {elapsed_text}")
+    state = result.get("state")
+    state = state if isinstance(state, dict) else {}
     lines.append(
         f"累計：{state.get('rounds_completed', 0)} 輪、"
         f"{state.get('total_episodes', 0)} episodes")
-    if state.get("last_cr") is not None:
+    last_cr = _finite_or_none(state.get("last_cr"))
+    if last_cr is not None:
         lines.append(
-            f"天梯 CR：{state['last_cr']:.0f}"
+            f"天梯 CR：{last_cr:.0f}"
             f"（{state.get('last_tier') or ''}）")
-    if state.get("best_variant_winrate") is not None:
+    best_wr = _finite_or_none(state.get("best_variant_winrate"))
+    if best_wr is not None:
         lines.append(
             "整夜最佳演進變體勝率（相對指標）："
-            f"{state['best_variant_winrate'] * 100:.1f}%"
+            f"{best_wr * 100:.1f}%"
             + (f"，存於 {state['best_variant_path']}"
                if state.get("best_variant_path") else ""))
-    for entry in (result.get("round_history") or [])[-5:]:
+    history = result.get("round_history")
+    history = history if isinstance(history, list) else []
+    for entry in [e for e in history if isinstance(e, dict)][-5:]:
+        entry_cr = _finite_or_none(entry.get("cr"))
         lines.append(
             f"  第 {entry.get('round')} 輪："
             f"訓練{'成功' if entry.get('train_ok') else '失敗'}、"
             f"演進{'成功' if entry.get('evolve_ok') else '略過/失敗'}"
-            + (f"、CR {entry['cr']:.0f}"
-               if entry.get("cr") is not None else "")
+            + (f"、CR {entry_cr:.0f}"
+               if entry_cr is not None else "")
             + (f"、錯誤：{entry['error']}"
                if entry.get("error") else ""))
     lines.append("註：CR/勝率為自我對局相對指標，非實戰成績；"

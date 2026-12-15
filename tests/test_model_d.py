@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """模型線D：舊權重維度不符拒載不假載入、原子存檔。"""
-import copy, os, sys, tempfile, types, unittest
+import copy, math, os, sys, tempfile, types, unittest
+from numbers import Real
 import numpy as np
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SRC = open(os.path.join(ROOT, "sv_ai_v2", "module_4_brain.py"),
@@ -12,10 +13,15 @@ def _load_funcs(state):
               SRC.index("def format_train_progress")]
     seg += SRC[SRC.index("def checkpoint_path"):
                SRC.index("def prev_weights_path")]
+    # 線BK255：save/load_checkpoint 依賴 _strict_float，
+    # 原抽取段缺失使本測試在乾淨 base 即 NameError。
+    seg += SRC[SRC.index("def _strict_float"):
+               SRC.index("def sanitize_lr")]
     torch = types.SimpleNamespace(
         load=lambda *a, **k: state,
         save=lambda payload, path: open(path, "wb").write(b"x"))
-    ns = {"os": os, "copy": copy, "torch": torch,
+    ns = {"os": os, "copy": copy, "torch": torch, "np": np,
+          "math": math, "Real": Real,
           "MODEL_WEIGHTS_PATH": "unused.pt"}
     exec(seg, ns)
     return ns

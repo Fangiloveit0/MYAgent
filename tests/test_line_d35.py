@@ -45,9 +45,12 @@ class TestD35Clone(unittest.TestCase):
         env = SVHeadlessEnv([], [], seed=9)
         card = _card()
         env.hands = [[card], []]
-        env.decks = [[card], []]  # 同一物件：memo 身分保留
+        env.decks = [[card], []]
         c = env.clone()
-        self.assertIs(c.hands[0][0], c.decks[0][0])
+        # 線BV255 copy-on-draw：牌堆卡與本體共享、手牌複本
+        # 與牌堆卡不再同一物件（離堆時才複製，見 bv255）
+        self.assertIs(c.decks[0][0], card)
+        self.assertIsNot(c.hands[0][0], c.decks[0][0])
         self.assertIsNot(c.hands[0][0], card)
         cc = c.hands[0][0]
         # branches 唯讀共享（原語意）
@@ -83,7 +86,9 @@ class TestD35Clone(unittest.TestCase):
         env.hands = [[empty], []]
         env.decks = [[empty], []]
         c = env.clone()
-        self.assertIs(c.hands[0][0], c.decks[0][0])
+        # 線BV255 copy-on-draw：同上，牌堆共享、手牌複製
+        self.assertIs(c.decks[0][0], empty)
+        self.assertIsNot(c.hands[0][0], c.decks[0][0])
         self.assertIsNot(c.hands[0][0], empty)
 
     def test_handcrafted_env_defaults_not_polluted(self):

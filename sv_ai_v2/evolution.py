@@ -460,7 +460,7 @@ def load_meta_pool(db, archetypes_path: str = None):
     if not os.path.exists(path):
         return [], [f"找不到 {path}，請先執行 build-meta"]
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
     except (OSError, ValueError) as e:
         return [], [f"meta_archetypes 讀取失敗（{e}）"]

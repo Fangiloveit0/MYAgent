@@ -114,7 +114,7 @@ def _safe_int(value, default=0):
         return default
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     if number != number or abs(number) == float("inf"):
         return default
@@ -126,7 +126,7 @@ def _safe_float(value, default=0.0):
         return default
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return number if number == number \
         and abs(number) != float("inf") else default
@@ -207,7 +207,7 @@ def load_selected_user_decks(base_dir=None):
     """
     try:
         with open(selected_user_decks_path(base_dir),
-                  encoding="utf-8") as f:
+                  encoding="utf-8-sig") as f:
             data = json.load(f)
         return {str(x) for x in data.get("selected_names") or []}
     except Exception:
@@ -236,7 +236,7 @@ def selected_meta_path(base_dir=None):
 def load_selected_meta(base_dir=None):
     """回勾選 slug set；無設定檔回 None（全選）。"""
     try:
-        with open(selected_meta_path(base_dir), encoding="utf-8") as f:
+        with open(selected_meta_path(base_dir), encoding="utf-8-sig") as f:
             data = json.load(f)
         slugs = [str(x) for x in data.get("selected_slugs") or []]
         return set(slugs) if slugs else None
@@ -569,7 +569,7 @@ def default_state() -> dict:
 def load_state(base_dir=None):
     """讀沙盒狀態；不存在/損壞回 None（呼叫端決定新建）。"""
     try:
-        with open(state_path(base_dir), encoding="utf-8") as f:
+        with open(state_path(base_dir), encoding="utf-8-sig") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return None
@@ -845,7 +845,7 @@ def load_user_decks(base_dir=None, db=None, active_name=None) -> list:
             continue
         path = os.path.join(directory, fn)
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8-sig") as f:
                 data = json.load(f)
             ids = [str(i) for i in data.get("deck_ids") or []]
             name = str(data.get("name") or fn[:-5])
@@ -2484,11 +2484,21 @@ def format_sandbox_summary(result) -> str:
         return "\n".join(lines)
     # Step114E（P2-9）：elapsed_hours 為 None 或非數字時不
     # TypeError；缺值/異常顯示「—」，不捏造 0.00 耗時。
+    # 線CM255：elapsed NaN/Inf 原 float() 成功印 nan/inf 小時；
+    # bool/超大整數同屬壞值，異常顯示「—」不捏造。
     elapsed = result.get("elapsed_hours", 0)
-    try:
-        elapsed_text = f"{float(elapsed):.2f} 小時"
-    except (TypeError, ValueError):
+    if isinstance(elapsed, bool):
         elapsed_text = "—"
+    else:
+        try:
+            elapsed_value = float(elapsed)
+        except (TypeError, ValueError, OverflowError):
+            elapsed_text = "—"
+        else:
+            elapsed_text = (
+                f"{elapsed_value:.2f} 小時"
+                if elapsed_value == elapsed_value
+                and abs(elapsed_value) != float("inf") else "—")
     lines = [
         f"天梯沙盒結束（{result.get('stop_reason', '完成')}）："
         f"本段 {result.get('rounds_run', 0)} 輪、"
@@ -3338,7 +3348,7 @@ def reset_all_agent_decks(base_dir=None, now=None) -> dict:
             os.replace(path, dst)
             moved.append((path, dst))
         if os.path.isfile(meta_path):
-            with open(meta_path, encoding="utf-8") as f:
+            with open(meta_path, encoding="utf-8-sig") as f:
                 meta_original = f.read()
             data = json.loads(meta_original)
             archs = data if isinstance(data, list) else \

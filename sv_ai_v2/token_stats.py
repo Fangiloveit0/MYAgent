@@ -21,16 +21,17 @@ TOKEN_STAT_MAP = {
     # Step102C：官方 90011110，1費1/1【突進】（official_cht/ja
     # 一致）。此前 keywords []，召喚體缺突進。
     "妖精": {"atk": 1, "hp": 1, "cost": 1, "keywords": ["rush"],
-             "source": "official_cht/ja 90011110"},
+             "tribes": [], "source": "official_cht/ja 90011110"},
     # Step136：泥塵巨像 1費2/2（召喚真理召喚；Nai 指正
     # 2費法術召喚 2/2，GameWith Clay Golem stats 1/2/2）。
     "泥塵巨像": {"atk": 2, "hp": 2, "cost": 1, "keywords": [],
-                 "source": "Step136 Nai指正/GameWith Clay Golem"},
+                 "tribes": [12], "source": "Step136 Nai指正/GameWith Clay Golem"
+                            "/CH255 官方API 90031110 1費2/2"},
     # Step139 證據包召喚體：被召喚複本須帶謝幕曲/進場觸發
     # （入場曲召喚不觸發，故犬伴不帶 fanfare）。
     "純真的報童": {"atk": 2, "hp": 1, "cost": 2,
                    "keywords": ["rush"],
-                   "source": "official 11021110 Step139",
+                   "source": "official 11021110 Step139; GameWith JP 無垢なる新聞売り Type=-", "tribes": [],
                    "effects_v2": {
                        "target_mode": "none",
                        "keywords": ["rush"], "branches": [
@@ -44,7 +45,7 @@ TOKEN_STAT_MAP = {
                                 "value": 0, "side": "my"}]}]}},
     "好奇的探鼠": {"atk": 1, "hp": 1, "cost": 1,
                    "keywords": ["rush"],
-                   "source": "official 11012110 Step139",
+                   "source": "official 11012110 Step139; GameWith JP 好奇のネズミ Type=-", "tribes": [],
                    "effects_v2": {
                        "target_mode": "none",
                        "keywords": ["rush"], "branches": [
@@ -61,7 +62,7 @@ TOKEN_STAT_MAP = {
                                 "secondary_value": 1}]}]}},
     "心契的犬伴": {"atk": 2, "hp": 3, "cost": 4,
                    "keywords": ["storm"],
-                   "source": "official 11013110 Step139/156",
+                   "source": "official 11013110 Step139/156; GameWith JP 伝心の相棒犬 Type=-", "tribes": [],
                    "effects_v2": {
                        "target_mode": "none",
                        "keywords": ["storm"], "branches": [
@@ -79,11 +80,11 @@ TOKEN_STAT_MAP = {
                                 "keyword": "rush",
                                 "side": "my"}]}]}},
     # Step154：巨化熊複本（10711110 入場曲召喚同名 6/6；
-    # 官方突進/守護＋受到4點以上傷害轉變為3點，費用未知
-    # 不臆測 cost=None；召喚不觸發入場曲故 branches 空）。
-    "巨化熊": {"atk": 6, "hp": 6, "cost": None,
+    # 官方突進/守護＋受到4點以上傷害轉變為3點；
+    # CH255 官方 CardList API 核 8費（2026-12-15）；召喚不觸發入場曲故 branches 空）。
+    "巨化熊": {"atk": 6, "hp": 6, "cost": 8,
                "keywords": ["rush", "ward"],
-               "source": "official 10711110 Step154",
+               "source": "official 10711110 Step154; GameWith JP グロースベア Type=-", "tribes": [],
                "effects_v2": {
                    "target_mode": "none",
                    "keywords": ["rush", "ward"], "branches": [],
@@ -94,9 +95,10 @@ TOKEN_STAT_MAP = {
     # 不進墓地、不入已破壞池、不觸發捨棄/謝幕曲），使這張
     # 卡片進化；謝幕曲打臉 2。此前 token 表無此卡，被召喚
     # 的兔子是無效果佔位（不消失手牌、不進化、無謝幕曲）。
-    # 費用語料未給 cost=None 不臆測。
-    "地害之兔": {"atk": 1, "hp": 1, "cost": None, "keywords": [],
-                 "source": "official 90061140 Step101/170",
+    # CH255 官方 CardList API 核 2費（2026-12-15）；
+    # tribes=[] 明示無特徵（線BN255 Type=- 查證）。
+    "地害之兔": {"atk": 1, "hp": 1, "cost": 2, "keywords": [],
+                 "source": "official 90061140 Step101/170; GameWith JP 地害の兎 Type=-", "tribes": [],
                  "effects_v2": {
                      "target_mode": "none", "keywords": [],
                      "branches": [
@@ -113,15 +115,34 @@ TOKEN_STAT_MAP = {
                               {"action_type": "dmg_face",
                                "target": "opp_leader",
                                "value": 2}]}]}},
-    "骷髏": {"atk": 1, "hp": 1, "cost": None, "keywords": [],
-             "source": "corpus: summon 1x 1/1 skeleton"},
-    "殭屍": {"atk": 2, "hp": 2, "cost": None, "keywords": [],
-             "source": "corpus: summon 1x 2/2 zombie (consistent)"},
+    # 線CP255 查證（官方 CardList API 2026-12-15 全量掃描
+    # 1233 張 + WBArts 英文卡頁）：90051110 スケルトン/
+    # Skeleton，0費1/1，tribes[6]（死者），is_token，無技能；
+    # cht 名「骷髏士兵」（repo 覆寫 Step101 official_cht 筆記，
+    # 召喚者卡文皆作『骷髏士兵』）。此前靜態表只有裸名
+    # 「骷髏」且 cost=None，具名召喚/生成查表失敗落 1 費佔位、
+    # 死者特徵判定不到。裸名為語料簡稱，費用/特徵對齊官方
+    # 本體；官方無裸名「骷髏」獨立卡（API 日文名掃描僅
+    # スケルトン 與 テイマースケルトン 含該子字串）。
+    "骷髏": {"atk": 1, "hp": 1, "cost": 0, "keywords": [],
+             "tribes": [6],
+             "source": "official 90051110 簡稱（cht 骷髏士兵）"},
+    "骷髏士兵": {"atk": 1, "hp": 1, "cost": 0, "keywords": [],
+                 "tribes": [6],
+                 "source": "official_cht/ja/eng 90051110"},
+    # 線CP255：官方唯一殭屍 token 為 90051140 腐臭のゾンビ/
+    # Rotting Zombie（3費2/2，tribes[6]）；裸名「殭屍」為
+    # 語料簡稱，身材 2/2 一致，費用/特徵對齊官方本體，
+    # 但不帶謝幕曲 effects（簡稱是否指本體技能未明示，
+    # 不臆測；全名條目見下）。
+    "殭屍": {"atk": 2, "hp": 2, "cost": 3, "keywords": [],
+             "tribes": [6],
+             "source": "official 90051140 簡稱（cht 腐臭的殭屍）"},
     # Step111E：擊針看守（10974120 召喚；official_cht/ja 3/3，
     # 回復自己的主戰者2點生命值）。召喚不觸發入場曲，
     # 故只補 last_words 分支；_token_template 已會套用查表 effects_v2。
     "擊針看守": {"atk": 3, "hp": 3, "cost": 3, "keywords": ["ward"],
-                 "source": "official_cht/ja 擊針看守",
+                 "source": "official_cht/ja 擊針看守; GameWith JP 撃針の看守 Type=アーティファクト", "tribes": [14],
                  "effects_v2": {
                      "target_mode": "none", "keywords": ["ward"],
                      "branches": [
@@ -130,48 +151,64 @@ TOKEN_STAT_MAP = {
                           "actions": [
                               {"action_type": "heal",
                                "target": "my_leader", "value": 2}]}]}},
-    # Step111E：腐臭的殭屍（official_cht/ja 90051140，3費2/2；
-    # 謝幕曲召喚複本由覆寫端 remove_last_words 處理，此處只補費用）。
+    # Step111E：腐臭的殭屍（official_cht/ja 90051140，3費2/2）。
+    # 線CP255 補 tribes[6] 與謝幕曲 effects_v2：被召喚的複本
+    # 此前無謝幕曲（覆寫 90051140 只涵蓋手牌打出本體），
+    # 破壞時不召喚複本，與官方卡文不符；謝幕曲召喚的複本
+    # 由執行端 remove_last_words 剝除分支，不遞迴。
     "腐臭的殭屍": {"atk": 2, "hp": 2, "cost": 3, "keywords": [],
-                  "source": "official_cht/ja 90051140"},
+                  "tribes": [6],
+                  "source": "official_cht/ja/eng 90051140",
+                  "effects_v2": {
+                      "target_mode": "none", "keywords": [],
+                      "branches": [
+                          {"trigger": "last_words",
+                           "condition_type": "none",
+                           "actions": [{
+                               "action_type": "summon_follower",
+                               "token_name": "腐臭的殭屍",
+                               "secondary_value": 1,
+                               "value": 2, "hp_value": 2,
+                               "remove_last_words": True,
+                               "side": "my"}]}]}},
     # Step111E：無心虐殺者‧菲亞（official_cht/ja 10272110，2費1/1
     # ；關鍵字由覆寫端 summon keyword=bane 補，此處只補費用）。
     "無心虐殺者‧菲亞": {"atk": 1, "hp": 1, "cost": 2,
                        "keywords": ["bane"],
-                       "source": "official_cht/ja 10272110"},
+                       "source": "official_cht/ja 10272110; Game8 ハートスローター・フィア Type=-", "tribes": []},
     # Step99 D1：1費1/1蝙蝠（夜魔衍生物）。Step102C 修正註記：
     # official_cht/ja 實有獨立條目 90051120（1費1/1【吸血】），
     # Step99 註記「無獨立卡條目」有誤；身材 1/1、費用 1 與原
     # 條目一致，僅補 keywords ["drain"]。
     "蝙蝠": {"atk": 1, "hp": 1, "cost": 1, "keywords": ["drain"],
-             "source": "official_cht/ja 90051120"},
+             "tribes": [], "source": "official_cht/ja 90051120"},
     # Step99 D2：神聖獵鷹（10964120 能力(3)召喚；90061110，
     # 3費2/2疾馳，official_cht/ja）。Step102C 修正：此前
     # keywords 誤為 ["rush"]，官方為【疾馳】，改為 ["storm"]。
     "神聖獵鷹": {"atk": 2, "hp": 2, "cost": 3, "keywords": ["storm"],
-             "source": "official_cht/ja 90061110"},
+             "source": "official_cht/ja 90061110; GameWith JP ホーリーファルコン Type=-", "tribes": []},
     # Step102C：補 7 筆 token 靜態表（Step101 §1 缺條目）。
     # 全部身材／費用／關鍵字皆以 official_cht/ja 核對一致；
     # 條目只補身材與關鍵字，不寫效果（effects_v2 闕如者見註記）。
     # 伊萬里的小鬼（90074140，2費3/3突進）。
     "伊萬里的小鬼": {"atk": 3, "hp": 3, "cost": 2,
                     "keywords": ["rush"],
-                    "source": "official_cht/ja 90074140"},
+                    "source": "official_cht/ja 90074140; GameWith JP イマリの小鬼 Type=-", "tribes": []},
     # 古老的創造物（90071140，1費3/1突進）。
     "古老的創造物": {"atk": 3, "hp": 1, "cost": 1,
                     "tribes": [14], "class_id": 7,
                     "keywords": ["rush"],
-                    "source": "official_cht/ja 90071140"},
+                    "tribes": [14], "source": "official_cht/ja 90071140"},
     # 絢爛的創造物（90071160，3費2/2疾馳）。
     "絢爛的創造物": {"atk": 2, "hp": 2, "cost": 3,
                     "tribes": [14], "class_id": 7,
                     "keywords": ["storm"],
-                    "source": "official_cht/ja 90071160"},
+                    "tribes": [14], "source": "official_cht/ja 90071160"},
     # 懸絲人偶（90071110，0費1/1突進）。官方全檔僅此一筆同名
     # 條目，無同名衝突。官方另有「敵方回合結束時破壞」效果，
     # 本次範圍只補身材與關鍵字，不寫 effects_v2。
     "懸絲人偶": {"atk": 1, "hp": 1, "cost": 0, "keywords": ["rush"],
-                "source": "official_cht/ja 90071110"},
+                "tribes": [15], "source": "official_cht/ja 90071110"},
     # 線C254：生成從者未知身材補表（此前 _generated_card
     # 一律落入 1費1/1 佔位）。
     # 凍劍冰晶‧伊芙（90014110，3費3/3疾馳+守護；Game8
@@ -197,16 +234,18 @@ TOKEN_STAT_MAP = {
     # 聯絡兵 notes 明寫 official_cht 1費2/2，WB 卡表一致。
     # 注意 Shadowverse Evolve 版為2費，不適用 WB）。
     "鐵甲騎士": {"atk": 2, "hp": 2, "cost": 1, "keywords": [],
-                "source": "official_cht 90021120"},
+                "tribes": [2],
+                "source": "official_cht 90021120; GameWith "
+                          "Steelclad Knight Type=Officer (BH255)"},
     # 守護者巨像（90031120，3費3/3守護）。
     "守護者巨像": {"atk": 3, "hp": 3, "cost": 3,
                   "keywords": ["ward"],
-                  "source": "official_cht/ja 90031120"},
+                  "tribes": [12], "source": "official_cht/ja 90031120"},
     # 怨靈（90051130，1費1/1疾馳）。Step156 補 effects_v2：
     # 離開戰場時消失（vanish_on_leave）＋自己回合結束消失，
     # 被召喚的怨靈複本亦然。
     "怨靈": {"atk": 1, "hp": 1, "cost": 1, "keywords": ["storm"],
-            "source": "official_cht/ja 90051130 Step156",
+            "tribes": [6], "source": "official_cht/ja 90051130 Step156",
             "effects_v2": {
                 "target_mode": "none", "keywords": ["storm"],
                 "vanish_on_leave": True, "branches": [
@@ -216,11 +255,11 @@ TOKEN_STAT_MAP = {
                          "action_type": "banish_follower",
                          "target": "self"}]}]}},
     # Step156：魅力飛怪複本（10732110 超進化召喚同名 4/2 突進；
-    # 謝幕曲土之印+2、超進化土之秘術2再召喚2張，費用未知
-    # cost=None 不臆測；召喚不觸發入場曲，本卡無入場曲）。
-    "魅力飛怪": {"atk": 4, "hp": 2, "cost": None,
+    # 謝幕曲土之印+2、超進化土之秘術2再召喚2張；
+    # CH255 官方 CardList API 核 3費（2026-12-15）；召喚不觸發入場曲，本卡無入場曲）。
+    "魅力飛怪": {"atk": 4, "hp": 2, "cost": 3,
                  "keywords": ["rush"],
-                 "source": "official 10732110 Step156",
+                 "source": "official 10732110 Step156; GameWith JP チャーミングモンスター Type=-", "tribes": [],
                  "effects_v2": {
                      "target_mode": "none", "keywords": ["rush"],
                      "branches": [
@@ -239,11 +278,12 @@ TOKEN_STAT_MAP = {
                               "hp_value": 2, "keyword": "rush",
                               "side": "my"}]}]}},
     # Step156：迷人的傑作複本（10734120 超進化召喚同名 4/8 守護；
-    # 謝幕曲土之秘術2敵主戰者3傷，費用未知 cost=None；
+    # 謝幕曲土之秘術2敵主戰者3傷；
+    # CH255 官方 CardList API 核 8費（2026-12-15）；
     # 召喚不觸發入場曲，故不帶 fanfare 全體6傷）。
-    "迷人的傑作": {"atk": 4, "hp": 8, "cost": None,
+    "迷人的傑作": {"atk": 4, "hp": 8, "cost": 8,
                    "keywords": ["ward"],
-                   "source": "official 10734120 Step156",
+                   "source": "official 10734120 Step156; GameWith JP ラブリーマスターピース Type=-", "tribes": [],
                    "effects_v2": {
                        "target_mode": "none",
                        "keywords": ["ward"], "branches": [
@@ -266,10 +306,11 @@ TOKEN_STAT_MAP = {
     # 被召喚亦觸發 self_entered）。線M254：費用1（街頭疾走
     # 查證解析/古老皆1費）、tribes 創造物14/class 超越者7，
     # 生成/回手不靠卡名子字串判定融合素材。
+    # CH255 官方 CardList API 核 1費（2026-12-15）。
     "解析的創造物": {"atk": 1, "hp": 1, "cost": 1,
                      "tribes": [14], "class_id": 7,
                      "keywords": [],
-                     "source": "official 90071130 Step156",
+                     "tribes": [14], "source": "official 90071130 Step156",
                      "effects_v2": {
                          "target_mode": "none", "keywords": [],
                          "branches": [
@@ -279,11 +320,11 @@ TOKEN_STAT_MAP = {
                                   "action_type": "draw",
                                   "value": 1}]}]}},
     # Step157：天命子彈‧峇妮＆峇儂複本（10824110 入場曲召喚
-    # 同名 4/4 突進；進化時加亡命者的槍擊入手，費用未知
-    # cost=None；召喚不觸發入場曲，故不帶 fanfare 召喚/協作段）。
-    "天命子彈‧峇妮＆峇儂": {"atk": 4, "hp": 4, "cost": None,
+    # 同名 4/4 突進；進化時加亡命者的槍擊入手；
+    # CH255 官方 CardList API 核 5費（2026-12-15）；召喚不觸發入場曲，故不帶 fanfare 召喚/協作段）。
+    "天命子彈‧峇妮＆峇儂": {"atk": 4, "hp": 4, "cost": 5,
                      "keywords": ["rush"],
-                     "source": "official 10824110 Step157",
+                     "source": "official 10824110 Step157; GameWith JP 天命の弾丸バニー&バロン Type=-", "tribes": [],
                      "effects_v2": {
                          "target_mode": "none", "keywords": ["rush"],
                          "branches": [
@@ -296,10 +337,11 @@ TOKEN_STAT_MAP = {
                                   "value": 1}]}]}},
     # Step157：狂樂的襲擊者複本（10942110 本體 1/2 疾馳；
     # 10943110 進化召喚。攻擊時若上個自己回合自己從者曾攻擊
-    # 主戰者，回合結束前自身+1/+0；費用未知 cost=None）。
-    "狂樂的襲擊者": {"atk": 1, "hp": 2, "cost": None,
+    # 主戰者，回合結束前自身+1/+0；
+    # CH255 官方 CardList API 核 2費（2026-12-15））。
+    "狂樂的襲擊者": {"atk": 1, "hp": 2, "cost": 2,
                 "keywords": ["storm"],
-                "source": "official 10942110 Step157",
+                "source": "official 10942110 Step157; GameWith JP 絶倒の襲撃者 Type=-", "tribes": [],
                 "effects_v2": {
                     "target_mode": "none", "keywords": ["storm"],
                     "branches": [
@@ -324,7 +366,7 @@ TOKEN_STAT_MAP = {
     # 5張以上時進場+3/+3）。被召喚亦觸發 self_entered。
     "入神的實驗體": {
         "atk": 2, "hp": 2, "cost": 2, "keywords": ["rush"],
-        "source": "card face: Sephie Runecraft token",
+        "source": "card face: Sephie Runecraft token; GameWith JP 没入の実験体 Type=-", "tribes": [],
         "effects_v2": {
             "target_mode": "none", "keywords": ["rush"],
             "is_earth_sigil": False,
@@ -385,7 +427,7 @@ TOKEN_STAT_MAP = {
         "atk": 10, "hp": 10, "cost": 10,
         "tribes": [14], "class_id": 7,
         "keywords": ["rush", "ward", "light_rune"],
-        "source": "official_cht/ja 90074110",
+        "tribes": [14], "source": "official_cht/ja 90074110",
         "effects_v2": {
             "target_mode": "none",
             "keywords": ["rush", "ward", "light_rune"],
@@ -513,7 +555,34 @@ TOKEN_STAT_MAP = {
     # fill_token_stats／sim token 查表補齊費用與關鍵字）。
     "勇烈的士兵": {"atk": 2, "hp": 2, "cost": 2,
                 "keywords": ["rush"],
-                "source": "official_cht/ja 10621110"},
+                "source": "official_cht/ja 10621110; AppMedia 勇烈の兵士 Type=空", "tribes": []},
+    # 線BN255：勇烈的士兵 AppMedia Type=空，tribes=[]
+    # 明示無特徵（取代 BH255 未查證不補）。
+    # 線BH255 特徵 token 補齊（GameWith Type 欄查證）：
+    # 骷髏士兵 Skeleton=Departed 死者[6]（非士兵[2]，名稱
+    # 子字串原誤判）、0費1/1；新綠的妖精 Springbloom Fairy
+    # =Pixie 妖精[5]、2費1/1守護、自己回合結束進化；
+    # 鐵甲騎士 Steelclad Knight=Officer 士兵[2]、1費2/2。
+    # 妖精 Fairy／蝙蝠 Bat GameWith Type="-" 無特徵，
+    # tribes=[] 明示（非未知），_trait_ok 不再以名稱誤判。
+    "骷髏士兵": {"atk": 1, "hp": 1, "cost": 0, "keywords": [],
+                "tribes": [6],
+                "source": "official 90051110/GameWith Skeleton "
+                          "Type=Departed"},
+    "新綠的妖精": {"atk": 1, "hp": 1, "cost": 2,
+                  "keywords": ["ward"], "tribes": [5],
+                  "source": "GameWith Springbloom Fairy "
+                            "Type=Pixie",
+                  "effects_v2": {
+                      "target_mode": "none",
+                      "keywords": ["ward"], "branches": [
+                          {"trigger": "end_of_turn",
+                           "condition_type": "none",
+                           "actions": [{
+                               "action_type": "evolve_follower",
+                               "target": "self"}]}]}},
+    # 鐵甲騎士（BH255 Type=Officer 士兵[2]）條目已合併至
+    # 上方線C254 鐵甲騎士（單一條目，避免重複鍵）。
 }
 
 # 語料出現但身材衝突/未知，不收表（動態卡池若唯一可覆蓋）。
@@ -616,6 +685,15 @@ def build_token_stat_map(cards):
                              effects_v2.get("keywords") or []}))
         entry = {"atk": atk, "hp": hp, "cost": cost,
                  "keywords": list(kw), "source": "card_pool"}
+        # 線BH255+CP255：卡池 tribes 一併承載（含明示 []
+        # 無特徵，與缺欄位未知區分），召喚/生成 token
+        # 特徵判定不再靠名稱子字串；非 list/tuple 不捏造。
+        tribes = card.get("tribes")
+        if isinstance(tribes, (list, tuple)):
+            try:
+                entry["tribes"] = [int(t) for t in tribes]
+            except (TypeError, ValueError):
+                pass
         if effects_v2:
             entry["effects_v2"] = copy.deepcopy(effects_v2)
         prev = by_name.get(name)
@@ -623,8 +701,11 @@ def build_token_stat_map(cards):
             by_name[name] = entry
         elif (prev["atk"], prev["hp"], prev["cost"],
               tuple(prev["keywords"]),
+              tuple(prev.get("tribes") or ()),
               prev.get("effects_v2")) != (
-                  atk, hp, cost, kw, entry.get("effects_v2")):
+                  atk, hp, cost, kw,
+                  tuple(entry.get("tribes") or ()),
+                  entry.get("effects_v2")):
             ambiguous.add(name)
     for name in ambiguous:
         by_name.pop(name, None)

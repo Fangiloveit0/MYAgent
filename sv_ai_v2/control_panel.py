@@ -142,6 +142,10 @@ try:
         from PyQt6.QtWidgets import QMenu, QToolButton, QWidgetAction
     except Exception:
         QMenu = QToolButton = QWidgetAction = None
+    try:  # 線CL255 模型改名/備份命名輸入框；缺席時明示不可用
+        from PyQt6.QtWidgets import QInputDialog
+    except Exception:
+        QInputDialog = None
     try:  # Step64 沙盒分頁捲動 + CR 圓餅圖；缺席時文字圖例備援
         from PyQt6.QtWidgets import QScrollArea
         from PyQt6.QtCore import QRectF
@@ -164,6 +168,125 @@ except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     QSettings = None
     QScrollArea = QRectF = QColor = QPainter = QPen = None
     QMenu = QToolButton = QWidgetAction = None
+    QInputDialog = None
+
+
+class _ModelComboBox(QComboBox if QComboBox else object):
+    """線CL255：模型下拉自訂彈出清單（沙盒/助手共用）。
+
+    每列：模型名（點列選取）＋「改名」＋「刪除」小按鈕
+    （點按鈕不選取、直接操作該列）；清單底部一列
+    「＋備份目前模型」。列資料與操作由 panel 以
+    set_model_menu_handlers 注入；QMenu 缺席（stub）時
+    退回原生下拉。選取仍走 setCurrentIndex，既有
+    currentIndexChanged 接線不變。
+    """
+
+    def set_model_menu_handlers(self, rows_provider, on_select,
+                                on_rename, on_delete, on_backup):
+        self._model_rows_provider = rows_provider
+        self._model_on_select = on_select
+        self._model_on_rename = on_rename
+        self._model_on_delete = on_delete
+        self._model_on_backup = on_backup
+
+    def showPopup(self):
+        provider = getattr(self, "_model_rows_provider", None)
+        if provider is None or QMenu is None \
+                or QWidgetAction is None:
+            try:
+                return super().showPopup()
+            except Exception:
+                return None
+        try:
+            rows = provider() or []
+        except Exception:
+            rows = []
+        menu = QMenu(self)
+        try:
+            menu.setMinimumWidth(max(self.width(), 420))
+        except Exception:
+            pass
+        if not rows:
+            act = menu.addAction("尚無模型參數（現役與備份皆無）")
+            try:
+                act.setEnabled(False)
+            except Exception:
+                pass
+        for row in rows:
+            menu.addAction(self._row_action(menu, row))
+        try:
+            menu.addSeparator()
+        except Exception:
+            pass
+        backup_btn = QPushButton("＋備份目前模型")
+        backup_btn.clicked.connect(
+            lambda checked=False: self._menu_then(
+                menu, self._model_on_backup))
+        wa = QWidgetAction(menu)
+        wa.setDefaultWidget(backup_btn)
+        menu.addAction(wa)
+        try:
+            menu.exec(self.mapToGlobal(self.rect().bottomLeft()))
+        except Exception:
+            try:
+                menu.popup(self.mapToGlobal(
+                    self.rect().bottomLeft()))
+            except Exception:
+                pass
+        return None
+
+    @staticmethod
+    def _menu_then(menu, fn, *args):
+        # 先關清單再操作（改名/刪除/備份會彈對話框，
+        # 清單留著會擋住或搶焦點）
+        try:
+            menu.close()
+        except Exception:
+            pass
+        if fn is not None:
+            fn(*args)
+
+    def _row_action(self, menu, row):
+        widget = QWidget()
+        layout = QHBoxLayout()
+        try:
+            layout.setContentsMargins(6, 2, 6, 2)
+            layout.setSpacing(6)
+        except Exception:
+            pass
+        name_btn = QPushButton(str(row.get("label") or ""))
+        try:
+            name_btn.setFlat(True)
+            name_btn.setStyleSheet("text-align:left;")
+            name_btn.setToolTip(str(row.get("path") or ""))
+        except Exception:
+            pass
+        name_btn.clicked.connect(
+            lambda checked=False, p=row.get("path"):
+            self._menu_then(menu, self._model_on_select, p))
+        try:
+            layout.addWidget(name_btn, 1)
+        except TypeError:  # 舊 stub layout 不收 stretch
+            layout.addWidget(name_btn)
+        for text, key, handler in (
+                ("改名", "can_rename", self._model_on_rename),
+                ("刪除", "can_delete", self._model_on_delete)):
+            btn = QPushButton(text)
+            btn.setEnabled(bool(row.get(key)))
+            if row.get("reason"):
+                try:
+                    btn.setToolTip(str(row["reason"]))
+                except Exception:
+                    pass
+            btn.clicked.connect(
+                lambda checked=False, p=row.get("path"), h=handler:
+                self._menu_then(menu, h, p))
+            layout.addWidget(btn)
+        widget.setLayout(layout)
+        wa = QWidgetAction(menu)
+        wa.setDefaultWidget(widget)
+        return wa
 
 
 
@@ -456,14 +579,27 @@ def _safe_name(name, fallback="custom_deck") -> str:
     return safe or fallback
 
 
+# CO255：貼上牌表清理（同 module_3._clean_pasted_deck_text）：
+# BOM/零寬字元 strip 不去除，會使註解/牌組名稱行被誤計；
+# 全形 ｘ/Ｘ 轉半形才符合數量寫法。全形空白屬 \s 無需處理。
+_PASTED_TEXT_TRANSLATE = {
+    0xFEFF: None, 0x200B: None, 0x2060: None,
+    0xFF58: "x", 0xFF38: "X", 0xFF0A: "*",
+}
+
+
+def _clean_pasted_deck_text(text) -> str:
+    return str(text or "").translate(_PASTED_TEXT_TRANSLATE)
+
+
 def count_deck_text_cards(text) -> int:
     """粗估文字牌表總張數（純函式，不驗證卡名）。
 
-    支援 `卡名 x3` / `卡名 ×3` / `3x 卡名` / `卡名 3張`；
-    無數量標記者以 1 張計；註解與空行不計。
+    支援 `卡名 x3` / `卡名 ×3` / `3x 卡名` / `卡名 3張` /
+    TSV `卡名<TAB>3`；無數量標記者以 1 張計；註解與空行不計。
     """
     total = 0
-    for raw in str(text or "").splitlines():
+    for raw in _clean_pasted_deck_text(text).splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -471,13 +607,14 @@ def count_deck_text_cards(text) -> int:
             continue
         m = (re.search(r"[x×]\s*(\d+)\s*$", line, re.I)
              or re.match(r"^(\d+)\s*[x×]\s+", line, re.I)
-             or re.search(r"(\d+)\s*張\s*$", line))
+             or re.search(r"(\d+)\s*張\s*$", line)
+             or re.search(r"\t(\d+)\s*$", line))
         total += int(m.group(1)) if m else 1
     return total
 
 
 def _read_text(path) -> str:
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
+    with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
         return f.read()
 
 
@@ -486,7 +623,7 @@ def _deck_entry(path, source, archetype=None) -> dict:
     count, error = None, None
     try:
         if path.endswith(".json"):
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 name = str(data.get("name") or name)
@@ -574,21 +711,66 @@ def _file_info(path) -> dict:
 def _read_jsonl(path):
     records, bad = [], 0
     try:
-        lines = _read_text(path).splitlines()
+        f = open(path, "rb")
     except OSError:
         return records, bad
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-            if not isinstance(rec, dict):
-                raise ValueError("not dict")
-            records.append(rec)
-        except Exception:
-            bad += 1
+    with f:
+        for raw in f:
+            # 線CS255：逐行嚴格解碼（同 replay_query）——
+            # BOM 首筆不再計 bad 丟棄、壞 UTF-8 只計該行
+            # bad（原 errors=replace 使損壞行冒充有效紀錄
+            # 進曲線）、深巢狀只計 bad 不崩。
+            try:
+                line = raw.decode("utf-8-sig").strip()
+            except UnicodeDecodeError:
+                bad += 1
+                continue
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                if not isinstance(rec, dict):
+                    raise ValueError("not dict")
+                records.append(rec)
+            except Exception:
+                bad += 1
     return records, bad
+
+
+def _eval_winrate(result):
+    """train_eval 勝率（線CS255）：只採信有限且在 [0,1]
+    的數字（數字字串寬容轉換）；bool/NaN/Infinity/越界/
+    壞值回 None，不顯示 nan%/150% 假趨勢。"""
+    if not isinstance(result, dict):
+        return None
+    value = result.get("winrate")
+    if value is None or isinstance(value, (bool, str)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+        return None
+    return number
+
+
+def _eval_games(result):
+    """train_eval 局數（線CS255）：只採信非負整數；
+    bool/壞字串/NaN/負數回 None。"""
+    if not isinstance(result, dict):
+        return None
+    value = result.get("games")
+    if value is None or isinstance(value, (bool, str)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number < 0 \
+            or number != int(number):
+        return None
+    return int(number)
 
 
 def _sha256(path):
@@ -625,7 +807,7 @@ def training_status(base_dir=None) -> dict:
                    "weights_match": None, "error": None}
     if calibration["exists"]:
         try:
-            with open(calib_path, "r", encoding="utf-8") as f:
+            with open(calib_path, "r", encoding="utf-8-sig") as f:
                 calib = json.load(f)
             if not isinstance(calib, dict):
                 raise ValueError("格式不符（應為 dict）")
@@ -772,7 +954,9 @@ def import_qr_image_file(path, manager=None, fetcher=None,
 def _normalize_card_name(name) -> str:
     """卡名比對正規化：NFKC、去空白與連接符（＆/・等）。"""
     text = unicodedata.normalize("NFKC", str(name or "")).lower()
-    return re.sub(r"[\s&・·.\-—_'\u2019\"「」『』()（）]+", "", text)
+    # CO255：貼上卡名可能夾 BOM/零寬空格（strip/\s 不涵蓋）
+    return re.sub(r"[\s\ufeff\u200b\u2060&・·.\-—_'\u2019\"「」『』()（）]+",
+                  "", text)
 
 
 def _card_display_name(card, card_id=None) -> str:
@@ -846,11 +1030,15 @@ def parse_reference_deck_text(text) -> list:
     註解與空行略過。
     """
     entries = []
-    for raw in str(text or "").splitlines():
+    for raw in _clean_pasted_deck_text(text).splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         if re.match(r"^(牌組名稱|deck\s*name)\s*[:：]", line, re.I):
+            continue
+        m = re.search(r"^(.*?)\t+(\d+)\s*張?\s*$", line)
+        if m:
+            entries.append((m.group(1).strip(), int(m.group(2))))
             continue
         m = re.search(r"^(.*?)\s*[x×]\s*(\d+)\s*$", line, re.I)
         if m:
@@ -1129,7 +1317,7 @@ def _selectable_entry(path, source, cards=None) -> dict:
     deck_ids, error = [], entry.get("error")
     try:
         if path.endswith(".json"):
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
             if isinstance(data, dict) and isinstance(
                     data.get("deck_ids"), list):
@@ -2322,7 +2510,10 @@ _SPARKLINE_BLOCKS = "▁▂▃▄▅▆▇█"
 
 def _sparkline(values) -> str:
     """勝率序列轉迷你趨勢字串（純函式）；不足 2 點回空字串。"""
-    vals = [float(v) for v in values if v is not None]
+    # 線CM255：NaN/Inf 原 int(nan) 崩潰、字串/bool 污染趨勢；
+    # 只採信有限數字，壞點略過（不捏造位置）。
+    vals = [v for v in (_sandbox_ui_float(v) for v in values or [])
+            if v is not None]
     if len(vals) < 2:
         return ""
     lo, hi = min(vals), max(vals)
@@ -2632,7 +2823,11 @@ def format_bench_result(result: dict) -> str:
         lines.append(
             "Alt+S 分析（stub evaluator，不含 NN forward）："
             f"中位數 {stub.get('median_ms', '—')}ms、"
-            f"p95 {stub.get('p95_ms', '—')}ms"
+            f"mean {stub.get('mean_ms', '—')}ms、"
+            f"p90 {stub.get('p90_ms', '—')}ms、"
+            f"p95 {stub.get('p95_ms', '—')}ms、"
+            f"min {stub.get('min_ms', '—')}ms、"
+            f"max {stub.get('max_ms', '—')}ms"
             f"（{stub.get('n', '—')} 次，sims={stub.get('sims', '—')}）")
     real = result.get("real")
     if real:
@@ -2641,8 +2836,19 @@ def format_bench_result(result: dict) -> str:
             f"{real.get('device', '—')}，權重"
             f"{'已載入' if real.get('weights_loaded') else '隨機初始化'}）："
             f"中位數 {real.get('median_ms', '—')}ms、"
-            f"p95 {real.get('p95_ms', '—')}ms"
+            f"mean {real.get('mean_ms', '—')}ms、"
+            f"p90 {real.get('p90_ms', '—')}ms、"
+            f"p95 {real.get('p95_ms', '—')}ms、"
+            f"min {real.get('min_ms', '—')}ms、"
+            f"max {real.get('max_ms', '—')}ms"
             f"（{real.get('n', '—')} 次）")
+        verdict = result.get("verdict") or {}
+        if verdict:
+            lines.append(
+                f"判定：{'達標' if verdict.get('ok') else '未達標'}"
+                "（目標中位數<500ms、p95<750ms"
+                + ("" if verdict.get("p95_reliable") else
+                   "；樣本<20，p95 近乎 max 僅供參考") + "）")
     else:
         lines.append("Alt+S 分析（真實模型）：略過"
                      "（此環境無 torch 或建模失敗，"
@@ -3058,9 +3264,18 @@ def apply_bench_sims(bench_result, config_path=None,
     ismcts_config.save/load。
     """
     bench_result = bench_result or {}
+    # 線BW255：bool 原 int(True)=1 被 clamp 成 4 寫入、inf 原
+    # OverflowError 未捕捉崩潰；異常推薦一律不寫檔。
+    _raw_rec = bench_result.get("recommended_sims") \
+        if isinstance(bench_result, dict) else None
     try:
-        recommended = int(bench_result.get("recommended_sims"))
-    except (TypeError, ValueError):
+        if isinstance(_raw_rec, bool):
+            raise ValueError("bool")
+        recommended = int(_raw_rec)
+        if isinstance(_raw_rec, float) \
+                and not math.isfinite(_raw_rec):
+            raise ValueError("non-finite")
+    except (TypeError, ValueError, OverflowError):
         return {"ok": False,
                 "error": "尚無可套用的 sims 建議，"
                          "請先執行效能量測（bench）"}
@@ -3077,16 +3292,24 @@ def apply_bench_sims(bench_result, config_path=None,
     try:
         current = load(config_path) or {}
         target_ms = current.get("target_ms")
-        if not isinstance(target_ms, (int, float)):
+        if isinstance(target_ms, bool) or \
+                not isinstance(target_ms, (int, float)) or \
+                not math.isfinite(float(target_ms)) or \
+                not 100.0 <= float(target_ms) <= 10000.0:
             target_ms = 500.0
     except Exception:
         target_ms = 500.0
     sims_value = clamp_sims(recommended)
     source = str(bench_result.get("source") or "ui-bench")
     measured_ms = bench_result.get("measured_ms")
+    if isinstance(measured_ms, bool) or \
+            not isinstance(measured_ms, (int, float)) or \
+            not math.isfinite(float(measured_ms)) or \
+            float(measured_ms) < 0:
+        measured_ms = None
     payload = {"sims": sims_value, "target_ms": float(target_ms),
                "source": source}
-    if isinstance(measured_ms, (int, float)):
+    if measured_ms is not None:
         payload["measured_ms"] = float(measured_ms)
     try:
         written_path = save(payload, path=config_path)
@@ -3130,28 +3353,27 @@ def load_training_curve(base_dir=None, recent=50) -> dict:
     base = _base(base_dir)
     eval_records, eval_bad = _read_jsonl(
         os.path.join(base, TRAIN_EVAL_REL))
-    window = eval_records[-max(1, int(recent)):]
+    # 線CM255：recent NaN/壞值原 int() 崩潰；回退預設窗格。
+    recent_n = _sandbox_ui_int(recent, 50)
+    window = eval_records[-max(1, recent_n):]
     points = []
     for rec in window:
-        vs_old = rec.get("vs_old") or {}
-        vs_random = rec.get("vs_random") or {}
-        loss = rec.get("loss")
-        if loss is None or isinstance(loss, bool):
-            loss = None
-        else:
-            try:
-                loss = float(loss)
-                if not math.isfinite(loss):
-                    loss = None
-            except (TypeError, ValueError):
-                loss = None
+        # 線CM255/CS255 合併聯集：vs_old/vs_random 非 dict
+        # 原 .get 崩潰；勝率 bool/NaN/Inf/越界/壞字串一律經
+        # _eval_winrate 驗證（[0,1] 有限數字，CS 較嚴、涵蓋
+        # CM 的有限數字守衛），games 經 _eval_games，loss
+        # 經 _sandbox_ui_float 只採信有限數字、壞值明示 None，
+        # 不污染趨勢顯示與釘住檢測比對。
+        vs_old = rec.get("vs_old")
+        vs_old = vs_old if isinstance(vs_old, dict) else {}
+        vs_random = rec.get("vs_random")
         points.append({
             "time": rec.get("time"),
             "episodes": rec.get("episodes"),
-            "vs_old": vs_old.get("winrate"),
-            "vs_random": vs_random.get("winrate"),
-            "games": vs_old.get("games"),
-            "loss": loss,
+            "vs_old": _eval_winrate(vs_old),
+            "vs_random": _eval_winrate(vs_random),
+            "games": _eval_games(vs_old),
+            "loss": _sandbox_ui_float(rec.get("loss")),
         })
     # Step114 C：勝率釘住檢測（A 線 replay_query 已有，
     # UI 此前未接）；只對顯示窗格檢測，與曲線顯示一致。
@@ -3159,7 +3381,10 @@ def load_training_curve(base_dir=None, recent=50) -> dict:
     flat = None
     try:
         from replay_query import detect_flat_winrate
-        flat = detect_flat_winrate(window, key="vs_old")
+        # 線CM255：以已正規化點檢測，NaN 點不計入釘住判定。
+        flat = detect_flat_winrate(
+            [{"vs_old": {"winrate": p["vs_old"]}}
+             for p in points], key="vs_old")
     except Exception:
         flat = None
     match_records, match_bad = _read_jsonl(
@@ -3191,15 +3416,21 @@ def format_training_curve(curve: dict) -> str:
     加 loss 趨勢（有 loss 欄位的紀錄才顯示，舊紀錄顯示
     「無資料」）與勝率釘住警告（勝率完全平坦／釘住 50%
     時明確寫出警告文字，不只改顏色）。"""
-    curve = curve or {}
-    points = curve.get("eval_points") or []
-    match_recent = curve.get("match_recent") or {}
+    curve = curve if isinstance(curve, dict) else {}
+    # 線CM255：顯示層再正規化（呼叫端直傳 NaN/Inf/字串/
+    # bool 原印 nan% 或崩潰，loss NaN 原誤判「持平」）。
+    points = [p for p in (curve.get("eval_points") or [])
+              if isinstance(p, dict)]
+    match_recent = curve.get("match_recent")
+    match_recent = (match_recent
+                    if isinstance(match_recent, dict) else {})
     lines = []
     if not points:
         lines.append("訓練評估勝率趨勢：尚無 train_eval 紀錄"
                      "（跑訓練後會出現在這裡）")
     else:
-        old_rates = [p.get("vs_old") for p in points]
+        old_rates = [_sandbox_ui_float(p.get("vs_old"))
+                     for p in points]
         shown = " → ".join(
             "—" if v is None else f"{v * 100:.1f}%"
             for v in old_rates)
@@ -3210,7 +3441,8 @@ def format_training_curve(curve: dict) -> str:
         spark = _sparkline(old_rates)
         if spark:
             lines.append(f"  趨勢：{spark}")
-        random_rates = [p.get("vs_random") for p in points]
+        random_rates = [_sandbox_ui_float(p.get("vs_random"))
+                        for p in points]
         if any(v is not None for v in random_rates):
             shown_random = " → ".join(
                 "—" if v is None else f"{v * 100:.1f}%"
@@ -3218,10 +3450,11 @@ def format_training_curve(curve: dict) -> str:
             lines.append(f"  新 vs 隨機：{shown_random}")
         # Step114 C：勝率釘住警告——flat 檢測來自
         # load_training_curve（A 線 detect_flat_winrate）。
-        flat = curve.get("flat_winrate") or {}
+        flat = curve.get("flat_winrate")
+        flat = flat if isinstance(flat, dict) else {}
         if flat.get("flat"):
             count = flat.get("points")
-            value = flat.get("value")
+            value = _sandbox_ui_float(flat.get("value"))
             value_text = ("—" if value is None
                           else f"{value * 100:.1f}%")
             if flat.get("pinned_at_half"):
@@ -3236,8 +3469,9 @@ def format_training_curve(curve: dict) -> str:
                     "疑似未學到，請檢查訓練。")
         # Step114 C：loss 趨勢——只顯示有 loss 欄位的筆數；
         # 舊紀錄全無 loss 時明示「無資料」，不回補、不臆測。
-        losses = [p.get("loss") for p in points
-                  if p.get("loss") is not None]
+        losses = [v for v in
+                  (_sandbox_ui_float(p.get("loss"))
+                   for p in points) if v is not None]
         if losses:
             if len(losses) >= 2:
                 delta = losses[-1] - losses[0]
@@ -3257,11 +3491,11 @@ def format_training_curve(curve: dict) -> str:
                 "訓練 loss 趨勢：無資料"
                 "（此批評估紀錄無 loss 欄位，"
                 "Step114 前的舊紀錄皆如此）")
-    games = match_recent.get("games") or 0
-    if not games:
+    games = _sandbox_ui_int(match_recent.get("games"), 0)
+    if games <= 0:
         lines.append("最近 20 局對局勝率：尚無已判定對局紀錄")
     else:
-        wr = match_recent.get("winrate")
+        wr = _sandbox_ui_float(match_recent.get("winrate"))
         wr_text = ("—" if wr is None else f"{wr * 100:.1f}%")
         lines.append(
             f"最近 {games} 局對局勝率：{wr_text}"
@@ -3622,26 +3856,44 @@ REPLAY_DIALOG_MAX_SIZE = (2560, 1600)
 REPLAY_DIALOG_SETTINGS_KEY = "replayDialog/size"
 
 
-def clamp_replay_dialog_size(width, height,
+def clamp_replay_dialog_size(width, height, available=None,
                              max_width=None, max_height=None):
-    """彈窗尺寸夾在最小/最大之間（純函式，可單測）。"""
+    """彈窗尺寸夾限（純函式，可單測）：聯集 AV254/BA255。
+
+    下限 REPLAY_DIALOG_MIN_SIZE、上限 REPLAY_DIALOG_MAX_SIZE
+    （線AV254：保存尺寸無上限時換螢幕還原會溢出）。
+    max_width/max_height 為額外上限，夾限不低於最小尺寸
+    （AV254 語意）。available 為螢幕可用區邏輯像素（線BA255：
+    Qt 已除以 DPI 縮放，125%/150%/200% 皆同口徑）；可用區
+    小於最小尺寸時以可用區為準，不硬撐最小尺寸出界。
+    available 缺席/不合法時不套用該夾限。無法解析的尺寸
+    先退回預設值再套夾限（BA255 語意）。"""
     try:
         w, h = int(width), int(height)
     except Exception:
-        return REPLAY_DIALOG_DEFAULT_SIZE
-    cap_w = REPLAY_DIALOG_MAX_SIZE[0]
-    cap_h = REPLAY_DIALOG_MAX_SIZE[1]
+        w, h = REPLAY_DIALOG_DEFAULT_SIZE
+    w = min(max(REPLAY_DIALOG_MIN_SIZE[0], w),
+            REPLAY_DIALOG_MAX_SIZE[0])
+    h = min(max(REPLAY_DIALOG_MIN_SIZE[1], h),
+            REPLAY_DIALOG_MAX_SIZE[1])
     try:
         if max_width:
-            cap_w = min(cap_w, int(max_width))
+            w = min(w, max(REPLAY_DIALOG_MIN_SIZE[0],
+                           int(max_width)))
         if max_height:
-            cap_h = min(cap_h, int(max_height))
+            h = min(h, max(REPLAY_DIALOG_MIN_SIZE[1],
+                           int(max_height)))
     except Exception:
         pass
-    return (min(max(REPLAY_DIALOG_MIN_SIZE[0], w),
-                max(REPLAY_DIALOG_MIN_SIZE[0], cap_w)),
-            min(max(REPLAY_DIALOG_MIN_SIZE[1], h),
-                max(REPLAY_DIALOG_MIN_SIZE[1], cap_h)))
+    try:
+        aw, ah = int(available[0]), int(available[1])
+    except Exception:
+        return (w, h)
+    if aw > 0:
+        w = min(w, aw)
+    if ah > 0:
+        h = min(h, ah)
+    return (w, h)
 
 
 def parse_replay_dialog_size(value):
@@ -3667,6 +3919,43 @@ def parse_replay_dialog_size(value):
         return None
 
 
+# 線BA255：各戰場標籤 QSS 垂直 padding+border 合計（px，邏輯
+# 像素）。只作最小高下限的加項，字高部分改依實際 fontMetrics
+# 行距，DPI/字型替代（微軟正黑體行高較大）時不被固定列高裁切。
+REPLAY_LABEL_VERTICAL_PADDING = {
+    "leaderBar": 20, "leaderBarActive": 20, "leaderBarHit": 20,
+    "leaderBarHeal": 20, "boardAction": 20, "boardBanner": 20,
+    "boardEmpty": 36,
+}
+_REPLAY_CARD_PADDING = 16  # 卡片類 padding 6+6 / 4+4 + border
+
+
+def replay_label_min_height(text, line_spacing, object_name=None):
+    """戰場標籤最小高（純函式）：顯式行數×行距+垂直留白。
+
+    line_spacing 來自 QLabel.fontMetrics().lineSpacing()，已含
+    DPI 縮放與實際字型行高；不合法（<=0/非數）回 0 表示不設
+    下限，維持 Qt sizeHint。wordWrap 額外折行仍由 sizeHint/
+    heightForWidth 決定，本下限只防版面把列壓到文字以下。"""
+    try:
+        spacing = int(line_spacing)
+    except Exception:
+        return 0
+    if spacing <= 0:
+        return 0
+    lines = str(text or "").count("\n") + 1
+    name = str(object_name or "")
+    padding = REPLAY_LABEL_VERTICAL_PADDING.get(name)
+    if padding is None:
+        padding = (_REPLAY_CARD_PADDING
+                   if name.endswith(("Card", "CardReady",
+                                     "CardHighlight", "CardEvolve",
+                                     "CardChanged", "CardDrawn",
+                                     "emptySlot"))
+                   else 0)
+    return lines * spacing + padding
+
+
 class ReplayPlayerDialog(QDialog if QDialog is not None else object):
     """Step119/120 回放額外彈窗：可調大小戰場/手牌/訊息 + 自動播放。
 
@@ -3684,11 +3973,22 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
         self.speed = normalize_replay_speed(speed)
         self.playing = False
         self._timer = None
+        self._anim_gen = 0  # 線BI255：舊動畫影格取消世代
         try:
             self.setObjectName("replayDialog")
             self.setWindowTitle("對局回放（彈窗）")
-            # 線AJ254：固定尺寸/比例，禁用拖拉縮放
-            self.setFixedSize(*REPLAY_DIALOG_FIXED_SIZE)
+            # 線AJ254：固定尺寸/比例，禁用拖拉縮放（Nai 定版
+            # 1260x882、無滾輪、步進不跳），不還原保存尺寸。
+            # 線BA255：可用螢幕（高 DPI 縮放下邏輯可用區變小）
+            # 小於固定尺寸時，固定尺寸先夾進可用區，控制列
+            # 不出界被裁；仍為固定尺寸、不可拖拉。
+            _avail = self._available_size()
+            _fixed = clamp_replay_dialog_size(
+                *REPLAY_DIALOG_FIXED_SIZE, available=_avail)
+            if _fixed == REPLAY_DIALOG_FIXED_SIZE:
+                self.setFixedSize(*REPLAY_DIALOG_FIXED_SIZE)
+            else:
+                self.setFixedSize(*_fixed)
             self.setSizeGripEnabled(False)
         except Exception:
             pass
@@ -3773,6 +4073,19 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
             pass
         row.addWidget(self.speed_combo)
         self.position_label = QLabel("尚無回放")
+        # 線BI255：固定寬度保留，步數文字變化控制列不跳
+        try:
+            from sandbox_replay import (REPLAY_PLAY_BTN_MIN_WIDTH,
+                                        REPLAY_POSITION_MIN_WIDTH)
+            self.play_btn.setMinimumWidth(
+                REPLAY_PLAY_BTN_MIN_WIDTH)
+            self.position_label.setMinimumWidth(
+                REPLAY_POSITION_MIN_WIDTH)
+            self.prev_btn.setToolTip("上一步（←）")
+            self.play_btn.setToolTip("播放/暫停（空白鍵）")
+            self.next_btn.setToolTip("下一步（→）")
+        except Exception:
+            pass
         row.addWidget(self.position_label)
         self.close_btn = QPushButton("關閉")
         self.close_btn.clicked.connect(
@@ -3794,31 +4107,44 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
         except Exception:
             return None
 
+    def _available_size(self):
+        """所在螢幕可用區邏輯像素 (w, h)；取不到回 None。
+
+        線BA255：availableGeometry 已扣除工作列且為邏輯像素，
+        不同解析度/DPI 縮放（100-200%）皆可直接與彈窗尺寸比。"""
+        try:
+            screen = None
+            getter = getattr(self, "screen", None)
+            if callable(getter):
+                screen = getter()
+            if screen is None and QApplication is not None:
+                screen = QApplication.primaryScreen()
+            if screen is None:
+                return None
+            geo = screen.availableGeometry()
+            w, h = int(geo.width()), int(geo.height())
+            return (w, h) if w > 0 and h > 0 else None
+        except Exception:
+            return None
+
     def _restored_size(self):
+        avail = self._available_size()
         st = self._settings()
         if st is not None:
             try:
                 size = parse_replay_dialog_size(
                     st.value(REPLAY_DIALOG_SETTINGS_KEY))
                 if size is not None:
-                    # 線AV254：不超出目前螢幕可用區，避免還原
-                    # 後視窗溢出、捲軸出現與版面跳動。
-                    try:
-                        screen = QApplication.primaryScreen() \
-                            if QApplication is not None else None
-                        geo = screen.availableGeometry() \
-                            if screen is not None else None
-                        if geo is not None:
-                            return clamp_replay_dialog_size(
-                                size[0], size[1],
-                                max_width=geo.width(),
-                                max_height=geo.height())
-                    except Exception:
-                        pass
-                    return size
+                    # 線AV254：多形式解析（QSize/序列/字串/dict）
+                    # + 上限夾限；線BA255：再夾進所在螢幕可用區
+                    # （_available_size，含 DPI 邏輯像素），不超出
+                    # 目前螢幕、避免捲軸與版面跳動。
+                    return clamp_replay_dialog_size(
+                        size[0], size[1], available=avail)
             except Exception:
                 pass
-        return REPLAY_DIALOG_DEFAULT_SIZE
+        return clamp_replay_dialog_size(
+            *REPLAY_DIALOG_DEFAULT_SIZE, available=avail)
 
     def _save_size(self):
         st = self._settings()
@@ -3878,6 +4204,15 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
                     list(REPLAY_SPEEDS).index(self.speed))
         except Exception:
             pass
+        # 線BI255：播放中改倍速立即以新間隔重啟計時，
+        # 不等舊間隔（0.5x 時長達 2.2s）走完
+        if self.playing and self._timer is not None:
+            try:
+                from sandbox_replay import autoplay_interval_ms
+                self._timer.start(
+                    autoplay_interval_ms(self.speed))
+            except Exception:
+                pass
         return self.speed
 
     def step(self, delta):
@@ -3923,6 +4258,13 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
 
     def stop(self):
         self.playing = False
+        # 線BI255：取消未播完動畫影格，舊 singleShot 不得
+        # 在暫停/步進/關閉後覆蓋新畫面（畫面跳動根因之一）
+        self._anim_gen = self.__dict__.get("_anim_gen", 0) + 1
+        try:
+            self.panel._replay_anim_frame = None
+        except Exception:
+            pass
         timer = self._timer
         stop = getattr(timer, "stop", None)
         if callable(stop):
@@ -3950,9 +4292,14 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
             pass
         total = self._total()
         try:
-            self.position_label.setText(
-                "開局" if self.index < 0
-                else f"第 {self.index + 1}/{total} 步")
+            from sandbox_replay import replay_control_state
+            state = replay_control_state(self.index, total)
+            self.position_label.setText(state["position_text"])
+            # 線BI255：邊界停用步進鈕（開局無上一步/結局無
+            # 下一步），免按了只暫停播放卻無畫面回饋
+            self.prev_btn.setEnabled(state["prev_enabled"])
+            self.next_btn.setEnabled(state["next_enabled"])
+            self.play_btn.setEnabled(state["play_enabled"])
         except Exception:
             pass
         for widget, value in (
@@ -3967,9 +4314,14 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
             except Exception:
                 pass
         # 動畫影格（倍速縮放）；無 QTimer 直接定格
+        # 線BI255：世代標記，快速步進/暫停後舊影格直接丟棄
+        self._anim_gen = self.__dict__.get("_anim_gen", 0) + 1
+        gen = self._anim_gen
         frames = animation_frames(self.replay, self.index)
         if frames and QTimer is not None:
             def apply_frame(pos):
+                if gen != self._anim_gen:
+                    return
                 if pos >= len(frames):
                     self.panel._replay_anim_frame = None
                     return
@@ -3988,6 +4340,78 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
             except Exception:
                 self.panel._replay_anim_frame = None
         return view
+
+    def keyPressEvent(self, event=None):
+        """線BI255 快捷鍵：←/→ 步進、空白播放、Home/End
+        開局/結局、PgUp/PgDn ±10 步、+/- 倍速。焦點在明細
+        文字框/倍速下拉/進度滑桿時歸元件原生行為不劫持；
+        播放鈕聚焦時空白鍵由按鈕原生觸發，不會重複切換。"""
+        try:
+            from sandbox_replay import (next_replay_speed,
+                                        replay_shortcut_action)
+            key_map = {}
+            if Qt is not None:
+                key_map = {
+                    Qt.Key.Key_Left: "left",
+                    Qt.Key.Key_Right: "right",
+                    Qt.Key.Key_Space: "space",
+                    Qt.Key.Key_Home: "home",
+                    Qt.Key.Key_End: "end",
+                    Qt.Key.Key_PageUp: "pageup",
+                    Qt.Key.Key_PageDown: "pagedown",
+                    Qt.Key.Key_Plus: "plus",
+                    Qt.Key.Key_Equal: "equal",
+                    Qt.Key.Key_Minus: "minus",
+                }
+            focus = None
+            if QApplication is not None:
+                focus = QApplication.focusWidget()
+            focus_kind = None
+            for kind, cls in (("text", QTextEdit),
+                              ("text", QLineEdit),
+                              ("combo", QComboBox),
+                              ("slider", QSlider)):
+                if cls is not None and isinstance(focus, cls):
+                    focus_kind = kind
+                    break
+            action = replay_shortcut_action(
+                key_map.get(event.key()), focus_kind)
+            if action is None:
+                return super().keyPressEvent(event)
+            event.accept()
+            if action == "prev":
+                self.step(-1)
+            elif action == "next":
+                self.step(1)
+            elif action == "toggle":
+                self.toggle_play()
+            elif action == "start":
+                self.step(-10 ** 9)
+            elif action == "end":
+                self.step(10 ** 9)
+            elif action == "rewind10":
+                self.step(-10)
+            elif action == "ffwd10":
+                self.step(10)
+            elif action in ("speed_up", "speed_down"):
+                self.set_speed(next_replay_speed(
+                    self.speed,
+                    1 if action == "speed_up" else -1))
+                # 同步下拉顯示（set_speed 已同步主面板；
+                # 本彈窗下拉由主面板回寫路徑涵蓋不到時補上）
+                try:
+                    from sandbox_replay import REPLAY_SPEEDS
+                    self.speed_combo.blockSignals(True)
+                    self.speed_combo.setCurrentIndex(
+                        list(REPLAY_SPEEDS).index(self.speed))
+                    self.speed_combo.blockSignals(False)
+                except Exception:
+                    pass
+        except Exception:
+            try:
+                return super().keyPressEvent(event)
+            except Exception:
+                pass
 
     def closeEvent(self, event=None):
         """關閉停 timer，步數/倍速同步回主面板。"""
@@ -5822,35 +6246,23 @@ class ControlPanel(QWidget):
         sandbox_model_label = QLabel("訓練模型")
         sandbox_model_label.setObjectName("hintLabel")
         sandbox_model_row.addWidget(sandbox_model_label)
+        # 線CL255：改名/刪除/備份內建下拉清單每列，
+        # 移除外部舊刪除按鈕與備份名稱列（Nai：不好用）
         self.sandbox_model_combo = \
-            QComboBox() if QComboBox else None
+            _ModelComboBox() if QComboBox else None
         if self.sandbox_model_combo is not None:
             sandbox_model_row.addWidget(self.sandbox_model_combo)
+            self._wire_model_combo(
+                self.sandbox_model_combo, "sandbox")
             if hasattr(self.sandbox_model_combo,
                        "currentIndexChanged"):
                 self.sandbox_model_combo.currentIndexChanged.connect(
                     lambda _i=0:
                     self._on_sandbox_model_changed())
-        self.sandbox_model_delete_btn = QPushButton("刪除模型")
-        self.sandbox_model_delete_btn.clicked.connect(
-            lambda checked=False:
-            self._on_delete_sandbox_model())
-        self.sandbox_model_delete_btn.setEnabled(False)
-        sandbox_model_row.addWidget(
-            self.sandbox_model_delete_btn)
-        # Step130：沙盒也能自訂命名備份（助手頁已有，他找不到）
-        sandbox_model_row.addWidget(QLabel("備份名稱"))
-        self.sandbox_model_name_edit = QLineEdit()
-        self.sandbox_model_name_edit.setPlaceholderText(
-            "自訂名稱（空=自動時間命名）")
-        sandbox_model_row.addWidget(self.sandbox_model_name_edit)
-        self.sandbox_model_backup_btn = QPushButton("備份模型")
-        self.sandbox_model_backup_btn.clicked.connect(
-            lambda checked=False: self._on_backup_sandbox_model())
-        sandbox_model_row.addWidget(self.sandbox_model_backup_btn)
         self.sandbox_model_hint = QLabel(
             "選定後推演/回饋訓練用此權重，更新寫回此檔；"
-            "選備份檔訓練前自動備份")
+            "選備份檔訓練前自動備份。"
+            "點下拉清單每列可改名/刪除，底部可備份")
         self.sandbox_model_hint.setObjectName("hintLabel")
         sandbox_model_row.addWidget(self.sandbox_model_hint)
         header_layout.addLayout(sandbox_model_row)
@@ -6225,6 +6637,20 @@ class ControlPanel(QWidget):
         self._replay_anim_frame = None
         self.sandbox_replay_position_label = QLabel("尚無回放")
         self.sandbox_replay_position_label.setObjectName("hintLabel")
+        # 線BI255：固定寬度保留，播放/暫停與步數文字變化
+        # 時控制列不跳（快捷鍵在彈窗，內嵌不劫持全域鍵盤）
+        try:
+            from sandbox_replay import (REPLAY_PLAY_BTN_MIN_WIDTH,
+                                        REPLAY_POSITION_MIN_WIDTH)
+            self.sandbox_replay_play_btn.setMinimumWidth(
+                REPLAY_PLAY_BTN_MIN_WIDTH)
+            self.sandbox_replay_position_label.setMinimumWidth(
+                REPLAY_POSITION_MIN_WIDTH)
+            self.sandbox_replay_popup_btn.setToolTip(
+                "彈窗播放（彈窗內 ←/→ 步進、空白播放、"
+                "+/- 倍速）")
+        except Exception:
+            pass
         step_row.addWidget(self.sandbox_replay_position_label)
         layout.addLayout(step_row)
         # Step114 D（P1-4 跳至指定回合／P1-3 單局匯出）
@@ -6911,6 +7337,16 @@ class ControlPanel(QWidget):
             label.setWordWrap(True)
         except Exception:
             pass
+        try:
+            # 線BA255：最小高依實際字型行距（DPI/字型替代安全），
+            # 防固定列高/版面壓縮裁掉卡名第二行或體質行
+            _min_h = replay_label_min_height(
+                text, label.fontMetrics().lineSpacing(),
+                object_name)
+            if _min_h > 0:
+                label.setMinimumHeight(_min_h)
+        except Exception:
+            pass  # stub/舊 Qt 無 fontMetrics 時維持 sizeHint
         if tooltip:
             try:
                 label.setToolTip(tooltip)
@@ -7288,6 +7724,16 @@ class ControlPanel(QWidget):
                     combo.setText(f"倍速 {self._replay_speed:g}x")
                 except Exception:
                     pass
+        # 線BI255：播放中改倍速立即以新間隔重啟計時
+        if getattr(self, "_replay_autoplay", False):
+            timer = self.__dict__.get("_replay_timer")
+            if timer is not None:
+                try:
+                    from sandbox_replay import autoplay_interval_ms
+                    timer.start(autoplay_interval_ms(
+                        self._replay_speed))
+                except Exception:
+                    pass
         return self._replay_speed
 
     def _open_replay_popup(self):
@@ -7330,6 +7776,10 @@ class ControlPanel(QWidget):
     # -- Step76 回放動畫/自動播放 --------------------------------
     def _stop_replay_autoplay(self):
         self._replay_autoplay = False
+        # 線BI255：取消未播完動畫影格（舊 singleShot 覆蓋）
+        self._replay_anim_gen = self.__dict__.get(
+            "_replay_anim_gen", 0) + 1
+        self._replay_anim_frame = None
         timer = self.__dict__.get("_replay_timer")
         stop = getattr(timer, "stop", None)
         if callable(stop):
@@ -7402,11 +7852,17 @@ class ControlPanel(QWidget):
                                     scaled_animation_ms)
         frames = animation_frames(replay, index)
         self._replay_anim_frame = None
+        # 線BI255：世代標記，快速步進後舊影格丟棄不覆蓋
+        self._replay_anim_gen = self.__dict__.get(
+            "_replay_anim_gen", 0) + 1
+        gen = self._replay_anim_gen
         if not frames or QTimer is None:
             return frames
         view = replay_board_view(replay, index)
 
         def apply_frame(pos):
+            if gen != self.__dict__.get("_replay_anim_gen"):
+                return
             if pos >= len(frames):
                 self._replay_anim_frame = None
                 return
@@ -7454,8 +7910,32 @@ class ControlPanel(QWidget):
         self._play_step_animation(replay, index)
         if label is not None:
             total = len(replay.get("steps") or [])
-            label.setText("開局" if index < 0
-                          else f"第 {index + 1}/{total} 步")
+            try:
+                from sandbox_replay import replay_control_state
+                state = replay_control_state(index, total)
+                label.setText(state["position_text"])
+                # 線BI255：邊界停用步進鈕，免無回饋點擊
+                for name, enabled in (
+                        ("sandbox_replay_prev_btn",
+                         state["prev_enabled"]),
+                        ("sandbox_replay_start_btn",
+                         state["prev_enabled"]),
+                        ("sandbox_replay_rewind_btn",
+                         state["prev_enabled"]),
+                        ("sandbox_replay_next_btn",
+                         state["next_enabled"]),
+                        ("sandbox_replay_end_btn",
+                         state["next_enabled"]),
+                        ("sandbox_replay_ffwd_btn",
+                         state["next_enabled"]),
+                        ("sandbox_replay_play_btn",
+                         state["play_enabled"])):
+                    btn = getattr(self, name, None)
+                    if btn is not None:
+                        btn.setEnabled(enabled)
+            except Exception:
+                label.setText("開局" if index < 0
+                              else f"第 {index + 1}/{total} 步")
         self._update_replay_summary_box()
         self._update_replay_timeline_box()
         return text
@@ -7625,7 +8105,7 @@ class ControlPanel(QWidget):
         try:
             path = os.path.join(self.base_dir, "meta_decks",
                                 "meta_archetypes_draft.json")
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8-sig") as f:
                 data = _json.load(f)
             for lst in data.values():
                 for arch in lst or []:
@@ -8336,39 +8816,18 @@ class ControlPanel(QWidget):
         model_label = QLabel("模型參數")
         model_label.setObjectName("hintLabel")
         model_row.addWidget(model_label)
-        self.live_model_combo = QComboBox() if QComboBox else None
+        # 線CL255：改名/刪除/備份內建下拉清單每列，
+        # 移除外部舊刪除按鈕與備份名稱列（Nai：不好用）
+        self.live_model_combo = \
+            _ModelComboBox() if QComboBox else None
         if self.live_model_combo is not None:
             model_row.addWidget(self.live_model_combo)
-        self.live_model_delete_btn = QPushButton("刪除舊模型")
-        self.live_model_delete_btn.clicked.connect(
-            lambda checked=False: self._on_delete_live_model())
-        self.live_model_delete_btn.setEnabled(False)
-        if self.live_model_combo is not None and hasattr(
-                self.live_model_combo, "currentIndexChanged"):
-            self.live_model_combo.currentIndexChanged.connect(
-                lambda _i=0: self._update_live_model_delete_enabled())
-        model_row.addWidget(self.live_model_delete_btn)
-        self.live_model_hint = QLabel("")
+            self._wire_model_combo(self.live_model_combo, "live")
+        self.live_model_hint = QLabel(
+            "點下拉清單每列可改名/刪除，底部可備份")
         self.live_model_hint.setObjectName("hintLabel")
         model_row.addWidget(self.live_model_hint)
         layout.addLayout(model_row)
-        # Step127：自訂命名備份現役模型
-        backup_row = QHBoxLayout()
-        backup_label = QLabel("備份名稱")
-        backup_label.setObjectName("hintLabel")
-        backup_row.addWidget(backup_label)
-        self.live_model_name_edit = QLineEdit()
-        try:
-            self.live_model_name_edit.setPlaceholderText(
-                "自訂名稱（空=自動時間命名）")
-        except Exception:
-            pass
-        backup_row.addWidget(self.live_model_name_edit)
-        self.live_model_backup_btn = QPushButton("備份模型")
-        self.live_model_backup_btn.clicked.connect(
-            lambda checked=False: self._on_backup_live_model())
-        backup_row.addWidget(self.live_model_backup_btn)
-        layout.addLayout(backup_row)
         row = QHBoxLayout()
         self.live_start_btn = self._primary(
             QPushButton("開啟打牌助手"))
@@ -8465,71 +8924,254 @@ class ControlPanel(QWidget):
         self._update_live_model_delete_enabled()
         return options
 
-    def _update_live_model_delete_enabled(self):
-        btn = getattr(self, "live_model_delete_btn", None)
-        if btn is None:
-            return
-        path = self._selected_live_weights()
-        running = self._live_status().get("state") == "running"
-        protected = getattr(self, "_live_running_weights", None)
-        try:
-            from model_registry import is_deletable_backup
-            ok = bool(path) and is_deletable_backup(
-                path, self.base_dir) and not (
-                    running and protected and
-                    os.path.realpath(path) == os.path.realpath(protected))
-        except Exception:
-            ok = False
-        btn.setEnabled(ok)
+    # -- 線CL255：模型下拉清單內建改名/刪除/備份 -------------
+    def _wire_model_combo(self, combo, kind):
+        if combo is not None and hasattr(
+                combo, "set_model_menu_handlers"):
+            combo.set_model_menu_handlers(
+                rows_provider=lambda: self._model_rows(),
+                on_select=lambda path:
+                    self._on_model_row_select(kind, path),
+                on_rename=lambda path:
+                    self._on_rename_model(kind, path),
+                on_delete=lambda path:
+                    self._on_delete_model(kind, path),
+                on_backup=lambda:
+                    self._on_backup_model(kind))
 
-    def _on_delete_live_model(self):
-        """Step121：刪舊備份，確認顯示檔名/大小/時間。"""
-        path = self._selected_live_weights()
-        if not path:
-            self.live_model_hint.setText("未選取模型，無法刪除")
-            return {"ok": False, "error": "未選取"}
-        running = self._live_status().get("state") == "running"
-        protected = [getattr(self, "_live_running_weights", None)] \
-            if running else []
+    def _model_hint(self, kind):
+        return getattr(self, "sandbox_model_hint", None) \
+            if kind == "sandbox" else \
+            getattr(self, "live_model_hint", None)
+
+    def _set_model_hint(self, kind, text):
+        hint = self._model_hint(kind)
+        if hint is not None:
+            hint.setText(text)
+
+    def _protected_model_paths(self):
+        """運行中權重：沙盒選定（沙盒運行時）/助手使用中。"""
+        protected = []
         if self._sandbox_running():
             protected.append(self._selected_sandbox_weights())
+        if self._live_status().get("state") == "running":
+            protected.append(
+                getattr(self, "_live_running_weights", None))
+        return [x for x in protected if x]
+
+    def _model_rows(self):
+        try:
+            from model_registry import (
+                build_model_rows, list_model_options)
+            return build_model_rows(
+                list_model_options(self.base_dir), self.base_dir,
+                protected_paths=self._protected_model_paths())
+        except Exception:
+            return []
+
+    @staticmethod
+    def _set_combo_path(combo, path):
+        if combo is None or not path:
+            return False
+        try:
+            for i in range(combo.count()):
+                data = combo.itemData(i)
+                if data and os.path.realpath(data) == \
+                        os.path.realpath(path):
+                    combo.setCurrentIndex(i)
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _refresh_both_model_combos(self, kind):
+        # 來源頁先刷新（既有測試/行為順序），另一頁同步
+        if kind == "sandbox":
+            self._refresh_sandbox_model_combo()
+            self._refresh_live_model_combo()
+        else:
+            self._refresh_live_model_combo()
+            self._refresh_sandbox_model_combo()
+
+    def _on_model_row_select(self, kind, path):
+        combo = getattr(self, "sandbox_model_combo", None) \
+            if kind == "sandbox" else \
+            getattr(self, "live_model_combo", None)
+        if combo is None or not path:
+            return {"ok": False, "error": "未選取"}
+        if not self._set_combo_path(combo, path):
+            # 清單開啟後檔案已被改名/刪除：刷新後明示
+            self._refresh_both_model_combos(kind)
+            self._set_model_hint(kind, "模型清單已更新，請重新選擇")
+            return {"ok": False, "error": "清單已更新"}
+        return {"ok": True, "path": path}
+
+    def _ask_model_name(self, title, label, initial=""):
+        """彈命名輸入；回 (text, ok)。無對話框環境明示。"""
+        if QInputDialog is None:
+            return "", False
+        try:
+            text, ok = QInputDialog.getText(
+                self, title, label, text=initial)
+            return str(text or ""), bool(ok)
+        except Exception:
+            return "", False
+
+    def _on_rename_model(self, kind, path, new_name=None):
+        """清單每列「改名」：原地改名，不必先選取該列。"""
+        if not path:
+            self._set_model_hint(kind, "未選取模型，無法改名")
+            return {"ok": False, "error": "未選取"}
+        if new_name is None:
+            stem = os.path.basename(path)
+            if stem.lower().endswith(".pt"):
+                stem = stem[:-3]
+            new_name, ok = self._ask_model_name(
+                "改名模型", "新名稱（.pt 自動保留）", stem)
+            if not ok:
+                self._set_model_hint(kind, "已取消改名")
+                return {"ok": False, "cancelled": True}
+        try:
+            from model_registry import rename_model_backup
+            result = rename_model_backup(
+                path, new_name, self.base_dir,
+                protected_paths=self._protected_model_paths())
+        except Exception as e:
+            result = {"ok": False, "error": str(e)}
+        if result.get("ok"):
+            # 兩下拉同步；原本選著舊路徑者跟隨新路徑
+            live_sel = self._selected_live_weights()
+            self._refresh_both_model_combos(kind)
+            if live_sel and os.path.realpath(live_sel) == \
+                    os.path.realpath(path):
+                self._set_combo_path(
+                    getattr(self, "live_model_combo", None),
+                    result["path"])
+            self._set_model_hint(
+                kind, f"已改名為 {result.get('name', '')}")
+        else:
+            self._set_model_hint(
+                kind, result.get("error", "改名失敗"))
+        return result
+
+    def _on_delete_model(self, kind, path):
+        """清單每列「刪除」：不必先選取；保護沿用既有。
+
+        現役/運行中不可刪（registry + protected 雙重把關），
+        確認對話框顯示檔名/大小/時間；刪後兩下拉同步，
+        選取回退現役（沙盒 selected 由 _after_model_deleted
+        改回現役，助手下拉刷新後選第一列=現役）。
+        """
+        if not path:
+            self._set_model_hint(kind, "未選取模型，無法刪除")
+            return {"ok": False, "error": "未選取"}
+        protected = self._protected_model_paths()
+        if any(os.path.realpath(path) == os.path.realpath(x)
+               for x in protected):
+            msg = "使用中（運行中）模型不可刪除"
+            self._set_model_hint(kind, msg)
+            return {"ok": False, "error": msg}
         try:
             from model_registry import (delete_model_backup,
                                         describe_model_file,
                                         is_deletable_backup)
             if not is_deletable_backup(path, self.base_dir):
-                msg = "只能刪除 data/model_backups/ 的舊備份，現役不可刪"
-                self.live_model_hint.setText(msg)
+                msg = "只能刪除 data/model_backups/ 的備份，現役不可刪"
+                self._set_model_hint(kind, msg)
                 return {"ok": False, "error": msg}
             info = describe_model_file(path)
         except Exception as e:
             msg = f"無法讀取模型資訊：{e}"
-            self.live_model_hint.setText(msg)
+            self._set_model_hint(kind, msg)
             return {"ok": False, "error": msg}
+        # 外部刪除按鈕已移除；兩段式 fallback 用暫時按鈕承載
+        # armed 文字（真實 Qt 走 QMessageBox 確認對話框）
+        btn = getattr(self, f"{kind}_model_delete_btn", None)
+        if btn is None and QPushButton is not None:
+            try:
+                btn = QPushButton("刪除")
+            except Exception:
+                btn = None
         confirmed = self._confirm_step(
-            "刪除舊模型參數",
+            "刪除模型參數",
             f"確定刪除？此操作不可復原。\n檔名：{info['name']}\n"
             f"大小：{info['size_mb']} MB（{info['size_bytes']} bytes）\n"
             f"時間：{info['mtime']}",
-            "_live_model_delete_armed", self.live_model_delete_btn,
-            "再按一次確認刪除", "刪除舊模型")
+            f"_{kind}_model_delete_armed", btn,
+            "再按一次確認刪除", "刪除")
         if confirmed is None:
-            self.live_model_hint.setText(
-                f"待確認刪除 {info['name']}，再按一次確認")
+            self._set_model_hint(
+                kind, f"待確認刪除 {info['name']}，再按一次確認")
             return {"ok": False, "pending": True}
         if not confirmed:
-            self.live_model_hint.setText("已取消刪除")
+            self._set_model_hint(kind, "已取消刪除")
             return {"ok": False, "cancelled": True}
         result = delete_model_backup(
             path, self.base_dir, protected_paths=protected)
         if result.get("ok"):
             self._after_model_deleted(path)
-        self._refresh_live_model_combo()
-        self._refresh_sandbox_model_combo()
-        self.live_model_hint.setText(
-            f"已刪除 {result.get('name', '')}" if result.get("ok")
+        self._refresh_both_model_combos(kind)
+        self._set_model_hint(
+            kind,
+            f"已刪除 {result.get('name', '')}"
+            if result.get("ok")
             else result.get("error", "刪除失敗"))
         return result
+
+    def _on_backup_model(self, kind, name=None):
+        """清單底部「＋備份目前模型」：彈命名，空=自動時間。
+
+        沙盒頁備份選定模型、助手頁備份現役（沿用既有語意）。
+        """
+        if name is None:
+            name, ok = self._ask_model_name(
+                "備份模型", "備份名稱（空=自動時間命名）", "")
+            if not ok:
+                self._set_model_hint(kind, "已取消備份")
+                return {"ok": False, "cancelled": True}
+        try:
+            from model_registry import (
+                backup_current_model, backup_model_file,
+                current_weights_path)
+            if kind == "sandbox":
+                src = self._selected_sandbox_weights() or \
+                    current_weights_path(self.base_dir)
+                dst = backup_model_file(
+                    src, base_dir=self.base_dir, custom_name=name)
+            else:
+                dst = backup_current_model(
+                    self.base_dir, custom_name=name)
+        except Exception as e:
+            self._set_model_hint(kind, f"備份失敗：{e}")
+            return {"ok": False, "error": str(e)}
+        if not dst:
+            self._set_model_hint(kind, "尚無模型可備份")
+            return {"ok": False, "error": "尚無模型"}
+        self._refresh_both_model_combos(kind)
+        self._set_model_hint(
+            kind, f"已備份 {os.path.basename(dst)}")
+        return {"ok": True, "path": dst}
+
+    # 既有入口保留（舊測試/外部呼叫相容）：預設作用於選定列
+    def _on_delete_live_model(self, path=None):
+        return self._on_delete_model(
+            "live", path or self._selected_live_weights())
+
+    def _on_delete_sandbox_model(self, path=None):
+        return self._on_delete_model(
+            "sandbox", path or self._selected_sandbox_weights())
+
+    def _on_backup_live_model(self, name=None):
+        if name is None:
+            edit = getattr(self, "live_model_name_edit", None)
+            name = edit.text() if edit is not None else None
+        return self._on_backup_model("live", name)
+
+    def _on_backup_sandbox_model(self, name=None):
+        if name is None:
+            edit = getattr(self, "sandbox_model_name_edit", None)
+            name = edit.text() if edit is not None else None
+        return self._on_backup_model("sandbox", name)
 
     def _sandbox_running(self):
         t = getattr(self, "_sandbox_thread", None)
@@ -8539,10 +9181,22 @@ class ControlPanel(QWidget):
         """Step128：刪的是沙盒選定模型時改回現役。"""
         try:
             from model_registry import (
-                current_weights_path,
-                load_sandbox_selected_model,
+                SANDBOX_SELECTED_REL, current_weights_path,
                 save_sandbox_selected_model)
-            selected = load_sandbox_selected_model(self.base_dir)
+            # 刪後檔案不存在，load 會回退現役比對不到；
+            # 讀原始記錄，指向被刪檔時改回現役（防同名新
+            # 備份日後讓舊選取復活）
+            selected = None
+            try:
+                with open(os.path.join(
+                        self.base_dir, SANDBOX_SELECTED_REL),
+                        encoding="utf-8") as f:
+                    stored = json.load(f).get("weights_path")
+                if stored:
+                    selected = stored if os.path.isabs(stored) \
+                        else os.path.join(self.base_dir, stored)
+            except Exception:
+                selected = None
             if selected and os.path.realpath(selected) == \
                     os.path.realpath(path):
                 save_sandbox_selected_model(
@@ -8551,125 +9205,27 @@ class ControlPanel(QWidget):
         except Exception:
             pass
 
+    def _update_live_model_delete_enabled(self):
+        # 外部按鈕已移除（CL255）；保留供舊呼叫，btn 缺席即略過
+        btn = getattr(self, "live_model_delete_btn", None)
+        if btn is None:
+            return
+        path = self._selected_live_weights()
+        ok = bool(path) and any(
+            os.path.realpath(r["path"]) == os.path.realpath(path)
+            and r["can_delete"] for r in self._model_rows())
+        btn.setEnabled(ok)
+
     def _update_sandbox_model_delete_enabled(self):
         btn = getattr(self, "sandbox_model_delete_btn", None)
         if btn is None:
             return
         path = self._selected_sandbox_weights()
-        try:
-            from model_registry import is_deletable_backup
-            ok = bool(path) and is_deletable_backup(
-                path, self.base_dir) and not (
-                    self._sandbox_running()) and not (
-                    self._live_status().get("state") == "running"
-                    and getattr(self, "_live_running_weights", None)
-                    and os.path.realpath(path) == os.path.realpath(
-                        self._live_running_weights))
-        except Exception:
-            ok = False
+        ok = bool(path) and any(
+            os.path.realpath(r["path"]) == os.path.realpath(path)
+            and r["can_delete"] for r in self._model_rows())
         btn.setEnabled(ok)
 
-    def _on_delete_sandbox_model(self):
-        """Step128：沙盒頁刪備份（含自訂命名），確認後刪。"""
-        path = self._selected_sandbox_weights()
-        hint = self.sandbox_model_hint
-        if not path:
-            hint.setText("未選取模型，無法刪除")
-            return {"ok": False, "error": "未選取"}
-        if self._sandbox_running():
-            hint.setText("沙盒運行中不可刪除選定模型")
-            return {"ok": False, "error": "沙盒運行中"}
-        protected = []
-        if self._live_status().get("state") == "running":
-            protected.append(
-                getattr(self, "_live_running_weights", None))
-        try:
-            from model_registry import (delete_model_backup,
-                                        describe_model_file,
-                                        is_deletable_backup)
-            if not is_deletable_backup(path, self.base_dir):
-                msg = "只能刪除備份模型，現役不可刪"
-                hint.setText(msg)
-                return {"ok": False, "error": msg}
-            info = describe_model_file(path)
-        except Exception as e:
-            hint.setText(f"無法讀取模型資訊：{e}")
-            return {"ok": False, "error": str(e)}
-        confirmed = self._confirm_step(
-            "刪除模型參數",
-            f"確定刪除？此操作不可復原。\n檔名：{info['name']}\n"
-            f"大小：{info['size_mb']} MB（{info['size_bytes']} bytes）\n"
-            f"時間：{info['mtime']}",
-            "_sandbox_model_delete_armed",
-            self.sandbox_model_delete_btn,
-            "再按一次確認刪除", "刪除模型")
-        if confirmed is None:
-            hint.setText(f"待確認刪除 {info['name']}，再按一次確認")
-            return {"ok": False, "pending": True}
-        if not confirmed:
-            hint.setText("已取消刪除")
-            return {"ok": False, "cancelled": True}
-        result = delete_model_backup(
-            path, self.base_dir, protected_paths=protected)
-        if result.get("ok"):
-            self._after_model_deleted(path)
-        self._refresh_sandbox_model_combo()
-        self._refresh_live_model_combo()
-        hint.setText(
-            f"已刪除 {result.get('name', '')}"
-            if result.get("ok")
-            else result.get("error", "刪除失敗"))
-        return result
-
-    def _on_backup_live_model(self):
-        """Step127：自訂/自動命名備份現役模型。"""
-        edit = getattr(self, "live_model_name_edit", None)
-        name = edit.text() if edit is not None else ""
-        try:
-            from model_registry import backup_current_model
-            dst = backup_current_model(
-                self.base_dir, custom_name=name)
-        except Exception as e:
-            self.live_model_hint.setText(f"備份失敗：{e}")
-            return {"ok": False, "error": str(e)}
-        if not dst:
-            self.live_model_hint.setText(
-                "尚無現役模型可備份")
-            return {"ok": False, "error": "尚無現役模型"}
-        self._refresh_live_model_combo()
-        self._refresh_sandbox_model_combo()
-        self.live_model_hint.setText(
-            f"已備份 {os.path.basename(dst)}")
-        return {"ok": True, "path": dst}
-
-    def _on_backup_sandbox_model(self):
-        """Step130：自訂命名備份沙盒選定模型。"""
-        combo = getattr(self, "sandbox_model_combo", None)
-        src = None
-        if combo is not None:
-            try:
-                src = combo.currentData()
-            except Exception:
-                src = None
-        edit = getattr(self, "sandbox_model_name_edit", None)
-        name = edit.text() if edit is not None else ""
-        try:
-            from model_registry import (
-                backup_model_file, current_weights_path)
-            dst = backup_model_file(
-                src or current_weights_path(self.base_dir),
-                base_dir=self.base_dir, custom_name=name)
-        except Exception as e:
-            self.sandbox_model_hint.setText(f"備份失敗：{e}")
-            return {"ok": False, "error": str(e)}
-        if not dst:
-            self.sandbox_model_hint.setText("尚無模型可備份")
-            return {"ok": False, "error": "尚無模型"}
-        self._refresh_sandbox_model_combo()
-        self._refresh_live_model_combo()
-        self.sandbox_model_hint.setText(
-            f"已備份 {os.path.basename(dst)}")
-        return {"ok": True, "path": dst}
 
     def _refresh_sandbox_model_combo(self):
         combo = getattr(self, "sandbox_model_combo", None)

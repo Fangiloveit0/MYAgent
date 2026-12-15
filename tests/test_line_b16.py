@@ -15,7 +15,8 @@ class TestB16(unittest.TestCase):
     def test_self_play(self):
         self.assertEqual(trig("自己使用法術時，抽1張牌。"), ["spell_played"])
         self.assertEqual(trig("自己使用卡片時，抽1張牌。"), ["card_played"])
-        self.assertEqual(trig("敵方使用法術時，抽1張牌。"), ["unsupported"])
+        self.assertEqual(trig("敵方使用法術時，抽1張牌。"),
+                         ["opp_spell_played"])  # BG255 已建模
     def test_leader_healed(self):
         self.assertEqual(trig("自己的主戰者回復生命時，抽1張牌。"), ["leader_healed"])
         self.assertEqual(trig("敵方主戰者回復生命時，抽1張牌。"), ["unsupported"])

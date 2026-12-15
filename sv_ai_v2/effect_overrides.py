@@ -55,7 +55,7 @@ def load_overrides(path=None) -> list:
     if path == OVERRIDES_PATH and _cache["mtime"] == mtime \
             and _cache["entries"] is not None:
         return copy.deepcopy(_cache["entries"])
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:
         raw = json.load(f)
     entries = raw.get("overrides") if isinstance(raw, dict) else raw
     if not isinstance(entries, list):
@@ -216,7 +216,7 @@ def core_card_names(meta_dir=None) -> dict:
             continue
         deck = fname[:-4]
         with open(os.path.join(meta_dir, fname),
-                  encoding="utf-8") as f:
+                  encoding="utf-8-sig") as f:
             for line in f:
                 m = re.match(r"(.+?)\s+x\d+\s*$", line.strip())
                 if m:

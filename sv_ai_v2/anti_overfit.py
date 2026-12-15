@@ -312,7 +312,7 @@ def summarize_validation(records) -> dict:
                 continue
             try:
                 v = float(r.get(key))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             if math.isfinite(v):
                 vals.append(v)
@@ -343,10 +343,19 @@ def format_validation_detail(summary) -> str:
             f"{summary['first_wins']}/{summary['first_games']}勝、"
             f"後手{summary['second_wins']}/"
             f"{summary['second_games']}勝")
-    if summary.get("avg_turn") is not None:
-        text += f"，平均終局回合{summary['avg_turn']:.1f}"
-    if summary.get("avg_hp_diff") is not None:
-        text += f"，平均血量差{summary['avg_hp_diff']:+.1f}"
+    # 線CM255：摘要經 JSON 往返可帶 NaN/Inf/字串，原印
+    # nan/+inf 或崩潰；只顯示有限平均，壞值略過不捏造。
+    for key, label, spec in (("avg_turn", "平均終局回合", ".1f"),
+                             ("avg_hp_diff", "平均血量差", "+.1f")):
+        value = summary.get(key)
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(number):
+            text += f"，{label}{number:{spec}}"
     if summary.get("degenerate"):
         text += ("，警告：驗證退化（和局率或座位勝率飽和，"
                  "勝率被鎖死不具判別力），本次不計早停、"
@@ -499,10 +508,17 @@ def format_anti_overfit_summary(info) -> str:
             f"最佳 {pct(validation.get('best_winrate'))}"
             f"（ep{validation.get('best_episode')}）、"
             f"最後 {pct(validation.get('last_winrate'))}")
-        if indicators.get("generalization_gap") is not None:
-            parts.append(
-                f"泛化差距（訓練-驗證）"
-                f"{indicators['generalization_gap'] * 100:+.1f}%")
+        # 線CM255：gap NaN 原印 +nan%、字串崩潰；有限才顯示。
+        _gap = indicators.get("generalization_gap")
+        if _gap is not None and not isinstance(_gap, bool):
+            try:
+                _gap_f = float(_gap)
+            except (TypeError, ValueError, OverflowError):
+                _gap_f = None
+            if _gap_f is not None and math.isfinite(_gap_f):
+                parts.append(
+                    f"泛化差距（訓練-驗證）"
+                    f"{_gap_f * 100:+.1f}%")
         if validation.get("stopped"):
             parts.append(
                 f"已早停（連續{validation.get('bad_count')}次"

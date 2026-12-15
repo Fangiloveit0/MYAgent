@@ -35,7 +35,8 @@ class TestH9(unittest.TestCase):
         c.amulet_entities[0][0]["card"]["countdown"]=99
         c.pending_act[0][0]["cost"]=99
         c.emblems[0][0]["effects_v2"]["keywords"]=["storm"]
-        c.graveyard_cards[0][0]["atk"]=99
+        # 線CG255：池條目共享不可變、list 獨立
+        c.graveyard_cards[0].append({"name":"x"})
         self.assertEqual(env.hands[0][0]["keywords"],["ward"])
         self.assertEqual(
             env.hands[0][0]["effects_v2"]["keywords"],["ward"])
@@ -45,7 +46,7 @@ class TestH9(unittest.TestCase):
             env.amulet_entities[0][0]["card"]["countdown"],3)
         self.assertEqual(env.pending_act[0][0]["cost"],2)
         self.assertNotIn("keywords",env.emblems[0][0]["effects_v2"])
-        self.assertEqual(env.graveyard_cards[0][0]["atk"],1)
+        self.assertEqual(len(env.graveyard_cards[0]),1)
 
     def test_clone_identity_preserved(self):
         env=_env();c=env.clone()

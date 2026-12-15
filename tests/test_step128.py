@@ -98,11 +98,11 @@ class T(unittest.TestCase):
         src = open(os.path.join(
             ROOT, "sv_ai_v2", "control_panel.py"),
             encoding="utf-8").read()
-        self.assertIn('QPushButton("刪除模型")', src)
+        # 線CL255：刪除內建下拉清單每列，外部按鈕已移除
+        self.assertIn("_ModelComboBox", src)
         self.assertIn("_on_delete_sandbox_model", src)
-        self.assertIn("sandbox_model_row.addWidget(\n"
-                      "            self.sandbox_model_delete_btn)",
-                      src)
+        self.assertIn("_on_delete_model", src)
+        self.assertNotIn('QPushButton("刪除模型")', src)
 
 
 if __name__ == "__main__":

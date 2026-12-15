@@ -10,13 +10,14 @@ import glob
 import json
 import os
 import re
-import shutil
 import time
 
 try:
     from config import BASE_DIR as _CONFIG_BASE_DIR
 except Exception:
     _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+from io_utils import copy_file_unique
 
 CURRENT_REL = os.path.join("data", "sv_eval_model_v2.pt")
 BACKUP_DIR_REL = os.path.join("data", "model_backups")
@@ -59,7 +60,14 @@ def sanitize_custom_name(name):
     if _ILLEGAL_NAME_RE.search(text) or text in (".", ".."):
         raise ValueError(
             "模型名稱不可含路徑或非法字元 < > : \" / \\ | ? *")
-    return text[:60].strip(" .") or None
+    text = text[:60].strip(" .") or None
+    # 線CL255：Windows 保留裝置名不可作檔名（改名/備份共用）
+    if text and text.split(".")[0].upper() in (
+            {"CON", "PRN", "AUX", "NUL"}
+            | {f"COM{i}" for i in range(1, 10)}
+            | {f"LPT{i}" for i in range(1, 10)}):
+        raise ValueError("模型名稱不可用 Windows 保留字")
+    return text
 
 
 def backup_model_file(src, base_dir=None, now=None,
@@ -69,29 +77,30 @@ def backup_model_file(src, base_dir=None, now=None,
                        and os.path.getsize(src) > 0):
         return None
     custom = sanitize_custom_name(custom_name)
+    created = time.time() if now is None else now
     stamp = time.strftime("%Y%m%d_%H%M%S",
-                          time.localtime(now))
+                          time.localtime(created))
     prefix = custom or "sv_eval_model_v2"
     os.makedirs(backup_dir(base_dir), exist_ok=True)
-    dst = os.path.join(backup_dir(base_dir),
-                       f"{prefix}_{stamp}.pt")
-    seq = 2
-    while os.path.exists(dst):
-        dst = os.path.join(backup_dir(base_dir),
-                           f"{prefix}_{stamp}_{seq}.pt")
-        seq += 1
-    # 模型線H2：tmp 複製後原子改名，中斷不留半份備份
-    # 被清單當完整權重選用。
-    tmp = dst + ".tmp"
+    directory = backup_dir(base_dir)
+
+    def candidate(seq):
+        suffix = "" if seq == 1 else f"_{seq}"
+        return os.path.join(
+            directory, f"{prefix}_{stamp}{suffix}.pt")
+
+    # 線CT255：唯一 tmp 複製 + 原子搶名落檔。同秒同名
+    # 並發備份各自拿到序號名，不共用 tmp、不互相覆寫；
+    # 中斷不留半份備份被清單當完整權重選用。
+    dst = copy_file_unique(src, candidate)
+    # 線CQ255：copy2 保留來源 mtime，新備份會被清單
+    # 依 mtime 排到最舊、刪除確認時間也誤示來源時間；
+    # 落檔後 mtime 改記備份建立時間（與檔名時間戳一致，
+    # CL 改名後無時間戳時排序/顯示改依此 mtime）。
     try:
-        shutil.copy2(src, tmp)
-        os.replace(tmp, dst)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+        os.utime(dst, (created, created))
+    except OSError:
+        pass
     return dst
 
 
@@ -131,7 +140,7 @@ def load_sandbox_selected_model(base_dir=None):
     base = _base(base_dir)
     try:
         with open(os.path.join(base, SANDBOX_SELECTED_REL),
-                  encoding="utf-8") as f:
+                  encoding="utf-8-sig") as f:
             stored = json.load(f).get("weights_path")
     except Exception:
         stored = None
@@ -162,33 +171,103 @@ def prepare_sandbox_training_weights(path=None, base_dir=None,
     return {"weights_path": target, "pre_backup": pre}
 
 
+# 線CQ255：備份檔名內嵌時間戳（自訂/自動 _YYYYMMDD_HHMMSS[_序]、
+# 舊慣例 .bak-YYYYMMDD-HHMMSS[-序]）。舊備份 mtime 是 copy2
+# 保留的來源時間、不可靠，排序以檔名時間戳為準。
+_NAME_STAMP_RE = re.compile(
+    r"(?:_|\.bak-)(\d{8})[_-](\d{6})(?:[_-](\d+))?"
+    r"(?:\.pt)?$")
+
+
+def _name_stamp(path):
+    """回 (epoch, seq) 或 None；日期非法回 None 改用 mtime。"""
+    m = _NAME_STAMP_RE.search(os.path.basename(path))
+    if not m:
+        return None
+    try:
+        epoch = time.mktime(time.strptime(
+            m.group(1) + m.group(2), "%Y%m%d%H%M%S"))
+    except (ValueError, OverflowError, OSError):
+        return None
+    return epoch, int(m.group(3) or 1)
+
+
+def _format_size(size_bytes):
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    if size_bytes < 1048576:
+        return f"{size_bytes / 1024:.1f} KB"
+    return f"{size_bytes / 1048576:.1f} MB"
+
+
+def _option(path, is_current, st):
+    stamp = None if is_current else _name_stamp(path)
+    shown = stamp[0] if stamp else st.st_mtime
+    when = time.strftime("%Y-%m-%d %H:%M",
+                         time.localtime(shown))
+    size = _format_size(st.st_size)
+    if is_current:
+        label = f"現役模型（sv_eval_model_v2.pt · {when} · {size}）"
+    else:
+        label = (f"備份 {os.path.basename(path)}"
+                 f"（{when} · {size}）")
+    return {"label": label, "path": path,
+            "is_current": is_current,
+            "size_bytes": st.st_size,
+            "size_mb": round(st.st_size / 1048576, 2),
+            "mtime": time.strftime(
+                "%Y-%m-%d %H:%M:%S",
+                time.localtime(st.st_mtime)),
+            "_sort_time": shown,
+            "_sort_seq": stamp[1] if stamp else 1}
+
+
 def list_model_options(base_dir=None):
-    """[{label,path,is_current}]：現役在前，備份新到舊。"""
+    """[{label,path,is_current,size_bytes,size_mb,mtime}]。
+
+    現役在前，備份新到舊：以檔名內嵌時間戳排序（舊備份
+    mtime 為來源時間不可靠），無時間戳者用 mtime；同秒
+    序號大者在前，再以檔名定序（不依 glob 順序）。
+    label 附日期與大小供下拉清單辨識。檔案於列舉中被刪
+    （stat 失敗）跳過不崩；symlink 指向現役/已列備份去重。
+    """
     base = _base(base_dir)
     options = []
     cur = current_weights_path(base)
-    if os.path.isfile(cur) and os.path.getsize(cur) > 0:
-        options.append({"label": "現役模型（sv_eval_model_v2.pt）",
-                        "path": cur, "is_current": True})
+    seen = {os.path.normcase(os.path.realpath(cur))}
+    try:
+        st = os.stat(cur)
+    except OSError:
+        st = None
+    if st is not None and os.path.isfile(cur) and st.st_size > 0:
+        options.append(_option(cur, True, st))
     patterns = [os.path.join(backup_dir(base), "*.pt"),
                 os.path.join(base, "data",
                              "sv_eval_model_v2.bak-*.pt"),
                 os.path.join(base, "data",
                              "sv_eval_model_v2.pt.bak-*")]
-    seen = {os.path.abspath(cur)}
     backups = []
     for pat in patterns:
         for path in glob.glob(pat):
-            ap = os.path.abspath(path)
-            if ap in seen or not os.path.isfile(path) \
-                    or os.path.getsize(path) <= 0:
+            key = os.path.normcase(os.path.realpath(path))
+            if key in seen:
                 continue
-            seen.add(ap)
-            backups.append(path)
-    backups.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-    for path in backups:
-        options.append({"label": f"備份 {os.path.basename(path)}",
-                        "path": path, "is_current": False})
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if not os.path.isfile(path) or st.st_size <= 0:
+                continue
+            seen.add(key)
+            backups.append(_option(path, False, st))
+    backups.sort(key=lambda o: os.path.basename(
+        o["path"]).casefold())
+    backups.sort(key=lambda o: (o["_sort_time"],
+                                o["_sort_seq"]),
+                 reverse=True)
+    options.extend(backups)
+    for opt in options:
+        del opt["_sort_time"], opt["_sort_seq"]
     return options
 
 
@@ -198,12 +277,14 @@ def format_model_options(options):
     return "\n".join(o["label"] for o in options)
 
 
-_BACKUP_NAME_RE = re.compile(
-    r"^.+_\d{8}_\d{6}(?:_\d+)?\.pt$")
-
-
 def is_deletable_backup(path, base_dir=None):
-    """Step121：僅 data/model_backups/ 時間命名備份可刪。"""
+    """Step121/CL255：data/model_backups/ 內 .pt 備份可刪/改名。
+
+    CL255 改名後檔名不再帶時間後綴，故資格由「時間命名」
+    放寬為備份目錄直屬 .pt（清單本就列出此類檔）；現役在
+    data/ 不在此目錄、路徑穿越 realpath 後目錄不符、symlink
+    一律拒絕，保護不變。
+    """
     if not path:
         return False
     try:
@@ -211,8 +292,10 @@ def is_deletable_backup(path, base_dir=None):
         target = os.path.realpath(path)
     except Exception:
         return False
+    name = os.path.basename(target)
     return (os.path.dirname(target) == root
-            and bool(_BACKUP_NAME_RE.match(os.path.basename(target)))
+            and name.lower().endswith(".pt")
+            and bool(name[:-3].strip(" ."))
             and not os.path.islink(path))
 
 
@@ -236,10 +319,133 @@ def delete_model_backup(path, base_dir=None, protected_paths=()):
         return {"ok": False, "error": "不可刪除現役或使用中的模型"}
     if not is_deletable_backup(path, base_dir):
         return {"ok": False,
-                "error": "只能刪除 data/model_backups/ 的備份（時間/自訂命名）"}
+                "error": "只能刪除 data/model_backups/ 的備份模型"}
     info = describe_model_file(path)
     try:
         os.remove(target)
     except OSError as e:
         return {"ok": False, "error": f"刪除失敗：{e}", **info}
     return {"ok": True, **info}
+
+
+def rename_model_backup(path, new_name, base_dir=None,
+                        protected_paths=()):
+    """線CL255：原地改名備份模型（下拉清單「改名」）。
+
+    僅 data/model_backups/ 直屬 .pt 可改（現役/舊 .bak-*/
+    穿越/symlink 拒絕）；名稱經 sanitize_custom_name 清洗
+    （非法字元/保留字拒絕明示、不默默改名），保留 .pt；
+    重名（含大小寫不分）拒絕明示不加序號；改名的是沙盒
+    選定模型時同步更新 selected 記錄指向新路徑。
+    回 {ok, path, name, old_name} 或 {ok:False, error}。
+    """
+    if not path or not os.path.isfile(path):
+        return {"ok": False, "error": "檔案不存在或未選取"}
+    target = os.path.realpath(path)
+    protected = {os.path.realpath(current_weights_path(base_dir))}
+    protected.update(os.path.realpath(x) for x in protected_paths if x)
+    if target in protected:
+        return {"ok": False, "error": "不可改名現役或使用中的模型"}
+    if not is_deletable_backup(path, base_dir):
+        return {"ok": False,
+                "error": "只能改名 data/model_backups/ 的備份模型"}
+    try:
+        clean = sanitize_custom_name(new_name)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    if not clean:
+        return {"ok": False, "error": "模型名稱不可空白"}
+    dst = os.path.join(backup_dir(base_dir), clean + ".pt")
+    old_name = os.path.basename(target)
+    if os.path.realpath(dst) == target:
+        return {"ok": True, "path": target, "name": old_name,
+                "old_name": old_name, "unchanged": True}
+    # 重名檢查大小寫不分（Windows 檔案系統語意）
+    try:
+        existing = {n.lower() for n in
+                    os.listdir(backup_dir(base_dir))}
+    except OSError:
+        existing = set()
+    case_only = (clean + ".pt").lower() == old_name.lower()
+    if not case_only and ((clean + ".pt").lower() in existing
+                          or os.path.exists(dst)):
+        return {"ok": False,
+                "error": f"已有同名模型 {clean}.pt，請換一個名稱"}
+    # 沙盒選定原始記錄（改名後舊路徑不存在，load 會回退
+    # 現役比對不到，必須改名前先讀）
+    selected_raw = None
+    try:
+        with open(os.path.join(_base(base_dir),
+                               SANDBOX_SELECTED_REL),
+                  encoding="utf-8") as f:
+            stored = json.load(f).get("weights_path")
+        if stored:
+            selected_raw = stored if os.path.isabs(stored) else \
+                os.path.join(_base(base_dir), stored)
+    except Exception:
+        selected_raw = None
+    try:
+        if case_only:
+            # 僅大小寫變更：經暫名中轉（Windows 直接改可能無效）
+            tmp = dst + ".rename-tmp"
+            os.rename(target, tmp)
+            os.rename(tmp, dst)
+        else:
+            os.rename(target, dst)
+    except OSError as e:
+        return {"ok": False, "error": f"改名失敗：{e}"}
+    # 線CQ255/CL255 相容：改名後檔名無時間戳，清單排序/
+    # 顯示改依 mtime；舊備份 mtime 是 copy2 保留的來源
+    # 時間不可靠，故把原檔名時間戳寫回 mtime，改名前後
+    # 排序位置與顯示日期不跳動（無時間戳者保留原 mtime，
+    # 新備份 mtime 本就是備份建立時間）。
+    stamp = _name_stamp(target)
+    if stamp:
+        try:
+            os.utime(dst, (stamp[0], stamp[0]))
+        except OSError:
+            pass
+    if selected_raw and \
+            os.path.realpath(selected_raw) == target:
+        try:
+            save_sandbox_selected_model(dst, base_dir)
+        except Exception:
+            pass
+    return {"ok": True, "path": dst, "name": clean + ".pt",
+            "old_name": old_name}
+
+
+def build_model_rows(options, base_dir=None, protected_paths=()):
+    """線CL255：下拉清單列資料（純函式，Qt stub 可測）。
+
+    options=list_model_options 輸出；protected_paths=運行中
+    權重（沙盒選定/助手使用中）。每列附 can_rename/
+    can_delete 與不可操作原因（按鈕 tooltip/明示用）。
+    """
+    protected = {os.path.realpath(x) for x in protected_paths if x}
+    rows = []
+    for opt in options or []:
+        if not isinstance(opt, dict) or not opt.get("path"):
+            continue
+        path = opt["path"]
+        is_current = bool(opt.get("is_current"))
+        in_use = os.path.realpath(path) in protected
+        eligible = is_deletable_backup(path, base_dir)
+        can = bool(eligible and not is_current and not in_use)
+        if is_current:
+            reason = "現役模型不可改名/刪除"
+        elif in_use:
+            reason = "使用中（運行中）不可改名/刪除"
+        elif not eligible:
+            reason = "僅 data/model_backups/ 的備份可改名/刪除"
+        else:
+            reason = ""
+        rows.append({
+            "label": opt.get("label") or os.path.basename(path),
+            "path": path,
+            "is_current": is_current,
+            "can_rename": can,
+            "can_delete": can,
+            "reason": reason,
+        })
+    return rows

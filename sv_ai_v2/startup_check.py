@@ -166,7 +166,7 @@ def first_run_guide(results: list = None, frozen=None,
 def _load_json(path):
     """讀 JSON；不存在/損壞回 None。"""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             return json.load(f)
     except (OSError, ValueError):
         return None

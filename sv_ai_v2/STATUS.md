@@ -434,3 +434,9 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step254
 八線常駐彙整（Nai：生成法術身分、回放證據數、超進化保護、回放固定比例）：loot等6種生成法術補本體（覆寫400→406筆/distinct402）、生成從者身材、聽取遺言法術、未來/過往之核護符、創造物tribes、召喚護符身分/倒數/策動分支、隨機池身分費用、generated_cost保留印刷費用、爆能改為單段化（enhance_below，天劍基礎1傷/爆能3傷）、compile add_to_deck/指定授予關鍵字/指定棄牌/X變量/choose_pick任選N項/left_field離場觸發/hand trigger三監視、超進化保護稽核（官方：每個自己回合傷害歸零不被能力破壞，sim原已正確，修immune_turn編碼/沉默順序）、一般進化守衛、屏障0攻戰鬥消耗、主戰者屏障狀態、暫時奪取歸還、變身護符/牌堆複本、同時破壞分段結算、進場監視快照、必指目標對齊mask、分配傷害自方/雙方、連携敵方metric、土印/證據生成召喚、墓地未計數身分回收、滿手燒牌計貪婪、爆能總付預覽、滿場合併拉怪、亡者召還死者特徵、增幅X型累積、沙盒bye輪替、AWR封頂/buffer dtype、apply_leaf softmax加速。回放：證據/土印攜帶數標場上護符、手牌法術不顯示體值、變化行護符紋章證據、彈窗固定1260x882無滾輪固定列高（Nai要求）、沙盒參數保存。E254爆能借槽選基礎段與W254奧義跨觸發抑制未整合（待Nai核准契約語意/定版）。新測試test_line_*254共279項OK。核心契約246/32/24未動。
+
+## Step255
+八線常駐彙整（base Step254 b86cd18，19線 ba-bt255+bu255+aw254回放感知）：回放 DPI夾限/快捷鍵/策動融合高亮/計數器變化行（固定1260x882無滾輪不回退）、權重載入拒載（bb為主，bk轉存僅存檔正規化）、MCTS deadline部分結果、感知護符登記/對手PP手牌/faith紋章進化追蹤、clone/encode熱點、compile雙變量/敵我使用監視（opp_spell/opp_card/card_played全建模）/動態減費/value_divisor每N個減費、token tribes查證二輪、bench分位判定、optimizer拒載、主戰者屏障顯示/感知/授予both_leaders。新測試 test_line_b*255 共121項+aw254 7項 OK，test_line_* 全量1502項失敗2（a3/c_countdown既有基準）。核心契約246/32/24未動。E254/W254仍待Nai核准未整合。
+
+## Step256
+八線常駐彙整（base Step255 b4aae9a，25線 bs-bz/ca-cv255，cl base b86cd18）：模型下拉每列內建刪除+改名（Nai要求，cl，cq排序/ct備份相容、改名寫回mtime）、trait tribes獵境者19/弒滅者20/魯米那斯3查證、token tribes/費用官方補完（骷髏0費殭屍3費死者）、copy-on-draw clone（bv，牌堆共享離堆複製）+墓地池稽核、bench異常守衛、回放舊快照相容/損壞搶救.corrupt保全、JSON/JSONL BOM與嚴格語意（cv嚴格勝cs寬容，數字字串不採信）、設定檔BOM全域utf-8-sig、敵方使用護符/從者監視cf與bj/bu聯集單分派無雙觸發、雙方/任何玩家使用監視抑制、半數/減半守衛、倒數護符屬使用護符監視。新測試 test_line_b[s-z]255 45項+c*255 127項 OK，test_line_* 全量1663項失敗2（a3/c_countdown既有基準；be/bn舊預期已同步bv/cp語意）。核心契約246/32/24未動。E254/W254仍待Nai核准未整合。

@@ -126,7 +126,7 @@ def guard_strength(total_steps=0) -> float:
 def load_train_state(base_dir=None) -> dict:
     base=str(base_dir) if base_dir else _CONFIG_BASE_DIR
     try:
-        with open(os.path.join(base,TRAIN_STATE_REL),encoding="utf-8") as f:
+        with open(os.path.join(base,TRAIN_STATE_REL),encoding="utf-8-sig") as f:
             d=json.load(f); return d if isinstance(d,dict) else {}
     except Exception: return {}
 

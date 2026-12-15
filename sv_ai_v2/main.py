@@ -696,7 +696,7 @@ if __name__ == "__main__":
         # 解析（例如從別處打 --file examples\nai_deck.txt）。
         deck_path = resolve_user_path(args.file, ORIGINAL_CWD)
         try:
-            with open(deck_path, "r", encoding="utf-8") as f:
+            with open(deck_path, "r", encoding="utf-8-sig") as f:
                 deck_text = f.read()
         except FileNotFoundError:
             print(f"[Deck] 找不到牌表檔案：{args.file}")

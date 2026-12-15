@@ -61,15 +61,16 @@ class T(unittest.TestCase):
         for t in ("匯入牌組（勾選進沙盒訓練）",
                   "_build_sandbox_import_selector",
                   "已選 {n}/{len(checks)} 套匯入 ▾",
-                  "sandbox_model_name_edit",
+                  "_ModelComboBox",
                   "_on_backup_sandbox_model",
                   "backup_model_file"):
             self.assertIn(t, SRC)
-        # 沙盒備份按鈕在沙盒分頁（訓練模型列）
+        # 線CL255：備份內建下拉清單底部，訓練模型列只剩下拉+提示
         seg = SRC[SRC.index("sandbox_model_row = QHBoxLayout()"):
                   SRC.index("agents_hint = QLabel(")]
-        self.assertIn("備份名稱", seg)
-        self.assertIn("備份模型", seg)
+        self.assertIn("_ModelComboBox", seg)
+        self.assertIn("改名/刪除", seg)
+        self.assertIn("＋備份目前模型", SRC)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
