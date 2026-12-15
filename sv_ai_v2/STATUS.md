@@ -422,3 +422,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step250
 四線稽核彙整（cron）：compile費用倍率/PP主體/攻擊對象/友方觸發/手牌費用最低、leader_damaged與回合結束標記消失幽靈守衛、敵方信仰/連擊metric、shared_model守衛（對手池/健康值域/AWR溢位/動作形狀/buffer歸因）。新測試22項。核心契約未變（246/32/24）。
+
+## Step251
+流水線彙整（cron，base Step249 十線）：compile 破壞後置數量（g36）、疾馳突進條件 metric（e32）、入場曲雙觸發標頭/信仰無值形（h30，敵方信仰聯集 C36 opp_faith_count 取代 unsupported）、費用界詞變體/PP 陣營（g35，聯集 A36 的PP+N）、必殺吸血條件主語（e31）、隨機前置進化（h29）、模型評估壞 rng 守衛（f30）、獎勵超大整數飽和（f31）、env clone 熱路徑優化（d35，a36perf 同改 clone 未重套）、encode 熱路徑優化（c33）。新測試53項 OK；test_line_* 全量1009項失敗2（a3/c_countdown 既有基準）。核心契約未變（246/32/24）。
