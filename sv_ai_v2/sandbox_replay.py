@@ -80,6 +80,14 @@ _KEYWORD_LABELS = (
     ("cannot_attack", "不能攻擊"), ("double_attack", "二回攻擊"),
     # Step103 A1：triple_attack 顯示用三回攻擊（與 manual_authoring 譯名一致）
     ("triple_attack", "三回攻擊"),
+    # 線KT255：障壁/沉默等狀態原未顯示，回放看不出攻擊未受
+    # 反擊（障壁消耗）或謝幕曲未觸發（沉默）的原因
+    ("barrier", "障壁"), ("silenced", "沉默"),
+    ("cannot_be_attacked", "不能被攻擊"),
+    ("cannot_be_destroyed_by_effects", "抗能力破壞"),
+    ("must_be_targeted", "必須指定"),
+    ("ignore_ward", "無視守護"), ("light_rune", "光紋"),
+    ("cannot_evolve", "不能進化"),
 )
 
 
@@ -1277,6 +1285,47 @@ def format_replay_step(replay, index=-1) -> str:
                      f"（{entry.get('via') or '召喚'}，後入場）")
     lines.extend(_delta_lines(replay, before, snapshot))
     lines.extend(_snapshot_lines(replay, snapshot))
+    if index == len(steps) - 1:
+        winner = replay.get("winner_name") or "和局"
+        lines.append(f"對局結束：勝者 {winner}"
+                     f"（{replay.get('turns')} 回合）")
+    return "\n".join(lines)
+
+
+def format_replay_step_compact(replay, index=-1) -> str:
+    """彈窗底部訊息精簡版（線KT255）。
+
+    戰場已顯示標題/回合/步數/動作/變化，完整版再疊標題+
+    精選原因+步數+動作+入場+變化+快照共 8 行以上，固定高
+    訊息框第 5 行起被裁一半（Nai 截圖）。精簡版只留精選
+    原因/動作/入場/消失/變化/結束，約 4-5 行完整顯示。"""
+    replay = _as_dict(replay)
+    steps = _steps(replay)
+    index = max(-1, min(_int(index, -1), len(steps) - 1))
+    lines = []
+    meta = _as_dict(replay.get("meta"))
+    if meta.get("featured_reason"):
+        lines.append(f"精選原因：{meta['featured_reason']}")
+    if index < 0:
+        lines.append(f"開局（共 {len(steps)} 步，按下一步開始回放）")
+        return "\n".join(lines)
+    step = steps[index]
+    snapshot = _as_dict(step.get("snapshot"))
+    before = (_as_dict(replay.get("initial")) if index == 0
+              else _as_dict(steps[index - 1].get("snapshot")))
+    actor = _int(step.get("actor"))
+    actor_name = (step.get("actor_name")
+                  or (_player_names(replay)[actor]
+                      if actor in (0, 1) else "玩家"))
+    lines.append(f"{actor_name}："
+                 f"{step.get('label') or '（舊回放無動作標籤）'}")
+    for entry in _dict_items(step.get("entered")):
+        lines.append(f"入場：{entry.get('name')}"
+                     f"（{entry.get('via') or '進場'}）")
+    for entry in _dict_items(step.get("vanished")):
+        lines.append(f"滿場消失：{entry.get('name')}"
+                     f"（{entry.get('via') or '召喚'}，後入場）")
+    lines.extend(_delta_lines(replay, before, snapshot))
     if index == len(steps) - 1:
         winner = replay.get("winner_name") or "和局"
         lines.append(f"對局結束：勝者 {winner}"
