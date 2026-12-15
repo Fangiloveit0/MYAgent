@@ -27,7 +27,10 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
   4 訓練資料庫：meta_decks/ 主流 + variants/ 變體 +
       data/decks/ 使用者牌組 + data/training_decks/ 訓練牌組表格。
   5 訓練進度與準確度：權重檔時間/大小、calibration 狀態、
-      match_log 統計、train_eval 最新結果。Step108B 新增
+      match_log 統計、train_eval 最新結果。線KO255 新增
+      模型訓練進度驗證（model_progress 固定 seed 基準評估：
+      14 套輪替 vs 隨機/啟發式/凍結快照、歷史比對判讀）。
+      Step108B 新增
       訓練曲線（評估勝率趨勢 + 最近 20 局對局勝率）與
       效能量測 bench 入口（結果呈現、不寫入設定）。
       Step114 新增 bench「套用建議 sims」確認按鈕（寫入
@@ -3519,6 +3522,102 @@ def format_training_curve(curve: dict) -> str:
 
 
 # ------------------------------------------------------------------
+# 線KO255：模型訓練進度驗證（固定 seed 基準評估，UI 第 5 頁）
+# 後端在 model_progress.py（可單測）；此處僅 UI 轉接，
+# lazy import 避免無卡庫/無 torch 時拖慢 UI 啟動。
+MODEL_PROGRESS_GAME_OPTIONS = (50, 100, 200, 400)
+MODEL_PROGRESS_DEFAULT_GAMES = 200
+
+
+def run_model_progress_for_ui(base_dir=None, games=200,
+                              progress_callback=None, runner=None):
+    """一鍵基準評估轉接：runner 可注入（測試）；失敗明示不捏造。"""
+    try:
+        games = int(games)
+    except (TypeError, ValueError):
+        games = MODEL_PROGRESS_DEFAULT_GAMES
+    if games not in MODEL_PROGRESS_GAME_OPTIONS:
+        games = MODEL_PROGRESS_DEFAULT_GAMES
+    try:
+        if runner is not None:
+            return runner(base_dir=base_dir, games=games,
+                          progress_callback=progress_callback)
+        from model_progress import run_model_progress
+        return run_model_progress(
+            base_dir=base_dir, games=games,
+            progress_callback=progress_callback)
+    except Exception as e:
+        return {"ok": False, "error": f"評估執行失敗：{e}"}
+
+
+def freeze_model_snapshot_for_ui(base_dir=None, runner=None):
+    """凍結目前模型為基準快照轉接；回 {ok, path, error}。"""
+    try:
+        if runner is not None:
+            return runner(base_dir=base_dir)
+        from model_progress import freeze_snapshot
+        return freeze_snapshot(base_dir=base_dir)
+    except Exception as e:
+        return {"ok": False, "path": None,
+                "error": f"凍結快照失敗：{e}"}
+
+
+def load_model_progress_history(base_dir=None):
+    """歷史紀錄（舊到新）；模組缺席/缺檔回 []。"""
+    try:
+        from model_progress import load_history
+        return load_history(base_dir=base_dir)
+    except Exception:
+        return []
+
+
+def format_model_progress(record) -> str:
+    try:
+        from model_progress import format_progress_record
+        return format_progress_record(record)
+    except Exception as e:
+        return f"模型進度評估結果無法格式化：{e}"
+
+
+def format_model_progress_history(history) -> str:
+    try:
+        from model_progress import format_progress_history
+        return format_progress_history(history)
+    except Exception as e:
+        return f"模型進度歷史無法格式化：{e}"
+
+
+def model_progress_table_rows(record):
+    """評估結果表格列（純函式）：每對手一列字串清單，
+    欄位 對手/勝-敗-和/勝率/95%CI/和局率/均回合/先攻/後攻。"""
+    rows = []
+    if not isinstance(record, dict) or not record.get("ok"):
+        return rows
+    labels = {"random": "隨機", "heuristic": "啟發式貪婪",
+              "snapshot": "凍結舊快照"}
+
+    def pct(v):
+        return "—" if v is None else f"{v * 100:.1f}%"
+
+    for key in ("random", "heuristic", "snapshot"):
+        entry = (record.get("opponents") or {}).get(key)
+        if not entry:
+            continue
+        rows.append([
+            labels.get(key, key),
+            f"{entry.get('wins')}-{entry.get('losses')}"
+            f"-{entry.get('draws')}",
+            pct(entry.get("winrate")),
+            f"{pct(entry.get('ci_low'))}–{pct(entry.get('ci_high'))}",
+            pct(entry.get("draw_rate")),
+            str(entry.get("avg_turns")),
+            pct((entry.get("first") or {}).get("winrate")),
+            pct((entry.get("second") or {}).get("winrate")),
+        ])
+    return rows
+
+
+# ------------------------------------------------------------------
 # Step112B／Step114 D：回放檢核——篩選 / 統計 / 時間線 / 單局摘要
 # Step114 D 收斂（P1-2）：篩選／統計／時間線的聚合改由
 # replay_query.py（A 線）為單一來源，本檔只留 UI 呈現層
@@ -4764,6 +4863,50 @@ class ControlPanel(QWidget):
         return ("heuristic" if "貪婪" in text
                 or text.strip().lower() == "heuristic" else "model")
 
+    @staticmethod
+    def _model_progress_games_selector():
+        """線KO255：每對手局數下拉（50/100/200/400，預設 200）；
+        QComboBox 缺席退回文字輸入。"""
+        if QComboBox is not None:
+            combo = QComboBox()
+            for games in MODEL_PROGRESS_GAME_OPTIONS:
+                try:
+                    combo.addItem(f"{games} 局", games)
+                except Exception:
+                    combo.addItem(f"{games} 局")
+            try:
+                combo.setCurrentIndex(
+                    MODEL_PROGRESS_GAME_OPTIONS.index(
+                        MODEL_PROGRESS_DEFAULT_GAMES))
+            except Exception:
+                pass
+            return combo
+        edit = QLineEdit()
+        edit.setText(str(MODEL_PROGRESS_DEFAULT_GAMES))
+        edit.setPlaceholderText("每對手局數：50/100/200/400")
+        return edit
+
+    def _selected_model_progress_games(self) -> int:
+        widget = getattr(self, "model_progress_games_widget", None)
+        if widget is None:
+            return MODEL_PROGRESS_DEFAULT_GAMES
+        current_data = getattr(widget, "currentData", None)
+        if callable(current_data):
+            data = current_data()
+            if data in MODEL_PROGRESS_GAME_OPTIONS:
+                return int(data)
+        text = ""
+        current_text = getattr(widget, "currentText", None)
+        if callable(current_text) and current_text():
+            text = str(current_text())
+        elif hasattr(widget, "text"):
+            text = str(widget.text() or "")
+        match = re.search(r"\d+", text)
+        if match and int(match.group()) in \
+                MODEL_PROGRESS_GAME_OPTIONS:
+            return int(match.group())
+        return MODEL_PROGRESS_DEFAULT_GAMES
+
     # -- 線AV254：沙盒參數保存/還原（QSettings）--------------
     @staticmethod
     def _ui_settings():
@@ -5797,6 +5940,75 @@ class ControlPanel(QWidget):
         self.status_refresh_btn = QPushButton("重新整理")
         self.status_refresh_btn.clicked.connect(self.refresh_status)
         layout.addWidget(self.status_refresh_btn)
+        # 線KO255：模型訓練進度驗證（固定 seed 基準評估）
+        layout.addWidget(self._section_label(
+            "模型訓練進度驗證（固定基準評估）"))
+        progress_hint = QLabel(
+            "固定 seed、14 套主流牌組輪替（同配對交換先後手），"
+            "模型分別對隨機、啟發式貪婪、凍結舊快照（若有備份）"
+            "各打所選局數；結果存入歷史並與上次比對，判讀進步/"
+            "停滯/退步。沙盒 CR 對手一直變不可比，請以此基準為準。"
+            "評估期間請勿同時跑沙盒/訓練（會搶 CPU/GPU 且模型"
+            "可能中途更新）。每對手 200 局約需數分鐘，背景執行"
+            "不卡 UI。")
+        progress_hint.setObjectName("hintLabel")
+        layout.addWidget(progress_hint)
+        progress_row = QHBoxLayout()
+        progress_row.addWidget(QLabel("每對手局數"))
+        self.model_progress_games_widget = \
+            self._model_progress_games_selector()
+        progress_row.addWidget(self.model_progress_games_widget)
+        self.model_progress_btn = QPushButton("一鍵評估模型進度")
+        self.model_progress_btn.clicked.connect(
+            self._on_run_model_progress)
+        progress_row.addWidget(self._primary(self.model_progress_btn))
+        self.model_snapshot_btn = QPushButton(
+            "凍結目前模型為基準快照")
+        self.model_snapshot_btn.clicked.connect(
+            self._on_freeze_model_snapshot)
+        progress_row.addWidget(self.model_snapshot_btn)
+        layout.addLayout(progress_row)
+        self.model_progress_status_label = QLabel(
+            "尚未評估：按「一鍵評估模型進度」建立首次基準")
+        self.model_progress_status_label.setObjectName("hintLabel")
+        layout.addWidget(self.model_progress_status_label)
+        self.model_progress_table = QTableWidget()
+        self.model_progress_table.setColumnCount(8)
+        self.model_progress_table.setHorizontalHeaderLabels(
+            ["對手", "勝-敗-和", "勝率", "95%CI", "和局率",
+             "均回合", "先攻勝率", "後攻勝率"])
+        try:
+            self.model_progress_table.setSortingEnabled(False)
+            self.model_progress_table.setAlternatingRowColors(True)
+            self.model_progress_table.verticalHeader(
+            ).setDefaultSectionSize(TABLE_ROW_HEIGHT)
+            self.model_progress_table.setMinimumHeight(
+                TABLE_ROW_HEIGHT * 4 + 40)
+            self.model_progress_table.setWordWrap(True)
+        except Exception:
+            pass
+        for col, width in enumerate(
+                (130, 110, 90, 170, 90, 90, 110, 110)):
+            try:
+                self.model_progress_table.setColumnWidth(col, width)
+            except Exception:
+                pass
+        layout.addWidget(self.model_progress_table)
+        self.model_progress_box = self._result_box(
+            "評估判讀（進步/停滯/退步、綜合分、模型指紋、"
+            "buffer 樣本）將顯示在這裡")
+        try:
+            self.model_progress_box.setMinimumHeight(200)
+        except Exception:
+            pass
+        layout.addWidget(self.model_progress_box)
+        self.model_progress_history_box = self._result_box(
+            "尚無模型進度評估紀錄")
+        try:
+            self.model_progress_history_box.setMinimumHeight(160)
+        except Exception:
+            pass
+        layout.addWidget(self.model_progress_history_box)
         # Step108B：訓練曲線（評估勝率趨勢 + 最近對局勝率）
         layout.addWidget(self._section_label("訓練曲線（勝率趨勢）"))
         self.training_curve_box = self._result_box(
@@ -5845,7 +6057,95 @@ class ControlPanel(QWidget):
         if curve_box is not None:
             curve_box.setPlainText(format_training_curve(
                 load_training_curve(self.base_dir)))
+        # 線KO255：模型進度歷史同步刷新（最新一筆填表格/判讀）
+        history_box = getattr(
+            self, "model_progress_history_box", None)
+        if history_box is not None:
+            history = load_model_progress_history(self.base_dir)
+            history_box.setPlainText(
+                format_model_progress_history(history))
+            if history and not getattr(
+                    self, "_model_progress_ran", False):
+                self._apply_model_progress_result(history[-1])
         return status
+
+    def _apply_model_progress_result(self, record):
+        """線KO255：評估結果填表格+判讀框（列高固定不裁切）。"""
+        rows = model_progress_table_rows(record)
+        table = getattr(self, "model_progress_table", None)
+        if table is not None:
+            try:
+                table.setRowCount(len(rows))
+                for i, row in enumerate(rows):
+                    table.setRowHeight(i, TABLE_ROW_HEIGHT)
+                    for j, value in enumerate(row):
+                        table.setItem(
+                            i, j, QTableWidgetItem(str(value)))
+            except Exception:
+                pass
+        box = getattr(self, "model_progress_box", None)
+        if box is not None:
+            box.setPlainText(format_model_progress(record))
+        label = getattr(self, "model_progress_status_label", None)
+        if label is not None and isinstance(record, dict) \
+                and record.get("ok"):
+            verdict = (record.get("verdict") or {}).get("verdict")
+            verdict_text = {
+                "progress": "進步", "stagnant": "停滯",
+                "regress": "退步", "baseline": "首次基準",
+            }.get(verdict, "無法判定")
+            label.setText(
+                f"最近評估 {record.get('time')}：判讀{verdict_text}，"
+                f"綜合分 {(record.get('composite') or 0) * 100:.1f}%"
+                f"（每對手 {record.get('games_per_opponent')} 局）")
+
+    def _on_run_model_progress(self):
+        """線KO255：背景執行基準評估，進度/結果經 _poll_queue。"""
+        if (getattr(self, "_model_progress_thread", None) is not None
+                and self._model_progress_thread.is_alive()):
+            self.model_progress_status_label.setText(
+                "模型進度評估進行中，請等目前這次完成")
+            return
+        games = self._selected_model_progress_games()
+        self._model_progress_ran = True
+        self.model_progress_btn.setEnabled(False)
+        self.model_snapshot_btn.setEnabled(False)
+        self.model_progress_status_label.setText(
+            f"評估進行中：每對手 {games} 局（隨機/啟發式/快照），"
+            "背景執行，請勿同時跑沙盒/訓練…")
+        self.model_progress_box.setPlainText(
+            "評估進行中，結果將顯示在這裡…")
+
+        def work():
+            result = run_model_progress_for_ui(
+                base_dir=self.base_dir, games=games,
+                progress_callback=lambda done, total, label:
+                self._msg_queue.put(
+                    ("model_progress_progress",
+                     (done, total, label))))
+            self._msg_queue.put(("model_progress_done", result))
+
+        self._model_progress_thread = threading.Thread(
+            target=work, daemon=True, name="model-progress")
+        self._model_progress_thread.start()
+
+    def _on_freeze_model_snapshot(self):
+        """線KO255：凍結目前模型為基準快照（背景執行）。"""
+        if (getattr(self, "_model_snapshot_thread", None) is not None
+                and self._model_snapshot_thread.is_alive()):
+            return
+        self.model_snapshot_btn.setEnabled(False)
+        self.model_progress_status_label.setText(
+            "凍結基準快照中…")
+
+        def work():
+            result = freeze_model_snapshot_for_ui(
+                base_dir=self.base_dir)
+            self._msg_queue.put(("model_snapshot_done", result))
+
+        self._model_snapshot_thread = threading.Thread(
+            target=work, daemon=True, name="model-snapshot")
+        self._model_snapshot_thread.start()
 
     def _on_run_bench(self):
         """Step108B：背景執行 bench，結果經 _poll_queue 顯示。"""
@@ -9649,6 +9949,39 @@ class ControlPanel(QWidget):
                 self.bench_result_box.setPlainText(
                     format_bench_result(payload))
                 self.bench_btn.setEnabled(True)
+            elif kind == "model_progress_progress":
+                # 線KO255：基準評估逐局進度（節流顯示整數百分比）
+                done, total, label = payload
+                if total and (done == total or done % 10 == 0):
+                    self.model_progress_status_label.setText(
+                        f"評估進行中：vs {label}，"
+                        f"{done}/{total} 局"
+                        f"（{done * 100 // total}%）…")
+            elif kind == "model_progress_done":
+                self._apply_model_progress_result(payload)
+                self.model_progress_btn.setEnabled(True)
+                self.model_snapshot_btn.setEnabled(True)
+                if not (isinstance(payload, dict)
+                        and payload.get("ok")):
+                    self.model_progress_status_label.setText(
+                        "評估未執行："
+                        + str((payload or {}).get("error")
+                              or "原因未明"))
+                history = load_model_progress_history(self.base_dir)
+                self.model_progress_history_box.setPlainText(
+                    format_model_progress_history(history))
+            elif kind == "model_snapshot_done":
+                self.model_snapshot_btn.setEnabled(True)
+                if isinstance(payload, dict) and payload.get("ok"):
+                    self.model_progress_status_label.setText(
+                        "已凍結基準快照："
+                        + os.path.basename(payload.get("path") or "")
+                        + "；之後訓練再評估將自動比對此快照")
+                else:
+                    self.model_progress_status_label.setText(
+                        "凍結快照未成功："
+                        + str((payload or {}).get("error")
+                              or "原因未明"))
             elif kind == "bench_apply_done":
                 # Step114 P0-8：套用 sims 結果，恢復按鈕
                 self.bench_result_box.append(
