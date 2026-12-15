@@ -1963,7 +1963,7 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         _rec_w = recency_weights(n)
         _rec_p = _rec_w / _rec_w.sum()
         ent_c = entropy_coef(_state.get("total_steps") or 0)
-        ess_list = []; _ev_z = []; _ev_v = []; _pl = []; _vl = []; _ent = []
+        ess_list = []; _ev_z = []; _ev_v = []; _pl = []; _vl = []; _ent = []; _aux = []
         model.train()
         for _step_i in range(max(1, int(steps))):
             # 線E11：batch 內不放回抽樣（原 integers 放回，
@@ -2001,10 +2001,22 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             entropy = -(_sup * _mlogp.exp()
                         * _mlogp).sum(-1).mean()
             _value_loss = F.huber_loss(v, z, delta=1.0)
+            # 線LG255：輔助勝負預測——value 頭除 Huber 擬合
+            # target 外，加小權重 BCE 直接預測最終勝負
+            # （標籤由 target 正負推得，buffer schema 不變；
+            # 和局 target -1 標 0 等同敗局）。逼模型學
+            # 「預測怎麼贏」的方向校準，不新增 head/架構。
+            from win_planning import OUTCOME_AUX_WEIGHT
+            _win_label = (z > 0).to(v.dtype)
+            _win_prob = ((v + 1.0) / 2.0).clamp(1e-6, 1.0 - 1e-6)
+            _aux_loss = F.binary_cross_entropy(
+                _win_prob, _win_label)
             loss = (policy_loss - ent_c * entropy
-                    + VALUE_LOSS_WEIGHT * _value_loss)
+                    + VALUE_LOSS_WEIGHT * _value_loss
+                    + OUTCOME_AUX_WEIGHT * _aux_loss)
             _pl.append(float(policy_loss.detach()))
             _vl.append(float(_value_loss.detach()))
+            _aux.append(float(_aux_loss.detach()))
             _ent.append(float(entropy.detach()))
             if not torch.isfinite(loss):
                 info["error"] = "loss 非有限值（NaN/Inf），中止不寫入權重"
@@ -2053,6 +2065,11 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         info.update({"ok": True, "steps": len(losses),
                      "policy_loss": round(sum(_pl)/len(_pl),4) if _pl else None,
                      "value_loss": round(sum(_vl)/len(_vl),4) if _vl else None,
+                     "outcome_aux_loss": round(sum(_aux)/len(_aux),4) if _aux else None,
+                     "win_pred_brier": (round(float(np.mean(
+                         ((_v_all + 1.0) / 2.0
+                          - (_z_all > 0).astype(np.float64)) ** 2)), 4)
+                         if _z_all.size else None),
                      "train_entropy": round(sum(_ent)/len(_ent),4) if _ent else None,
                      "total_steps": _state["total_steps"],
                      "guard": guard_strength(_state["total_steps"]),
