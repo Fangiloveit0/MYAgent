@@ -75,6 +75,14 @@ def _follower_snap(f):
         "damage_cap": getattr(f, "damage_cap", None),
         "acted": bool(getattr(f, "acted_this_turn", False)),
         "act_repeatable": _act_repeatable(getattr(f, "card_data", None)),
+        # 線KM255：交戰觸發/抗能力破壞供攻擊檢查排除誤報
+        # （clash 先殺防禦者不反擊、必殺不破抗能力破壞者）
+        "triggers": sorted({br.get("trigger") for br in
+                            ((getattr(f, "card_data", None) or {})
+                             .get("effects_v2") or {})
+                            .get("branches", [])} - {None}),
+        "cannot_be_destroyed": bool(getattr(
+            f, "cannot_be_destroyed_by_effects", False)),
     }
 
 
@@ -97,6 +105,8 @@ def snapshot(env):
         "graveyard": list(env.graveyard),
         "graveyard_cards": [len(env.graveyard_cards[s]) for s in (0, 1)],
         "hand": [len(env.hands[s]) for s in (0, 1)],
+        "hand_names": [[c.get("name", "?") for c in env.hands[s]]
+                       for s in (0, 1)],
         "deck": [len(env.decks[s]) for s in (0, 1)],
         "boards": [[_follower_snap(f) for f in env.boards[s]]
                    for s in (0, 1)],
@@ -220,13 +230,17 @@ class Auditor:
             self._add("hard", "end_turn_no_switch", step, action,
                       "結束回合未換邊", pre, post)
 
-        # 連擊：出牌+1、結束回合歸零、其他動作不變
+        # 連擊：出牌+1、結束回合歸零。線KM255：gain_combo 效果
+        # （弓兵指揮者入場曲/進化連擊+1 等）使出牌+2、進化+1
+        # 合法（真卡庫292筆全此型）；只抓不增/減少/暴增。
+        _cdelta = post["combo"][p] - pre["combo"][p]
         if action < 117:
-            if post["combo"][p] != pre["combo"][p] + 1:
+            if not 1 <= _cdelta <= 2:
                 self._add("suspicious", "combo_delta", step, action,
-                          f"出牌連擊{pre['combo'][p]}->"
-                          f"{post['combo'][p]}（應+1）", pre, post)
-        elif action != END_TURN and post["combo"][p] != pre["combo"][p]:
+                          f"出牌{self._played_name(pre, action, p)} "
+                          f"連擊{pre['combo'][p]}->"
+                          f"{post['combo'][p]}（應+1~2）", pre, post)
+        elif action != END_TURN and not 0 <= _cdelta <= 1:
             self._add("suspicious", "combo_delta", step, action,
                       f"非出牌連擊{pre['combo'][p]}->"
                       f"{post['combo'][p]}", pre, post)
@@ -241,24 +255,34 @@ class Auditor:
                 self._add("hard", "graveyard_negative", step, action,
                           f"side{s} 墓地{post['graveyard'][s]}", pre, post)
             # 牌庫+手牌憑空增加（生成/洗回合法，量大才可疑）
+            # 線KM255：生成/洗回合法量可達6~10（加多張入手/入庫、
+            # 手牌全洗回），原門檻3/5真卡庫誤報105/58筆；
+            # 提高門檻並帶出牌卡名供判讀，仍抓憑空暴增。
             gain = (post["deck"][s] + post["hand"][s]) - \
                 (pre["deck"][s] + pre["hand"][s])
-            if gain > 3:
+            if gain > 6:
                 self._add("suspicious", "cards_created_many", step, action,
-                          f"side{s} 牌庫+手牌淨增{gain}", pre, post)
-            if post["deck"][s] > pre["deck"][s] + 5:
+                          f"side{s} 出牌"
+                          f"{self._played_name(pre, action, p)} "
+                          f"牌庫+手牌淨增{gain}", pre, post)
+            if post["deck"][s] > pre["deck"][s] + 10:
                 self._add("suspicious", "deck_gain_many", step, action,
-                          f"side{s} 牌庫{pre['deck'][s]}->"
+                          f"side{s} 出牌"
+                          f"{self._played_name(pre, action, p)} "
+                          f"牌庫{pre['deck'][s]}->"
                           f"{post['deck'][s]}", pre, post)
 
-        # PP：非出牌/策動/融合/結束回合不應減少；增加僅BPP/回合開始/回復效果
-        if action not in (END_TURN, 157) and action >= 117 \
+        # PP：非出牌/策動/融合/結束回合不應減少。線KM255：
+        # 融合165-245 的 hand_fusion 付費段合法扣PP（真卡庫
+        # 664筆全動作166型），原排除漏融合。
+        if action not in (END_TURN, 157) and 117 <= action < 165 \
                 and post["cur_pp"][p] < pre["cur_pp"][p] \
                 and not (160 <= action <= 164):
             self._add("suspicious", "pp_spent_without_play", step, action,
                       f"pp{pre['cur_pp'][p]}->{post['cur_pp'][p]}",
                       pre, post)
-        if post["cur_pp"][p] > pre["cur_pp"][p] + 1 \
+        # restore_pp 效果合法回復至3（入場曲/進化），門檻+3
+        if post["cur_pp"][p] > pre["cur_pp"][p] + 3 \
                 and action != END_TURN:
             self._add("suspicious", "pp_gain_many", step, action,
                       f"pp{pre['cur_pp'][p]}->{post['cur_pp'][p]}",
@@ -267,9 +291,14 @@ class Auditor:
         # 主戰者血量變化：攻擊主戰/效果皆可，單步巨變標可疑
         for s in (0, 1):
             dhp = post["hp"][s] - pre["hp"][s]
-            if dhp < -15 or dhp > 10:
+            # 線KM255：後期OTK單步20+傷/大回復合法（真卡庫49筆
+            # 多為終局斬殺）；只抓早期巨變與極端值。
+            if (dhp < -15 and pre["turn"] < 8) or dhp < -30 \
+                    or (dhp > 10 and pre["turn"] < 8) or dhp > 20:
                 self._add("suspicious", "leader_hp_swing", step, action,
-                          f"side{s} hp{pre['hp'][s]}->{post['hp'][s]}",
+                          f"side{s} T{pre['turn']} 出牌"
+                          f"{self._played_name(pre, action, p)} "
+                          f"hp{pre['hp'][s]}->{post['hp'][s]}",
                           pre, post)
 
         if 127 <= action <= 156:
@@ -277,17 +306,40 @@ class Auditor:
 
         if 160 <= action <= 164:
             self._check_engage(pre, action, post, step, p)
-        # 同動作連續重複（疑似觸發迴圈/攻擊未消耗；
-        # 可重複策動合法，不計）
-        if action == self._repeat_action and action != END_TURN \
+        # 同動作連續重複（疑似觸發迴圈/攻擊未消耗）。線KM255：
+        # 出牌/融合/進化同槽位重複是手牌/場面位移後的新卡，
+        # 合法常見；只追蹤攻擊/策動且同一實體。
+        _rkey = self._repeat_entity_key(pre, action, p)
+        if _rkey is not None and action == self._repeat_action \
+                and _rkey == getattr(self, "_repeat_key", None) \
                 and not self._engage_repeatable(pre, action, p):
             self._repeat_streak += 1
             if self._repeat_streak >= 4:
                 self._add("suspicious", "same_action_repeat", step, action,
-                          f"同動作連續{self._repeat_streak + 1}次",
+                          f"同實體同動作連續{self._repeat_streak + 1}次",
                           pre, post)
         else:
             self._repeat_action, self._repeat_streak = action, 0
+            self._repeat_key = _rkey
+
+    @staticmethod
+    def _played_name(pre, action, p):
+        if action < 117:
+            names = pre.get("hand_names", [[], []])[p]
+            j = action // 13
+            if 0 <= j < len(names):
+                return names[j]
+        return "-"
+
+    def _repeat_entity_key(self, pre, action, p):
+        if 127 <= action <= 156:
+            j = (action - 127) // 6
+            board = pre["boards"][p]
+            return board[j]["key"] if j < len(board) else None
+        if 160 <= action <= 164:
+            ent = self._engage_entity(pre, action, p)
+            return ent[0] if ent else None
+        return None
 
     def _engage_entity(self, pre, action, p):
         # _board_entities 順序：從者後接護符（與 sim 一致的近似；
@@ -366,36 +418,64 @@ class Auditor:
             return
         post_def = next((f for f in post["boards"][opp]
                          if f["key"] == defender["key"]), None)
-        # 反擊傷害：防禦者攻>0、攻擊者存活且血未減、無免疫/屏障/上限
+        # 線KM255 交戰觸發階段（clash/strike/attacked）在戰鬥交換
+        # 前結算：可先殺防禦者（不反擊，如賽蕾絲交戰4傷殺1/1）、
+        # 降攻、回血、給屏障。快照比對須排除，否則真卡庫
+        # no_counter80/combat_mismatch105 多為誤報。
+        _clashy = bool({"clash", "strike"} & set(attacker["triggers"])
+                       or {"clash", "attacked"}
+                       & set(defender["triggers"]))
+        # 反擊傷害：防禦者攻>0、攻擊者存活、無免疫/屏障/上限。
+        # 期望反擊 = 交換時防禦者攻力（存活看 post，降攻已反映；
+        # 死亡且無交戰觸發看 pre，同時交換必反擊）。
+        # 攻擊者 max_hp 增加（buff）可抵銷血量減少，一併計入。
         invincible = attacker["super_traits"] and not attacker["silenced"]
-        if defender["atk"] > 0 and post_atk is not None \
-                and post_atk["hp"] >= attacker["hp"] \
+        _counter = post_def["atk"] if post_def is not None \
+            else defender["atk"]
+        _buff = max(0, post_atk["max_hp"] - attacker["max_hp"]) \
+            if post_atk is not None else 0
+        if _counter > 0 and post_atk is not None \
+                and post_atk["hp"] > attacker["hp"] + _buff - _counter \
                 and not invincible and not attacker["barrier"] \
                 and not attacker["immune_damage"] \
-                and not attacker["damage_cap"]:
+                and not attacker["damage_cap"] \
+                and not (post_def is None and _clashy) \
+                and post_atk["barrier"] == attacker["barrier"]:
             self._add("suspicious", "no_counter_damage", step, action,
                       f"{attacker['name']}{attacker['atk']}/"
                       f"{attacker['hp']} 攻 {defender['name']}"
                       f"{defender['atk']}/{defender['hp']}，"
-                      f"攻擊者血未減（{post_atk['hp']}）", pre, post)
-        # 戰鬥傷害：防禦者存活且血減少量 != 攻擊者攻力（觸發可解釋，標可疑）
+                      f"攻擊者血未減足（{post_atk['hp']}，"
+                      f"應受{_counter}）", pre, post)
+        # 戰鬥傷害：防禦者存活且有效減血 < 交換時攻擊者攻力。
+        # max_hp 增加抵銷、交戰觸發回血/降攻、受傷觸發回血皆排除。
         if post_def is not None and attacker["atk"] > 0 \
                 and not defender["barrier"] \
                 and not defender["immune_damage"] \
                 and not (defender["super_traits"]
-                         and not defender["silenced"]) \
-                and not defender["damage_cap"]:
-            dealt = defender["hp"] - post_def["hp"]
-            # 減傷多於攻力多為交戰觸發追加傷害（合法常見），
-            # 只抓傷害不足/消失
-            if dealt < attacker["atk"]:
+                         and not defender["silenced"]
+                         and opp == pre["active"]) \
+                and not defender["damage_cap"] \
+                and not _clashy \
+                and "follower_damaged" not in defender["triggers"] \
+                and post_def["barrier"] == defender["barrier"]:
+            _exp_atk = post_atk["atk"] if post_atk is not None \
+                else attacker["atk"]
+            dealt = defender["hp"] + max(
+                0, post_def["max_hp"] - defender["max_hp"]) \
+                - post_def["hp"]
+            if dealt < _exp_atk:
                 self._add("suspicious", "combat_damage_mismatch", step,
                           action,
                           f"{attacker['name']} atk{attacker['atk']} "
                           f"{defender['name']} 血{defender['hp']}->"
-                          f"{post_def['hp']}（減{dealt}）", pre, post)
+                          f"{post_def['hp']}（有效減{dealt}）",
+                          pre, post)
+        # 必殺屬能力破壞：抗能力破壞者不被破壞（Step203）；
+        # 攻擊者在交戰觸發階段死亡則未進交換、必殺不發。
         if post_def is not None and attacker["bane"] \
-                and not defender["super_traits"]:
+                and not defender["cannot_be_destroyed"] \
+                and not (post_atk is None and _clashy):
             self._add("suspicious", "bane_not_kill", step, action,
                       f"必殺{attacker['name']} 未破壞{defender['name']}",
                       pre, post)

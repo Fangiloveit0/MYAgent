@@ -449,3 +449,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step269
 自動 bug 發現（Nai 2026-12-15 要求，不靠看回放，KL255）：新增 invariant_audit.py 對局不變量稽核器——大量隨機/啟發式對局每步快照比對，硬異常（場上>5/手牌>9/血<=0未離場/PP負/回合超限/mask與step不一致/攻擊超次/非可重複策動重複/同實體重複在場）與可疑（無反擊傷害/戰鬥傷害不足/連擊連携墓地牌庫手牌PP異常增減/同動作連續重複），異常帶 seed+局+步+動作+前後狀態可重現，硬異常退出碼1供守門。真卡庫走 --decks meta（14套主流），無卡庫 synthetic（牌表名單+真override效果+合成數值明示）。實跑 synthetic 隨機2000局（seed255，攻擊34011/出牌28804/策動4203/融合1811，打出卡種208）硬異常0可疑0；啟發式500局硬異常0。測試 test_line_kl255 6項 OK（含月兔妖型無反擊/超次攻擊抓取驗證）。核心契約246/32/24未動。
+
+## Step271
+稽核可疑判讀（線KM255）：Nai 本機真卡庫2000局硬異常0、和局0、可疑1366，逐類判讀全屬稽核誤報/門檻，無真 sim bug 證據——combo_delta292=gain_combo效果（弓兵指揮者等出牌+2/進化+1合法）、pp_spent664=融合165-245 hand_fusion付費段合法扣PP（原排除漏融合）、leader_hp_swing49=後期OTK、no_counter80=clash/strike交戰觸發先殺防禦者不反擊（賽蕾絲交戰4傷殺1/1實跑驗證）、cards_created105/deck_gain58=生成洗回合法量、combat_mismatch105=交戰觸發降攻回血/buff max_hp抵銷、pp_gain11=restore_pp回復至3、bane_not_kill1=抗能力破壞者必殺不破（Step203）、same_repeat1=出牌/融合同槽位位移後新卡。修 invariant_audit 排除條件與門檻（快照加 triggers/cannot_be_destroyed/hand_names，攻擊檢查計交換時攻力與buff抵銷，repeat只追蹤攻擊/策動同實體），真異常偵測保留（無clash無反擊、combo不增、攻擊扣PP、早期血量巨變、必殺未破普通從者、同實體連攻仍抓）。新測試 test_line_km255 14項 OK，synthetic 500局硬異常0可疑0，test_line_* 全量1900項失敗2（a3/c_countdown既有基準）。核心契約246/32/24未動。待 Nai 本機真卡庫重跑確認可疑大幅下降。
