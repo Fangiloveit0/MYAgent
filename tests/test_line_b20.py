@@ -16,7 +16,7 @@ class TestB20(unittest.TestCase):
     def test_guard_entropy_bad_steps(self):
         self.assertEqual(sm.guard_strength(float("nan")),1.0)
         self.assertEqual(sm.guard_strength(float("inf")),1.0)
-        self.assertEqual(sm.guard_strength(10000),0.0)
+        self.assertEqual(sm.guard_strength(10000),sm.GUARD_MIN)  # 線KY255
         self.assertEqual(sm.entropy_coef(float("nan")),0.015)
         self.assertAlmostEqual(sm.entropy_coef(10000),0.005)
     def test_planned_batch_inf(self):

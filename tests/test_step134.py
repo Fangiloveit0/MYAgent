@@ -21,8 +21,8 @@ class T(unittest.TestCase):
             self.assertTrue(info["accumulating"]); self.assertIn("512",info["error"])
             print("[diag] accumulating",info["new_samples"],info["lr"])
     def test_guard_anneal(self):
-        self.assertEqual(sm.guard_strength(0),1.0); self.assertEqual(sm.guard_strength(10000),0.0)
-        self.assertAlmostEqual(sm.guard_strength(6000),0.5)
+        self.assertEqual(sm.guard_strength(0),1.0); self.assertEqual(sm.guard_strength(10000),sm.GUARD_MIN)  # 線KY255下限
+        self.assertAlmostEqual(sm.guard_strength(6000),0.625)
         mask=np.zeros(160);mask[0]=1;mask[158]=1
         logits=np.zeros(160);logits[158]=10
         self.assertEqual(sm.choose_model_action(logits,mask,guard=1.0),0)

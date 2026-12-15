@@ -72,7 +72,7 @@ class TestF32(unittest.TestCase):
         self.assertEqual(sm.planned_train_steps(512, NB), 4)
         self.assertEqual(sm.planned_train_steps("512", 128), 0)
         self.assertEqual(sm.guard_strength("5000"), 1.0)
-        self.assertEqual(sm.guard_strength(5000), 0.625)
+        self.assertEqual(sm.guard_strength(5000), 0.71875)  # 線KY255下限退火
         self.assertEqual(sm.entropy_coef("5000"), 0.015)
         self.assertEqual(sm.explore_rate("5000"), 0.15)
         self.assertEqual(

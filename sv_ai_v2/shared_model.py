@@ -107,7 +107,14 @@ SANDBOX_MIN_NEW_SAMPLES = 512  # buffer累積門檻，達標才訓練
 SANDBOX_REPLAY_RATIO = 1.0  # 每筆新樣本約被看1次
 SANDBOX_MAX_TRAIN_STEPS = 64
 GUARD_FULL_STEPS = 2000   # 空過遮罩/pi封頂全額熱身步數
-GUARD_OFF_STEPS = 10000   # 之後完全解除（空過懲罰保留）
+GUARD_OFF_STEPS = 10000   # 退火至下限步數
+# 線KY255：原退火至0完全解除，37008步實測有牌空過率
+# 約0.31至0.39（啟發式基線0.051）、費用利用約0.23至0.39、
+# 平均18至21回合，模型學成拖延保留。保留下限0.25：
+# 結束回合須以(1-0.25)*5=3.75 logit邊際勝過最佳有
+# 意義動作才可空過，強烈保留意圖仍可空過（護控制牌），
+# 弱偏好空過被遮罩。pi封頂同步0.05->0.3875。
+GUARD_MIN = 0.25
 # Step135 Gemini hydrogen 三次諮詢採納（AWR 階段一）
 AWR_BETA = 0.5            # advantage 溫度
 AWR_W_MAX = 20.0          # 權重封頂防少數樣本主導
@@ -138,15 +145,15 @@ def recency_weights(n, half_life_frac=RECENCY_HALF_LIFE_FRAC):
 TRAIN_STATE_REL = os.path.join("data", "sandbox_train_state.json")
 
 def guard_strength(total_steps=0) -> float:
-    """空過防呆強度退火：<=2000步=1，>=10000步=0，線性遞減。"""
+    """空過防呆退火：<=2000步=1，>=10000步=GUARD_MIN下限。"""
     t = _strict_float(total_steps)
     if t is None: t=0.0
     # 線B20：NaN 原使兩比較皆 False 回傳 NaN，guard 遮罩/
     # pi 封頂乘 NaN 全失效；非有限步數同 explore_rate 回 0 步。
     if not math.isfinite(t): t=0.0
     if t<=GUARD_FULL_STEPS: return 1.0
-    if t>=GUARD_OFF_STEPS: return 0.0
-    return 1.0-(t-GUARD_FULL_STEPS)/(GUARD_OFF_STEPS-GUARD_FULL_STEPS)
+    if t>=GUARD_OFF_STEPS: return GUARD_MIN
+    return 1.0-(1.0-GUARD_MIN)*(t-GUARD_FULL_STEPS)/(GUARD_OFF_STEPS-GUARD_FULL_STEPS)
 
 def load_train_state(base_dir=None) -> dict:
     base=str(base_dir) if base_dir else _CONFIG_BASE_DIR
@@ -272,10 +279,17 @@ def explore_rate(total_steps=0) -> float:
         t = 0.0  # 線E14：與課程階段一致，壞步數回 P1
     return 0.15 if t <= 2000 else 0.05 if t >= 10000 else 0.10
 
-def training_health(metrics, value_ev=None) -> dict:
-    """健康門檻檢查（hydrogen 數字，純函式）：回 {ok, alerts}。
-    None 指標不判定、不捏造。警戒：entropy<0.20塌縮/>1.60隨機、
-    費用利用率<0.75、空過率>0.05、平均回合<5或>12、EV<0.20。"""
+def training_health(metrics, value_ev=None, sandbox_mode=None) -> dict:
+    """健康門檻檢查（純函式）：回 {ok, alerts}。None 不判定。
+    線KY255 門檻依基線校準（synthetic 14套364局實測：
+    啟發式 費用利用0.59/空過0.051/平均6.0回合、隨機
+    0.64/0.015/7.5；原門檻0.75/0.05/12連啟發式都過不了
+    費用利用、空過貼線，屬不可能門檻恆警戒）。校準後
+    一般：費用<0.50、空過>0.10、平均>14；主流專用控制
+    牌組長局低PP利用，費用<0.45、空過>0.12、平均>16。
+    Nai模型實測約0.23至0.39/0.31至0.39/17.9至20.9校準後仍
+    警戒（真拖延，非誤報）。滿PP空過率>0.03另警戒
+    （啟發式基線0.012，真閒置指標）。"""
     # 線B25：metrics 非 dict 原 .get 崩潰（監控路徑反噬
     # 訓練）；明示警戒不假裝健康。
     if metrics is not None and not isinstance(metrics, dict):
@@ -302,9 +316,14 @@ def training_health(metrics, value_ev=None) -> dict:
     _chk("entropy", 0.20, 1.60, "entropy")
     # 線D36：比率/ESS 值域 [0,1]，原 pp=5/pass=-1/ESS=9
     # 等不可能值全放行假健康（容差 1e-4 吸收四捨五入）
-    _chk("pp_utilization", 0.75, 1.0001, "費用利用率")
-    _chk("pass_with_play_rate", -0.0001, 0.05, "有牌空過率")
-    _chk("avg_end_turn", 5.0, 12.0, "平均結束回合")
+    _meta = str(sandbox_mode or "") == "meta_only"
+    _chk("pp_utilization", 0.45 if _meta else 0.50, 1.0001,
+         "費用利用率")
+    _chk("pass_with_play_rate", -0.0001,
+         0.12 if _meta else 0.10, "有牌空過率")
+    _chk("full_pp_pass_rate", -0.0001, 0.03, "滿PP空過率")
+    _chk("avg_end_turn", 5.0, 16.0 if _meta else 14.0,
+         "平均結束回合")
     _chk("awr_ess", 0.10, 1.0001, "AWR-ESS")
     if m.get("param_delta") is not None:
         try:
@@ -835,6 +854,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
     guard = guard_strength(total_steps)
     metrics = {"entropy_sum":0.0,"entropy_n":0,"pp_util_sum":0.0,
                "pp_util_n":0,"end_turns":[],"pass_with_play":0,
+               "full_pp_pass":0,
                "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
         return {"results": results, "samples": samples,
@@ -981,7 +1001,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                           total_steps=total_steps))
             _p=np.asarray(pi,dtype=np.float64); _p=_p[_p>0]
             metrics['entropy_sum']+=float(-(_p*np.log(_p)).sum()); metrics['entropy_n']+=1; metrics['decisions']+=1
-            if action==END_TURN_ACTION and meaningful_actions(mask): metrics['pass_with_play']+=1
+            if action==END_TURN_ACTION and meaningful_actions(mask):
+                metrics['pass_with_play']+=1
+                # 線KY255：滿PP空過（T>=4、全額PP未用仍有
+                # 有意義動作）為真閒置，區別合法保留解牌/
+                # 不貿易；與空過懲罰條件同口徑。
+                _mxf=float((getattr(env,'max_pp',[0,0]) or [0,0])[actor] or 0); _curf=float((getattr(env,'cur_pp',[0,0]) or [0,0])[actor] or 0)
+                if int(getattr(env,"turn",0) or 0)>=4 and _mxf>0 and _curf>=_mxf: metrics['full_pp_pass']+=1
             if action==END_TURN_ACTION:
                 _mx=float((getattr(env,'max_pp',[0,0]) or [0,0])[actor] or 0); _cur=float((getattr(env,'cur_pp',[0,0]) or [0,0])[actor] or 0)
                 if _mx>0: metrics['pp_util_sum']+=max(0.0,min(1.0,1.0-_cur/_mx)); metrics['pp_util_n']+=1
@@ -1048,6 +1074,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "pp_utilization": round(metrics["pp_util_sum"]/metrics["pp_util_n"],4) if metrics["pp_util_n"] else None,
            "avg_end_turn": round(sum(metrics["end_turns"])/len(metrics["end_turns"]),2) if metrics["end_turns"] else None,
            "pass_with_play_rate": round(metrics["pass_with_play"]/metrics["decisions"],4) if metrics["decisions"] else None,
+           "full_pp_pass_rate": round(metrics["full_pp_pass"]/metrics["decisions"],4) if metrics["decisions"] else None,
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
     return {"results": results, "samples": samples,
