@@ -651,7 +651,7 @@ def _greedy_action(env, logits) -> int:
 
 def collect_from_game(env, evaluator, db=None, policy=None,
                       sample_every: int = DEFAULT_SAMPLE_EVERY,
-                      max_steps: int = 600,
+                      max_steps: int = 1000,
                       max_samples_per_game: int = None) -> list:
     """單局自我對局蒐集 [(value, label), ...]。
 
@@ -664,7 +664,7 @@ def collect_from_game(env, evaluator, db=None, policy=None,
     """
     sample_every = _safe_pos_int(
         sample_every, DEFAULT_SAMPLE_EVERY, cap=10000)
-    max_steps = _safe_pos_int(max_steps, 600, cap=10000)
+    max_steps = _safe_pos_int(max_steps, 1000, cap=10000)
     if max_samples_per_game is not None:
         max_samples_per_game = _safe_pos_int(
             max_samples_per_game, 0, cap=100000) or None
@@ -718,7 +718,7 @@ def collect_self_play_samples(decks, evaluator, db=None,
                               sample_every: int = DEFAULT_SAMPLE_EVERY,
                               seed: int = None,
                               env_factory=None, policy=None,
-                              max_steps: int = 600,
+                              max_steps: int = 1000,
                               progress_fn=None) -> list:
     """多局自我對局蒐集 [(value, label, game_id), ...]。
 

@@ -12,10 +12,13 @@ from effect_overrides import (apply_override,
                               load_overrides)
 from mulligan import mulligan_replace_indices
 
-# Step111E：回合上限（訓練用人工上限，非官方規則——官方無回合
-# 數上限）。超過時判和局僅為防止訓練對局無限延長；live 評估
-# 與規則稽核應排除此分支。
-TURN_LIMIT = 40
+# Step111E/KI255：回合上限（訓練用人工上限，非官方規則——
+# 官方無回合數上限，牌庫抽乾判負）。原 40 回合使回血/洗回
+# 拖延牌組（如 Rabbit 主教）常在同血下被判和（實測主流
+# 41-30-7）；40 張牌庫空過第 37 回合即抽乾，洗回>4 張才
+# 拖過 40。提高至 60 讓官方抽乾規則自然分勝負，和局僅剩
+# 雙方大量洗回且同血的極端局；步數上限同步 600->1000。
+TURN_LIMIT = 60
 
 # 線JW255：信仰開局實體（官方 specific_effect_type=4 原文：
 # 「信仰值由0開始」+ 各自累積條件；牌組含對應卡時開局即在

@@ -55,7 +55,7 @@ class TestKG255(unittest.TestCase):
     def test_true_draw_samples_carry_penalty(self):
         # 雙方空過至回合上限同血和局：樣本須入訓練且
         # target 為負（和局 -0.8 + 拖延效率扣分）
-        out = _run(deck_len=60)
+        out = _run(deck_len=80)  # 線KI255 上限60，牌庫須>64才拖到和局
         self.assertEqual(out["results"][0][0], 0)
         self.assertGreater(len(out["samples"]), 0)
         targets = [s[2] for s in out["samples"]]
