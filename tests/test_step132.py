@@ -14,8 +14,8 @@ class T(unittest.TestCase):
         self.assertIn("self.hp[0] > self.hp[1]", SIM)
 
     def test_draw_penalty_both(self):
-        self.assertEqual(rs.outcome_reward(-1, 0), -0.3)
-        self.assertEqual(rs.outcome_reward(-1, 1), -0.3)
+        self.assertEqual(rs.outcome_reward(-1, 0), -0.8)
+        self.assertEqual(rs.outcome_reward(-1, 1), -0.8)
         # 和局最好仍低於勝局最差、高於敗局最好（不翻轉）
         draw_best = rs.value_target(-1, 0, 0.15, 1)
         win_worst = rs.value_target(0, 0, -0.15, 40)

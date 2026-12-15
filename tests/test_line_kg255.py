@@ -2,7 +2,7 @@
 """線KG255：和局懲罰須進沙盒訓練樣本。
 
 根因：finish_game 只收 winner in (0,1) 樣本，真和局
-（回合上限同血 winner=-1）樣本全丟，-0.3 和局懲罰
+（回合上限同血 winner=-1）樣本全丟，-0.8 和局懲罰
 從未進沙盒訓練，模型學不到拖和代價。步數上限截斷局
 （env.done=False）仍排除，避免無勝負 target 污染。
 """
@@ -54,7 +54,7 @@ class TestKG255(unittest.TestCase):
 
     def test_true_draw_samples_carry_penalty(self):
         # 雙方空過至回合上限同血和局：樣本須入訓練且
-        # target 為負（和局 -0.3 + 拖延效率扣分）
+        # target 為負（和局 -0.8 + 拖延效率扣分）
         out = _run(deck_len=60)
         self.assertEqual(out["results"][0][0], 0)
         self.assertGreater(len(out["samples"]), 0)
@@ -69,8 +69,8 @@ class TestKG255(unittest.TestCase):
         self.assertEqual(len(out["samples"]), 0)
 
     def test_draw_penalty_values(self):
-        self.assertEqual(rs.outcome_reward(-1, 0), -0.3)
-        self.assertEqual(rs.outcome_reward(-1, 1), -0.3)
+        self.assertEqual(rs.outcome_reward(-1, 0), -0.8)
+        self.assertEqual(rs.outcome_reward(-1, 1), -0.8)
         new_a, new_b, _ = lc.update_cr(1500, 1500, 0.5)
         self.assertLess(new_a, 1500)
         self.assertLess(new_b, 1500)

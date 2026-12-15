@@ -440,3 +440,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step256
 八線常駐彙整（base Step255 b4aae9a，25線 bs-bz/ca-cv255，cl base b86cd18）：模型下拉每列內建刪除+改名（Nai要求，cl，cq排序/ct備份相容、改名寫回mtime）、trait tribes獵境者19/弒滅者20/魯米那斯3查證、token tribes/費用官方補完（骷髏0費殭屍3費死者）、copy-on-draw clone（bv，牌堆共享離堆複製）+墓地池稽核、bench異常守衛、回放舊快照相容/損壞搶救.corrupt保全、JSON/JSONL BOM與嚴格語意（cv嚴格勝cs寬容，數字字串不採信）、設定檔BOM全域utf-8-sig、敵方使用護符/從者監視cf與bj/bu聯集單分派無雙觸發、雙方/任何玩家使用監視抑制、半數/減半守衛、倒數護符屬使用護符監視。新測試 test_line_b[s-z]255 45項+c*255 127項 OK，test_line_* 全量1663項失敗2（a3/c_countdown既有基準；be/bn舊預期已同步bv/cp語意）。核心契約246/32/24未動。E254/W254仍待Nai核准未整合。
+
+## Step266
+和局懲罰加重（Nai 2026-12-15 定版）：DRAW_REWARD -0.3→-0.8（敗局 -1），沙盒/一般/針對性訓練與 MCTS 終局值皆走 reward_system 單一來源；和局樣本入訓練（Step265 KG255）。歷史 Step132/135 條目之 -0.3 為當時記錄，已由本條取代。
