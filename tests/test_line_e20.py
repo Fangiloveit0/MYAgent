@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""線E20 吸血必殺二輪：防禦者吸血、信仰分配吸血。"""
+"""線E20 吸血必殺二輪：信仰分配吸血（防禦者吸血已由線KZ255推翻）。"""
 import os,sys,types,unittest
 for _n in ("cv2","httpx","imagehash","keyboard"):
     sys.modules.setdefault(_n,types.ModuleType(_n))
@@ -11,12 +11,12 @@ def _fol(n,a,h,kw=()):
     return Follower({"name":n,"type":"follower","cost":2,"atk":a,"hp":h,
         "keywords":list(kw),"effects_v2":{"branches":[]}})
 class TestE20(unittest.TestCase):
-    def test_defender_drain_heals(self):
+    def test_defender_drain_no_heal(self):
         e=SVHeadlessEnv([],[],seed=20);e.hands=[[],[]];e.active=0
         e.hp=[20,10];a=_fol("a",2,5);d=_fol("d",3,5,["drain"])
         e.boards=[[a],[d]];a.can_attack=True;a.entered_this_turn=False
         self.assertTrue(e.step(128))
-        self.assertEqual(e.hp,[20,13])
+        self.assertEqual(e.hp,[20,10])  # KZ255 防禦反擊不回復
     def test_defender_drain_barrier_no_heal(self):
         e=SVHeadlessEnv([],[],seed=20);e.hands=[[],[]];e.active=0
         e.hp=[20,10];a=_fol("a",2,5,["barrier"]);d=_fol("d",3,5,["drain"])
