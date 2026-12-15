@@ -474,3 +474,5 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step279
 主流專用排行榜按套牌彙總（Nai 2026-12-15 截圖前6名全 Midrange Abysscraft 副本「有點偏科」，線KU255）：後端 meta_deck_standings 依套牌彙總代表副本（平均/最高/最低 CR、副本數、總勝-敗-和/局數/總勝率，平均 CR 排序，副本明細附 copies，非代表不計）；UI 第6頁排行榜加檢視下拉（按套牌彙總/副本明細），主流專用預設彙總 14 套、一般模式維持原副本明細榜，模式切換重置預設檢視、手動切換不被自動刷新覆寫（程式設定守衛防遞迴），彙總列雙擊展開該套副本明細、切回明細看全部；彙總表沿用 9 欄換表頭、列高 42 文字不裁切。新測試 test_line_ku255 5項 OK。核心契約246/32/24未動。此環境無PyQt6，Qt渲染待Nai實機確認。
+## Step280
+弱勢牌組偏科分析（Nai 2026-12-15 主流專用截圖，線KV255）：Midrange Abyss勝率76%居首、Amulet Havencraft副本25-31%墊底、Spellboost Runecraft CR953。逐張核對兩弱套override全有覆寫、無needs_llm（陽光耳飾[近似]手牌指定啟發式定版），倒數/策動/謝幕曲/魔力增幅計數減費分支齊全，無漏編證據；牌組梯隊本身差（Abyss S Tier prior1.0、Spellboost B Tier prior0.22、Amulet護符22張慢速控制），且場上護符編碼列僅費用/倒數無身分特徵、board shaping護符僅計1，模型學護符時機與增幅留牌先天弱，屬模型/編碼問題非牌效bug。真bug：稽核synthetic卡名精確比對漏配「・/＆/&」差異，Spellboost 17/40、Abyss 23/40張變空效果（Amulet 0/40），synthetic統計失真；修load_synthetic_decks正規化比對，兩弱套空效果歸零。synthetic heuristic輪賽（合成數值非強度證據）Amulet 88.5%/Spellboost 30.8%/Abyss 34.6%，與真卡庫排序相反，證明synthetic不可判強弱。建議：主流專用續訓觀察、弱套加權採樣或針對性訓練、護符身分特徵需Nai核准改編碼（契約相關）。新測試 test_line_kv255 2項 OK。核心契約246/32/24未動。

@@ -434,7 +434,10 @@ class Auditor:
             defender = pre["boards"][opp][tgt_idx - 1]
 
         # 攻擊次數：attacks_used 未刷新卻超過 attack_count = 硬異常
-        key = (pre["turn"], p, attacker["key"])
+        # 線KV255：key 含 id(f)+名稱，同回合舊實體死亡後 id 被
+        # 不同名新實體重用時計數不殘留（武皇三連擊第3擊誤報
+        # 第4次）；同名同 id 超次仍抓。
+        key = (pre["turn"], p, attacker["key"], attacker["name"])
         count = self._attacks.get(key, 0) + 1
         self._attacks[key] = count
         # 刷新判定：attacks_used 較上次攻擊後實際回退才算被刷新
@@ -656,10 +659,16 @@ def load_synthetic_decks():
     with open(os.path.join(here, "effect_overrides.json"),
               encoding="utf-8") as f:
         overrides = json.load(f)["overrides"]
+    def _norm(n):
+        # 牌表日文名與 override 名常差「・/＆/&/空白」（如
+        # 歩む《愚者》リンクル vs 歩む《愚者》・リンクル），
+        # 精確比對會漏配成空效果（線KV255：Spellboost 17/40 張）。
+        return re.sub(r"[・·＆&\s]", "", str(n))
+
     by_name = {}
     for entry in overrides:
         for n in entry.get("names", []):
-            by_name[n] = entry
+            by_name.setdefault(_norm(n), entry)
     decks = []
     meta_dir = os.path.join(here, "meta_decks")
     for fname in sorted(os.listdir(meta_dir)):
@@ -671,7 +680,7 @@ def load_synthetic_decks():
                 m = re.match(r"^(.+?)\s+x(\d+)\s*$", line.strip())
                 if m:
                     cards.extend([_synthetic_card(
-                        m.group(1), by_name.get(m.group(1)))]
+                        m.group(1), by_name.get(_norm(m.group(1))))]
                         * int(m.group(2)))
         if len(cards) >= 20:
             decks.append((fname[:-4], cards))
