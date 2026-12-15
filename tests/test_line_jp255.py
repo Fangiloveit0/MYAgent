@@ -58,7 +58,7 @@ class TestJp255(unittest.TestCase):
 
     def test_overrides_present(self):
         entries = load_overrides()
-        self.assertEqual(len(entries), 453)
+        self.assertEqual(len(entries), 474)
         for cid in OVERRIDE_IDS:
             self.assertIsNotNone(find_override(
                 {"card_id": cid, "name": ""}, entries), cid)

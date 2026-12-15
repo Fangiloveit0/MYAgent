@@ -38,7 +38,7 @@ def _fol(name, atk=2, hp=2, cost=2, tribes=None):
 
 class TestJQ255(unittest.TestCase):
     def test_26_overrides_valid_and_count(self):
-        self.assertEqual(len(OV), 447)
+        self.assertEqual(len(OV), 475)  # 線JS1 基本卡稽核 +8、線JS3 +5
         for cid in IDS:
             self.assertIn(cid, OV)
             validate_override_effects(OV[cid]["effects"])

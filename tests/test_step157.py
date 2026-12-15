@@ -118,7 +118,7 @@ class Step157Test(unittest.TestCase):
         with open(path, encoding="utf-8") as fh:
             ov = json.load(fh)["overrides"]
         n = sum("[近似]" in e["reading_notes"] for e in ov)
-        self.assertEqual(n, 14)  # Step163 再清1筆；原 Step159 再清 3 筆；原 Step157 再清 3 筆
+        self.assertEqual(n, 17)  # 線JT255 指定捨棄3筆+渴命可選指定1筆明標[近似] +4  # Step163 再清1筆；原 Step159 再清 3 筆；原 Step157 再清 3 筆
 
 
 if __name__ == "__main__":

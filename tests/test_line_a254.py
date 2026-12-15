@@ -75,8 +75,12 @@ class TestEntries(unittest.TestCase):
         for name, cost in EXPECTED.items():
             with self.subTest(name=name):
                 entry = _entry(name)
-                self.assertEqual(entry["identity"],
-                                 {"type": "spell", "cost": cost})
+                # JT255B 補齊森林的奧祕 identity 全欄位
+                expect = ({"type": "spell", "cost": 0, "atk": 0,
+                           "hp": 0, "tribes": [], "class_id": 1}
+                          if name == "森林的奧祕" else
+                          {"type": "spell", "cost": cost})
+                self.assertEqual(entry["identity"], expect)
                 self.assertTrue(entry["effects"]["branches"])
                 self.assertTrue(entry["source"])
 

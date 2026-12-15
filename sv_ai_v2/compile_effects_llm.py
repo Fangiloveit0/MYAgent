@@ -221,7 +221,9 @@ ValueSource = Literal[
     # --- Step99E 新增 ---
     "used_costs_covered_count",  # 本局已使用的卡片原始費用中
     "hand_same_cost_max_count", "last_drawn_cost",  # 線JQ255
+    "hand_top3_original_cost_diff",  # 線JS2b 自己-敵方手牌原始消費前3合計差
     "last_discarded_spell_count", "last_banished_deck_count",
+    "my_other_same_name_entered_count",  # 線JU255Ab 10844110 +X/+X
     # 1～8 已覆蓋的數值個數（10903210；_metric 由 used_costs
     # 集合計數；threshold 條件可用此 metric + threshold 8
     # + op "==" 表達，惟正規寫法為專用條件
@@ -332,6 +334,10 @@ ActionType = Literal[
     "transform_hand_card",  # 手牌變身：指定（近似見 sim）自己手牌
     # 1 張，原地改寫為敵方牌堆隨機 1 張卡的複製（不移除敵方
     # 牌堆真卡；10602210 蒙受侵略的世界，策動）。
+    "transform_same_name_hand_deck",  # 線JT255B：自己手牌+牌堆中
+                            # 全部 filter_name 同名卡變身為 token_name
+                            # （10741310 厭倦的睥睨→焦龍的午睡，identity
+                            # 承載新形態身分/效果；執行中卡本身除外）
     "copy_opp_hand_to_hand",  # 隨機複製敵方手牌 value 張不同名卡
     # 加入自己手牌（不移除敵方手牌真卡；10912120 溫泉度假村
     # 的獼猴）。與 copy_opp_deck_to_hand 對稱，來源是敵方
@@ -355,6 +361,7 @@ ActionType = Literal[
     # +value/+secondary_value（啟發式選取最佳目標，見 sim；
     # 與 buff_hand_follower 全體版區分，10853110）。
     "summon_self_from_deck",  # Step163 將執行中卡片本身由自己牌堆瞬念召喚到戰場（不觸發入場曲；不在牌堆/場滿 no-op，10904110）
+    "copy_leftmost_hand",   # 線JS2b：複製自己手牌由左數來 value 張各1張入手（快照後加入，手牌上限截斷）
     "spellboost_hand_single",  # 指定 1 張自己手牌中擁有
     # 【魔力增幅時】的卡片，使其發動 value 次魔力增幅：
     # 該卡 spellboost_count +value，並其 hand_spellboost
@@ -485,6 +492,7 @@ class ConditionalBranch(BaseModel):
     # --- Step103D 新增 ---
     event_filter_type: str = Field(default="", description="事件對象類型過濾（follower/spell/amulet/countdown_amulet；11004110 紋章僅從者卡使用時觸發，sim 以 _card_filter_ok 比對 context_card 的 type）")
     event_other: bool = Field(default=False, description="事件對象須為其他卡")
+    event_self: bool = Field(default=False, description="線JT255B：事件對象須為自身（當這張卡片進化時=ally_evolved+event_self，10724110）")
     event_own_turn: bool = Field(default=False, description="僅自己回合觸發")
     # --- Step103B 附加欄位（10864110 躍進的姊妹紋章）---
     event_filter_super_evolved: bool = Field(
@@ -1793,6 +1801,16 @@ def _extract_actions(segment: str, token_stat_map=None):
     # 線JO255：官方 cht 具名引號為『X』，召喚等句式只認「X」
     # 原整段無解析（基本卡召喚真理/王室車夫等）；正規化引號。
     seg = seg.replace("『", "「").replace("』", "」")
+    # 線JS2b：發動N次「隨機給予…點傷害」逐次獨立抽選（可重複
+    # 命中同一目標，與隨機N張不重複區分）；展開為N句交既有
+    # 隨機傷害句式。亡者召還等非傷害引號能力不展開（另有承載）。
+    def _repeat_quoted(m):
+        inner = m.group(2)
+        if "點傷害" not in inner:
+            return m.group(0)
+        return "。".join([inner] * _n(m.group(1))) + "。"
+    seg = re.sub(r"發動" + _NUM + r"次「([^」]+)」",
+                 _repeat_quoted, seg)
     # 線JO255：官方指定語序（指定1張敵方戰場上的從者卡。
     # 將其破壞/使其消失/使其返回手牌中、隨機給予1張…、
     # 自己戰場上全部的從者卡）正規化為既有句式。
@@ -2936,7 +2954,8 @@ def _extract_actions(segment: str, token_stat_map=None):
         # 同破壞線G29）
         for m in re.finditer(
                 r"隨機(?:給予|對)?" + _NUM + r"張" + _CF
-                + r"(敵方|自己的|我方)?" + _CF + r"從者各?"
+                + r"(敵方|自己的|我方)?(?:戰場上的?)?" + _CF
+                + r"從者卡?各?"
                 r"[^。；;]*?" + _NUM + r"點傷害", seg):
             acts.append(_act(
                 "dmg_follower", _n(m.group(3)),
@@ -3115,6 +3134,29 @@ def _extract_actions(segment: str, token_stat_map=None):
         acts.append(_act("destroy_follower", target="all_my_followers",
                          **_filter_cost_kwargs(m.group(0)),
                          **_filter_stat_kwargs(m.group(0))))
+    # 線JS2b：隨機破壞攻擊力最高/生命值最低敵從者（同值隨機，
+    # sim highest_atk/lowest_hp target 承載）；原整段無解析遺失。
+    if m := re.search(r"(?:隨機)?(?:破壞|消滅)" + _NUM
+                      + r"[張個]敵方(?:戰場上的?)?(?:的)?"
+                      r"(攻擊力最高|生命值最低)的從者卡?", seg):
+        acts.append(_act(
+            "destroy_follower",
+            target=("highest_atk_opp_follower"
+                    if m.group(2) == "攻擊力最高"
+                    else "lowest_hp_opp_follower"),
+            target_count=_n(m.group(1))))
+    if m := re.search(
+            r"隨機(?:破壞|消滅)(?:戰場上|場上)?其他" + _NUM
+            + r"[張個](?:從者卡|從者)"
+            r"|隨機(?:破壞|消滅)其他" + _NUM
+            + r"[張個](?:從者卡|從者)", seg):
+        # 線JS3：隨機破壞其他N張（10554110 進化隨機破壞
+        # 戰場上其他6張從者卡）原無解析；張數走
+        # target_count 非 value。與線JS2b 最高/最低區塊並存。
+        acts.append(_act("destroy_follower",
+                         target="random_other_any_follower",
+                         target_count=_n(m.group(1)
+                                         or m.group(2))))
     if m := re.search(r"隨機(?:破壞|消滅)" + _NUM + r"個" + _CF
                       + r"(敵方|自己的)?" + _CF + r"從者", seg):
         # Step72：隨機在動詞前（原誤作指定破壞）
@@ -3186,6 +3228,19 @@ def _extract_actions(segment: str, token_stat_map=None):
         acts.append(_act("destroy_follower", target="self"))
     # 線A16：指定/選擇後破壞、其他指定、雙方/全部過濾全體、
     # 多目標（自己/任意/護符）、從者與護符並列破壞
+    # 線JT255：指定具名從者破壞（10632310 指定自己戰場上
+    # 的『天晶的魔手』將其破壞）原整段遺失、只剩抽牌收益；
+    # filter_name 限定 sim eligible 與 mask 約束。
+    if m := re.search(
+            r"(?:指定|選擇)" + _NUM
+            + r"張(敵方|自己的|自己|我方)戰場上的「([^」]+)」"
+            r"。將其(?:破壞|消滅)", seg):
+        acts.append(_act(
+            "destroy_follower",
+            target=("chosen_opp_follower" if m.group(2) == "敵方"
+                    else "chosen_my_follower"),
+            target_count=_n(m.group(1)),
+            filter_name=m.group(3).strip()))
     if m := re.search(r"(?:指定|選擇)1個(敵方|自己的)?(?:其他)?從者"
                       r"[^。；;]*?(?:將其|並將其|，將其)(?:破壞|消滅)",
                       seg):
@@ -3508,6 +3563,21 @@ def _extract_actions(segment: str, token_stat_map=None):
                          target_count=count, **kw))
     def _kind_at(kind):
         return "destroy_amulet" if kind == "護符" else "destroy_follower"
+    # 線JT255B：隨機破壞N張敵方戰場上攻擊力最高的從者卡
+    # （10743110 龍人引導者，模式外無條件）原無解析靜默遺失；
+    # sim highest_atk_opp_follower/lowest_hp_opp_follower 已支援
+    # （並列最高者隨機取 target_count 張）。僅敵方有 target 承載。
+    if m := re.search(
+            r"(?:隨機)?(?:破壞|消滅)" + _NUM + r"張敵方"
+            r"(?:戰場上|場上)?的?(攻擊力最高|生命值最低)的?從者卡?"
+            r"|(?:隨機)?(?:破壞|消滅)(攻擊力最高|生命值最低)的?"
+            r"敵方(?:戰場上|場上)?的?" + _NUM + r"張從者卡?", seg):
+        _ext = m.group(2) or m.group(3)
+        _cnt = _n(m.group(1) or m.group(4))
+        _add_destroy(
+            "destroy_follower",
+            "highest_atk_opp_follower" if _ext == "攻擊力最高"
+            else "lowest_hp_opp_follower", _cnt)
     # 自身/此從者以外：全部/所有/全體與 N個指定
     if m := re.search(r"(?:破壞|消滅)(?:除)?(?:自身|此從者)以外的?"
                       r"(?:全部|所有|全體)(從者|護符)", seg):
@@ -4770,6 +4840,13 @@ def _extract_actions(segment: str, token_stat_map=None):
             r"(?:(?<!隨機)(?<!每)(?<!隨機給予)(?<!隨機賦予)1個" + _QF + _CF + r"自己的" + _QF + _CF + _CLASS_PAT + r"?從者|自己的1個" + _CF
             + _CLASS_PAT + r"?從者|指定1個" + _QF + _CF + r"自己的" + _CF + _CLASS_PAT + r"?從者|我方的1個" + _CF + _CLASS_PAT + r"?從者|我方1個" + _CF + _CLASS_PAT + r"?從者|1個我方的" + _CF + _CLASS_PAT + r"?從者|其(?!他)|該從者)"
             r"[^。；;]*?([+-]?\d+)/\+(\d+)", seg):
+        # 線JT255B/JV255聯集：指定N張自己戰場上的從者卡。使其+X/+Y
+        # （10751310 靈魂調音）由下方張單位多指定承載 target_count，
+        # 此處「其」單體版跳過防雙重增益。
+        if m.group(0).startswith("其") and re.search(
+                r"指定[1-9]張(?:自己|我方|敵方)(?:戰場上|場上)?的?從者卡?。"
+                r"使其", seg):
+            continue
         # 線A26：職業限定指定原誤歸自身
         # 線D29：關鍵字/攻防過濾指定、1個我方的原無解析
         acts.append(_act("buff_ally", m.group(1), m.group(2),
@@ -4821,15 +4898,19 @@ def _extract_actions(segment: str, token_stat_map=None):
     # 線D32：張單位指定/多指定（1張自己的從者卡原無解析、
     # 2張自己的原無解析；1張敵方原靠裸敵方句式）
     for m in re.finditer(
-            r"(?<!隨機)([1-9])張(自己的|我方|敵方)從者卡"
-            r"[^。；;]*?([+-]?\d+)/([+-]\d+)", seg):
+            # 線JT255B：指定2張自己戰場上的從者卡。使其+0/+1
+            # （10751310）原張單位形不認「指定/自己戰場上的」，
+            # 只剩「其」單體 buff 且 target_count 遺失。
+            r"(?<!隨機)(?:指定)?([1-9])張(自己的|自己|我方|敵方)"
+            r"(?:戰場上|場上)?的?從者卡"
+            r"(?:。使其|[^。；;])*?([+-]?\d+)/([+-]\d+)", seg):
         _side = m.group(2)
         acts.append(_act(
-            "buff_ally" if _side in ("自己的", "我方")
+            "buff_ally" if _side in ("自己的", "自己", "我方")
             else "buff_follower",
             int(m.group(3)), int(m.group(4)),
             target=("chosen_my_follower"
-                    if _side in ("自己的", "我方")
+                    if _side in ("自己的", "自己", "我方")
                     else "chosen_opp_follower"),
             target_count=int(m.group(1))
             if int(m.group(1)) > 1 else None,
@@ -5123,6 +5204,15 @@ def _extract_actions(segment: str, token_stat_map=None):
                       else (m.group(2), m.group(1)))
         acts.append(_act("copy_opp_hand_to_hand" if _src == "手牌"
                          else "copy_opp_deck_to_hand", _n(_cnt)))
+        copied = True
+    # 線JS2b：將自己手牌中由左數來的N張各複製1張入手
+    # （捨棄後以剩餘手牌左起快照，sim copy_leftmost_hand）。
+    if m := re.search(r"(?:將)?自己手牌中由左數來的" + _NUM
+                      + r"張卡片各複製1張[^。；;]*加入"
+                      r"(?:自己的)?手牌", seg) or re.search(
+            r"(?:將)?自己手牌中由左數來的" + _NUM
+            + r"張卡片各複製1張[^。；;]*增加到自己的手牌中", seg):
+        acts.append(_act("copy_leftmost_hand", _n(m.group(1))))
         copied = True
     # Step72：複製敵方/自身/複製加入手牌
     if m := re.search(r"(隨機)?複製(?:指定)?" + _NUM + r"個" + _CF
@@ -5475,7 +5565,9 @@ def _extract_actions(segment: str, token_stat_map=None):
              r"|(?:\d+|[一二兩三四五六七八九十])費(?:以下|以上)?的?"
              r"|(?:具有|擁有)【?[^】的]+】?的"
              r"|(?:攻擊力|生命值)(?:為)?\d+(?:以下|以上)的?"
-             + r"|" + _CLASS_PAT + r")*)")
+             # 線JT255B：職業‧卡片（中立‧卡片 10701110）原 ‧
+             # 被檢索形誤作 filter_trait='‧' 永遠檢索不到
+             + r"|" + _CLASS_PAT + r"‧?)*)")
     # 線A29：檢索受益方（使敵方/敵方/雙方各檢索）原遺失、
     # 一律歸自己；多筆檢索原只取第一筆、其餘靜默遺失；
     # 具名檢索（檢索1張「X」）原 filter_name 遺失誤取任意卡。
@@ -5519,7 +5611,10 @@ def _extract_actions(segment: str, token_stat_map=None):
             r"張(?:費用|攻擊力|生命值)(?:最高|最低)(?!為)",
             seg[m.start():m.start() + 24]))
         # group: side / verb / 張數 / 限定詞 / 具名 / 非 / 類型 / 特徵
-        _trait = (m.group(7) or "").strip()
+        # 線JT255/JT255B：「皇家護衛‧從者卡」職業後分隔符原被當
+        # 特徵 filter_trait='‧'（10621120），檢索永遠無目標；
+        # 特徵尾隨分隔符（創造物‧從者）一併剝除。
+        _trait = (m.group(7) or "").strip().strip("‧・·")
         if _trait in ("卡", "卡片", "牌") or re.fullmatch(
                 r"(?:費用|攻擊力|生命值)(?:最高|最低)的?"
                 r"|同名的?|(?:已進化|未進化|進化)的?|倒數",
@@ -6222,8 +6317,8 @@ def _extract_actions(segment: str, token_stat_map=None):
             source="deck_copy" if m.group(2) == "自己"
             else "opp_deck_copy"))
     if m := re.search(
-            r"指定1張戰場上的卡片[，,]?使其變身為"
-            r"(?:「(?P<qname>[^」]+)」|(?P<atk>\d+)/(?P<hp>\d+)的?"
+            r"指定1張戰場上的卡片[。，,]?使其變身為"
+            r"(?:[「『](?P<qname>[^」』]+)[」』]|(?P<atk>\d+)/(?P<hp>\d+)的?"
             r"(?P<name>[^。；;，,]+)?)", seg):
         if m.group("qname"):
             _nm = m.group("qname")
@@ -6710,6 +6805,20 @@ def _extract_actions(segment: str, token_stat_map=None):
         acts.append(_act("set_cost_self", _n(m.group(1)),
                          duration=cost_duration))
 
+    # 線JS2b：抽/加入後「使其消費-N」指剛入手者（模式2抽2
+    # 消費-8原遺失）；無剛入手動作時其指代不明，不臆測。
+    if any(a["action_type"] in ("draw", "draw_until", "tutor",
+                                "add_to_hand", "copy_to_hand",
+                                "copy_leftmost_hand")
+           for a in acts):
+        for m in re.finditer(r"使其(?:費用|消費)(" + _DEC
+                             + r"|" + _INC + r")" + _NUM, seg):
+            acts.append(_act(
+                "cost_increase_hand"
+                if re.fullmatch(_INC, m.group(1))
+                else "cost_reduce_hand",
+                _n(m.group(2)), target="just_added_hand",
+                duration=cost_duration))
     # --- 棄牌/洗回/生命上限/證據/融合（Step34A 全部=9 張上限）---
     # 線D18：主體（雙方/敵方/對手）全棄原誤捨自己；隨機/敵方
     # +類型遺失 random/target；手牌中N張/將N張手牌捨棄/費用
@@ -6748,7 +6857,8 @@ def _extract_actions(segment: str, token_stat_map=None):
     elif re.search(r"(?:敵方|對手)(?:玩家)?[^。；;]{0,12}?"
                    r"(?:捨棄|棄置)(?:所有|全部)手牌", seg):
         acts.append(_act("discard_hand", 9, target="opp_leader"))
-    elif re.search(r"(?:捨棄|棄置)(?:所有|全部)手牌|將(?:所有|全部)手牌(?:捨棄|棄置)"
+    elif re.search(r"(?:捨棄|棄置)(?:自己|我方)?(?:所有|全部)的?手牌"
+                   r"|將(?:自己|我方)?(?:所有|全部)的?手牌(?:捨棄|棄置)"
                    r"|手牌全部捨棄", seg):
         acts.append(_act("discard_hand", 9))
     elif m := re.search(r"雙方(?:玩家)?各(隨機)?(?:捨棄|棄置)"
@@ -6867,6 +6977,45 @@ def _extract_actions(segment: str, token_stat_map=None):
     if re.search(r"將(?:所有|全部)手牌洗(?:入|回)牌組|將手牌全部洗(?:入|回)牌組", seg):
         acts.append(_act("shuffle_hand_to_deck", 9))
     elif m := re.search(r"將" + _NUM + r"張手牌洗(?:入|回)牌組", seg):
+        acts.append(_act("shuffle_hand_to_deck", _n(m.group(1))))
+    elif m := re.search(
+            r"(?:使|將)?(?:自己)?手牌中隨機" + _NUM
+            + r"張(?:卡片|卡)?(?:返回|放回|洗回|洗入)(?:牌堆|牌庫)"
+            r"|隨機(?:使|將)?" + _NUM
+            + r"張手牌(?:返回|放回|洗回|洗入)(?:牌堆|牌庫)", seg):
+        # 線JS3：隨機洗回（10561310 隨機1洗回抽3/10563210
+        # 策動隨機2洗回抽2/10564120）原無解析、收益免費；
+        # random_choice 標記供 sim rng 真隨機選牌。
+        acts.append(_act("shuffle_hand_to_deck",
+                         _n(m.group(1) or m.group(2)),
+                         random_choice=True))
+    elif m := re.search(
+            r"(?:使|將)(?:自己)?手牌中" + _NUM
+            + r"張(?:卡片|卡)?(?:返回|放回|洗回|洗入)(?:牌堆|牌庫)",
+            seg):
+        # 線JS3：指定/自選返回牌堆（無隨機字樣）不標
+        # random_choice，sim 以啟發式選牌近似玩家指定。
+        acts.append(_act("shuffle_hand_to_deck", _n(m.group(1))))
+    if m := re.search(
+            r"隨機將" + _NUM + r"種與[^。；;]*?已被破壞的"
+            r"(從者|護符)?卡?同名[^。；;]*?各1張[^。；;]*?"
+            r"(?:增加到|加入)(?:自己的)?手牌", seg):
+        # 線JS3：已破壞同名N種各1入手（10572310）原無
+        # 解析；distinct_name 不同名各1、非公開入手。
+        acts.append(_act(
+            "copy_from_destroyed", _n(m.group(1)),
+            distinct_name=True,
+            **({"filter_type": {"從者": "follower",
+                                "護符": "amulet"}[m.group(2)]}
+               if m.group(2) else {})))
+    elif m := re.search(
+            # 線JT255/JT255B：指定手牌返回牌堆（10621120 懶散的
+            # 女僕、10711310 人格切換）原整段遺失、只剩檢索/抽牌
+            # 收益。[近似] 指定選擇無出牌槽位，sim
+            # shuffle_hand_to_deck 以啟發式選費用最高者近似玩家
+            # 指定（同指定捨棄 Step161）。
+            r"指定" + _NUM + r"張(?:自己|我方)手牌中的卡片。"
+            r"使其返回(?:自己的)?牌(?:堆|組)中?", seg):
         acts.append(_act("shuffle_hand_to_deck", _n(m.group(1))))
     # 線C12：生命上限主體區分——敵方主戰者帶 side、負值照記；
     # 從者主體的生命上限+N 語意未查證，標 needs_llm 不誤加主戰者。
@@ -7286,6 +7435,8 @@ def _extract_actions(segment: str, token_stat_map=None):
             acts.append(_act("add_earth_sigil", _val))
     if m := re.search(r"魔力增幅\+" + _NUM, seg) or \
             re.search(r"手牌[^。；;]*魔力增幅" + _NUM + r"次", seg) or \
+            re.search(r"手牌[^。；;]*發動" + _NUM + r"次魔力增幅",
+                      seg) or \
             re.search(r"(?:進行|獲得)魔力增幅" + _NUM + r"次", seg):
         # 線AP254：敵方/雙方手牌增幅原誤歸自己（sim
         # spellboost_hand side=opp 已支援，線H13）。
@@ -7439,7 +7590,9 @@ def _extract_actions(segment: str, token_stat_map=None):
     # 線G19：破壞這張卡片/此卡（策動自毀，覆寫卡陽光耳飾/
     # 完美之錶以 destroy_amulet self 表達）原靜默丟棄。
     if re.search(r"(?:破壞|消滅)(?:此護符|這個護符|自身護符"
-                 r"|這張卡片|此卡)", seg):
+                 r"|這張卡片|此卡)"
+                 r"|將(?:這張卡片|此卡|此護符)(?:破壞|消滅)", seg):
+        # 線JS3 補「將這張卡片破壞」語序（10563210 策動）
         acts.append(_act("destroy_amulet", target="self"))
     elif re.search(r"(?:破壞|消滅)(?:1個|指定1個)護符", seg) \
             and "隨機" not in seg:
@@ -7866,6 +8019,14 @@ def _extract_actions(segment: str, token_stat_map=None):
         elif any(a["action_type"] in (
                 "summon_follower", "summon_from_deck",
                 "copy_follower") for a in acts) and re.search(
+                rf"使其與(?:這張卡片?|此卡|自身){verb}(?![後時狀態])",
+                seg):
+            # 線JS2b：召喚者與本體皆進化（原只進化本體）
+            acts.append(_act(atype, target="just_summoned"))
+            acts.append(_act(atype, target="self"))
+        elif any(a["action_type"] in (
+                "summon_follower", "summon_from_deck",
+                "copy_follower") for a in acts) and re.search(
                 rf"(?:並)?使其{verb}(?![後時狀態])"
                 # 線D34：召喚…並進化/並進化它原名稱污染遺失
                 rf"|並{verb}(?:它|其)?(?![後時狀態])"
@@ -8286,20 +8447,57 @@ def _extract_actions(segment: str, token_stat_map=None):
         needs_llm = True
     # Step34A：捨棄/洗回全部在抽牌之前時，執行序須先棄後抽
     # （抽牌動作抽取順序在前，原會把剛抽的牌一併棄掉）
+    # 線JS2b：先捨N張後抽（明越花的轉變）同理，任一捨棄量皆然
+    # 線JS3 泛化至任意洗回張數與「返回/放回牌堆」句式
+    # （10561310 隨機洗回1抽3、10563210 策動洗回2抽2：
+    # 原 compile 抽牌在前，剛抽的牌可能被洗回）。
     _disc = [a for a in acts if a["action_type"] in
-             ("discard_hand", "shuffle_hand_to_deck") and a["value"] >= 9]
-    if _disc and any(a["action_type"] in ("draw", "draw_until")
-                     for a in acts):
-        _dpos = min(seg.find(w) for w in ("捨棄", "棄置", "洗回", "洗入")
+             ("discard_hand", "shuffle_hand_to_deck")]
+    if _disc and any(a["action_type"] in (
+            "draw", "draw_until", "copy_leftmost_hand")
+            for a in acts) and any(
+            w in seg for w in ("捨棄", "棄置", "洗回", "洗入",
+                               "返回牌堆", "放回牌堆",
+                               "返回牌庫", "放回牌庫")):
+        _dpos = min(seg.find(w) for w in
+                    ("捨棄", "棄置", "洗回", "洗入",
+                     "返回牌堆", "放回牌堆",
+                     "返回牌庫", "放回牌庫")
                     if w in seg)
-        _draw_m = re.search(r"抽", seg)
+        # 線JS2b：捨3後複製左起3張，複製須在捨棄後以剩餘手牌計
+        _draw_m = re.search(r"抽|由左數來", seg)
         if _draw_m and _dpos < _draw_m.start():
             acts = _disc + [a for a in acts if a not in _disc]
+    # 線JT255B：洗回/指定增益在抽牌之前時執行序照原文
+    # （10711310 先洗2再抽2、10751310 先+0/+1再抽1；原 draw
+    # 解析在前，洗回會洗掉剛抽的牌、增益順序亦顛倒）。
+    _draw_idx = next((i for i, a in enumerate(acts)
+                      if a["action_type"] in ("draw", "draw_until")), None)
+    if _draw_idx is not None:
+        _draw_pos = seg.find("抽")
+        _pre = []
+        if re.search(r"返回(?:自己的)?牌(?:堆|組)|洗(?:入|回)牌", seg) \
+                and 0 <= seg.find("返回") < _draw_pos \
+                or re.search(r"洗(?:入|回)牌", seg) \
+                and seg.find("洗") < _draw_pos:
+            _pre += [a for a in acts[_draw_idx:]
+                     if a["action_type"] == "shuffle_hand_to_deck"]
+        _buff_m = re.search(r"使其[+-]\d+/[+-]\d+", seg)
+        if _buff_m and _buff_m.start() < _draw_pos:
+            _pre += [a for a in acts[_draw_idx:]
+                     if a["action_type"] in ("buff_ally", "buff_follower")
+                     and a not in _pre]
+        if _pre:
+            acts = (acts[:_draw_idx] + _pre
+                    + [a for a in acts[_draw_idx:] if a not in _pre])
     # 線C21：「複製…並使其獲得【X】」的「其」指複製體，原
     # gain_keyword target=self 誤給本體
     # 線D31：召喚…使其獲得/並給予其【X】同理（原誤給
     # 本體/觸發來源 attacker）
-    if ("使其獲得" in seg or "給予其" in seg) and any(
+    # 線JT255：「使其+1/+0並獲得【疾馳】」的其=剛召喚者
+    # （10633310 模式1），原 gain_keyword storm 誤給 self。
+    if ("使其獲得" in seg or "給予其" in seg or re.search(
+            r"使其[^。；;]{0,16}?並獲得", seg)) and any(
             a["action_type"] in ("copy_follower", "summon_follower",
                                  "summon_from_deck")
             for a in acts):
@@ -8425,6 +8623,119 @@ def _extract_actions(segment: str, token_stat_map=None):
             a.get("value_source") or a.get("secondary_source")
             or a.get("target_count_source") for a in acts):
         needs_llm = True
+    # 線JT255：「使其與這張卡片進化」=其與本體皆進化
+    # （10672110 複本/10512110 同名召喚、10472110 指定其他
+    # 從者）；原只抽到 evolve self，複本/指定者未進化。
+    if "使其與這張卡片進化" in seg:
+        _summons = [a for a in acts if a["action_type"] in (
+            "copy_follower", "summon_follower", "summon_from_deck")]
+        _other_tgt = ("just_summoned" if _summons else
+                      "chosen_other_my_follower" if re.search(
+                          r"指定\d+張自己戰場上其他[^。；;]*從者",
+                          seg) else "")
+        if _other_tgt and not any(
+                a["action_type"] == "evolve_follower"
+                and a.get("target") == _other_tgt for a in acts):
+            _self_evo = next((a for a in acts
+                              if a["action_type"] == "evolve_follower"
+                              and a.get("target") == "self"), None)
+            _new_evo = _act("evolve_follower", target=_other_tgt)
+            if _self_evo is not None:
+                acts.insert(acts.index(_self_evo), _new_evo)
+            else:
+                acts.append(_new_evo)
+                acts.append(_act("evolve_follower", target="self"))
+        elif not _other_tgt:
+            needs_llm = True
+    # 線JT255：召喚後「使其+N/+N/獲得【X】/進化」的 buff/
+    # gain/evolve 抽取序在召喚前，原執行時 just_summoned 為
+    # 空/舊批次（10672310/10633310）；召喚句在使其句之前時
+    # 把召喚動作移到 just_summoned 動作之前。多個召喚動作
+    # 的「使其」指全部召喚者（Step159 前例），單一
+    # just_summoned 動作改 just_summoned_all，否則只增益
+    # 最後一批。
+    _summon_acts = [a for a in acts if a["action_type"] in (
+        "copy_follower", "summon_follower", "summon_from_deck")]
+    _js_acts = [a for a in acts
+                if a.get("target") == "just_summoned"]
+    if _summon_acts and _js_acts:
+        _summon_pos = min(
+            (seg.find(w) for w in ("召喚", "叫出", "複製")
+             if w in seg), default=-1)
+        _its_pos = min(
+            (seg.find(w) for w in ("使其", "給予其")
+             if w in seg), default=-1)
+        if 0 <= _summon_pos < _its_pos:
+            if len(_summon_acts) > 1 and len(_js_acts) == 1:
+                _js_acts[0]["target"] = "just_summoned_all"
+            _first_js = min(acts.index(a) for a in _js_acts)
+            if min(acts.index(a) for a in _summon_acts) > _first_js:
+                acts = ([a for a in acts if a not in _summon_acts]
+                        [:_first_js] + _summon_acts
+                        + [a for a in acts if a not in _summon_acts]
+                        [_first_js:])
+    # 線JT255：指定洗回/具名破壞句在抽牌句之前時，執行序
+    # 須先洗回/破壞後抽（10621120/10632310）；抽取序 tutor/
+    # draw 在前，原會先抽後洗/破壞。
+    _draw_acts = [a for a in acts if a["action_type"] in (
+        "draw", "tutor", "draw_until")]
+    if _draw_acts:
+        _draw_pos = seg.find("抽")
+        for _pre_type, _pre_words in (
+                ("shuffle_hand_to_deck", ("返回牌堆", "洗回", "洗入")),
+                ("destroy_follower", ("將其破壞", "將其消滅"))):
+            _pre = [a for a in acts
+                    if a["action_type"] == _pre_type]
+            _pre_pos = min((seg.find(w) for w in _pre_words
+                            if w in seg), default=-1)
+            if _pre and 0 <= _pre_pos < _draw_pos:
+                _first_draw = min(acts.index(a) for a in _draw_acts)
+                if min(acts.index(a) for a in _pre) > _first_draw:
+                    _rest = [a for a in acts if a not in _pre]
+                    acts = (_rest[:_first_draw] + _pre
+                            + _rest[_first_draw:])
+    # 線JU255Ab（10802310 救世英姿）：隨機複製敵方手牌後
+    # 「使其消費-N」原遺失（needs=False 靜默漏減費）；複製體
+    # 登記 just_added_hand，減費只作用複製體。
+    _copy_idx = [i for i, a in enumerate(acts)
+                 if a["action_type"] in ("copy_opp_hand_to_hand",
+                                         "copy_opp_deck_to_hand")]
+    _cm = re.search(r"使其消費-(\d+)", seg)
+    if _copy_idx and _cm and not any(
+            a["action_type"] == "cost_reduce_hand"
+            and a.get("target") == "just_added_hand" for a in acts):
+        acts.insert(_copy_idx[-1] + 1, _act(
+            "cost_reduce_hand", int(_cm.group(1)),
+            target="just_added_hand"))
+    # 線JU255Ab：段內動作依句式順序非原文順序，兩組順序
+    # 具語意者依原文位置重排（10802310 複製在抽牌前；
+    # 10813310 水鏡的信賴召喚在全體+1/+1 前，召喚體亦吃增益）。
+    def _move_before(moving_types, before_types, moving_pat,
+                     before_pat):
+        _mp = re.search(moving_pat, seg)
+        _bp = re.search(before_pat, seg)
+        if not _mp or not _bp or _mp.start() >= _bp.start():
+            return
+        _moving = [a for a in acts
+                   if a["action_type"] in moving_types]
+        _before = [a for a in acts
+                   if a["action_type"] in before_types]
+        if not _moving or not _before:
+            return
+        if acts.index(_moving[0]) < acts.index(_before[0]):
+            return
+        for _a in _moving:
+            acts.remove(_a)
+        _at = acts.index(_before[0])
+        for _j, _a in enumerate(_moving):
+            acts.insert(_at + _j, _a)
+    _move_before(
+        ("copy_opp_hand_to_hand", "copy_opp_deck_to_hand",
+         "cost_reduce_hand"),
+        ("draw",), r"複製", r"抽取|抽\d")
+    _move_before(
+        ("summon_from_deck",), ("buff_all_ally",),
+        r"召喚", r"全部的從者卡[+-]|全體從者[+-]")
     return acts, needs_llm
 
 def _condition_card_name(segment: str) -> str:
@@ -8604,6 +8915,14 @@ def _segment_condition(segment: str):
         return "unsupported", 0, "", ">="
     if m := re.search(r"爆能強化[_\s]*(\d+)", segment):
         return "enhance", int(m.group(1)), "", ">="
+    # 線JS2b：自己/敵方手牌原始消費前N合計比較（軍扇偉丈夫；
+    # 原條件遺失變無條件全破）。metric 差值 >0 承載，N入metric名。
+    if (m := re.search(
+            r"自己手牌中按「原始消費由大至小的前(\d+)張卡片之合計」"
+            r"大於敵方手牌中按「原始消費由大至小的前(\d+)張卡片之合計」",
+            segment)) and m.group(1) == m.group(2):
+        return ("threshold", 0,
+                f"hand_top{m.group(1)}_original_cost_diff", ">")
     # 線H25：進化點/超進化點剩餘條件原遺失、無條件執行
     # 且不標 needs_llm（「進化點為0時抽1」白抽）。
     if m := re.search(
@@ -8805,6 +9124,11 @@ def _segment_condition(segment: str):
     if re.search(r"(?:自己)?(?:戰場上|場上)有(?:超進化|已超進化)"
                  r"(?:的)?從者|有超進化從者", segment):
         return "threshold", 1, "my_super_evolved_on_board", ">="
+    # 線JU255Ab：已超進化解禁的回合=解禁回合（先攻T7/後攻T6），
+    # 非已超進化歷史（10872310 無垢的日子原誤 super_evolved_state，
+    # 未超進化過的解禁回合不回復、超進化過的未解禁回合誤回復）。
+    if re.search(r"超進化解禁", segment):
+        return "threshold", 1, "super_evolve_unlocked", ">="
     if re.search(r"若自己已超進化(?!點)|處於超進化狀態|已超進化(?!點)", segment):
         return "super_evolved_state", 0, "", ">="
     if m := re.search(r"魔力增幅(\d+)次以上", segment):
@@ -9687,11 +10011,26 @@ def _split_segments(raw_text: str):
     # 線G18：爆能段無冒號（。爆能強化_5抽2/，爆能強化_5時抽2）
     # 原整段被 enhance 門檻污染、基礎段亦被門檻擋下；標點後
     # 爆能強化_N（非「的」描述）切新段。
+    # 線JS2b：句號後換行再爆能標頭（《世界》的提示）原不切段，
+    # 基礎段被爆能門檻污染。標點與標頭間容許空白/換行。
     raw_text = re.sub(
-        r"([。；;，,])(?=爆能強化[_\s]*\d+(?!的))",
+        r"([。；;，,]\s*)(?=爆能強化[_\s]*\d+(?!的))",
+        lambda m: m.group(1) + "\x00SEG\x00", raw_text)
+    # 線JT255：官方句式「基礎段。\n【爆能強化_N】…」括號剝除後
+    # 標點與條件間有換行，原 lookahead 失效使基礎段併入爆能
+    # 分支（10621310 召喚3/10623110 破壞）；死靈術無冒號句式
+    # 「抽2。【死靈術_4】回復2」同理（10651310）。消耗型條件
+    # 前綴一律於句界/換行切段，條件只套其後段落。
+    _COND_PREFIX = (r"(?:爆能強化|死靈術|土之秘術|連擊|證據|連携"
+                    r"|融合|信仰|協作|激奏|結晶)[_\s]*\d+(?!的)")
+    raw_text = re.sub(
+        r"([。；;，,])\s*(?=" + _COND_PREFIX + r")",
         lambda m: m.group(1) + "\x00SEG\x00", raw_text)
     raw_text = re.sub(
-        r"([。；;])(?=(?:激奏|結晶|爆能強化|連擊|土之秘術|死靈術|證據"
+        r"(\n)\s*(?=" + _COND_PREFIX + r")",
+        lambda m: m.group(1) + "\x00SEG\x00", raw_text)
+    raw_text = re.sub(
+        r"([。；;])\s*(?=(?:激奏|結晶|爆能強化|連擊|土之秘術|死靈術|證據"
         r"|連携|融合|信仰|協作)[_\s]*\d+\s*[：:]"
         r"|(?:激奏|結晶|爆能強化)\s*[：:]"  # Step74 無數字替代形態
         r"|(?:解放奧義|奧義|覺醒)\s*[：:])",
@@ -9889,6 +10228,13 @@ def _target_mode_of(raw_text: str) -> str:
     cf = (r"(?:(?:原始消費|原始費用|費用)(?:為)?\d+"
           r"(?:(?:或)?(?:以下|以上|更低|更高)|至\d+|到\d+)?的)?")
     opp_pats = [
+        # 線JT255：指定具名敵方從者破壞
+        r"指定1張敵方戰場上的『[^』]+』。將其(?:破壞|消滅)",
+        r"指定1張敵方戰場上的從者卡。將其(?:破壞|消滅)",
+        # 線JU255Ab：官方 cht 指定1張敵方戰場上的從者卡
+        # （10802110/10812310 原 target_mode=none，mask 不開指定槽）
+        r"(?:指定|選擇)1張敵方戰場上的從者卡",
+        r"(?:指定|選擇)1張敵方(?:戰場上|場上)的從者卡?",
         r"(?:給予|破壞|消滅|指定)(?:1個|指定1個)" + cf + r"敵方" + cf + r"從者",
         r"將1個" + cf + r"敵方" + cf + r"從者(?:返回手牌|放逐)",
         r"(?:使|將)1個" + cf + r"敵方" + cf + r"從者變身",
@@ -9976,6 +10322,15 @@ def _target_mode_of(raw_text: str) -> str:
         r"(?:破壞|消滅)敵方與指定(?:的)?(?:敵方)?從者同名",
     ]
     my_pats = [
+        # 線JT255：指定具名自己從者破壞（10632310）、指定
+        # 自己其他從者與本體進化（10472110）
+        r"指定1張自己戰場上的『[^』]+』。將其(?:破壞|消滅)",
+        r"指定1張自己戰場上的從者卡。將其(?:破壞|消滅)",
+        r"指定1張自己戰場上其他[^。；;]*從者[^。；;]*。使其與這張卡片進化",
+        r"(?:指定|選擇)1張(?:自己|自己的|我方)戰場上的從者卡",
+        # 線JV255：官方張單位+戰場上語序（孤高鍛鍊
+        # 指定1張自己戰場上的從者卡）原 target_mode=none
+        r"(?:指定|選擇)1張(?:自己|我方)(?:戰場上|場上)的從者卡?",
         r"(?:給予|指定|破壞|消滅|複製|回復|選擇)(?:1個|指定1個)" + cf
         + r"自己的" + cf + r"從者",
         r"將1個" + cf + r"自己的" + cf + r"從者(?:返回手牌|放逐)",
@@ -10341,6 +10696,48 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                     for pat, name in _STATIC_FLAGS}
 
     branches, unparsed, needs_llm = [], [], False
+    _mode_enhance_tier = None  # 線JT255 模式爆能轉全部段
+    def _cross_summon_retarget(acts, seg_text):
+        """線JT255：基礎段召喚、後段（爆能/土之秘術等）
+        「使其+N/+N/獲得【X】/與這張卡片進化」的其=基礎段
+        剛召喚者（10621310 爆能 buff、10432120 土之秘術
+        進化）；段內無召喚時 buff 原誤歸 chosen、gain/evolve
+        原誤歸 self。"""
+        if any(a["action_type"] in (
+                "copy_follower", "summon_follower",
+                "summon_from_deck") for a in acts):
+            return acts
+        if not any(a["action_type"] in (
+                "copy_follower", "summon_follower",
+                "summon_from_deck")
+                for br in branches for a in br.get("actions", [])):
+            return acts
+        if not re.search(
+                r"使其(?:獲得|[+-]\d|攻擊力|生命值|與這張卡片進化)"
+                r"|給予其", seg_text):
+            return acts
+        for a in acts:
+            if a["action_type"] in ("buff_ally", "buff_follower") \
+                    and a.get("target") == "chosen_my_follower":
+                a["target"] = "just_summoned"
+            elif a["action_type"] == "gain_keyword" \
+                    and a.get("target") in ("self", "attacker"):
+                a["target"] = "just_summoned"
+        if "使其與這張卡片進化" in seg_text and not any(
+                a["action_type"] == "evolve_follower"
+                and a.get("target") == "just_summoned"
+                for a in acts):
+            _self_evo = next((a for a in acts
+                              if a["action_type"] == "evolve_follower"
+                              and a.get("target") == "self"), None)
+            _new_evo = _act("evolve_follower",
+                            target="just_summoned")
+            if _self_evo is not None:
+                acts.insert(acts.index(_self_evo), _new_evo)
+            else:
+                acts.append(_new_evo)
+                acts.append(_act("evolve_follower", target="self"))
+        return acts
     pending_cond = None  # 觸發標記前的條件前綴（連擊_2 入場曲…）
     pending_once = False  # 線CN255：獨立段的每自己回合限1次子句
     _pending_applied = None  # 線H30：雙標頭複製段同套前綴條件
@@ -10358,6 +10755,16 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         else:
             _segments.append((_trig, _seg))
     for _seg_idx, (trigger, segment) in enumerate(_segments):
+        # 線JT255：模式爆能轉全部段（10623310/10633310
+        # 「爆能強化_N由原本的指定1個轉變為全部」）本身無
+        # 動作，記錄段數供迴圈後把基礎 choose 群組改
+        # enhance_below 選1、複製爆能群組 choose_pick=全選；
+        # 原整段併入爆能條件、未爆能模式全不發動。
+        if trigger == "fanfare" and (m := re.fullmatch(
+                r"\s*爆能強化[_\s]*(\d+)\s*由原本的指定1個轉變為全部"
+                r"[。；;]?\s*", segment)):
+            _mode_enhance_tier = int(m.group(1))
+            continue
         # Step25B 策動費用/可重複：費用 token（_split_segments 正規化）
         # 或段內「支付X點PP」；可重複句式自段落移除避免殘渣誤標。
         act_cost, act_repeatable = 0, False
@@ -10533,6 +10940,7 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         # sim 依局面價值選最佳選項（Step25B）；選項解析不全仍標記。
         option_texts = None
         _pre_choose = ""
+        _random_pick = 0  # 線JS2b 隨機發動N個能力（random_group）
         if (m := re.search(r"選擇1個(敵方|自己的)從者[，,](.+)", segment)) \
                 and "或" in m.group(2) and "使其獲得" not in segment:
             # Step72：選目標後二選一，其=所選從者，逐選項還原
@@ -10585,6 +10993,25 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
             _opts = [x for x in _opts if x]
             if len(_opts) >= 2:
                 option_texts = _opts
+                # 線JS2b/JT255B 聯集：模式前置/標頭後無條件效果
+                # 皆保留；只剝「指定N個模式」句與開頭觸發標籤，
+                # 不吞標頭前的捨棄等效果。
+                _pre = re.split(r"（\d+）", segment)[0]
+                _pre = re.sub(r"指定\d+個模式並發動該能力。?", "", _pre)
+                _pre = re.sub(r"^\s*(?:入場曲|進化時|謝幕曲|策動|激奏|結晶)[：:]\s*。?", "", _pre)
+                if _pre.strip(" 。；;，,"):
+                    _pre_choose = _pre
+        if not option_texts and (m := re.search(
+                r"隨機發動(\d+)個能力", segment)) \
+                and "（1）" in segment:
+            # 線JS2b：下列能力中隨機發動N個（魔貓戲法土秘2隨機
+            # 2/3，原3項全執行）；random_group 無放回抽N。
+            _opts = [x.strip(" 。；;，,\n") for x in
+                     re.split(r"（\d+）", segment)[1:]]
+            _opts = [x for x in _opts if x]
+            if len(_opts) >= 2:
+                option_texts = _opts
+                _random_pick = int(m.group(1))
         if ("選擇" in segment or "任選" in segment) \
                 and not option_texts:
             # 線D26：選擇標頭前效果（抽1。選擇1項：…）原被
@@ -10646,6 +11073,7 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         if option_texts and _pre_choose:
             _pacts, _pllm = _extract_actions(
                 _pre_choose.strip(" 。；;，,"), token_stat_map)
+            _pacts = _cross_summon_retarget(_pacts, _pre_choose)
             if _pacts:
                 branches.append({
                     "trigger": trigger, "condition_type": cond_type,
@@ -10663,7 +11091,9 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
             # 線CN255：_once_ambig 併入（choose_two 無條件
             # 標記為 CN 基底舊行為，AY254 已精修，勿回退）。
             seg_llm = bool(multi_cond or _once_ambig
-                           or (choose_two
+                           or (_random_pick
+                               and len(option_texts) < _random_pick)
+                           or (choose_two and not _random_pick
                                and len(option_texts) < choose_pick)
                            or cond_type == "unsupported"
                            or trigger == "unsupported")
@@ -10675,15 +11105,22 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
                         if opt.startswith("選擇目標，") else opt
                     opt = re.sub(r"^給予1個自己的從者其", "給予1個自己的從者", opt)
                 acts, opt_llm = _extract_actions(opt, token_stat_map)
+                acts = _cross_summon_retarget(acts, opt)
                 if not acts:
                     seg_llm = True
                     continue
+                _grp_fields = (
+                    {"choose_group": 0,
+                     "random_group": choose_counter,
+                     "random_pick": _random_pick}
+                    if _random_pick else
+                    {"choose_group": choose_counter,
+                     "choose_pick": choose_pick})
                 branches.append({
                     "trigger": trigger, "condition_type": cond_type,
                     "condition_threshold": cond_val,
                     "condition_metric": cond_metric, "condition_op": cond_op,
-                    "choose_group": choose_counter,
-                    "choose_pick": choose_pick, "actions": acts,
+                    **_grp_fields, "actions": acts,
                     **cond_fields, **act_fields})
                 seg_llm = seg_llm or opt_llm
             if seg_llm:
@@ -10697,6 +11134,53 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
             continue
 
         acts, seg_llm = _extract_actions(segment, token_stat_map)
+        # 線JV255：爆能「由原本的N次/張轉變為M次/張」取代
+        # 基礎段（冰錐蜥蜴1次→3次、堅槍方陣1張→5張）原
+        # enhance 段無動作被丟棄且標 needs_llm，爆能只剩
+        # 附帶效果。合成 enhance 全量段＋基礎段 enhance_below。
+        _tm = re.search(r"由原本的(\d+)(次|張)轉變為(\d+)\2", segment) \
+            if cond_type == "enhance" else None
+        if _tm:
+            _base = [b for b in branches
+                     if b.get("trigger") == "fanfare"
+                     and b.get("condition_type") == "none"]
+            if _base:
+                import copy as _copy2
+                _bacts = _copy2.deepcopy(_base[-1]["actions"])
+                if _tm.group(2) == "次":
+                    _synth = _bacts * int(_tm.group(3))
+                else:
+                    _synth = _bacts
+                    for _a in _synth:
+                        if _a.get("action_type") in (
+                                "summon_follower", "add_to_hand"):
+                            _a["secondary_value"] = int(_tm.group(3)) \
+                                if _a["action_type"] == \
+                                "summon_follower" else \
+                                _a.get("secondary_value", 0)
+                            if _a["action_type"] == "add_to_hand":
+                                _a["value"] = int(_tm.group(3))
+                acts = _synth + acts
+                _base[-1]["condition_type"] = "enhance_below"
+                _base[-1]["condition_threshold"] = cond_val
+                seg_llm = False
+        # 線JV255：代詞「使其」授予關鍵字原誤歸 self——
+        # 同段指定增益（孤高鍛鍊）跟隨指定目標；爆能段
+        # （搬遷工房）跟隨基礎段召喚體。
+        for _a in acts:
+            if _a.get("action_type") == "gain_keyword" and \
+                    _a.get("target") == "self" and \
+                    "使其" in segment:
+                _chosen = [x.get("target") for x in acts
+                           if str(x.get("target", "")).startswith(
+                               "chosen_")]
+                if _chosen:
+                    _a["target"] = _chosen[0]
+                elif cond_type == "enhance" and any(
+                        x.get("action_type") == "summon_follower"
+                        for b in branches for x in b["actions"]):
+                    _a["target"] = "just_summoned_all"
+        acts = _cross_summon_retarget(acts, segment)
         if "\x00REPEATFANFARE\x00" in segment:
             # 線JP255：進化時重發入場曲（先識的聖職者/赤符）
             _fan = [b for b in branches if b.get("trigger") == "fanfare"]
@@ -10768,6 +11252,46 @@ def compile_with_local_heuristic(raw_text: str, card_name: str = "",
         elif residue:
             needs_llm = True
             unparsed.append(segment.strip())
+    # 線JT255：模式爆能轉全部——基礎 choose 群組改
+    # enhance_below（未爆能選1），複製同群組為爆能群組
+    # choose_pick=選項數（爆能全執行，sim choose_pick>=
+    # 候選數全取）。未切段的併入形（choose 分支已帶
+    # enhance 條件）以 raw_text 句式回退判定。
+    if _mode_enhance_tier is None and (m := re.search(
+            r"爆能強化[_\s]*(\d+)[】]?\s*由原本的指定1個轉變為全部",
+            raw_text)):
+        _mode_enhance_tier = int(m.group(1))
+    if _mode_enhance_tier is not None:
+        import copy as _copy_mode
+        _groups = {}
+        for _br in branches:
+            if (_br.get("trigger") == "fanfare"
+                    and int(_br.get("choose_group", 0)) > 0
+                    and _br.get("condition_type") in (
+                        "none", "enhance")):
+                _groups.setdefault(
+                    int(_br["choose_group"]), []).append(_br)
+        if not _groups:
+            needs_llm = True
+            unparsed.append(
+                f"爆能強化_{_mode_enhance_tier}"
+                "由原本的指定1個轉變為全部")
+        for _grp, _members in _groups.items():
+            choose_counter += 1
+            _dupes = []
+            for _br in _members:
+                _br["condition_type"] = "enhance_below"
+                _br["condition_threshold"] = _mode_enhance_tier
+                _br["choose_pick"] = 1
+                _dupe = _copy_mode.deepcopy(_br)
+                _dupe["condition_type"] = "enhance"
+                _dupe["condition_threshold"] = _mode_enhance_tier
+                _dupe["choose_group"] = choose_counter
+                _dupe["choose_pick"] = len(_members)
+                _dupes.append(_dupe)
+            _insert_at = max(branches.index(_br)
+                             for _br in _members) + 1
+            branches[_insert_at:_insert_at] = _dupes
     # 線JR255：爆能「改為」型（官方「ではなく」/cht「改為」）
     # 基礎段與爆能段互斥：爆能段數值為全量取代值，基礎段
     # 改 enhance_below 單段結算。舊版基礎 none + 爆能全量
@@ -11657,6 +12181,7 @@ _OVERRIDE_BRANCH_FIELDS = {
     "event_filter_name", "event_filter_trait",
     "event_filter_cost_min", "event_filter_cost_max",
     "event_filter_class_id", "event_filter_type", "event_other",
+    "event_self",  # 線JT255B 自身進化監視
     "event_own_turn",
     # Step103B：10864110 躍進的姊妹紋章（超進化攻擊者＋打從者）
     "event_filter_super_evolved", "event_target_is_follower",
@@ -11686,6 +12211,8 @@ _OVERRIDE_ACTION_FIELDS = {
     "counts_as_draw", "token_names",
     "emblem_suppress_fanfare_enhance", "destroy_emblem",
     "filter_cost_in",
+    # 線JU255B：隨機未指定者（排除同分支指定實體）
+    "exclude_chosen",
 }
 # Step91：double_attack 納入可授予關鍵字（90034350 宏大的回歸以
 # gain_keyword 授予指定從者；sim 的 Follower.apply_keyword 與
@@ -11760,17 +12287,21 @@ def validate_override_effects(effects: dict, label: str = ""):
             # Step102A：chosen_*_card 護符實體僅 destroy/
             # banish 動作分派處理；其餘動作收到護符實體會誤
             # 用（見 module_2_simulator._resolve_targets），
-            # 在此擋下。
+            # 在此擋下。線JS3：sim AE254 已支援護符變身/
+            # 返回手牌，transform/bounce 一併放行（10573310
+            # 指定任意卡含護符變身原被 validator 擋下）。
             if act.get("target", "") in (
                     "chosen_any_card", "chosen_opp_card",
                     "chosen_my_card") and act.get(
                     "action_type") not in (
                     "destroy_follower", "destroy_opp_follower",
-                    "banish_follower"):
+                    "banish_follower", "transform_follower",
+                    "bounce_follower"):
                 err(f"branches[{i}].actions[{j}].target="
                     f"{act.get('target')!r} 僅 destroy_follower/"
-                    f"destroy_opp_follower/banish_follower 可用"
-                    f"（護符實體分派僅此三動作支援）")
+                    f"destroy_opp_follower/banish_follower/"
+                    f"transform_follower/bounce_follower 可用"
+                    f"（護符實體分派僅此五動作支援）")
             # 線H31：remove_keyword 可移除謝幕曲（sim 以
             # lost_keywords 擋分派）；gain/常駐仍不合法
             if act.get("keyword", "") and \

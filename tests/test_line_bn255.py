@@ -36,8 +36,9 @@ class TestTokenTribesRound2(unittest.TestCase):
             self.assertIn("Type", hit.get("source", ""), name)
 
     def test_unknown_not_guessed(self):
-        for name in ("費心的雜役", "天晶的魔手"):  # 殭屍 CP255 已查證 tribes[6]
-            self.assertNotIn("tribes", lookup_token(name), name)
+        # 線JV255 官方API查證：費心的雜役 tribes[]、天晶的魔手[19]
+        self.assertEqual(lookup_token("費心的雜役")["tribes"], [])
+        self.assertEqual(lookup_token("天晶的魔手")["tribes"], [19])
 
 
 if __name__ == "__main__":

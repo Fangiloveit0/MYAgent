@@ -107,7 +107,7 @@ class Step163Test(unittest.TestCase):
         self.assertNotIn("[近似]", entry["reading_notes"])
         n = sum(1 for e in ov
                 if "[近似]" in (e.get("reading_notes") or ""))
-        self.assertEqual(n, 14)
+        self.assertEqual(n, 17)  # 線JT255 指定捨棄3筆+渴命可選指定1筆明標[近似] +4
 
 
 if __name__ == "__main__":

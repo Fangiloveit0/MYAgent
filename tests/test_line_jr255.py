@@ -196,7 +196,7 @@ class TestRotationNeedsRegression(unittest.TestCase):
         from compile_effects_llm import compile_card_rule_based
         from effect_overrides import load_overrides, find_override
         entries = load_overrides()
-        self.assertEqual(len(entries), 453)
+        self.assertEqual(len(entries), 474)
         for cid in (10031110, 10852310):
             self.assertIsNotNone(find_override(
                 {"card_id": cid, "name": ""}, entries), cid)
