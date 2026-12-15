@@ -4476,16 +4476,6 @@
       ],
       "condition_type": "none",
       "trigger": "fanfare"
-     },
-     {
-      "actions": [
-       {
-        "action_type": "gain_faith",
-        "value": 1
-       }
-      ],
-      "condition_type": "none",
-      "trigger": "ally_evolved"
      }
     ],
     "evo_keywords": [],
@@ -4500,7 +4490,7 @@
     "旧き天槍・ササニド",
     "古老天槍·賽瑟妮特"
    ],
-   "reading_notes": "逐段理解:常駐吸血;入場曲信仰值-10、加1張天槍的深淵入手,並使信仰獲得永續能力:自己從者進化時敵主戰者1傷;場上時自己從者進化信仰+1。Step87補完:信仰能力以gain_emblem永續(ally_evolved打臉1),場上ally_evolved gain_faith1。",
+   "reading_notes": "逐段理解:常駐吸血;入場曲信仰值-10、加1張天槍的深淵入手,並使信仰獲得永續能力:自己從者進化時敵主戰者1傷;信仰累積由開局信仰實體承載（線JW255，牌組含本卡即累積）。Step87補完:信仰能力以gain_emblem永續(ally_evolved打臉1)。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
 {
@@ -4716,16 +4706,6 @@
       "actions": [
        {
         "action_type": "gain_faith",
-        "value": 1
-       }
-      ],
-      "condition_type": "none",
-      "trigger": "enhance_played"
-     },
-     {
-      "actions": [
-       {
-        "action_type": "gain_faith",
         "value": -5
        },
        {
@@ -4762,7 +4742,7 @@
     "旧き天剣・イドメタ",
     "古老天劍·伊朵梅塔"
    ],
-   "reading_notes": "逐段理解:入場曲加1張天劍的深淵入手。場上時自己以爆能強化使用卡片時信仰+1。進化時信仰值-5,並使信仰獲得常駐能力:以爆能強化使用卡片時自己全體從者+1/+1。Step87補完:enhance_played branch gain_faith 1;進化信仰能力以gain_emblem永續(emblem_countdown=-1,token_name=伊朵梅塔信仰)內含enhance_played全體+1/+1。",
+   "reading_notes": "逐段理解:入場曲加1張天劍的深淵入手。信仰累積由開局信仰實體承載（線JW255）。進化時信仰值-5,並使信仰獲得常駐能力:以爆能強化使用卡片時自己全體從者+1/+1。Step87補完:進化信仰能力以gain_emblem永續(emblem_countdown=-1,token_name=伊朵梅塔信仰)內含enhance_played全體+1/+1。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
 {
@@ -5663,8 +5643,18 @@
       "actions": [
        {
         "action_type": "destroy_follower",
+        "optional_target": true,
         "target": "chosen_other_my_follower"
-       },
+       }
+      ],
+      "condition_metric": "my_other_board",
+      "condition_op": ">=",
+      "condition_threshold": 1,
+      "condition_type": "threshold",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
        {
         "action_type": "evolve_follower",
         "target": "self"
@@ -5682,10 +5672,7 @@
         "target": "just_summoned"
        }
       ],
-      "condition_metric": "my_other_board",
-      "condition_op": ">=",
-      "condition_threshold": 1,
-      "condition_type": "threshold",
+      "condition_type": "none",
       "trigger": "fanfare"
      },
      {
@@ -5716,7 +5703,7 @@
     "渴命的破壞者",
     "渇命の破壊者"
    ],
-   "reading_notes": "[近似] 逐段理解（線JT255 明標）：官方「指定1張自己戰場上的其他從者卡。如果完成指定，則會將其破壞。使這張卡片進化。」指定具可選語意，現行 mask 無 optional-target 欄位、未開放無目標打出（開放須改出牌編碼語意，屬契約面，本線不做）；有其他己方從者時 sim 強制指定破壞、無其他己方從者時整套不發動，皆為近似。入場曲破壞1張其他自己戰場上的從者，之後使這張卡片進化，並召喚1張『蝙蝠』（1費1/1）使其進化；進化分支亦召喚蝙蝠並使其進化（evolve_follower 動作不觸發進化分支，故入場曲內嵌；手動進化只走 evolve 分支，不重複破壞）。缺件：戰場上無其他己方從者可指定時，原文整套效果不發動，但 sim 的動作序列在 destroy 目標為空時仍會繼續執行後續進化與召喚，Step155：入場曲分支加 condition threshold my_other_board>=1（boards 只含從者、排除自身），無其他己方從者時整套不發動（不進化、不召喚蝙蝠），實跑驗證。官方原文：official_cht/ja 10653110。",
+   "reading_notes": "逐段理解（線JW255）：官方「指定1張自己戰場上的其他從者卡。如果完成指定，則會將其破壞。使這張卡片進化。」指定可選（optional_target：出牌 t=0 不指定、t=8..12 指定，不動 ACTION 246）；進化與召喚蝙蝠進化無條件照常，無其他己方從者亦發動。官方原文：official_cht/ja 10653110。",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step94"
   },
 {

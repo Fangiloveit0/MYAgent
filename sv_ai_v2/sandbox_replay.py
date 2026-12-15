@@ -476,6 +476,30 @@ def describe_replay_action(env, action) -> str:
         return "啟動額外 PP（+1）"
     if action == END_TURN_ACTION:
         return "結束回合"
+    # 線JX255：策動 160-164／融合 165-245 原全標「保留動作」，
+    # 回放看不出做了什麼（實跑 2320 次）。實體序同 sim
+    # _board_entities：從者在前、護符在後。
+    if 160 <= action <= 164:
+        idx = action - 160
+        board = (getattr(env, "boards", None) or [[], []])[actor]
+        amulets = (getattr(env, "amulet_entities", None)
+                   or [[], []])[actor]
+        if idx < len(board):
+            return f"策動：{getattr(board[idx], 'name', '') or '從者'}"
+        j = idx - len(board)
+        if j < len(amulets):
+            card = (amulets[j] or {}).get("card") or {}
+            return f"策動：{_card_name(card)}"
+        return f"策動：第{idx + 1}格"
+    if 165 <= action <= 245:
+        rel = action - 165
+        hand = (getattr(env, "hands", None) or [[], []])[actor]
+        fi, mi = rel // 9, rel % 9
+        fname = (_card_name(hand[fi]) if fi < len(hand)
+                 else f"手牌{fi + 1}")
+        mname = (_card_name(hand[mi]) if mi < len(hand)
+                 else f"手牌{mi + 1}")
+        return f"融合：{fname} ← {mname}"
     return f"保留動作（{action}）"
 
 
