@@ -262,26 +262,116 @@ def enhance_tiers(card) -> list:
     return sorted({t for t in tiers if t > 0})
 
 
-def enhance_cost_label(card, cur_pp=None) -> str:
-    """費用標示：無爆能「X費」；有爆能「X費・爆能N」。
+def printed_cost(card) -> int:
+    """印刷（原）費用：快照 original_cost 優先，否則 cost。"""
+    card = _as_dict(card)
+    if card.get("original_cost") is not None:
+        return _int(card.get("original_cost"))
+    return _int(card.get("cost"))
 
-    cur_pp 給定（動作標示，執行前PP）時依 sim 自動選段
-    語意（最高可付段）標實際付費：付爆能「X費・爆能
-    強化N，總付NPP」，未付「X費，未爆能」。
+
+def effective_cost(card, env=None, player=None) -> int:
+    """有效費用（線LC255）：實際打出要付的基礎費用。
+
+    優先序：env._effective_cost（靜態動態減費須以持有者
+    狀態評估，暫切 active 後還原）> 快照 effective_cost
+    > 卡上減費欄位推算（set_cost 先行、扣三軌減費，與
+    sim 無靜態分支公式一致）。舊快照無欄位回印刷費，
+    不捏造降費。
     """
-    cost = _int(_as_dict(card).get("cost"))
-    tiers = enhance_tiers(card)
-    if not tiers:
-        return f"{cost}費"
-    if cur_pp is None:
-        return f"{cost}費・爆能{'/'.join(str(t) for t in tiers)}"
-    affordable = [t for t in tiers if t <= _int(cur_pp)]
-    if affordable:
-        tier = max(affordable)
-        return f"{cost}費・爆能強化{tier}，總付{tier}PP"
-    return f"{cost}費，未爆能（爆能{tiers[0]}）"
+    card = _as_dict(card)
+    if env is not None and hasattr(env, "_effective_cost"):
+        _prev = getattr(env, "active", None)
+        try:
+            if player is not None:
+                env.active = int(player)
+            return max(0, _int(env._effective_cost(card)))
+        except Exception:
+            pass
+        finally:
+            if player is not None and _prev is not None:
+                env.active = _prev
+    if card.get("effective_cost") is not None:
+        return max(0, _int(card.get("effective_cost")))
+    cost = printed_cost(card)
+    if "_set_cost_temp" in card:
+        cost = _int(card.get("_set_cost_temp"), cost)
+    elif "_set_cost" in card:
+        cost = _int(card.get("_set_cost"), cost)
+    cost -= (_int(card.get("cost_reduction"))
+             + _int(card.get("cost_reduction_temp"))
+             + _int(card.get("cost_reduction_opp_temp")))
+    return max(0, cost)
 
-def snapshot_hand_card(card) -> dict:
+
+_ALT_KIND_LABELS = {"crystallize": "結晶",
+                    "accelerate": "激奏"}
+
+
+def alt_form_info(card):
+    """快照替代形態 {cost, kind} 正規化；無回 None。"""
+    raw = _as_dict(card).get("alt_form")
+    if isinstance(raw, dict) and raw.get("kind") in _ALT_KIND_LABELS:
+        return {"cost": max(0, _int(raw.get("cost"))),
+                "kind": raw["kind"]}
+    if isinstance(raw, (list, tuple)) and len(raw) >= 2 \
+            and raw[1] in _ALT_KIND_LABELS:
+        return {"cost": max(0, _int(raw[0])), "kind": raw[1]}
+    return None
+
+
+def cost_label(card, cur_pp=None, env=None, player=None,
+               alt_form=None) -> str:
+    """費用標示（線LC255）：有效費為主、原費對照。
+
+    無修正「X費」；降費「2費（原8費・降費）」、增費
+    「10費（原8費・增費）」。爆能照舊附加（手牌標門檻、
+    動作標實際總付）；結晶/激奏手牌標替代費、動作實際
+    以替代形態打出時 alt_form 給定標「1費・結晶（原8費）」
+    不冒充本體費用。
+    """
+    printed = printed_cost(card)
+    eff = effective_cost(card, env=env, player=player)
+    if alt_form is not None:
+        info = alt_form_info({"alt_form": alt_form}) \
+            or alt_form_info(card)
+        if info is not None:
+            label = (f"{info['cost']}費・"
+                     f"{_ALT_KIND_LABELS[info['kind']]}"
+                     f"（原{printed}費")
+            if eff != printed:
+                label += f"・{'降費' if eff < printed else '增費'}後{eff}費"
+            return label + "）"
+    if eff < printed:
+        base = f"{eff}費（原{printed}費・降費）"
+    elif eff > printed:
+        base = f"{eff}費（原{printed}費・增費）"
+    else:
+        base = f"{eff}費"
+    tiers = enhance_tiers(card)
+    alt = alt_form_info(card)
+    if cur_pp is None:
+        if tiers:
+            base += "・爆能" + "/".join(str(t) for t in tiers)
+        if alt is not None:
+            base += (f"・{_ALT_KIND_LABELS[alt['kind']]}"
+                     f"{alt['cost']}")
+        return base
+    if tiers:
+        affordable = [t for t in tiers if t <= _int(cur_pp)]
+        if affordable:
+            tier = max(affordable)
+            return f"{base}・爆能強化{tier}，總付{tier}PP"
+        return f"{base}，未爆能（爆能{tiers[0]}）"
+    return base
+
+
+def enhance_cost_label(card, cur_pp=None) -> str:
+    """相容別名（線JR255）：語意同 cost_label。"""
+    return cost_label(card, cur_pp=cur_pp)
+
+def snapshot_hand_card(card, env=None, player=None,
+                       alt_form=None) -> dict:
     card = _as_dict(card)
     type_id = _card_type_id(card)
     # 線L254：法術/護符無體值。生成卡佔位 atk/hp（如法術
@@ -293,9 +383,17 @@ def snapshot_hand_card(card) -> dict:
         countdown = v2_cd if isinstance(v2_cd, int) \
             and not isinstance(v2_cd, bool) \
             and v2_cd >= 0 else None
+    # 線LC255：cost 保留印刷費相容舊消費者，另存
+    # original/effective 供降費標示與可打出判定。
+    _alt = alt_form_info({"alt_form": alt_form}) \
+        or alt_form_info(card)
     return {"card_id": str(card.get("id") or ""),
             "name": _card_name(card),
-            "cost": _int(card.get("cost")),
+            "cost": printed_cost(card),
+            "original_cost": printed_cost(card),
+            "effective_cost": effective_cost(
+                card, env=env, player=player),
+            "alt_form": _alt,
             "atk": _int(card.get("atk")) if type_id == 1 else 0,
             "hp": _int(card.get("hp")) if type_id == 1 else 0,
             "type": type_id,
@@ -421,6 +519,25 @@ def _pair(env, attr, default=0):
             else default for i in (0, 1)]
 
 
+def _env_alt_form(env, card):
+    """自 env 所屬 sim 模組查替代形態規格（不 import sim
+    避免循環）；查無回 None，不捏造結晶/激奏。"""
+    try:
+        import sys as _sys
+        mod = _sys.modules.get(type(env).__module__)
+        forms = getattr(mod, "ALT_FORMS", None) or {}
+        src = getattr(mod, "_card_source_id", None)
+        cid = src(card) if callable(src) else None
+        if cid is None:
+            names = getattr(mod, "_ALT_FORM_NAMES", None) or {}
+            cid = names.get(_card_name(card))
+        spec = forms.get(cid)
+        if spec:
+            return {"cost": _int(spec[0]), "kind": spec[1]}
+    except Exception:
+        pass
+    return None
+
 def snapshot_env(env) -> dict:
     """env 顯示快照（JSON 可序列化，雙方全公開）。"""
     players = []
@@ -450,7 +567,10 @@ def snapshot_env(env) -> dict:
             "hp": hp[player],
             "cur_pp": cur_pp[player], "max_pp": max_pp[player],
             "ep": ep[player], "sep": sep[player],
-            "hand": [snapshot_hand_card(c) for c in hand],
+            "hand": [snapshot_hand_card(
+                c, env=env, player=player,
+                alt_form=_env_alt_form(env, c))
+                for c in hand],
             "hand_count": len(hand),
             "board": [snapshot_follower(f) for f in board],
             "amulets": [snapshot_amulet(e) for e in amulets],
@@ -495,8 +615,19 @@ def describe_replay_action(env, action) -> str:
             card = hand[hand_idx]
             _cur_pp = (getattr(env, "cur_pp", None)
                        or [0, 0])[actor]
+            # 線LC255：實際以結晶/激奏打出時標替代費，
+            # 降費標有效費（原費對照），與實際扣 PP 一致。
+            _alt = None
+            if hasattr(env, "_alt_form"):
+                try:
+                    _spec = env._alt_form(card, actor)
+                except Exception:
+                    _spec = None
+                if _spec:
+                    _alt = {"cost": _int(_spec[0]),
+                            "kind": _spec[1]}
             label = (f"打出：{_card_name(card)}"
-                     f"（{enhance_cost_label(card, _cur_pp)}）")
+                     f"（{cost_label(card, _cur_pp, env=env, player=actor, alt_form=_alt)}）")
         else:
             label = f"打出：手牌{hand_idx + 1}"
         if target_idx == 1:
@@ -1374,12 +1505,17 @@ def _player_view(replay, snapshot, player) -> dict:
     cur_pp, max_pp = _int(info.get("cur_pp")), _int(info.get("max_pp"))
     hand = []
     for card in _dict_items(info.get("hand")):
-        cost = _int(card.get("cost"))
+        cost = printed_cost(card)
+        eff_cost = effective_cost(card)
         type_id = _card_type_id(card)
         hand.append({
             "name": str(card.get("name") or "未知卡"),
             "short_name": _truncate(card.get("name") or "未知卡", 9),
             "cost": cost,
+            "original_cost": cost,
+            "effective_cost": eff_cost,
+            "alt_form": alt_form_info(card),
+            "cost_label": cost_label(card),
             "enhance_tiers": enhance_tiers(card),
             # 線L254：舊快照法術/護符佔位體值在此歸零，
             # view 層不外洩假 atk/hp 給 UI。
@@ -1393,8 +1529,13 @@ def _player_view(replay, snapshot, player) -> dict:
             "stats_text": (
                 f"{_int(card.get('atk'))}/{_int(card.get('hp'))}"
                 if type_id == 1 else ""),
-            # 行動中且費用付得起才亮框（仿遊戲可打出手牌提示）
-            "playable": bool(active and cost <= cur_pp),
+            # 行動中且費用付得起才亮框（線LC255：以有效費
+            # 判定，降費卡不再誤判打不出；結晶/激奏替代費
+            # 付得起亦可打出）
+            "playable": bool(active and (
+                eff_cost <= cur_pp
+                or (alt_form_info(card) is not None
+                    and alt_form_info(card)["cost"] <= cur_pp))),
         })
     board = []
     for follower in _dict_items(info.get("board")):
@@ -1919,12 +2060,12 @@ def board_changes(before, after, played=None) -> list:
         _exact = {}
         for _i, _c in enumerate(a_hand):
             _exact.setdefault(
-                (_c.get("name"), _int(_c.get("cost"))),
+                (_c.get("name"), effective_cost(_c)),
                 []).append(_i)
         _b_rest, _a_used = [], set()
         for _i, _c in enumerate(b_hand):
             _q = _exact.get((_c.get("name"),
-                             _int(_c.get("cost")))) or []
+                             effective_cost(_c))) or []
             if _i != _played_idx and _q:
                 _a_used.add(_q.pop(0))
             else:
@@ -1949,8 +2090,8 @@ def board_changes(before, after, played=None) -> list:
                     "index": _j, "kind": "cost_changed",
                     "name": a_hand[_j].get("name"),
                     "text": f"費用變化：{a_hand[_j].get('name')} "
-                            f"{_int(b_hand[_i].get('cost'))}費→"
-                            f"{_int(a_hand[_j].get('cost'))}費"})
+                            f"{effective_cost(b_hand[_i])}費→"
+                            f"{effective_cost(a_hand[_j])}費"})
         _b_hand_eff = [c for _i, c in enumerate(b_hand)
                        if _i not in _cost_changed_b]
         _a_hand_eff = [c for _i, c in enumerate(a_hand)
@@ -1966,7 +2107,7 @@ def board_changes(before, after, played=None) -> list:
         # 墓地）；墓地增加＝捨棄/破壞進墓地；牌庫增加＝洗回。
         left = _multiset_added(
             _a_hand_eff, _b_hand_eff,
-            lambda x: (x.get("name"), _int(x.get("cost"))))
+            lambda x: (x.get("name"), effective_cost(x)))
         if played is not None and played[0] == player:
             _eff_played = played[1] - sum(
                 1 for _i in _cost_changed_b if _i < played[1])
@@ -1995,7 +2136,7 @@ def board_changes(before, after, played=None) -> list:
         # 手牌新增：牌庫減少量內為抽牌，其餘為效果加入
         added = _multiset_added(
             _b_hand_eff, _a_hand_eff,
-            lambda x: (x.get("name"), _int(x.get("cost"))))
+            lambda x: (x.get("name"), effective_cost(x)))
         added = [(_a_orig[i], c) for i, c in added]
         deck_drawn = max(0, _int(b.get("deck_count"))
                          - _int(a.get("deck_count")))
