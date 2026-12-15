@@ -119,7 +119,14 @@ def _side_diff(values, player):
     if mine is None or theirs is None:
         return None
     diff = mine - theirs
-    return diff if math.isfinite(diff) else None
+    if math.isfinite(diff):
+        return diff
+    # 線F28：雙方皆有限但差溢位（1e308-(-1e308)）原回
+    # None 使 shaping 歸 0 反轉語意；飽和至滿額方向。
+    # 任一分量非有限仍回 None 不捏造（線F23）。
+    if math.isfinite(mine) and math.isfinite(theirs):
+        return math.copysign(20.0, diff)
+    return None
 
 
 def hp_shaping(hp, player, scale=1.0) -> float:
@@ -173,12 +180,19 @@ def board_value_of(boards, amulet_entities, side) -> float:
 
     # 線F25：天文數字攻防（1e308）原加總 inf，場面差 inf
     # 使 shaping 歸 0 反轉語意；單實體貢獻夾 1000 保有限。
+    def _attr(obj, name):
+        # 線F28：hp/atk 為拋錯 property 原崩潰整輪 shaping。
+        try:
+            return getattr(obj, name, 0)
+        except Exception:
+            return 0
+
     total = 0.0
     for f in _entries(boards):
-        hp = min(_num(getattr(f, "hp", 0)), 1000.0)
+        hp = min(_num(_attr(f, "hp")), 1000.0)
         if hp > 0:
             total += min(max(0.0, _num(
-                getattr(f, "atk", 0))), 1000.0) + hp
+                _attr(f, "atk"))), 1000.0) + hp
     for e in _entries(amulet_entities):
         card = e.get("card") if isinstance(e, dict) else None
         hp = _num(card.get("hp")) \
@@ -244,7 +258,11 @@ def reward_breakdown(winner, player, hp, board_values, turn,
     hp_term = hp_shaping(hp, player)
     board_term = board_shaping(board_values, player)
     efficiency = turn_efficiency(winner, player, turn)
-    if shaping is None:
+    if not _valid_side(player):
+        # 線F28：無效視角原仍加 explicit shaping 抬高
+        # target；hp/board/efficiency 已歸 0，shaping 同步。
+        shaping_value = 0.0
+    elif shaping is None:
         shaping_value = _clamp(hp_term + board_term,
                                -STATE_SHAPING_CAP,
                                STATE_SHAPING_CAP)
@@ -266,6 +284,9 @@ def value_target(winner, player, shaping, turn, pass_penalty=0.0) -> float:
     (±0.05)，clamp 至 [-1, 1]。雙方同狀態樣本 target
     互為相反數（shaping 對稱前提下）。
     """
+    if not _valid_side(player):
+        # 線F28：無效視角不加 shaping/pass 懲罰捏造 target。
+        return DRAW_REWARD
     raw = (outcome_reward(winner, player)
            + _clamp(shaping, -STATE_SHAPING_CAP,
                     STATE_SHAPING_CAP)
@@ -318,9 +339,14 @@ def _update_side(stats_side, breakdown):
     stats_side[key] = _safe_count(stats_side.get(key)) + 1
     for field in ("outcome", "hp_shaping", "board_shaping",
                   "efficiency", "raw", "target"):
-        stats_side[f"{field}_sum"] = _finite(
-            stats_side.get(f"{field}_sum")) + _finite(
-            breakdown.get(field))
+        # 線F28：損壞 breakdown 天文數字原使總和溢位 inf，
+        # 平均再歸 0；合法分量恆在 ±2 內，貢獻夾限且
+        # 總和非有限時保留舊值。
+        _prev = _finite(stats_side.get(f"{field}_sum"))
+        _new = _prev + _clamp(_finite(breakdown.get(field)),
+                              -2.0, 2.0)
+        stats_side[f"{field}_sum"] = _new \
+            if math.isfinite(_new) else _prev
 
 
 def update_reward_stats(stats, result) -> dict:
@@ -362,7 +388,9 @@ def update_reward_stats(stats, result) -> dict:
     if turn is not None:
         try:
             _t = _finite(turn, -1.0)
-            if _t < 0:
+            # 線F28：天文數字 turn 原進平均終局回合；
+            # 回合上限 40，超過 100 視為損壞不計。
+            if _t < 0 or _t > 100:
                 raise ValueError
             stats["_turn_sum"] = _finite(
                 stats.get("_turn_sum")) + _t
@@ -384,14 +412,19 @@ def _side_averages(side) -> dict:
     if not games:
         return {"games": 0}
     # 線F25：勝/敗/和原可大於局數（wins=2/games=1）矛盾顯示。
-    avg = {"games": games,
-           "wins": min(_safe_count(side.get("wins")), games),
-           "losses": min(_safe_count(side.get("losses")), games),
-           "draws": min(_safe_count(side.get("draws")), games)}
+    # 線F28：各夾局數仍可合計 3 倍局數（1勝1敗1和/1局），
+    # 依序以剩餘局數夾限；平均原可天文數字，夾 ±2。
+    _wins = min(_safe_count(side.get("wins")), games)
+    _losses = min(_safe_count(side.get("losses")), games - _wins)
+    _draws = min(_safe_count(side.get("draws")),
+                 games - _wins - _losses)
+    avg = {"games": games, "wins": _wins,
+           "losses": _losses, "draws": _draws}
     for field in ("outcome", "hp_shaping", "board_shaping",
                   "efficiency", "raw", "target"):
-        avg[f"avg_{field}"] = round(
-            _finite(side.get(f"{field}_sum")) / games, 4)
+        avg[f"avg_{field}"] = round(_clamp(
+            _finite(side.get(f"{field}_sum")) / games,
+            -2.0, 2.0), 4)
     return avg
 
 
@@ -412,7 +445,8 @@ def reward_stats_summary(stats) -> dict:
     return {"games": _safe_count(stats.get("games")),
             "main": main,
             "opponent": opponent,
-            "avg_turn": _avg_turn if _avg_turn >= 0 else None,
+            # 線F28：天文數字 avg_turn 原透傳，超過 100 視損壞。
+            "avg_turn": _avg_turn if 0 <= _avg_turn <= 100 else None,
             "zero_sum_check": zero_sum}
 
 
@@ -439,9 +473,21 @@ def format_reward_summary(stats) -> str:
                 not isinstance(side.get(f), Real)
                 or isinstance(side.get(f), bool)
                 or not math.isfinite(side.get(f))
+                # 線F28：直接摘要天文平均原原樣印，合法平均 ±2 內
+                or abs(side.get(f)) > 2.0
                 for side in (main, opponent)
                 for f in _avg_fields):
         return ""
+
+    def _wld(side):
+        # 線F28：直接傳入摘要 wins 原可超過局數原樣印
+        # （999勝/1局）；依序以剩餘局數夾限。
+        _g = _safe_count(summary.get("games"))
+        _w = min(_safe_count(side.get("wins")), _g)
+        _l = min(_safe_count(side.get("losses")), _g - _w)
+        _d = min(_safe_count(side.get("draws")), _g - _w - _l)
+        return f"{_w}勝{_l}敗{_d}和"
+
     text = (
         f"獎勵統計（零和對稱，{_safe_count(summary.get('games'))} 局）："
         f"正方平均總獎勵 {main['avg_raw']:+.3f}"
@@ -449,25 +495,23 @@ def format_reward_summary(stats) -> str:
         f"血量 {main['avg_hp_shaping']:+.3f}、"
         f"場面 {main['avg_board_shaping']:+.3f}、"
         f"回合效率 {main['avg_efficiency']:+.3f}；"
-        f"{_safe_count(main.get('wins'))}勝{_safe_count(main.get('losses'))}敗"
-        f"{_safe_count(main.get('draws'))}和），"
+        f"{_wld(main)}），"
         f"反方平均總獎勵 {opponent['avg_raw']:+.3f}"
         f"（勝負 {opponent['avg_outcome']:+.3f}、"
         f"血量 {opponent['avg_hp_shaping']:+.3f}、"
         f"場面 {opponent['avg_board_shaping']:+.3f}、"
         f"回合效率 {opponent['avg_efficiency']:+.3f}；"
-        f"{_safe_count(opponent.get('wins'))}勝"
-        f"{_safe_count(opponent.get('losses'))}敗"
-        f"{_safe_count(opponent.get('draws'))}和）")
+        f"{_wld(opponent)}）")
     _avg_turn = summary.get("avg_turn")
     if isinstance(_avg_turn, Real) \
             and not isinstance(_avg_turn, bool) \
-            and math.isfinite(_avg_turn):
+            and math.isfinite(_avg_turn) \
+            and 0 <= _avg_turn <= 100:
         text += f"；平均終局回合 {_avg_turn:.1f}"
     _zero = summary.get("zero_sum_check")
     if isinstance(_zero, Real) \
             and not isinstance(_zero, bool) \
-            and math.isfinite(_zero):
+            and math.isfinite(_zero) and abs(_zero) <= 4.0:
         text += (f"；零和檢查（雙方平均總和）"
                  f"{_zero:+.3f}（應約 0）")
     return text

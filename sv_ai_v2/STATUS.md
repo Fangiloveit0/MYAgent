@@ -410,3 +410,6 @@ policy head補策動/融合輸出246；特徵擴充（Nai核准契約變更）�
 
 ## Step246
 實機 setup_all 修復：validator 補 counts_as_draw 欄位（覆寫已用漏列擋 compile）。流水線彙整 UI/MCTS/破壞/觸發/訓練更新/召喚/抽牌/傷害/進化。54項 OK。
+
+## Step247
+流水線彙整：增益/自我對局/破壞/評估/條件/費用/獎勵/觸發/MCTS/進化/抽牌/訓練更新/buffer。72項 OK。

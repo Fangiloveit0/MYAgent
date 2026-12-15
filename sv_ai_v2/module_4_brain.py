@@ -315,6 +315,8 @@ def apply_dirichlet_noise(priors, alpha: float = DIRICHLET_ALPHA,
         p = np.asarray(priors, dtype=np.float64).reshape(-1).copy()
     except (TypeError, ValueError):
         return np.zeros(0, dtype=np.float64)  # 線B27：字串先驗原崩潰
+    if isinstance(alpha, bool) or isinstance(epsilon, bool):
+        return p  # 線B32：True 原變 alpha=1/epsilon=1 全噪聲
     try:
         alpha = float(alpha)
         epsilon = float(epsilon)
@@ -399,6 +401,8 @@ def sample_action_from_pi(pi, tau: float = 1.0, rng=None) -> int:
     rng 可注入 RandomState/Generator，None 用全域 np.random。
     注意：pi 本身不被修改——訓練目標維持 visits 分布。
     """
+    if np.asarray(pi).dtype.kind == "b":
+        return 158  # 線B32：bool pi 原捏造機率質量
     try:
         p = np.asarray(pi, dtype=np.float64).reshape(-1)
     except (TypeError, ValueError):
@@ -409,7 +413,8 @@ def sample_action_from_pi(pi, tau: float = 1.0, rng=None) -> int:
     # 採樣崩潰）；tau 壞值回退 1.0。
     p = np.where(np.isfinite(p) & (p > 0), p, 0.0)
     try:
-        tau = float(tau) if tau is not None else 0.0
+        tau = 1.0 if isinstance(tau, bool) else \
+            float(tau) if tau is not None else 0.0
     except (TypeError, ValueError):
         tau = 1.0
     if not math.isfinite(tau):
@@ -442,13 +447,15 @@ def unvisited_q(parent_q: float,
     # 未訪問動作恆最佳、搜尋退化廣度優先；NaN 父 Q 以 0、
     # NaN reduction 以預設值計。
     try:
-        parent_q = float(parent_q)
+        parent_q = 0.0 if isinstance(parent_q, bool) \
+            else float(parent_q)
     except (TypeError, ValueError):
         parent_q = 0.0
     if math.isnan(parent_q):
         parent_q = 0.0
     try:
-        fpu_reduction = float(fpu_reduction)
+        fpu_reduction = FPU_REDUCTION if isinstance(
+            fpu_reduction, bool) else float(fpu_reduction)
     except (TypeError, ValueError):
         fpu_reduction = FPU_REDUCTION
     if math.isnan(fpu_reduction):
@@ -587,9 +594,13 @@ def evaluate_states_batch(forward, states: list, buffers: list = None) -> tuple:
     # 原 TypeError/晦澀 ValueError 崩潰；明示 ValueError。
     try:
         logits, values = forward(stacked)
-        logits = np.asarray(_to_numpy(logits), dtype=np.float64)
-        values = np.asarray(
-            _to_numpy(values), dtype=np.float64).reshape(-1)
+        _lg, _vl = _to_numpy(logits), _to_numpy(values)
+        # 線B32：字串/bool 回傳原 astype 捏造 logits/value
+        if np.asarray(_lg).dtype.kind not in "iuf" \
+                or np.asarray(_vl).dtype.kind not in "iuf":
+            raise ValueError("logits/values 非數值型別")
+        logits = np.asarray(_lg, dtype=np.float64)
+        values = np.asarray(_vl, dtype=np.float64).reshape(-1)
     except (TypeError, ValueError) as exc:
         raise ValueError(
             f"批次推論回傳格式錯誤：{exc}") from exc
@@ -664,6 +675,8 @@ class _DeterminizedTree:
         except (TypeError, ValueError, OverflowError):
             self.sims = 30
         def _finite_or(value, default):
+            if isinstance(value, bool):
+                return default  # 線B32：True 原變 fpu/alpha/eps=1
             try:
                 value = float(value)
             except (TypeError, ValueError):
@@ -754,7 +767,13 @@ class _DeterminizedTree:
             if sim.done:
                 # Step55：終局值零和對稱，勝+1/敗-1/和0
                 leaf_val = outcome_reward(sim.winner, sim.active)
-                self._backprop(path, leaf_val, sim.active)
+                # 線B32：和局雙方各 -0.3（非零和），原 backprop
+                # 取負使 root 拿到 +0.3、搜尋偏好拖和；
+                # 和局對所有節點同值回傳，不取負。
+                self._backprop(
+                    path, leaf_val, sim.active,
+                    symmetric=sim.winner not in (0, 1)
+                    or isinstance(sim.winner, bool))
                 self.sims_done += 1
                 continue
             mask = sim.get_legal_mask()
@@ -776,7 +795,8 @@ class _DeterminizedTree:
         # value（NaN 搜尋全程比較失效、Inf Q 無界）；NaN 以 0、
         # 其餘夾 [-1, 1]（value 尺度契約）。
         try:
-            value = float(value)
+            value = 0.0 if isinstance(value, (bool, str)) \
+                else float(value)
         except (TypeError, ValueError):
             value = 0.0
         if math.isnan(value):
@@ -784,6 +804,8 @@ class _DeterminizedTree:
         value = max(-1.0, min(1.0, value))
         if len(legal):
             try:
+                if np.asarray(logits).dtype.kind not in "iuf":
+                    raise ValueError("logits 非數值型別")
                 logits_arr = np.asarray(logits, dtype=np.float64)
             except (TypeError, ValueError) as exc:
                 # 線B29：dict/ragged logits 原 TypeError 崩潰
@@ -838,13 +860,16 @@ class _DeterminizedTree:
         self.sims_done += 1
 
     @staticmethod
-    def _backprop(path, leaf_val: float, leaf_player: int):
+    def _backprop(path, leaf_val: float, leaf_player: int,
+                  symmetric: bool = False):
         # leaf_val 為 leaf_player（葉狀態 active）視角；path 每
         # 節點的 player 為 mover（root 為 root active），
         # value_sum 累積 mover 視角值（Step37A，見 request_leaf）。
+        # symmetric=True（和局 -0.3 雙方同值）不取負（線B32）。
         for n, player in reversed(path):
             n.visits += 1
-            n.value_sum += leaf_val if player == leaf_player else -leaf_val
+            n.value_sum += leaf_val if symmetric \
+                or player == leaf_player else -leaf_val
 
     def root_action_stats(self) -> dict:
         """root 各動作 {action: (visits, q)}（Step 24 防呆依據）。"""
@@ -895,6 +920,10 @@ def _evaluator_rows(evaluator, states):
     # 簽名不符重跑一次）；統一明示 ValueError。
     try:
         logits, values = evaluator(states)
+        # 線B32：字串/bool 回傳原 astype 捏造先驗/value
+        if np.asarray(logits).dtype.kind not in "iuf" \
+                or np.asarray(values).dtype.kind not in "iuf":
+            raise ValueError("logits/values 非數值型別")
         logits = np.asarray(logits, dtype=np.float64)
         values = np.asarray(values, dtype=np.float64).reshape(-1)
     except (TypeError, ValueError) as exc:
@@ -1053,21 +1082,31 @@ def choose_planned_action(votes, legal_mask, action_q=None,
     """
     # 線F21：票數 NaN/Inf/負值原使佔比 nan%、最佳選擇任意；
     # 非有限/負票視為 0 票，轉換失敗視為全零（不崩潰）。
-    try:
-        votes = np.asarray(votes, dtype=np.float64).reshape(-1)
-    except (TypeError, ValueError):
-        votes = np.zeros(0, dtype=np.float64)
+    if np.asarray(votes).dtype.kind not in "iuf":
+        votes = np.zeros(0, dtype=np.float64)  # 線B32 bool/字串票
+    else:
+        try:
+            votes = np.asarray(votes, dtype=np.float64).reshape(-1)
+        except (TypeError, ValueError):
+            votes = np.zeros(0, dtype=np.float64)
     votes = np.where(np.isfinite(votes) & (votes > 0), votes, 0.0)
-    try:
-        mask = np.asarray(legal_mask).reshape(-1)
-    except (TypeError, ValueError):
+    _mask_arr = np.asarray(legal_mask)
+    if _mask_arr.dtype.kind not in "biuf":
         mask = np.zeros(0, dtype=bool)
+    else:
+        try:
+            _mask_f = _mask_arr.astype(np.float64).reshape(-1)
+        except (TypeError, ValueError):
+            _mask_f = np.zeros(0, dtype=np.float64)
+        # 線B32：NaN mask 原 flatnonzero 視為合法動作
+        mask = np.isfinite(_mask_f) & (_mask_f > 0)
     # Step26D：159 為保留動作，mask 誤設時亦不可選/不可
     # 計入 meaningful（防呆改選時曾可能建議 159）。
     # 模型線B：策動160-164/融合165-245亦為合法規劃動作，
     # 僅保留159排除（原 a<=158 使搜尋永不建議策動/融合）。
     legal = [int(a) for a in np.flatnonzero(mask)
-             if a < len(votes) and a != 159]
+             if a < len(votes) and a < ACTION_SIZE and a != 159]
+    # 線B32：votes/mask 超長原可建議 246+ 越界動作
     if not legal:
         return 158, {"overridden": False, "allowed_end_turn": True,
                      "meaningful_actions": [],
@@ -1077,10 +1116,13 @@ def choose_planned_action(votes, legal_mask, action_q=None,
     # 動作 0，未辨識假卡仍可被建議）；僅接受整數動作
     # 集合，bool/字串/浮點一律忽略不誤排除。
     untrusted = set()
+    if isinstance(untrusted_actions, np.ndarray):
+        untrusted_actions = untrusted_actions.reshape(-1).tolist()
     if isinstance(untrusted_actions, (list, tuple, set, frozenset)):
-        untrusted = {a for a in untrusted_actions
-                     if isinstance(a, int)
-                     and not isinstance(a, bool)}
+        # 線B32：np.int64 動作原被忽略、假卡仍可被建議
+        untrusted = {int(a) for a in untrusted_actions
+                     if isinstance(a, (int, np.integer))
+                     and not isinstance(a, (bool, np.bool_))}
     meaningful = [a for a in legal
                   if a != 158 and a not in untrusted]
     playable = [a for a in legal
@@ -1549,6 +1591,25 @@ def format_train_progress(ep: int, episodes: int, elapsed: float,
     Step28C：加 episodes/sec（ep/elapsed，elapsed<=0 時 0.000，
     不除零）；ETA 維持以平均秒/episode 推估剩餘。
     """
+    # 線F29：字串原崩潰、NaN/Inf/負值原印 nan/inf 進度
+    # 誤導監控；壞值以 0 計、計數夾非負。
+    def _count(v):
+        if isinstance(v, bool):
+            return 0
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return 0
+        return max(0, int(f)) if math.isfinite(f) else 0
+    ep = _count(ep); episodes = _count(episodes)
+    buffer_size = _count(buffer_size); steps = _count(steps)
+    try:
+        elapsed = 0.0 if isinstance(elapsed, bool) \
+            else float(elapsed)
+    except (TypeError, ValueError):
+        elapsed = 0.0
+    if not math.isfinite(elapsed) or elapsed < 0:
+        elapsed = 0.0
     avg = elapsed / ep if ep > 0 else 0.0
     eta = avg * max(0, episodes - ep)
     eps_per_sec = ep / elapsed if ep > 0 and elapsed > 0 else 0.0
@@ -1815,6 +1876,60 @@ def handle_regression_weights(model, old_state=None,
     return result
 
 
+def _normalize_seed(seed):
+    """線B31：seed 正規化（純函式）。
+
+    原 seed="x"/1.5/NaN 在 np.random.seed(seed % 2**32)
+    直接崩潰整輪訓練（且在任何明示前）；bool 原當 seed=1
+    捏造可重現性。只認整數值（int/numpy 整數/整數值
+    float），其餘視同未指定回 None（不假裝固定種子）。
+    """
+    if seed is None or isinstance(seed, bool):
+        return None
+    if isinstance(seed, (int, np.integer)):
+        return int(seed)
+    if isinstance(seed, (float, np.floating)) \
+            and math.isfinite(float(seed)) \
+            and float(seed).is_integer():
+        return int(seed)
+    return None
+
+
+def _normalize_count(value, default, lo, hi):
+    """線B31：計數參數正規化（純函式）。
+
+    bool/字串/NaN/Inf/非整數 float 回 default（不捏造、
+    不崩潰）；合法整數值夾至 [lo, hi]，防 eval/val
+    局數或 sims 天文數字使訓練/評估永不結束。
+    """
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, np.integer)):
+        return max(lo, min(hi, int(value)))
+    if isinstance(value, (float, np.floating)) \
+            and math.isfinite(float(value)) \
+            and float(value).is_integer():
+        return max(lo, min(hi, int(value)))
+    return default
+
+
+def _normalize_fraction(value, default=0.25, hi=0.5):
+    """線B31：比例參數正規化（純函式）。
+
+    原 sandbox_buffer_fraction=NaN 經 max/min 夾成上限
+    0.5（沙盒舊樣本佔比翻倍）、True 同樣 0.5、字串在
+    ingest 中途 float() 崩潰。只認有限數值夾 [0, hi]，
+    其餘回 default。
+    """
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, np.integer, np.floating)):
+        return default
+    value = float(value)
+    if not math.isfinite(value):
+        return default
+    return max(0.0, min(hi, value))
+
+
 def run_train_evaluation(db: CardDatabase, decks: list, model, device,
                          old_state=None, eval_games: int = 30,
                          seed: int = None, weights_path: str = None,
@@ -1842,6 +1957,14 @@ def run_train_evaluation(db: CardDatabase, decks: list, model, device,
     不回補假值）。
     結果 append data/train_eval.jsonl。回傳評估 record。
     """
+    # 線B31：壞 seed/eval_games/episodes 原在評估中途或
+    # record 組裝時 int()/seed+100003 崩潰，訓練成果已
+    # 完成卻整段報錯；入口正規化。curriculum 非 dict 同理。
+    seed = _normalize_seed(seed)
+    eval_games = _normalize_count(eval_games, 30, 1, 10000)
+    episodes = _normalize_count(episodes, 0, 0, 10 ** 9)
+    if not isinstance(curriculum, dict):
+        curriculum = None
     from curriculum import normalize_curriculum
     curr = normalize_curriculum(
         (curriculum or {}).get("enabled", True),
@@ -2082,6 +2205,24 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         if isinstance(_val, bool) or not isinstance(_val, int) \
                 or _val < 1:
             raise ValueError(f"{_name} 須為正整數：{_val!r}")
+    # 線B31：入口參數正規化（副作用前）。原 seed 壞值
+    # np.random.seed 崩潰、eval_games 壞值訓練完成後才
+    # int() 崩潰、sims/val_games 天文數字永不結束、
+    # sandbox fraction NaN 夾成上限 0.5、patience/min_delta
+    # 壞值 EarlyStopper 崩潰或永不早停。
+    seed = _normalize_seed(seed)
+    eval_games = _normalize_count(eval_games, 0, 0, 10000) \
+        if eval_games is not None else 0
+    sims = _normalize_count(sims, 32, 1, 4096)
+    val_games = _normalize_count(
+        val_games, DEFAULT_VAL_GAMES, 1, 10000)
+    early_stop_patience = _normalize_count(
+        early_stop_patience, DEFAULT_EARLY_STOP_PATIENCE, 1, 1000)
+    early_stop_min_delta = _normalize_fraction(
+        early_stop_min_delta,
+        default=DEFAULT_EARLY_STOP_MIN_DELTA, hi=1.0)
+    sandbox_buffer_fraction = _normalize_fraction(
+        sandbox_buffer_fraction)
     if seed is not None:
         random.seed(seed)
         np.random.seed(seed % (2 ** 32))
@@ -2269,7 +2410,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     _initial_state = copy.deepcopy(model.state_dict())
     _best_state = [copy.deepcopy(_initial_state)]
     _val_every = validation_interval(episodes, val_every)
-    _val_games = max(1, int(val_games or DEFAULT_VAL_GAMES))
+    _val_games = val_games  # 線B31 入口已正規化
     _stopper = EarlyStopper(patience=early_stop_patience,
                             min_delta=early_stop_min_delta,
                             enabled=early_stopping)
@@ -2461,7 +2602,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         "enabled": bool(sandbox_replay_buffer),
         "available": 0, "loaded": 0, "used_draws": 0,
         "updates_with_sandbox": 0,
-        "fraction": float(sandbox_buffer_fraction or 0),
+        "fraction": sandbox_buffer_fraction,
         "extra_opponents": list(_extra_opponents_added),
         "error": None}
     if sandbox_replay_buffer:
@@ -2556,7 +2697,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             print(f"[Brain V2] Step78 沙盒回饋：載入 "
                   f"{len(_sandbox_samples)} 筆沙盒模型對局樣本，"
                   f"梯度 batch 混入 "
-                  f"{float(sandbox_buffer_fraction or 0) * 100:.0f}%"
+                  f"{sandbox_buffer_fraction * 100:.0f}%"
                   + (f"；沙盒高 CR 對手 "
                      f"{len(_extra_opponents_added)} 套加入輪替"
                      if _extra_opponents_added else "")
@@ -2808,8 +2949,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             for _ in range(n_updates):
                 # Step78：batch 混入沙盒回饋樣本（比例夾
                 # 0..0.5，避免舊策略樣本淹沒 MCTS 新樣本）
-                fraction = max(0.0, min(
-                    0.5, float(sandbox_buffer_fraction or 0)))
+                fraction = sandbox_buffer_fraction
                 n_sandbox = min(
                     len(_sandbox_samples),
                     int(round(128 * fraction)))
@@ -3078,7 +3218,12 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     # 實際模式（量測值，非保證加速比）。Step114：使用者停止
     # 時以實際完成局數計，不拿要求局數冒充。
     _train_elapsed = time.monotonic() - train_start
-    _done_episodes = (_episodes_done[0] if _user_stop_flag[0]
+    # 線B31：早停同理以實際完成局數計。原早停於 ep<episodes
+    # 仍回報完成 episodes 局、episodes/sec 與評估 record
+    # episodes 全以要求局數冒充，checkpoint 卻只到早停點。
+    _done_episodes = (_episodes_done[0]
+                      if (_user_stop_flag[0]
+                          or _early_stop_flag[0])
                       else episodes)
     _mode = ("parallel" if _collector is not None
              and _collector.mode == "parallel"
@@ -3089,11 +3234,13 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         "effective_workers": _effective_workers,
         "cpu_count": _worker_info["cpu_count"],
         "mode": _mode, "fallback_reason": _fallback_reason,
-        "episodes": _done_episodes, "elapsed_sec": _train_elapsed,
+        "episodes": _done_episodes,
+        "early_stopped": bool(_early_stop_flag[0]),
+        "elapsed_sec": _train_elapsed,
         "episodes_per_sec": (_done_episodes / _train_elapsed
                              if _train_elapsed > 0 else 0.0)}
     print(f"[Brain V2] 訓練"
-          f"{'已停止' if _user_stop_flag[0] else '完成'}："
+          f"{'已停止' if _user_stop_flag[0] else '早停完成' if _early_stop_flag[0] else '完成'}："
           f"{_done_episodes} episodes，"
           f"總耗時 {_train_elapsed:.0f}s"
           f"（{format_throughput(_done_episodes, _train_elapsed, _effective_workers)}"
@@ -3136,14 +3283,15 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     # Step114：使用者停止時 model 帶旗標，供
     # targeted_training 判定 stopped。
     model._user_stopped = bool(_user_stop_flag[0])
+    model._early_stopped = bool(_early_stop_flag[0])
     # Step 18: 結束自動評估；退步時還原舊權重（見 run_train_evaluation）
     # Step114：使用者停止時不跑結束自動評估（已要求停就停到底）。
-    if eval_games and int(eval_games) > 0 and not _user_stop_flag[0]:
+    if eval_games > 0 and not _user_stop_flag[0]:
         try:
             run_train_evaluation(
                 db, decks, model, device, old_state=old_state,
-                eval_games=int(eval_games), seed=seed,
-                episodes=start_episode + episodes,
+                eval_games=eval_games, seed=seed,
+                episodes=start_episode + _done_episodes,
                 deck_names=([USER_DECK_NAME] if user_deck else [])
                 + [f"meta#{i}" for i in range(
                     len(decks) - (1 if user_deck else 0))],

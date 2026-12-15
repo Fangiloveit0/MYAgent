@@ -38,6 +38,7 @@
 """
 import json
 import math
+import numbers
 import operator
 import os
 import random
@@ -64,6 +65,10 @@ MAX_EVAL_STEPS = 600
 def make_random_policy(rng: random.Random = None):
     """隨機合法動作 policy（基準線）。"""
     rng = rng if rng is not None else random.Random()
+    # 線F27：壞 rng 原評估中途 AttributeError 崩潰整批；
+    # 建構時明示。
+    if not callable(getattr(rng, "choice", None)):
+        raise TypeError("rng 須提供 choice")
 
     def policy(env, player):
         # 線F24：mask 長度不符/型別損壞原 IndexError/TypeError
@@ -86,7 +91,15 @@ def _policy_scores(evaluator, env, db):
     evaluator 回空清單原 IndexError、mask 長度不符原 broadcast
     錯誤，皆改明示 ValueError（同 logits 維度不符的既有約定）。
     """
-    mask = np.asarray(env.get_legal_mask(), dtype=np.float64)
+    # 線F27：複數 mask 原 TypeError 崩潰、複數/字串 logits
+    # 原靜默丟虛部/轉 float 採信；只認實數型別，明示
+    # ValueError（同維度不符約定）。
+    def _real_array(value, what):
+        arr = np.asarray(value)
+        if arr.dtype.kind not in "biuf":
+            raise ValueError(f"{what} 型別 {arr.dtype} 非實數")
+        return arr.astype(np.float64)
+    mask = _real_array(env.get_legal_mask(), "legal mask")
     if mask.shape != (ACTION_SIZE,):
         raise ValueError(
             f"legal mask 維度 {mask.shape} != ({ACTION_SIZE},)")
@@ -100,7 +113,7 @@ def _policy_scores(evaluator, env, db):
         first = logits[0]
     except (TypeError, IndexError, KeyError) as exc:
         raise ValueError("evaluator 未回傳 logits 列") from exc
-    scores = np.asarray(first, dtype=np.float64).copy()
+    scores = _real_array(first, "evaluator logits").copy()
     if scores.shape != (ACTION_SIZE,):
         raise ValueError(
             f"evaluator logits 維度 {scores.shape} != "
@@ -142,6 +155,8 @@ def make_sampled_policy(evaluator, db, temperature: float = 0.7,
     temperature<=0 退回貪婪 argmax。
     """
     rng = rng if rng is not None else random.Random()
+    if not callable(getattr(rng, "choices", None)):
+        raise TypeError("rng 須提供 choices")
 
     def policy(env, player):
         mask, scores = _policy_scores(evaluator, env, db)
@@ -149,10 +164,10 @@ def make_sampled_policy(evaluator, db, temperature: float = 0.7,
         if len(legal) == 0:
             return 158
         # 線F18：NaN 溫度原使 weights 非有限崩潰；非有限/<=0 退貪婪。
-        try:
-            _temp = float(temperature)
-        except (TypeError, ValueError):
-            _temp = 0.0
+        # 線F27：字串/bool 溫度原轉 float 採信；只認實數。
+        _temp = float(temperature) if isinstance(
+            temperature, numbers.Real) \
+            and not isinstance(temperature, bool) else 0.0
         if temperature is None or not math.isfinite(_temp) or _temp <= 0:
             return int(legal[int(np.argmax(scores[legal]))])
         # 線B23：先減最大值再除溫度並夾下限；極小溫度原
@@ -200,12 +215,19 @@ def evaluate_policies(decks: list, policy_a, policy_b,
     """
     # 線F18：games/max_steps 非整數/非有限原崩潰或全和局污染。
     def _int_or(value, default):
+        # 線F27：games=2.9/"2"/True 原截斷/轉換採信靜默改
+        # 局數；嚴格整數（整數值 float 可）否則預設，
+        # 同計數約定。負整數照回，呼叫端再夾限/判無效。
         if isinstance(value, bool):
             return default
         try:
+            return operator.index(value)
+        except TypeError:
+            pass
+        if isinstance(value, float) and math.isfinite(value) \
+                and value.is_integer():
             return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
+        return default
     games = _int_or(games, 0)
     max_steps = _int_or(max_steps, MAX_EVAL_STEPS)
     if max_steps <= 0:
@@ -216,10 +238,16 @@ def evaluate_policies(decks: list, policy_a, policy_b,
     # 線F24：decks 元素非序列（None/數字/字串）原在
     # list(deck) 或 env 內崩潰整批；視同無牌組不評估
     #（winrate=None，退步判定 unknown，不捏造結果）。
-    if isinstance(decks, (str, bytes, dict)) or not decks \
-            or games <= 0 or any(
-                isinstance(d, (str, bytes, dict))
-                or not hasattr(d, "__iter__") for d in decks):
+    # 線F27：decks/內層牌組為 generator 原 len() 崩潰或
+    # 第二局起被吃空（空牌組靜默評估）；先物化成 list。
+    try:
+        decks = None if isinstance(decks, (str, bytes, dict)) \
+            else [None if isinstance(d, (str, bytes, dict))
+                  or not hasattr(d, "__iter__") else list(d)
+                  for d in decks]
+    except TypeError:
+        decks = None
+    if not decks or games <= 0 or any(d is None for d in decks):
         return {"games": 0, "wins": 0, "losses": 0, "draws": 0,
                 "winrate": None, "a_actions": 0, "a_end_turns": 0,
                 "a_illegal": 0}
@@ -334,10 +362,10 @@ def _eval_games_winrate(vs_old):
             or isinstance(vs_old.get("winrate"), bool):
         return 0, None
     games = _strict_count(vs_old.get("games", 0))
-    try:
-        winrate = float(vs_old["winrate"])
-    except (TypeError, ValueError, OverflowError):
+    # 線F27：字串勝率原 float() 採信可判退步；只認實數。
+    if not isinstance(vs_old["winrate"], numbers.Real):
         return 0, None
+    winrate = float(vs_old["winrate"])
     # 模型C2：NaN/inf/超範圍勝率不可判 pass（原 NaN
     # 比較全 False 落入 pass，退步檢定形同虛設）。
     if games is None or not math.isfinite(winrate) \
@@ -438,10 +466,11 @@ def regression_test_operating_characteristics(
     """
     # 線F18：NaN/inf 參數原靜默給出錯誤校準數字。
     def _prob(x, default):
-        try:
-            v = float(x)
-        except (TypeError, ValueError):
+        # 線F27：字串機率原轉 float 採信靜默改校準；只認實數。
+        if not isinstance(x, numbers.Real) \
+                or isinstance(x, bool):
             return default
+        v = float(x)
         return min(1.0, max(0.0, v)) if math.isfinite(v) else default
     p = _prob(true_winrate, 0.5)
     stage1_winrate = _prob(stage1_winrate, REGRESSION_WINRATE)
@@ -498,6 +527,30 @@ def merge_eval_results(*results) -> dict:
     for res in results:
         if not isinstance(res, dict) or not res:
             continue
+        # 線F27：帶 games/winrate 的片段須自洽。舊版只 salvage
+        # 計數：games=0 卻 wins=10 併入捏造總局數、只有
+        # games+部分計數捏造 100% 勝率、winrate 與計數矛盾
+        # 照樣併入。不一致片段整段略過（同損壞紀錄 unknown
+        # 約定）；無 games/winrate 的舊片段維持逐計數 salvage。
+        if "games" in res or "winrate" in res:
+            seg_games = _strict_count(res.get("games"))
+            seg_counts = [_strict_count(res.get(k))
+                          for k in ("wins", "losses", "draws")]
+            seg_wr = res.get("winrate")
+            if seg_games is None or any(c is None
+                                        for c in seg_counts) \
+                    or sum(seg_counts) != seg_games:
+                continue
+            if seg_wr is not None:
+                if not isinstance(seg_wr, numbers.Real) \
+                        or isinstance(seg_wr, bool) \
+                        or not math.isfinite(float(seg_wr)) \
+                        or not 0.0 <= float(seg_wr) <= 1.0 \
+                        or not seg_games \
+                        or abs((seg_counts[0] + 0.5 * seg_counts[2])
+                               / seg_games
+                               - float(seg_wr)) > 0.00011:
+                    continue
         wins += _count(res, "wins")
         losses += _count(res, "losses")
         draws += _count(res, "draws")
@@ -520,17 +573,50 @@ def append_train_eval(record: dict, path: str = None) -> str:
     path = path or TRAIN_EVAL_PATH
     from io_utils import append_text_capped
 
-    def _sanitize(value):
+    def _sanitize(value, _seen=None):
         # 線F24：NaN/Infinity 原寫入 jsonl 成非法 JSON
         # 字面（嚴格解析器整行讀壞）；非有限數字記 None
         #（同 loss 不編造），巢狀 dict/list/tuple 一併處理。
-        if isinstance(value, float):
-            return value if math.isfinite(value) else None
+        # 線F27：numpy 純量/陣列、Decimal、set、bytes、循環
+        # 參照原使整筆 record 寫入崩潰遺失；已知數字/陣列
+        # 轉原生型別，循環與未知型別記 None，不丟整筆。
+        if value is None or isinstance(value, (str, bool)):
+            return value
+        if isinstance(value, numbers.Integral):
+            return int(value)
+        if isinstance(value, numbers.Real):
+            v = float(value)
+            return v if math.isfinite(v) else None
+        _seen = set() if _seen is None else _seen
+        if id(value) in _seen:
+            return None
         if isinstance(value, dict):
-            return {k: _sanitize(v) for k, v in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [_sanitize(v) for v in value]
-        return value
+            _seen.add(id(value))
+            out = {k if isinstance(k, (str, int, bool))
+                   or k is None
+                   or (isinstance(k, float)
+                       and math.isfinite(k))
+                   else str(k): _sanitize(v, _seen)
+                   for k, v in value.items()}
+            _seen.discard(id(value))
+            return out
+        if isinstance(value, (list, tuple, set, frozenset)):
+            _seen.add(id(value))
+            out = [_sanitize(v, _seen) for v in value]
+            _seen.discard(id(value))
+            return out
+        if isinstance(value, np.ndarray):
+            return _sanitize(value.tolist(), _seen)
+        if isinstance(value, np.bool_):
+            return bool(value)
+        # Decimal 等其餘 Number：轉 float（非有限記 None）
+        if isinstance(value, numbers.Number):
+            try:
+                v = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return v if math.isfinite(v) else None
+        return None
 
     # 線B23：time 以落檔時刻為準，record 內舊 time 不覆寫。
     entry = {**_sanitize(record),
@@ -564,7 +650,8 @@ def format_eval_summary(vs_old: dict | None, vs_random: dict | None,
         return (f"{label}: {wins}勝{losses}敗{draws}和 "
                 f"勝率{wr * 100:.1f}%（{games}局）")
     lines = [_fmt("新 vs 舊", vs_old), _fmt("新 vs 隨機", vs_random)]
-    if regression:
+    # 線F27：regression="false" 字串原 truthy 印退步警告。
+    if regression is True:
         lines.append("警告：新權重對舊權重勝率退步，"
                      "已保留舊權重為正式權重，新權重存為 candidate。")
     return " | ".join(lines)

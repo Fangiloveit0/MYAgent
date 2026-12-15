@@ -2870,6 +2870,13 @@ class SVHeadlessEnv:
             if not (act["filter_type"] == "amulet"
                     and cls._trait_ok(card, "證據")):
                 return False
+        # 線A35：倒數護符 filter 原正規化成 amulet 任意護符皆可。
+        if act.get("filter_type") == "countdown_amulet":
+            _raw = card.get("type")
+            if not (_raw == 3 or str(_raw).strip().lower() in (
+                    "countdown_amulet", "倒數護符")
+                    or cls._card_countdown(card) is not None):
+                return False
         if act.get("filter_name") and act["filter_name"] not in str(
                 card.get("name") or ""):
             return False
@@ -2886,6 +2893,12 @@ class SVHeadlessEnv:
         if fk:
             if fk == "last_words":
                 if not cls._card_has_last_words(card):
+                    return False
+            elif fk == "act":
+                # 線A35：具有【策動】檢索比照謝幕曲分支判定。
+                if not any(br.get("trigger") == "act" for br in
+                           ((card.get("effects_v2") or {})
+                            .get("branches", []))):
                     return False
             else:
                 kws = list(card.get("keywords") or [])
@@ -6904,8 +6917,10 @@ class SVHeadlessEnv:
                         # （排除自身「其他卡片」）與 trigger（同
                         # trigger 獎勵分支啟發式用）。
                         executing_card=card, trigger=trigger)
+                    # 線H28：chosen 目標亦快取（進化並給予其
+                    # 【X】進化後攻防改變，啟發式重選可能換人）
                     if str(act.get("target", "")).startswith(
-                            "random_") and got:
+                            ("random_", "chosen_")) and got:
                         _prev_random_targets[:] = list(got)
                     return got
 
@@ -8543,7 +8558,12 @@ class SVHeadlessEnv:
                     if target in ("chosen_my_follower",
                                   "chosen_my_card",
                                   "random_my_follower",
-                                  "all_my_followers", "self"):
+                                  "all_my_followers", "self",
+                                  # 線G32：其他自己護符/其他
+                                  # 自己全體護符原落預設（同側
+                                  # 巧合正確，明示承載）
+                                  "chosen_other_my_follower",
+                                  "all_other_my_followers"):
                         sides = [p]
                     elif target in ("chosen_opp_follower",
                                     "chosen_opp_card",
@@ -8551,10 +8571,16 @@ class SVHeadlessEnv:
                                     "all_opp_followers"):
                         sides = [opp]
                     elif target in ("chosen_any_follower",
-                                    "chosen_any_card"):
+                                    "chosen_any_card",
+                                    # 線G32：其他任一護符原落
+                                    # 預設只拆自己
+                                    "chosen_other_any_follower"):
                         sides = [opp] if self.amulet_count[opp] \
                             else [p]
-                    elif target == "all_followers":
+                    elif target in ("all_followers",
+                                    # 線G32：自身以外全部護符
+                                    # 含雙方，原落預設只拆自己
+                                    "all_other_followers"):
                         # 線C10：全部護符含雙方（編譯器
                         # 「破壞全部護符」），原落入預設只拆自己。
                         sides = [p, opp]
