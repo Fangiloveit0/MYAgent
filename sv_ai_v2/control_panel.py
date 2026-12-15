@@ -8215,11 +8215,36 @@ class ControlPanel(QWidget):
     @staticmethod
     def _hand_card_text(card) -> str:
         # 線JR255：有爆能分支標門檻（0費・爆能1），不只標基礎費
-        _tiers = card.get("enhance_tiers") or []
-        _cost = f"{card.get('cost')}費"
-        if _tiers:
-            _cost += "・爆能" + "/".join(str(t) for t in _tiers)
-        text = f"{_cost} {card.get('short_name')}"
+        # 線LC255：降費/增費標有效費+原費對照（2費（原8費・
+        # 降費）），結晶/激奏標替代費；view 已給 cost_label
+        # 直接用，舊 view 以欄位推算。長標籤獨立一行、卡名
+        # 次行，避免同行擠壓裁切（手牌列高72容三行）。
+        _cost = card.get("cost_label")
+        if not _cost:
+            _printed = card.get("original_cost", card.get("cost"))
+            _eff = card.get("effective_cost", _printed)
+            try:
+                _printed, _eff = int(_printed), int(_eff)
+            except (TypeError, ValueError):
+                _printed = _eff = card.get("cost")
+            if isinstance(_eff, int) and isinstance(_printed, int) \
+                    and _eff != _printed:
+                _kind = "降費" if _eff < _printed else "增費"
+                _cost = f"{_eff}費（原{_printed}費・{_kind}）"
+            else:
+                _cost = f"{_eff}費"
+            _tiers = card.get("enhance_tiers") or []
+            if _tiers:
+                _cost += "・爆能" + "/".join(str(t) for t in _tiers)
+            _alt = card.get("alt_form") or {}
+            if isinstance(_alt, dict) and _alt.get("kind") in (
+                    "crystallize", "accelerate"):
+                _cost += ("・結晶" if _alt["kind"] == "crystallize"
+                          else "・激奏") + str(_alt.get("cost"))
+        if "（原" in str(_cost):
+            text = f"{_cost}\n{card.get('short_name')}"
+        else:
+            text = f"{_cost} {card.get('short_name')}"
         # Step162：從者手牌必標體質（攻/血）；stats_text 缺席
         # 時以 atk/hp 欄位補（舊 view model 相容）。
         # 線L254：體值只認從者——法術/護符即使舊 view 帶
