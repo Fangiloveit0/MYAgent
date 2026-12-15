@@ -24,7 +24,7 @@ class T(unittest.TestCase):
         self.assertNotIn("QScrollArea()", self.dialog)
         self.assertNotIn("setWidgetResizable", self.dialog)
         self.assertIn("ScrollBarAlwaysOff", self.dialog)
-        self.assertIn("message_box.setFixedHeight(80)", self.dialog)
+        self.assertIn("message_box.setFixedHeight(\n                REPLAY_MESSAGE_BOX_HEIGHT)", self.dialog)
     def test_fixed_rows_reserved(self):
         for k in ("fixed_rows=True", "REPLAY_BOARD_ROW_HEIGHTS",
                   "holder.setFixedHeight(height)",
