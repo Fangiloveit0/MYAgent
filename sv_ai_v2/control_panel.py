@@ -390,7 +390,9 @@ QLabel#boardBanner { color:#ffffff; font-size:20px; font-weight:800;
   background:#7d3ff2; border:2px solid #ffd60a; border-radius:12px;
   padding:8px 12px; }
 QDialog#replayDialog { background:#f2f2f7; }
-QDialog#replayDialog QLabel { font-size:18px; }
+/* 線KA255：禁止彈窗 blanket 字級覆寫卡片 label（18px 覆寫
+  12/13px 卡片字級，固定列高下文字被垂直裁切）；僅位置列大字 */
+QDialog#replayDialog QLabel#replayPosition { font-size:18px; }
 QDialog#replayDialog QPushButton { font-size:17px; padding:8px 16px; }
 QDialog#replayDialog QComboBox { font-size:17px; padding:6px 12px; }
 QLabel#followerCardHighlight { color:#1c1c1e; font-size:13px;
@@ -3845,8 +3847,10 @@ REPLAY_DIALOG_MIN_SIZE = (640, 480)
 # 不再改變版面幾何。
 REPLAY_DIALOG_FIXED_SIZE = (1260, 882)
 REPLAY_BOARD_ROW_HEIGHTS = {
-    "title": 26, "action": 32, "banner": 34, "delta": 44,
-    "leader": 48, "hand": 68, "board": 68, "emblem": 36,
+    # 線KA255：hand/board/emblem 加高容折行兩至三行，delta/
+    # leader/banner 回收預算，總高仍進 1260x882 無滾輪
+    "title": 26, "action": 32, "banner": 32, "delta": 40,
+    "leader": 44, "hand": 72, "board": 72, "emblem": 40,
     "center": 24,
 }
 # 線AV254：保存尺寸無上限時，換螢幕/最大化後還原會超出
@@ -4073,6 +4077,7 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
             pass
         row.addWidget(self.speed_combo)
         self.position_label = QLabel("尚無回放")
+        self.position_label.setObjectName("replayPosition")
         # 線BI255：固定寬度保留，步數文字變化控制列不跳
         try:
             from sandbox_replay import (REPLAY_PLAY_BTN_MIN_WIDTH,
@@ -7463,10 +7468,17 @@ class ControlPanel(QWidget):
                        or emblem.get("name") or "信仰").strip()
             while text.startswith("紋章："):
                 text = text[len("紋章："):].strip()
-            if not text.startswith("信仰"):
-                text = "信仰：" + text
-            if emblem.get("faith_value") is not None and \
-                    "信仰值" not in text:
+            # 線KA255：剝除既有信仰值尾巴（含舊截斷殘段
+            # 「（信仰…」），只組一次，避免重複標示
+            text = text.split("（信仰")[0].split("（值")[0].strip()
+            if text.startswith("信仰："):
+                text = text[len("信仰："):].strip()
+            elif text.startswith("信仰"):
+                text = text[len("信仰"):].strip("： ")
+            if not text:
+                text = "信仰"
+            text = "信仰：" + text
+            if emblem.get("faith_value") is not None:
                 text += f"（信仰值 {emblem['faith_value']}）"
             return text
         text = str(emblem.get("short_name")
