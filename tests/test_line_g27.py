@@ -42,10 +42,13 @@ class TestG27(unittest.TestCase):
             self.assertEqual(dmg(t), ([("distribute_damage", 2,
                                          "all_opp_followers_and_leader",
                                          None, None, None)], False), t)
+        # AH254：自方分配已建模；裸全體仍歧義 needs_llm
         for t in ("分配2點傷害給自己的全體從者",
-                  "對自己的全體從者分配2點傷害",
-                  "對全體從者分配2點傷害"):
-            self.assertEqual(dmg(t), ([], True), t)
+                  "對自己的全體從者分配2點傷害"):
+            self.assertEqual(dmg(t), ([("distribute_damage", 2,
+                                         "all_my_followers",
+                                         None, None, None)], False), t)
+        self.assertEqual(dmg("對全體從者分配2點傷害"), ([], True))
         acts, nl = dmg("對全體從者分配2點傷害，抽1張牌")
         self.assertTrue(nl)
         self.assertEqual([a[0] for a in acts], ["draw"])

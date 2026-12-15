@@ -56,12 +56,13 @@ class TestH32(unittest.TestCase):
             ("手牌中友方使用卡片時，抽1張牌。", "hand_card_played"),
             ("手牌中友方回合結束時，抽1張牌。", "hand_end_of_turn"),
             ("手牌中友方的回合結束時，抽1張牌。", "hand_end_of_turn"),
+            # 線AT254：手牌使用法術/回合開始監視已建模
+            ("手牌中友方使用法術時，抽1張牌。", "hand_spell_played"),
+            ("手牌中友方回合開始時，抽1張牌。", "hand_start_of_turn"),
         ]
         for t, exp in cases:
             self.assertEqual(trig(t), ([exp], False), t)
-        for t in ("手牌中友方從者被破壞時，抽1張牌。",
-                  "手牌中友方使用法術時，抽1張牌。",
-                  "手牌中友方回合開始時，抽1張牌。"):
+        for t in ("手牌中友方從者被破壞時，抽1張牌。",):
             self.assertEqual(trig(t), (["unsupported"], True), t)
 
     def test_amulet_evidence_act_subjects(self):

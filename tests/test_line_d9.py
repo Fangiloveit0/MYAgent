@@ -52,7 +52,7 @@ class TestD9(unittest.TestCase):
         _act(e,{"action_type":"tutor","value":1,
                 "counts_as_draw":True})
         self.assertEqual(len(e.burned_cards[0]),1)
-        self.assertEqual(e.drawn_this_turn[0],0)
+        self.assertEqual(e.drawn_this_turn[0],1)  # 線AB254 燒牌計抽
 
     def test_no_match_no_loss(self):
         e=_env()

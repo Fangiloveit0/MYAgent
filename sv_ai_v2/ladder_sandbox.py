@@ -1299,8 +1299,17 @@ def pair_agents(agents, rng=None, recent_pairs=None):
             continue
         recent.add((x, y))
         recent.add((y, x))
-    unpaired = sorted(agents or [], key=_finite_cr,
-                      reverse=True)
+    # 線AS254：壞紀錄/缺 id/同 id 重複原 KeyError 或自己
+    # 打自己，與 schedule_round 同口徑去重保留首名。
+    _seen_ids = set()
+    _valid = []
+    for _a in agents or []:
+        if not isinstance(_a, dict) or _a.get("id") is None \
+                or _a["id"] in _seen_ids:
+            continue
+        _seen_ids.add(_a["id"])
+        _valid.append(_a)
+    unpaired = sorted(_valid, key=_finite_cr, reverse=True)
     pairs = []
     while len(unpaired) >= 2:
         a = unpaired.pop(0)
@@ -1358,11 +1367,29 @@ def schedule_round(agents, games_per_agent, rng=None) -> list:
     first_counts = {a["id"]: max(0, _safe_int(a.get("first_games")))
                     for a in agents}
     schedule, recent = [], []
+    # 線AS254：奇數名單原每子輪 bye 固定落在低 CR 尾端，
+    # 最低兩名局數僅半數（實測 7 名打 6 子輪：3/3/6/6/6/6/6），
+    # CR/淘汰判定樣本不均。改 bye 輪替：每子輪由本輪已排
+    # 局數最少者輪空（同數取 CR 低者先輪空），局數差 <=1。
+    scheduled_counts = {a["id"]: 0 for a in agents}
+    bye_counts = {a["id"]: 0 for a in agents}
     for _ in range(games_per_agent):
-        pairs, _byes = pair_agents(agents, rng=rng,
+        pool_agents = agents
+        if len(agents) % 2 == 1 and len(agents) >= 3:
+            _min_byes = min(bye_counts.values())
+            _bye = min(
+                (a for a in agents
+                 if bye_counts[a["id"]] == _min_byes),
+                key=_finite_cr)
+            bye_counts[_bye["id"]] += 1
+            pool_agents = [a for a in agents
+                           if a["id"] != _bye["id"]]
+        pairs, _byes = pair_agents(pool_agents, rng=rng,
                                    recent_pairs=recent)
         recent = [(a["id"], b["id"]) for a, b in pairs]
         for a, b in pairs:
+            scheduled_counts[a["id"]] += 1
+            scheduled_counts[b["id"]] += 1
             a_first = first_counts[a["id"]] <= first_counts[b["id"]]
             first_id = a["id"] if a_first else b["id"]
             first_counts[first_id] += 1
@@ -1884,10 +1911,15 @@ def run_round(state, db, meta_pool=None,
                              _safe_float(agent_b.get("cr"), INITIAL_CR))
                 # 線B17：outcome None/NaN/壞值原崩潰或誤判
                 # 和局污染 CR，改明示跳過該局不記錄。
-                try:
-                    _oc = float(outcome)
-                except (TypeError, ValueError):
+                # 線AS254：bool 原 float(True)=1 被當勝場，
+                # 與 _record_result 拒 bool 口徑不一致，跳過。
+                if isinstance(outcome, bool):
                     _oc = float("nan")
+                else:
+                    try:
+                        _oc = float(outcome)
+                    except (TypeError, ValueError):
+                        _oc = float("nan")
                 if _oc != _oc or abs(_oc) == float("inf"):
                     log("[天梯沙盒] 警告：對局結果無效"
                         f"（{outcome!r}），該局不記錄 CR")

@@ -123,11 +123,13 @@ class TestC32(unittest.TestCase):
             dmg("將3點傷害分配給敵方主戰者與敵方從者全體")[0],
             [("distribute_damage", 3,
               "all_opp_followers_and_leader", None, ())])
-        # 自方/雙方分配從者全體語序原靜默遺失
+        # AH254：自方/雙方分配已建模
         self.assertEqual(dmg("分配3點傷害給自己的從者全體"),
-                         ([], True))
+                         ([("distribute_damage", 3,
+                            "all_my_followers", None, ())], False))
         self.assertEqual(dmg("分配3點傷害給雙方從者全體"),
-                         ([], True))
+                         ([("distribute_damage", 3,
+                            "all_followers", None, ())], False))
 
     def test_no_carrier_marks_needs_llm(self):
         # 無 sim 承載原靜默遺失，標 needs_llm 不臆測

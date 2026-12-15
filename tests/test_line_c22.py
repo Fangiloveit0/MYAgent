@@ -27,8 +27,11 @@ class TestC22(unittest.TestCase):
                   "抽1張卡片，奪取1個敵方從者的操控權，"
                   "直到回合結束為止。"):
             r = _compile(t)
-            self.assertTrue(r["needs_llm"], t)
-            self.assertEqual(_steals(r), [], t)
+            # AD254：暫奪已建模（duration 歸還），不再 needs_llm
+            self.assertFalse(r["needs_llm"], t)
+            self.assertEqual(len(_steals(r)), 1, t)
+            self.assertEqual(_steals(r)[0].get("duration"),
+                             "until_end_of_turn", t)
         r = _compile("奪取1個敵方從者的操控權，"
                      "直到回合結束為止給予其【疾馳】。")
         self.assertFalse(r["needs_llm"])

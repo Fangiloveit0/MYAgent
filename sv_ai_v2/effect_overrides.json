@@ -1081,6 +1081,9 @@
             "value": 1,
             "token_name": "滄海虎鯨",
             "source": "generated",
+            "filter_type": "follower",
+            "filter_cost": 2,
+            "generated_cost": 2,
             "secondary_value": 2,
             "hp_value": 2,
             "keyword": "rush"
@@ -9822,7 +9825,8 @@
         "target": "chosen_opp_follower"
        }
       ],
-      "condition_type": "none",
+      "condition_threshold": 5,
+      "condition_type": "enhance_below",
       "trigger": "fanfare"
      },
      {
@@ -9847,7 +9851,7 @@
     "威脅的餘燼",
     "脅威の残滓"
    ],
-   "reading_notes": "指定1張生命值為3以下的敵方從者，使其消失（放逐）。爆能強化 5：改為放逐生命值為3以下的全部敵方從者。Step101 重核修正：原 notes 誤寫『破壞』，官方原文為『使其消失』，動作 banish_follower 原已正確，僅更正 notes。官方原文：official_cht/ja 10862310。",
+   "reading_notes": "指定1張生命值為3以下的敵方從者，使其消失（放逐）。爆能強化 5：改為放逐（線F254：基礎段enhance_below5互斥，不再先放逐指定者再放逐全部）生命值為3以下的全部敵方從者。Step101 重核修正：原 notes 誤寫『破壞』，官方原文為『使其消失』，動作 banish_follower 原已正確，僅更正 notes。官方原文：official_cht/ja 10862310。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -11329,8 +11333,8 @@
        }
       ],
       "choose_group": 0,
-      "condition_threshold": 0,
-      "condition_type": "none",
+      "condition_threshold": 6,
+      "condition_type": "enhance_below",
       "trigger": "fanfare"
      },
      {
@@ -11338,7 +11342,7 @@
        {
         "action_type": "summon_follower",
         "hp_value": 0,
-        "secondary_value": 1,
+        "secondary_value": 2,
         "side": "my",
         "token_name": "戰慄的海賊旗",
         "value": 0,
@@ -11347,7 +11351,7 @@
        {
         "action_type": "dmg_all_opp",
         "target": "all_opp_followers",
-        "value": 2
+        "value": 4
        }
       ],
       "choose_group": 0,
@@ -11365,7 +11369,7 @@
     "黃金時代",
     "アージュドール"
    ],
-   "reading_notes": "法術:召喚1張戰慄的海賊旗(護符衍生物,身材不知填0)並給敵全體從者2傷。爆能強化6:改為召喚2張、4傷;以基礎branch+enhance額外召喚1與額外全體2傷等值編碼(總量相同,順序/場格近似)。 Step101：兩段召喚的戰慄的海賊旗皆補filter_type=amulet（原缺，sim會誤建成1/1從者）。 [近似解除 Step149]海賊旗倒數7/法術減倒數/謝幕曲2傷已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地、筆記未同步）。",
+   "reading_notes": "法術:召喚1張戰慄的海賊旗(護符衍生物,身材不知填0)並給敵全體從者2傷。爆能強化6:改為召喚2張、4傷;線F254單段化:基礎段enhance_below6與爆能段互斥,爆能段召喚2張+全體4傷一次結算(屏障/傷害上限/致死後續以全量判定,不再2+2分段)。 Step101：兩段召喚的戰慄的海賊旗皆補filter_type=amulet（原缺，sim會誤建成1/1從者）。 [近似解除 Step149]海賊旗倒數7/法術減倒數/謝幕曲2傷已由 AMULET_SUMMON_MAP 建模並實跑驗證（Step111 落地、筆記未同步）。",
    "source": "Step101 重核（官方原文）"
   },
   {
@@ -11701,6 +11705,7 @@
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
   {
+   "identity": {"type": "follower"},
    "card_ids": [
     10933110
    ],
@@ -11800,6 +11805,7 @@
    }
   },
   {
+   "identity": {"type": "follower"},
    "card_ids": [
     10934110
    ],
@@ -14247,6 +14253,7 @@
       "actions": [
        {
         "action_type": "summon_follower",
+        "filter_type": "amulet",
         "hp_value": 0,
         "secondary_value": 1,
         "side": "my",
@@ -15972,6 +15979,7 @@
    "source": "Step98 官方原文"
   },
   {
+   "identity": {"type": "spell", "cost": 1, "atk": 0, "hp": 0},
    "card_ids": [
     11052310
    ],
@@ -16179,6 +16187,9 @@
       "actions": [
        {
         "action_type": "add_to_hand",
+        "filter_cost": 1,
+        "filter_type": "spell",
+        "generated_cost": 1,
         "source": "generated",
         "token_name": "聽取遺言",
         "value": 1
@@ -16966,6 +16977,7 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "spell"},
    "card_ids": [
     11072310
    ],
@@ -17080,6 +17092,7 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "spell"},
    "card_ids": [
     11073310
    ],
@@ -17142,6 +17155,7 @@
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step86 + Step87 schema/sim擴充逐張補完(紋章定義查證GameWith/Game8/shadowverse.gg)"
   },
   {
+   "identity": {"type": "follower"},
    "card_ids": [
     11074110
    ],
@@ -17445,6 +17459,41 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "follower", "cost": 3, "atk": 3, "hp": 3},
+   "card_ids": [
+    90011310
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "target": "my_leader",
+        "value": 1
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "identity": {
+    "cost": 0,
+    "type": "spell"
+   },
+   "mode": "replace",
+   "names": [
+    "森林的奧祕",
+    "森の神秘"
+   ],
+   "reading_notes": "逐段理解:0費法術，回復自己主戰者1點生命值。生成端既有註記90011310、消費0。",
+   "source": "repo生成端official_cht註記90011310；GameWith/Gamerch相關卡頁森の神秘效果交叉核對 https://gamerch.com/shadowverse-wb/927282"
+  },
+  {
    "card_ids": [
     90014110
    ],
@@ -17638,6 +17687,47 @@
    ],
    "reading_notes": "逐段理解:倒數護符，頂層countdown=7；自己使用法術卡時自身倒數-1（spell_played分支adjust_countdown target=self value=-1，歸零時觸發謝幕曲）；謝幕曲給予敵方主戰者2點傷害。官方原文：official_cht/ja 90021210，技能『【倒數_7】/當自己使用法術卡時，使這張卡片的倒數回合數-1。/【謝幕曲】給予敵方的主戰者2點傷害。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step90"
+  },
+  {
+   "card_ids": [
+    90021340
+   ],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "buff_follower",
+        "secondary_value": 1,
+        "target": "chosen_my_follower",
+        "value": 0
+       },
+       {
+        "action_type": "gain_keyword",
+        "keyword": "ward",
+        "target": "chosen_my_follower",
+        "value": 0
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "my_follower"
+   },
+   "identity": {
+    "cost": 1,
+    "type": "spell"
+   },
+   "mode": "replace",
+   "names": [
+    "黃金首飾",
+    "黄金の首飾り"
+   ],
+   "reading_notes": "逐段理解:1費財寶法術，指定自己戰場上1張從者，使其+0/+1並獲得守護。生成端既有註記90021340、消費1。",
+   "source": "repo生成端official_cht註記90021340；GameWith/AppMedia黄金の首飾り交叉核對 https://gamewith.net/shadowverse-wb/69744"
   },
   {
    "card_ids": [
@@ -18650,6 +18740,7 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "follower", "cost": 1, "atk": 3, "hp": 3},
    "card_ids": [
     90071120
    ],
@@ -18681,6 +18772,7 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "amulet", "cost": 1, "tribes": [14], "class_id": 7},
    "card_ids": [
     90071210
    ],
@@ -18715,6 +18807,7 @@
    "source": "Step100 官方原文"
   },
   {
+   "identity": {"type": "amulet", "cost": 1, "tribes": [14], "class_id": 7},
    "card_ids": [
     90071220
    ],
@@ -18749,6 +18842,7 @@
    "source": "Step100 官方原文"
   },
   {
+   "identity": {"type": "follower", "cost": 3, "tribes": [14], "class_id": 7},
    "card_ids": [
     90072110
    ],
@@ -18819,6 +18913,7 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "follower", "cost": 3, "tribes": [14], "class_id": 7},
    "card_ids": [
     90072120
    ],
@@ -18925,6 +19020,7 @@
    "source": "Step101 重核（官方原文）"
   },
   {
+   "identity": {"type": "follower", "cost": 5, "tribes": [14], "class_id": 7},
    "card_ids": [
     90073110
    ],
@@ -19271,6 +19367,166 @@
    ],
    "reading_notes": "逐段理解:指定1張自己戰場上原始消費5以上的從者卡，將1張同名卡以非公開形式加入手牌，使其消費-3。Step91 擴充:copy_to_hand 登記 _last_added_hand，使同分支 cost_reduce_hand target=just_added_hand 命中複製卡；filter_cost_min=5 以印刷費用過濾指定目標。官方原文：official_cht/ja 90074320，技能『指定1張自己戰場上原始消費為5以上的從者卡。將1張與其同名的卡片以非公開形式增加到自己的手牌中。使其消費-3。』",
    "source": "官網原文 official_cht/ja 2026-12-13 逐張人工編寫 Step92"
+  },
+  {
+   "card_ids": [],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "draw",
+        "value": 1
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "random_opp_follower",
+        "value": 2
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "identity": {
+    "cost": 0,
+    "type": "spell"
+   },
+   "mode": "replace",
+   "names": [
+    "閃耀的金幣",
+    "輝く金貨"
+   ],
+   "reading_notes": "逐段理解:0費法術，模式二選一:(1)抽1張牌;(2)隨機給予1張敵方從者2點傷害。以choose_group=1兩分支建模，sim模式選擇為啟發式近似。",
+   "source": "GameWith/GAME Watch輝く金貨0費抽1或隨機2傷交叉核對 https://game.watch.impress.co.jp/docs/kikaku/2086138.html"
+  },
+  {
+   "card_ids": [],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "heal",
+        "target": "my_leader",
+        "value": 2
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "none"
+   },
+   "identity": {
+    "cost": 1,
+    "type": "spell"
+   },
+   "mode": "replace",
+   "names": [
+    "黃金之杯",
+    "黄金の杯"
+   ],
+   "reading_notes": "逐段理解:1費財寶法術，回復自己主戰者2點生命值。",
+   "source": "GameWith Gilded Goblet效果與AppMedia黄金の杯交叉核對 https://gamewith.net/shadowverse-wb/69741 https://appmedia.jp/shadowverse-wb/79228982"
+  },
+  {
+   "card_ids": [],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "buff_follower",
+        "secondary_value": 0,
+        "target": "chosen_my_follower",
+        "value": 1
+       },
+       {
+        "action_type": "gain_keyword",
+        "keyword": "rush",
+        "target": "chosen_my_follower",
+        "value": 0
+       }
+      ],
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "my_follower"
+   },
+   "identity": {
+    "cost": 1,
+    "type": "spell"
+   },
+   "mode": "replace",
+   "names": [
+    "黃金之靴",
+    "黄金の靴"
+   ],
+   "reading_notes": "逐段理解:1費財寶法術，指定自己戰場上1張從者，使其+1/+0並獲得突進。",
+   "source": "GameWith/AppMedia黄金の靴效果交叉核對 https://gamewith.net/shadowverse-wb/70039 https://appmedia.jp/shadowverse-wb/79228982"
+  },
+  {
+   "card_ids": [],
+   "effects": {
+    "branches": [
+     {
+      "actions": [
+       {
+        "action_type": "dmg_follower",
+        "target": "chosen_opp_follower",
+        "value": 1
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     },
+     {
+      "actions": [
+       {
+        "action_type": "dmg_face",
+        "target": "opp_leader",
+        "value": 1
+       }
+      ],
+      "choose_group": 1,
+      "condition_type": "none",
+      "trigger": "fanfare"
+     }
+    ],
+    "evo_keywords": [],
+    "keywords": [],
+    "target_mode": "opp_follower"
+   },
+   "identity": {
+    "cost": 1,
+    "type": "spell"
+   },
+   "mode": "replace",
+   "names": [
+    "黃金短劍",
+    "黄金の小剣"
+   ],
+   "reading_notes": "逐段理解:1費財寶法術，指定敵方從者或敵方主戰者給予1點傷害。以choose_group=1兩分支建模(指定從者/打主戰)，sim模式選擇為啟發式近似。",
+   "source": "GameWith/AppMedia/Gamer黄金の小剣1費效果交叉核對 https://gamewith.net/shadowverse-wb/69744 https://www.gamer.ne.jp/news/202508220005/"
   }
  ]
 }

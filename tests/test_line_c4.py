@@ -40,7 +40,8 @@ class TestDrawBurnDeckOut(unittest.TestCase):
         self.assertEqual(drawn, [])
         self.assertEqual(len(env.burned_cards[0]), 3)
         self.assertEqual(len(env.decks[0]), 2)
-        self.assertEqual(env.drawn_this_turn[0], 0)
+        # 線AB254：燒3張計入本回合抽牌（貪婪）
+        self.assertEqual(env.drawn_this_turn[0], 3)
         self.assertEqual(env.graveyard[0], 0)
 
     def test_deck_out_stops_resolution(self):

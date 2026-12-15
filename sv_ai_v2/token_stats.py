@@ -159,10 +159,12 @@ TOKEN_STAT_MAP = {
                     "source": "official_cht/ja 90074140"},
     # 古老的創造物（90071140，1費3/1突進）。
     "古老的創造物": {"atk": 3, "hp": 1, "cost": 1,
+                    "tribes": [14], "class_id": 7,
                     "keywords": ["rush"],
                     "source": "official_cht/ja 90071140"},
     # 絢爛的創造物（90071160，3費2/2疾馳）。
     "絢爛的創造物": {"atk": 2, "hp": 2, "cost": 3,
+                    "tribes": [14], "class_id": 7,
                     "keywords": ["storm"],
                     "source": "official_cht/ja 90071160"},
     # 懸絲人偶（90071110，0費1/1突進）。官方全檔僅此一筆同名
@@ -170,6 +172,32 @@ TOKEN_STAT_MAP = {
     # 本次範圍只補身材與關鍵字，不寫 effects_v2。
     "懸絲人偶": {"atk": 1, "hp": 1, "cost": 0, "keywords": ["rush"],
                 "source": "official_cht/ja 90071110"},
+    # 線C254：生成從者未知身材補表（此前 _generated_card
+    # 一律落入 1費1/1 佔位）。
+    # 凍劍冰晶‧伊芙（90014110，3費3/3疾馳+守護；Game8
+    # 性能表 cost/atk/hp=3/3/3，repo 本體條目關鍵字一致）。
+    "凍劍冰晶‧伊芙": {"atk": 3, "hp": 3, "cost": 3,
+                    "keywords": ["storm", "ward"],
+                    "source": "official_cht/ja 90014110/Game8"},
+    # 改良型‧懸絲人偶（90071120，1費3/3突進，敵方回合
+    # 結束時破壞自己；Game8/Gamerch 一致，repo 本體條目
+    # 分支同此）。生成入手後打出與被召喚皆須帶此分支。
+    "改良型‧懸絲人偶": {"atk": 3, "hp": 3, "cost": 1,
+                    "keywords": ["rush"],
+                    "source": "official_cht/ja 90071120/Game8",
+                    "effects_v2": {
+                        "target_mode": "none",
+                        "keywords": ["rush"], "branches": [
+                            {"trigger": "opp_end_of_turn",
+                             "condition_type": "none",
+                             "actions": [{
+                                 "action_type": "destroy_follower",
+                                 "target": "self"}]}]}},
+    # 鐵甲騎士（90021120，1費2/2，無關鍵字；repo 傳調
+    # 聯絡兵 notes 明寫 official_cht 1費2/2，WB 卡表一致。
+    # 注意 Shadowverse Evolve 版為2費，不適用 WB）。
+    "鐵甲騎士": {"atk": 2, "hp": 2, "cost": 1, "keywords": [],
+                "source": "official_cht 90021120"},
     # 守護者巨像（90031120，3費3/3守護）。
     "守護者巨像": {"atk": 3, "hp": 3, "cost": 3,
                   "keywords": ["ward"],
@@ -235,8 +263,11 @@ TOKEN_STAT_MAP = {
                                 "hp_value": 8, "keyword": "ward",
                                 "side": "my"}]}]}},
     # Step156：解析的創造物（90071130，1/1，進入戰場時抽1；
-    # 被召喚亦觸發 self_entered，費用未知 cost=None）。
-    "解析的創造物": {"atk": 1, "hp": 1, "cost": None,
+    # 被召喚亦觸發 self_entered）。線M254：費用1（街頭疾走
+    # 查證解析/古老皆1費）、tribes 創造物14/class 超越者7，
+    # 生成/回手不靠卡名子字串判定融合素材。
+    "解析的創造物": {"atk": 1, "hp": 1, "cost": 1,
+                     "tribes": [14], "class_id": 7,
                      "keywords": [],
                      "source": "official 90071130 Step156",
                      "effects_v2": {
@@ -324,6 +355,7 @@ TOKEN_STAT_MAP = {
     # 誤當成素材，且單次出牌可融 β+γ 兩種（種類數==2 可達）。
     "破滅的創造物α": {
         "atk": 3, "hp": 5, "cost": 5, "keywords": [],
+        "tribes": [14], "class_id": 7,
         "source": "official_cht/ja 90073110",
         "effects_v2": {
             "target_mode": "none", "keywords": [],
@@ -351,6 +383,7 @@ TOKEN_STAT_MAP = {
     # 入場曲：敵全體從者5傷＋回復主戰者5。
     "卓絕的創造物Ω": {
         "atk": 10, "hp": 10, "cost": 10,
+        "tribes": [14], "class_id": 7,
         "keywords": ["rush", "ward", "light_rune"],
         "source": "official_cht/ja 90074110",
         "effects_v2": {
@@ -374,6 +407,7 @@ TOKEN_STAT_MAP = {
     # 與召喚/生成路徑取用。
     "進攻的創造物": {
         "atk": 5, "hp": 1, "cost": 3, "keywords": ["rush"],
+        "tribes": [14], "class_id": 7,
         "source": "official_cht/ja 90072110",
         "effects_v2": {
             "target_mode": "none", "keywords": ["rush"],
@@ -407,6 +441,7 @@ TOKEN_STAT_MAP = {
             "needs_llm": False, "unparsed_segments": []}},
     "堡壘的創造物": {
         "atk": 1, "hp": 5, "cost": 3, "keywords": ["ward"],
+        "tribes": [14], "class_id": 7,
         "source": "official_cht/ja 90072120",
         "effects_v2": {
             "target_mode": "none", "keywords": ["ward"],
@@ -446,6 +481,7 @@ TOKEN_STAT_MAP = {
         "source": "official_cht/ja 10631110"},
     "破滅的創造物β": {
         "atk": 4, "hp": 4, "cost": 5, "keywords": [],
+        "tribes": [14], "class_id": 7,
         "source": "official_cht/ja 90073120",
         "effects_v2": {
             "target_mode": "none", "keywords": [],
@@ -459,6 +495,7 @@ TOKEN_STAT_MAP = {
             "needs_llm": False, "unparsed_segments": []}},
     "破滅的創造物γ": {
         "atk": 5, "hp": 3, "cost": 5, "keywords": [],
+        "tribes": [14], "class_id": 7,
         "source": "official_cht/ja 90073130",
         "effects_v2": {
             "target_mode": "none", "keywords": [],
@@ -487,6 +524,18 @@ AMBIGUOUS_TOKEN_NAMES = {
     "土之印": "護符而非從者，土印計數另行處理，不入從者身材表",
 }
 
+# 線I254：具名護符 token（非從者，不入身材表）。召喚此類
+# token 須以 filter_type=amulet 登記護符實體，否則 compile
+# 查不到身材、sim 落入 1/1 從者佔位。身分來源：各卡本體
+# override reading_notes（official_cht/ja）與 sim
+# AMULET_SUMMON_MAP（戰慄的海賊旗 90021210 倒數7、月影指環
+# 90064210 倒數1、新約‧黑/白之章 90074220/90074210 倒數1、
+# 神域的物證 1費證據護符）。
+AMULET_TOKEN_NAMES = {
+    "神域的物證", "戰慄的海賊旗", "月影指環",
+    "新約‧黑之章", "新約‧白之章",
+}
+
 _STRIP_CHARS = "「」《》\"' " + chr(0x3010) + chr(0x3011)
 
 
@@ -495,6 +544,11 @@ def normalize_token_name(name) -> str:
     s = str(name or "").strip().strip(_STRIP_CHARS)
     s = re.sub(r"\s+", "", s)
     return s.strip("。；;，,、")
+
+
+def is_amulet_token(name) -> bool:
+    """具名 token 是否為已知護符（線I254，見 AMULET_TOKEN_NAMES）。"""
+    return normalize_token_name(name) in AMULET_TOKEN_NAMES
 
 
 def lookup_token(name, extra_map=None):
