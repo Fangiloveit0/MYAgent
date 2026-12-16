@@ -37,7 +37,10 @@ class T(unittest.TestCase):
                         + heights["board"] + heights["emblem"])
                  + heights["center"])
         # 戰場固定總高須放得進彈窗（扣訊息/滑桿/按鈕列）
-        self.assertLess(board + 44 + 16,
-                        cp.REPLAY_DIALOG_FIXED_SIZE[1] - 80 - 90)
+        # 線MJ255：改真實核算（15列+14間隔+上下邊距），
+        # 上限722=修復前總高，center加高由間距/邊距回收
+        total = (board + cp.REPLAY_BOARD_ROW_SPACING * 14
+                 + cp.REPLAY_BOARD_VERTICAL_MARGINS)
+        self.assertLessEqual(total, 722)
 if __name__ == "__main__":
     unittest.main()
