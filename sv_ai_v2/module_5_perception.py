@@ -565,6 +565,20 @@ def apply_snapshot_state(env: SVHeadlessEnv, state: dict) -> SVHeadlessEnv:
         env.has_super_evolved[0] = bool(state["has_super_evolved"])
     if "opp_has_super_evolved" in state:
         env.has_super_evolved[1] = bool(state["opp_has_super_evolved"])
+    # 第一層 Batch A：extra_pp_used 僅在來源明確提供時寫入
+    # （extra_pp_used=[段1,段2] 或 extra_pp_used_early/late）。
+    # 現行感知/FSM 無此記錄來源，不在此推估；缺漏保留 env
+    # 現值，快照端標低信心（見 _capture_full_snapshot_locked）。
+    _epu = state.get("extra_pp_used")
+    if isinstance(_epu, (list, tuple)) and len(_epu) >= 2:
+        env.extra_pp_used = [bool(_epu[0]), bool(_epu[1])]
+    else:
+        if state.get("extra_pp_used_early") is not None:
+            env.extra_pp_used[0] = bool(
+                state["extra_pp_used_early"])
+        if state.get("extra_pp_used_late") is not None:
+            env.extra_pp_used[1] = bool(
+                state["extra_pp_used_late"])
     # 線AW254：主戰者屏障感知輸入（GLOBAL32 不擴充，僅
     # sim 狀態供搜尋/顯示；缺欄位保留 env 現值）
     if "leader_barrier" in state or "opp_leader_barrier" in state:
@@ -2951,6 +2965,27 @@ class ScreenPerception:
         env = SVHeadlessEnv()
         env.turn = max(1, self.fsm.turn)
         env.active = 0
+        # 第一層 Batch A：先攻座位解耦。我方恆 seat0；我方
+        # 後攻時 first_player=1，sim 的 +PP 合法/g_vec[11]/
+        # turn 遞增改依此判讀，不再把對手當後攻。先後手未知
+        # （fsm.is_first_player=None）保守維持舊行為 0 並標
+        # 低信心，不以手牌/牌庫張數推斷。
+        _is_first = getattr(self.fsm, "is_first_player", None)
+        if isinstance(_is_first, bool):
+            env.first_player = 0 if _is_first else 1
+        else:
+            env.first_player = 0
+            note("first_player", False, env.first_player)
+        meta["first_player"] = {
+            "seat": env.first_player,
+            "is_first_player": _is_first,
+            "source": getattr(
+                self.fsm, "first_player_source", None)}
+        # extra_pp_used 現行感知/FSM 無記錄來源（Bonus PP
+        # 使用與否未被追蹤），維持預設 [False, False] 並標
+        # 低信心，不以 cur_pp>max_pp 等訊號猜測（PP 回復
+        # 效果同樣可造成）。後攻方段別已用狀態待感知補源。
+        note("extra_pp_used", False, list(env.extra_pp_used))
         # Step 24: 血量上限 30（單人 25 不再夾成 20），
         # max_hp_leader 同步供回復上限/條件判定。
         env.hp[1], opp_hp_ok = self._read_int_safe(
