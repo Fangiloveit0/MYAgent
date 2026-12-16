@@ -1146,7 +1146,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "lethal_opportunities":0,"lethal_taken":0,
                "lethal_missed":0,"two_turn_windows":0,
                "two_turn_progress":0,"two_turn_missed":0,
-               "opp_bonus_sum":0.0,"opp_bonus_n":0,"opp_lethal_prob_sum":0.0,"opp_lethal_prob_n":0,"idle_pass_states":0,
+               "opp_bonus_sum":0.0,"opp_bonus_n":0,"opp_lethal_prob_sum":0.0,"opp_lethal_prob_n":0,"opp_lethal_curve_sum":0.0,"idle_pass_states":0,
                "teacher_queries":0,"teacher_corrections":0,
                "fusion_actions":0,"wasteful_fusions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
@@ -1475,6 +1475,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 _phi_before = _threat["phi"]
                 metrics["opp_lethal_prob_sum"] += _threat[
                     "opp_lethal_probability"]
+                metrics["opp_lethal_curve_sum"] += _threat.get(
+                    "opp_lethal_probability_horizon", 0.0)
                 metrics["opp_lethal_prob_n"] += 1
                 _fassess = fusion_action_assessment(
                     env, actor, action)
@@ -1584,6 +1586,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "two_turn_missed": metrics["two_turn_missed"],
            "opp_model_bonus_avg": round(metrics["opp_bonus_sum"]/metrics["opp_bonus_n"],5) if metrics["opp_bonus_n"] else None,
            "opp_lethal_prob_avg": round(metrics["opp_lethal_prob_sum"]/metrics["opp_lethal_prob_n"],4) if metrics.get("opp_lethal_prob_n") else None,
+           "opp_lethal_curve_avg": round(metrics.get("opp_lethal_curve_sum",0.0)/metrics["opp_lethal_prob_n"],4) if metrics.get("opp_lethal_prob_n") else None,
            "idle_pass_state_rate": round(metrics.get("idle_pass_states",0)/metrics["decisions"],4) if metrics["decisions"] else None,
            "teacher_queries": metrics.get("teacher_queries",0),
            "teacher_corrections": metrics.get("teacher_corrections",0),
@@ -1656,7 +1659,8 @@ def make_model_greedy_policy(db, evaluator,
                 opponent_lethal_probability)
             _risk = opponent_lethal_probability(
                 env, player, opp_prior_cards)
-            if _risk["probability"] >= 0.7:
+            if _risk["probability"] >= 0.7 or _risk.get(
+                    "probability_horizon", 0.0) >= 0.9:
                 _mask = np.asarray(env.get_legal_mask())
                 _best, _best_key = None, None
                 for _a in range(len(_mask)):
@@ -1670,7 +1674,9 @@ def make_model_greedy_policy(db, evaluator,
                     _after = opponent_lethal_probability(
                         _child, player, opp_prior_cards)
                     _drop = (_risk["probability"]
-                             - _after["probability"])
+                             - _after["probability"]) + 0.5 * (
+                        _risk.get("probability_horizon", 0.0)
+                        - _after.get("probability_horizon", 0.0))
                     _margin = (_risk["expected_damage"]
                                - _after["expected_damage"])
                     _key = (_drop, _margin, -_a)
