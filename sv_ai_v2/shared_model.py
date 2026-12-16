@@ -148,6 +148,18 @@ TEACHER_PI_MIX = 0.75
 TEACHER_DISTILL_START = 0.20
 TEACHER_DISTILL_FLOOR = 0.05
 TEACHER_DISTILL_DECAY_STEPS = 100000
+# 老師自動退場（防弱老師封頂）：步數退火有下限、pi混
+# 固定0.75，模型追上後仍永久被拉向heuristic。改以
+# 本輪一般抽查中「教師 vs 模型argmax」分歧率量測追趕
+# 程度：分歧>=40%全權、<=10%退場至0、其間線性降權，
+# 同步縮放抽查率與pi混。樣本<50證據不足不退場（維持
+# 現行行為）；分歧高（模型尚弱）時行為與Step317相同。
+# 空過/打臉糾正不縮放：觸發條件本身（閒置空過）隨
+# 模型學會而自然消失，屬規則糾正非一般模仿。
+TEACHER_EXIT_MIN_QUERIES = 50
+TEACHER_EXIT_FULL_DISAGREE = 0.40
+TEACHER_EXIT_ZERO_DISAGREE = 0.10
+TEACHER_AGREE_MIX_FACTOR = 0.5
 KL_ANCHOR_COEF = 0.01
 # 線LP255 AlphaZero 混合式（Silver et al. Nature2018）：
 # 不全改（不完美資訊+隨機抽牌+246動作+沙盒吞吐，
@@ -439,15 +451,44 @@ def teacher_correction_rate(total_steps=0) -> float:
             - (TEACHER_CORRECTION_START
                - TEACHER_CORRECTION_FLOOR) * frac)
 
-def teacher_distill_rate(total_steps=0) -> float:
-    """一般決策教師抽樣率：0.20退火至0.05下限（10萬步）。"""
+def teacher_exit_scale(disagreements=0, queries=0) -> float:
+    """老師退場權重0~1（純函式）：一般抽查中教師與
+    模型argmax分歧率>=40%全權、<=10%退場、其間線性；
+    查詢<50或壞輸入回1.0（證據不足不退場、不捏造）。"""
+    d = _strict_float(disagreements)
+    q = _strict_float(queries)
+    if (d is None or q is None or not math.isfinite(d)
+            or not math.isfinite(q) or q < TEACHER_EXIT_MIN_QUERIES
+            or d < 0 or d > q):
+        return 1.0
+    rate = d / q
+    span = TEACHER_EXIT_FULL_DISAGREE - TEACHER_EXIT_ZERO_DISAGREE
+    return max(0.0, min(1.0,
+                        (rate - TEACHER_EXIT_ZERO_DISAGREE) / span))
+
+def teacher_distill_rate(total_steps=0, exit_scale=1.0) -> float:
+    """一般決策教師抽樣率：0.20退火至0.05下限（10萬步），
+    再乘退場權重（模型追上老師後可降至0）。"""
     t = _strict_float(total_steps)
     if t is None or not math.isfinite(t) or t < 0:
         t = 0.0
     frac = min(1.0, t / TEACHER_DISTILL_DECAY_STEPS)
-    return (TEACHER_DISTILL_START
+    base = (TEACHER_DISTILL_START
             - (TEACHER_DISTILL_START
                - TEACHER_DISTILL_FLOOR) * frac)
+    w = _strict_float(exit_scale)
+    if w is None or not math.isfinite(w):
+        w = 1.0
+    return base * max(0.0, min(1.0, w))
+
+def teacher_pi_mix(exit_scale=1.0, agree=False) -> float:
+    """教師pi混權重：0.75乘退場權重；一致時減半，
+    防以0.75強化自身採樣動作造成自我確認/熵塌陷。"""
+    w = _strict_float(exit_scale)
+    if w is None or not math.isfinite(w):
+        w = 1.0
+    mix = TEACHER_PI_MIX * max(0.0, min(1.0, w))
+    return mix * TEACHER_AGREE_MIX_FACTOR if agree else mix
 
 
 def teacher_query_state(env, actor, legal_mask=None) -> bool:
@@ -1307,7 +1348,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "lethal_missed":0,"two_turn_windows":0,
                "two_turn_progress":0,"two_turn_missed":0,
                "opp_bonus_sum":0.0,"opp_bonus_n":0,"opp_lethal_prob_sum":0.0,"opp_lethal_prob_n":0,"opp_lethal_curve_sum":0.0,"idle_pass_states":0,
-               "teacher_queries":0,"teacher_corrections":0,"teacher_general_queries":0,"teacher_disagreements":0,
+               "teacher_queries":0,"teacher_corrections":0,"teacher_general_queries":0,"teacher_disagreements":0,"teacher_general_disagreements":0,
                "search_distill_queries":0,"search_distill_applied":0,
                "search_distill_changed":0,"search_distill_failed":0,
                "search_distill_sims":0,"search_distill_ms":0.0,
@@ -1717,11 +1758,14 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 and teacher_query_state(env, actor, mask)
                 and (_face_acts or game["rng"].random()
                      < teacher_correction_rate(total_steps)))
+            _exit_scale = teacher_exit_scale(
+                metrics["teacher_general_disagreements"],
+                metrics["teacher_general_queries"])
             _general_query = (
                 action != END_TURN_ACTION
                 and len(_meaningful_acts) >= 2
                 and game["rng"].random()
-                < teacher_distill_rate(total_steps))
+                < teacher_distill_rate(total_steps, _exit_scale))
             if (collect_training and game["replay"] is None
                     and not _is_hist
                     and not _line and not _search_applied
@@ -1738,6 +1782,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     _ta = int(_teacher_policy[0](env, actor))
                     if _ta != action:
                         metrics["teacher_disagreements"] += 1
+                    if _general_query:
+                        _greedy = int(np.argmax(
+                            np.where(mask > 0, logits, -np.inf)))
+                        if _ta != _greedy:
+                            metrics["teacher_general_disagreements"] += 1
                     if _face_acts and _ta not in _face_acts:
                         _ta = max(
                             _face_acts,
@@ -1751,12 +1800,19 @@ def play_model_games_batched(matches, cards, db, evaluator,
                             and 0 <= _ta < len(mask)
                             and mask[_ta] > 0):
                         action = _ta
-                        pi = blend_teacher_pi(pi, _ta)
+                        pi = blend_teacher_pi(
+                            pi, _ta,
+                            mix=(teacher_pi_mix(_exit_scale)
+                                 if _general_query
+                                 else TEACHER_PI_MIX))
                         metrics["teacher_corrections"] += 1
                     elif (_general_query and _ta == action
                             and 0 <= _ta < len(mask)
                             and mask[_ta] > 0):
-                        pi = blend_teacher_pi(pi, _ta)
+                        pi = blend_teacher_pi(
+                            pi, _ta,
+                            mix=teacher_pi_mix(_exit_scale,
+                                               agree=True))
                 except Exception:
                     pass
             _p=np.asarray(pi,dtype=np.float64); _p=_p[_p>0]
@@ -1960,7 +2016,19 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "teacher_correction_rate": teacher_correction_rate(total_steps),
            "teacher_general_queries": metrics.get("teacher_general_queries",0),
            "teacher_disagreements": metrics.get("teacher_disagreements",0),
-           "teacher_distill_rate": teacher_distill_rate(total_steps),
+           "teacher_distill_rate": teacher_distill_rate(
+               total_steps,
+               teacher_exit_scale(
+                   metrics.get("teacher_general_disagreements", 0),
+                   metrics.get("teacher_general_queries", 0))),
+           "teacher_general_disagreements": metrics.get("teacher_general_disagreements",0),
+           "teacher_disagreement_rate": (
+               round(metrics["teacher_general_disagreements"]
+                     / metrics["teacher_general_queries"], 4)
+               if metrics.get("teacher_general_queries") else None),
+           "teacher_exit_scale": teacher_exit_scale(
+               metrics.get("teacher_general_disagreements", 0),
+               metrics.get("teacher_general_queries", 0)),
            "search_distill_queries": metrics.get("search_distill_queries",0),
            "search_distill_applied": metrics.get("search_distill_applied",0),
            "search_distill_changed": metrics.get("search_distill_changed",0),
