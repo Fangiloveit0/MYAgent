@@ -599,7 +599,7 @@ def collect_episode_task(task) -> dict:
     from reward_system import (aggression_reward,
                                aggression_snapshot,
                                fusion_adjust_for_action,
-                               value_target)
+                               training_value_target)
     env = SVHeadlessEnv(decks[task["i0"]], decks[task["i1"]])
     traj = []
     while not env.done and len(traj) < MAX_SELF_PLAY_STEPS:
@@ -685,10 +685,7 @@ def collect_episode_task(task) -> dict:
             continue
         # Step55：零和獎勵 target（勝+1/敗-1/和0+shaping
         # +回合效率），與單程序完全一致
-        target = value_target(env.winner, player, shaping,
-                              env.turn, aggression=_agg,
-                              strategic_bonus=_bonus,
-                              fusion_adjust=_fusion_adj)
+        target = training_value_target(env.winner, player)
         samples.append((state_tuple, pi, target))
     return {"episode": task["episode"], "i0": task["i0"],
             "i1": task["i1"], "opp_idx": task.get("opp_idx"),

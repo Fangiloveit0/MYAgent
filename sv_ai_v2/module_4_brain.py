@@ -31,7 +31,7 @@ from reward_system import (SHAPING_CAP, empty_reward_stats,
                            state_shaping, update_reward_stats,
                            aggression_reward,
                            aggression_snapshot, fusion_adjust_for_action,
-                           value_target)
+                           training_value_target)
 
 
 class SetEncoder(nn.Module):
@@ -3480,10 +3480,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 continue
             # Step55：零和獎勵 target（勝+1/敗-1/和0 +
             # shaping + 回合效率，正反方對稱）
-            target = value_target(env.winner, player, shaping,
-                                  env.turn, aggression=_agg,
-                                  strategic_bonus=_bonus,
-                                  fusion_adjust=_fusion_adj)
+            target = training_value_target(env.winner, player)
             samples.append((state_tuple, pi, target))
         return {"episode": ep, "i0": i0, "i1": i1,
                 "opp_idx": opp_idx, "opp_name": opp_name,
