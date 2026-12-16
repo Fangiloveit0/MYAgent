@@ -144,6 +144,18 @@ TEACHER_CORRECTION_FLOOR = 0.20
 TEACHER_CORRECTION_DECAY_STEPS = 50000
 TEACHER_PI_MIX = 0.50
 KL_ANCHOR_COEF = 0.01
+# 線LP255 AlphaZero 混合式（Silver et al. Nature2018）：
+# 不全改（不完美資訊+隨機抽牌+246動作+沙盒吞吐，
+# 每決策800 sims不可行），改抽樣狀態決定化PUCT搜尋，
+# visit分布蒸餾進pi並執行搜尋動作（搜尋改進進樣本，
+# 補AWR正權重永不反向學習的缺陷）。抽樣率0.5%、
+# 每輪上限128次、2樹x24 sims，成本以metrics明示。
+SEARCH_DISTILL_RATE = 0.005
+SEARCH_DISTILL_MAX = 128
+SEARCH_DISTILL_SIMS = 24
+SEARCH_DISTILL_TREES = 2
+SEARCH_DISTILL_MIX = 0.50
+SEARCH_DISTILL_MIN_TURN = 3
 # Step135 Gemini hydrogen 三次諮詢採納（AWR 階段一）
 AWR_BETA = 0.5            # advantage 溫度
 AWR_W_MAX = 20.0          # 權重封頂防少數樣本主導
@@ -1076,7 +1088,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                              collect_training=False,
                              record_flags=None,
                              max_steps=MAX_MODEL_GAME_STEPS,
-                             temperature=1.0, base_dir=None, explore=None) -> dict:
+                             temperature=1.0, base_dir=None, explore=None,
+                             search_distill_rate=SEARCH_DISTILL_RATE,
+                             search_distill_max=SEARCH_DISTILL_MAX,
+                             search_distill_sims=SEARCH_DISTILL_SIMS,
+                             search_distill_trees=SEARCH_DISTILL_TREES) -> dict:
     """多局 lockstep 批次推論打完 matches（順序對齊回傳）。
 
     matches: [{deck_ids_a, deck_ids_b, a_is_first, seed,
@@ -1148,6 +1164,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "two_turn_progress":0,"two_turn_missed":0,
                "opp_bonus_sum":0.0,"opp_bonus_n":0,"opp_lethal_prob_sum":0.0,"opp_lethal_prob_n":0,"opp_lethal_curve_sum":0.0,"idle_pass_states":0,
                "teacher_queries":0,"teacher_corrections":0,
+               "search_distill_queries":0,"search_distill_applied":0,
+               "search_distill_changed":0,"search_distill_failed":0,
+               "search_distill_sims":0,"search_distill_ms":0.0,
                "fusion_actions":0,"wasteful_fusions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
                "decisions":0,"guard":guard,"total_steps":total_steps}
@@ -1410,12 +1429,70 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                         ] += 1
                 except Exception:
                     pass
+            # 線LP255 AlphaZero混合式搜尋蒸餾：抽樣狀態跑
+            # 決定化PUCT，visit分布混入pi並執行搜尋動作；
+            # 斬殺線優先、回放局不搜（展示原行為）、每輪
+            # 上限封頂成本，失敗明示計數不假裝搜尋成功。
+            _search_applied = False
+            try:
+                _sd_rate = float(search_distill_rate)
+            except (TypeError, ValueError):
+                _sd_rate = 0.0
+            if (collect_training and game["replay"] is None
+                    and not _line and _sd_rate > 0
+                    and metrics["search_distill_queries"]
+                    < max(0, int(search_distill_max or 0))
+                    and int(getattr(env, "turn", 0) or 0)
+                    >= SEARCH_DISTILL_MIN_TURN
+                    and len(meaningful_actions(mask)) >= 3
+                    and game["rng"].random() < min(1.0, _sd_rate)):
+                metrics["search_distill_queries"] += 1
+                try:
+                    from alphazero_search import (
+                        blend_search_pi, search_policy)
+                    _prior_cards = game.get(
+                        "prior_b" if actor == game["a_player"]
+                        else "prior_a")
+                    _spi, _sval, _sinfo = search_policy(
+                        env, db, evaluator,
+                        prior_cards=_prior_cards,
+                        sims=search_distill_sims,
+                        trees=search_distill_trees,
+                        rng=game["rng"],
+                        action_size=_ACTION_SIZE)
+                    _masked_spi = np.where(
+                        mask > 0, np.asarray(_spi, dtype=np.float64),
+                        0.0)
+                    if _idle:
+                        _masked_spi[END_TURN_ACTION] = 0.0
+                    if _masked_spi.sum() > 0:
+                        _masked_spi /= _masked_spi.sum()
+                        _new_action = (
+                            int(game["rng"].choices(
+                                range(len(_masked_spi)),
+                                weights=_masked_spi)[0])
+                            if game["steps"] < 30 else
+                            int(np.argmax(_masked_spi)))
+                        if _new_action != action:
+                            metrics["search_distill_changed"] += 1
+                        action = _new_action
+                        pi = blend_search_pi(
+                            pi, _masked_spi, mask,
+                            mix=SEARCH_DISTILL_MIX)
+                        _search_applied = True
+                        metrics["search_distill_applied"] += 1
+                        metrics["search_distill_sims"] += int(
+                            _sinfo.get("sims_done", 0))
+                        metrics["search_distill_ms"] += float(
+                            _sinfo.get("elapsed_ms", 0.0))
+                except Exception:
+                    metrics["search_distill_failed"] += 1
             # 線LI255 DAgger：模型自己到達的空過狀態查
             # heuristic教師（beta退火），教師非空過才糾正
             # 執行動作與樣本act、pi混教師一熱；回放局不糾正
             # （展示模型原行為），斬殺線優先不覆蓋。
             if (collect_training and game["replay"] is None
-                    and not _line
+                    and not _line and not _search_applied
                     and action == END_TURN_ACTION
                     and teacher_query_state(env, actor, mask)
                     and game["rng"].random()
@@ -1591,6 +1668,12 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "teacher_queries": metrics.get("teacher_queries",0),
            "teacher_corrections": metrics.get("teacher_corrections",0),
            "teacher_correction_rate": teacher_correction_rate(total_steps),
+           "search_distill_queries": metrics.get("search_distill_queries",0),
+           "search_distill_applied": metrics.get("search_distill_applied",0),
+           "search_distill_changed": metrics.get("search_distill_changed",0),
+           "search_distill_failed": metrics.get("search_distill_failed",0),
+           "search_distill_sims": metrics.get("search_distill_sims",0),
+           "search_distill_ms": round(metrics.get("search_distill_ms",0.0),1),
            "fusion_actions": metrics.get("fusion_actions",0),
            "wasteful_fusions_masked": metrics.get(
                "wasteful_fusions_masked",0),
