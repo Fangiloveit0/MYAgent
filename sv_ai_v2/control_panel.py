@@ -507,7 +507,7 @@ QLabel#handCardDrawn { color:#ffffff; font-size:12px;
 /* 線MD255 攻擊連線/降費/破壞消失 */
 QLabel#boardAttackLink { color:#ffffff; font-size:16px;
   font-weight:800; background:#c81e1e; border:3px solid #ffd60a;
-  border-radius:12px; padding:6px 12px; }
+  border-radius:12px; padding:4px 12px; }
 QLabel#followerCardAttacker { color:#ffffff; font-size:13px;
   font-weight:800; background:#c81e1e; border:4px solid #ffd60a;
   border-radius:10px; padding:6px 8px; }
@@ -4225,8 +4225,17 @@ REPLAY_BOARD_ROW_HEIGHTS = {
     # 回收（各仍容其字級+留白），總高不變進 1260x882 無滾輪
     "title": 24, "action": 36, "banner": 40, "delta": 40,
     "leader": 40, "hand": 72, "board": 72, "emblem": 40,
-    "center": 22,
+    # 線MJ255：center 列共用 boardCenter(13px) 與紅色攻擊
+    # 連線 boardAttackLink(16px字+padding8+border6，行距23
+    # 合計37)；舊22px 必裁連線文字（Nai 2026-12-16 截圖
+    # 中間紅條字被切）。加高至40，預算由列間距4->2、
+    # 戰場上下邊距8->4 回收，總高不增（見下常數）。
+    "center": 40,
 }
+# 線MJ255：戰場列間距/上下邊距合計（15列、14個間隔）。
+# center 加高18px 由間距(省28)+邊距(省8) 回收有餘。
+REPLAY_BOARD_ROW_SPACING = 2
+REPLAY_BOARD_VERTICAL_MARGINS = 8
 # 線AV254：保存尺寸無上限時，換螢幕/最大化後還原會超出
 # 可視區造成捲軸與版面跳動；夾上限（還原時再以螢幕可用
 # 區收斂，見 _restored_size）。
@@ -4303,9 +4312,11 @@ def parse_replay_dialog_size(value):
 REPLAY_LABEL_VERTICAL_PADDING = {
     "leaderBar": 20, "leaderBarActive": 20, "leaderBarHit": 20,
     "leaderBarHeal": 20, "boardAction": 8, "boardBanner": 12,
-    "boardEmpty": 36,
+    "boardEmpty": 36, "boardAttackLink": 14,
     # 線KB255：boardAction padding4+4 無邊框=8；
     # boardBanner padding4+4+border2+2=12
+    # 線MJ255：boardAttackLink padding4+4+border3+3=14，
+    # 缺登記時 min_height 少算留白、版面壓縮仍裁字
 }
 _REPLAY_CARD_PADDING = 16  # 卡片類 padding 6+6 / 4+4 + border
 
@@ -4382,8 +4393,11 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
         self.board_widget.setObjectName("gameBoard")
         self.board_layout = QVBoxLayout()
         try:
-            self.board_layout.setContentsMargins(10, 8, 10, 8)
-            self.board_layout.setSpacing(4)
+            # 線MJ255：間距/邊距回收 center 列加高預算
+            self.board_layout.setContentsMargins(
+                10, REPLAY_BOARD_VERTICAL_MARGINS // 2, 10,
+                REPLAY_BOARD_VERTICAL_MARGINS // 2)
+            self.board_layout.setSpacing(REPLAY_BOARD_ROW_SPACING)
         except Exception:
             pass
         self.board_widget.setLayout(self.board_layout)

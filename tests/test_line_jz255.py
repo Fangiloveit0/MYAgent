@@ -87,7 +87,10 @@ class TestFaithReplay(unittest.TestCase):
                  + 2 * h["delta"]
                  + 2 * (h["leader"] + h["hand"] + h["board"]
                         + h["emblem"]) + h["center"])
-        self.assertLess(board + 44 + 16, 882 - 80 - 90)
+        # 線MJ255：真實總高（列+間隔+邊距）不超過修復前722
+        self.assertLessEqual(
+            board + cp.REPLAY_BOARD_ROW_SPACING * 14
+            + cp.REPLAY_BOARD_VERTICAL_MARGINS, 722)
 
     def test_emblem_text_faith(self):
         import control_panel as cp

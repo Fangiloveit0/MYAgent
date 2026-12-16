@@ -586,3 +586,6 @@ DAG transposition 評估+evaluator 快取（Nai 2026-12-16 明示繼續/多看�
 
 ## Step322
 後攻 +PP 漏用修復（Nai 2026-12-16 核准推送）：評估先攻65%/後攻38%，查配對無偏，真缺口為 +PP 能啟用差1費從者/護符時 meaningful 排除157、模型可直接結束且不觸發 idle/老師/空過監控。修 extra_pp_enables_play 判定（不強制提早用 +PP、法術留解不算），idle/teacher 查核與結束遮罩涵蓋，新增 first/second_decisions、extra_pp_actions、extra_pp_end_unused 監控。契約246/32/24未動、舊模型續訓；實際漏按次數待沙盒監控。
+
+## Step323
+回放中央紅條裁切修復（Nai 2026-12-16 截圖、核准推送）：紅條是攻擊連線 boardAttackLink（16px字），共用 center 列高22px 必裁。center 22->40、連線 padding 6->4（需37px）、REPLAY_LABEL_VERTICAL_PADDING 補 boardAttackLink=14；預算由戰場列間距4->2、上下邊距8->4 回收，戰場總高704<=修復前722，固定1260x882不變。test_line_mj255 2項+aj/kb/ka/jz/md255 相關測試OK；Qt實際渲染待實機。契約246/32/24未動。
