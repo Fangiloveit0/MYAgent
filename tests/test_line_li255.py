@@ -30,7 +30,8 @@ class TestTeacher(unittest.TestCase):
         self.assertTrue(sm.teacher_query_state(_Env(hand=[{"type":2}]),0,_mask(0)))
     def test_query_spell_hold_not_queried(self):
         self.assertFalse(sm.teacher_query_state(_Env(hand=[{"type":"spell"}]),0,_mask(0)))
-        self.assertFalse(sm.teacher_query_state(_Env(turn=3),0,_mask(127)))
+        # 線ME255：打臉教師不分回合
+        self.assertTrue(sm.teacher_query_state(_Env(turn=3),0,_mask(127)))
         self.assertFalse(sm.teacher_query_state(None,0,None))
     def test_blend_pi(self):
         pi=np.zeros(246,dtype=np.float32); pi[158]=0.8; pi[127]=0.2

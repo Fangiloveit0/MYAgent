@@ -57,7 +57,9 @@ class TestIdlePass(unittest.TestCase):
     def test_early_turn_not_idle(self):
         env = _Env(turn=3, cur=3, mx=3,
                    hand=[{"type": "follower", "cost": 3}])
-        self.assertFalse(sm.idle_pass_state(env, 0, _mask(0, 127)))
+        # 線ME255：鋪場閒置仍 T>=4，但打臉不分回合遮罩
+        self.assertFalse(sm.idle_pass_state(env, 0, _mask(0)))
+        self.assertTrue(sm.idle_pass_state(env, 0, _mask(0, 127)))
 
     def test_idle_mask_overrides_huge_end_logit(self):
         logits = np.zeros(246); logits[158] = 20.0

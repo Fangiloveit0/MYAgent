@@ -33,7 +33,7 @@ LOSS_REWARD = -1.0
 DRAW_REWARD = -1.0  # 和局雙方各扣（非零和；Nai 2026-12-15 定版，等同敗局 -1）
 HP_SHAPING_WEIGHT = 0.15  # Step133 進攻加強
 BOARD_SHAPING_WEIGHT = 0.10  # Step133 進攻加強
-PASS_PENALTY = 0.02  # Step135 降至0.02且僅T>=4滿PP未用才扣（護控制牌）
+PASS_PENALTY = 0.04  # 線ME255 全面加強（原0.02）；滿PP空過或漏打臉扣
 # 線LD255 進攻性獎勵（Nai 2026-12-15 明示：要有進攻性
 # 獎勵不然互拖）：逐動作 credit，夾 [-0.10, +0.15]，
 # 勝局最差仍 >0.6、敗局最好仍 <=-0.6，不壓過勝負 ±1，
@@ -41,16 +41,19 @@ PASS_PENALTY = 0.02  # Step135 降至0.02且僅T>=4滿PP未用才扣（護控制
 # aggression_reward + value_target(aggression=)。
 AGGRESSION_CAP = 0.15
 AGGRESSION_FLOOR = -0.10
-FACE_DAMAGE_WEIGHT = 0.012  # 每點主戰者傷害
-FACE_DAMAGE_CAP = 0.08
-ATTACK_ACTION_BONUS = 0.01  # 主動攻擊（127-156）
-AGGRESSION_LETHAL_BONUS = 0.04  # 斬殺/場攻已達斬殺線
-LOW_HP_BONUS = 0.015  # 打進敵血 <=5
-BOARD_PRESSURE_WEIGHT = 0.004  # 場攻差變化每點
-BOARD_PRESSURE_CAP = 0.04
+FACE_DAMAGE_WEIGHT = 0.02  # 線ME255 每點主戰者傷害（原0.012）
+FACE_DAMAGE_CAP = 0.10
+ATTACK_ACTION_BONUS = 0.02  # 主動攻擊（127-156，原0.01）
+AGGRESSION_LETHAL_BONUS = 0.06  # 斬殺/場攻已達斬殺線（原0.04）
+LOW_HP_BONUS = 0.025  # 打進敵血 <=5（原0.015）
+BOARD_PRESSURE_WEIGHT = 0.006  # 場攻差變化每點（原0.004）
+BOARD_PRESSURE_CAP = 0.05
 PP_SPEND_WEIGHT = 0.02  # 用掉 PP 比例
-PASS_WITH_PLAY_PENALTY = 0.025  # 有牌空過基礎扣
-IDLE_PP_PENALTY = 0.035  # 空過時未用 PP 比例加扣
+PASS_WITH_PLAY_PENALTY = 0.04  # 有牌空過基礎扣（線ME255，原0.025）
+IDLE_PP_PENALTY = 0.05  # 空過時未用 PP 比例加扣（原0.035）
+MISSED_FACE_BASE = 0.05  # 線ME255 有合法打臉卻結束回合基礎扣
+MISSED_FACE_PER_ATK = 0.015  # 漏打臉每點可打臉攻擊加扣
+MISSED_FACE_CAP = 0.10
 TURN_DRAG_PER_TURN = 0.002  # 第11回合起結束回合拖延扣
 TURN_DRAG_CAP = 0.02
 # 線LE255 算斬殺獎勵（Nai 明示）：有已證明斬殺線時把握
@@ -67,6 +70,27 @@ EFFICIENCY_HORIZON = 20  # 多數對局10回合內分勝負，效率以20回合�
 STATE_SHAPING_CAP = round(HP_SHAPING_WEIGHT + BOARD_SHAPING_WEIGHT, 10)
 # 全部 shaping（再加回合效率）上限 ±0.35
 SHAPING_CAP = round(STATE_SHAPING_CAP + TURN_EFFICIENCY_WEIGHT, 10)
+
+
+def face_attack_actions(legal_mask) -> list:
+    """合法打臉攻擊動作（127+i*6，i=攻擊者序，目標0=主戰者）。
+
+    線ME255 全面進攻：打臉是免費傷害，各決策路徑（沙盒/
+    一般/平行/評估/搜尋/教師）共用此判定，有合法打臉時
+    遮罩結束回合。壞 mask 回空清單不捏造。"""
+    try:
+        m = list(legal_mask)
+    except Exception:
+        return []
+    out = []
+    for i in range(5):
+        a = 127 + i * 6
+        try:
+            if a < len(m) and float(m[a]) > 0:
+                out.append(a)
+        except Exception:
+            continue
+    return out
 
 REWARD_MECHANISM_HINT = (
     "獎勵機制（正反方零和對稱）：勝+1／敗-1／和-1（雙方各扣防拖，等同敗局），"
@@ -327,8 +351,42 @@ def aggression_snapshot(env, actor) -> dict:
             except Exception:
                 continue
         return total
+    # 線ME255 可打臉總攻：can_attack+can_face 存活從者，
+    # 敵守護（可被攻擊者）擋住非無視守護者；漏打臉懲罰依據。
+    def _face_atk():
+        try:
+            mine = env.boards[actor]
+            opp_board = env.boards[1 - actor]
+        except Exception:
+            return 0.0
+        if not isinstance(mine, (list, tuple)):
+            return 0.0
+        ward = False
+        if isinstance(opp_board, (list, tuple)):
+            ward = any(
+                _finite(getattr(t, "hp", 0)) > 0
+                and getattr(t, "ward", False)
+                and not (getattr(t, "cannot_be_attacked", False)
+                         or getattr(t, "intimidate", False)
+                         or getattr(t, "ambush", False))
+                for t in opp_board)
+        total = 0.0
+        for f in mine:
+            try:
+                if (_finite(getattr(f, "hp", 0)) > 0
+                        and getattr(f, "can_attack", False)
+                        and getattr(f, "can_face", False)
+                        and not getattr(f, "cannot_attack", False)
+                        and (not ward or getattr(
+                            f, "ignore_ward", False))):
+                    total += min(max(0.0, _finite(
+                        getattr(f, "atk", 0))), 1000.0)
+            except Exception:
+                continue
+        return total
     return {"my_hp": my_hp, "opp_hp": opp_hp,
             "my_atk": _atk(actor), "opp_atk": _atk(1 - actor),
+            "face_atk": _face_atk(),
             "cur_pp": my_pp, "max_pp": my_max_pp,
             "turn": _finite(getattr(env, "turn", 0))}
 
@@ -340,19 +398,21 @@ def aggression_breakdown(before, after, action,
     before/after 為 aggression_snapshot dict；action 為
     ACTION246 索引（攻擊 127-156、結束回合 158）；
     meaningful 表示結束回合當下仍有有意義合法動作。
-    分量：主戰者傷害 +0.012/點（上限 0.08）、斬殺或
-    場攻達斬殺線 +0.04、打進敵血<=5 +0.015、主動攻擊
-    +0.01、場攻差變化 ±0.004/點（上限 ±0.04）、用掉
-    PP 比例 +0.02；有牌空過 -(0.025+0.035*未用PP比)
-    （第4回合前減半，護開局留牌）、第11回合起結束
+    分量（線ME255 全面加強）：主戰者傷害 +0.02/點（上限
+    0.10）、斬殺或場攻達斬殺線 +0.06、打進敵血<=5
+    +0.025、主動攻擊 +0.02、場攻差變化 ±0.006/點
+    （上限 ±0.05）、用掉 PP 比例 +0.02；有牌空過
+    -(0.04+0.05*未用PP比)（第4回合前減半，護開局留牌，
+    但漏打臉不減半）、有合法打臉卻結束回合漏打臉扣
+    -(0.05+0.015*可打臉總攻，上限0.10)、第11回合起結束
     回合拖延扣至 -0.02。總和夾 [-0.10, +0.15]。
     斬殺接近只在該動作造成傷害或場攻增加時給，防
     低血局面反覆刷分；損壞輸入回全 0 不捏造。
     """
     zero = {"face_damage": 0.0, "lethal": 0.0, "attack": 0.0,
             "board_pressure": 0.0, "pp_spend": 0.0,
-            "pass_penalty": 0.0, "turn_drag": 0.0,
-            "total": 0.0}
+            "pass_penalty": 0.0, "missed_face": 0.0,
+            "turn_drag": 0.0, "total": 0.0}
     if not isinstance(before, dict) or not isinstance(after, dict) \
             or not before or not after:
         return zero
@@ -382,6 +442,7 @@ def aggression_breakdown(before, after, action,
     max_pp = _g(before, "max_pp")
     pp_spend = 0.0
     pass_pen = 0.0
+    missed_face = 0.0
     drag = 0.0
     turn = _g(before, "turn")
     if int(action) == 158:  # 結束回合
@@ -392,6 +453,14 @@ def aggression_breakdown(before, after, action,
                          + IDLE_PP_PENALTY * idle_ratio)
             if turn < 4:
                 pass_pen *= 0.5
+        # 線ME255 漏打臉：免費傷害不打就結束回合重扣，
+        # 不受 PP 已花完/開局減半影響（截圖 PP0 漏打4傷）。
+        _face_atk = max(0.0, _g(before, "face_atk"))
+        if _face_atk > 0:
+            missed_face = -min(
+                MISSED_FACE_CAP,
+                MISSED_FACE_BASE
+                + MISSED_FACE_PER_ATK * _face_atk)
         if turn >= 11:
             drag = -min(TURN_DRAG_CAP,
                         TURN_DRAG_PER_TURN * (turn - 10))
@@ -400,7 +469,7 @@ def aggression_breakdown(before, after, action,
                     - _g(after, "cur_pp"))
         pp_spend = PP_SPEND_WEIGHT * _clamp(spent / max_pp, 0.0, 1.0)
     total = _clamp(face + lethal + attack + pressure
-                   + pp_spend + pass_pen + drag,
+                   + pp_spend + pass_pen + missed_face + drag,
                    AGGRESSION_FLOOR, AGGRESSION_CAP)
     return {"face_damage": round(face, 6),
             "lethal": round(lethal, 6),
@@ -408,6 +477,7 @@ def aggression_breakdown(before, after, action,
             "board_pressure": round(pressure, 6),
             "pp_spend": round(pp_spend, 6),
             "pass_penalty": round(pass_pen, 6),
+            "missed_face": round(missed_face, 6),
             "turn_drag": round(drag, 6),
             "total": round(total, 6)}
 

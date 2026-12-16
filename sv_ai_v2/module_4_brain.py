@@ -962,6 +962,13 @@ class _DeterminizedTree:
                 self.sims_done += 1
                 continue
             mask = sim.get_legal_mask()
+            # 線ME255：有合法打臉時搜尋不展開結束回合
+            # （免費傷害不漏，pi 不教空過）。
+            if any(127 + _i * 6 < len(mask)
+                   and mask[127 + _i * 6] > 0 for _i in range(5)):
+                mask = np.array(mask, copy=True)
+                if len(mask) > 158:
+                    mask[158] = 0
             # Step 17：pending 只存合法動作索引，apply 時僅對
             # 合法子集做 softmax（原版對 160 維全做 exp 再以
             # mask 清零重正規化，數學等價但浪費）。
@@ -1378,6 +1385,23 @@ def choose_planned_action(votes, legal_mask, action_q=None,
                           "結束回合，請重按 Alt+S")
         return 158, info
     best = max(trusted_legal, key=lambda a: (votes[a], -a))
+    # 線ME255：有合法打臉永不允許 Q 證明結束回合，
+    # 改選票數/Q 最佳打臉（免費傷害，Alt+S 不漏打）。
+    _face = [a for a in meaningful
+             if 127 <= a <= 156 and (a - 127) % 6 == 0]
+    if best == 158 and _face:
+        _q0 = action_q or {}
+        def _qv(a):
+            try:
+                v = float(_q0.get(a))
+                return v if math.isfinite(v) else -2.0
+            except Exception:
+                return -2.0
+        _pick = max(_face, key=lambda a: (votes[a], _qv(a), -a))
+        info["overridden"] = True
+        info["reason"] = ("有合法打臉攻擊，結束回合改選"
+                          f"打臉動作 {_pick}（免費傷害不漏）")
+        return _pick, info
     if best != 158 or not meaningful:
         info["allowed_end_turn"] = best == 158
         if best == 158 and info["untrusted_actions"]:
@@ -3360,6 +3384,16 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             tau = temperature_for_step(
                 step_idx, temp_moves=temp_moves,
                 tau_init=tau_init, tau_final=tau_final)
+            # 線ME255：pi 目標與採樣同步遮罩漏打臉結束。
+            try:
+                if any(_mask[127 + _i * 6] > 0
+                       for _i in range(5)):
+                    pi = np.array(pi, copy=True)
+                    pi[158] = 0
+                    if pi.sum() > 0:
+                        pi = pi / pi.sum()
+            except Exception:
+                pass
             _action = sample_action_from_pi(pi, tau)
             _fusion_adj = fusion_adjust_for_action(
                 env, _actor, _action)

@@ -592,12 +592,23 @@ def make_heuristic_greedy_policy():
         legal = [i for i in range(len(mask)) if mask[i] > 0]
         if not legal:
             return END_TURN_ACTION
+        # 線ME255 打臉教師：有合法打臉永不結束回合，
+        # 且打臉額外加分（免費傷害優先於邊際交換/鋪場）。
+        _face = [a for a in legal
+                 if 127 <= a <= 156 and (a - 127) % 6 == 0]
+        if _face:
+            legal = [a for a in legal if a != END_TURN_ACTION]
         best_action, best_score = END_TURN_ACTION, None
         for action in legal:
             child = env.clone()
             if not child.step(action):
                 continue
             score = _evaluate_state(child, player)
+            if action in _face:
+                _idx = (action - 127) // 6
+                _atk = (env.boards[player][_idx].atk
+                        if _idx < len(env.boards[player]) else 0)
+                score += 0.35 * max(0, _atk)
             if action == END_TURN_ACTION:
                 score -= 0.01  # 同分時偏好有動作而非空過
             if best_score is None or score > best_score:

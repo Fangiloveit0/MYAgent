@@ -149,6 +149,10 @@ def make_greedy_policy(evaluator, db):
 
     def policy(env, player):
         mask, scores = _policy_scores(evaluator, env, db)
+        # 線ME255：有合法打臉遮罩結束回合（免費傷害不漏）。
+        if any(127 + i * 6 < len(mask) and mask[127 + i * 6] > 0
+               for i in range(5)):
+            mask = mask.copy(); mask[158] = 0
         # 線F18：無合法動作回結束回合（原 argmax 回 0 非法動作）。
         legal = np.flatnonzero(mask > 0)
         if len(legal) == 0:
@@ -178,6 +182,10 @@ def make_sampled_policy(evaluator, db, temperature: float = 0.7,
 
     def policy(env, player):
         mask, scores = _policy_scores(evaluator, env, db)
+        # 線ME255：採樣同樣不漏打臉，結束回合不入採樣集。
+        if any(127 + i * 6 < len(mask) and mask[127 + i * 6] > 0
+               for i in range(5)):
+            mask = mask.copy(); mask[158] = 0
         legal = np.flatnonzero(mask > 0)
         if len(legal) == 0:
             return 158

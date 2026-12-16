@@ -26,9 +26,9 @@ class TestAggressionReward(unittest.TestCase):
         b = _snap(my_atk=5)
         a = _snap(my_atk=5, opp_hp=15)
         bd = r.aggression_breakdown(b, a, 130)
-        self.assertAlmostEqual(bd["face_damage"], 0.06)
-        self.assertAlmostEqual(bd["attack"], 0.01)
-        self.assertAlmostEqual(bd["total"], 0.07)
+        self.assertAlmostEqual(bd["face_damage"], 0.10)  # 線ME255 0.02/點封頂
+        self.assertAlmostEqual(bd["attack"], 0.02)
+        self.assertAlmostEqual(bd["total"], 0.12)
 
     def test_lethal_and_low_hp(self):
         # 斬殺：打到 0
@@ -52,7 +52,7 @@ class TestAggressionReward(unittest.TestCase):
         b = _snap(cur_pp=10)
         a = _snap(my_atk=6, cur_pp=4)  # 打出 6 攻、費 6PP
         bd = r.aggression_breakdown(b, a, 10)
-        self.assertAlmostEqual(bd["board_pressure"], 0.024)
+        self.assertAlmostEqual(bd["board_pressure"], 0.036)  # 線ME255
         self.assertAlmostEqual(bd["pp_spend"], 0.012)
         self.assertGreater(bd["total"], 0)
         # 場面被清壓制轉負
@@ -61,15 +61,15 @@ class TestAggressionReward(unittest.TestCase):
         self.assertLess(bd["board_pressure"], 0)
 
     def test_pass_penalties(self):
-        # 滿 PP 有牌空過：-(0.025+0.035) = -0.06
+        # 滿 PP 有牌空過：-(0.04+0.05) = -0.09（線ME255）
         bd = r.aggression_breakdown(_snap(), _snap(), 158,
                                     meaningful=True)
-        self.assertAlmostEqual(bd["pass_penalty"], -0.06)
-        self.assertAlmostEqual(bd["total"], -0.06)
+        self.assertAlmostEqual(bd["pass_penalty"], -0.09)
+        self.assertAlmostEqual(bd["total"], -0.09)
         # PP 已用完空過只扣基礎
         bd = r.aggression_breakdown(
             _snap(cur_pp=0), _snap(cur_pp=0), 158, meaningful=True)
-        self.assertAlmostEqual(bd["pass_penalty"], -0.025)
+        self.assertAlmostEqual(bd["pass_penalty"], -0.04)
         # 無有意義動作空過不扣（真沒牌打）
         bd = r.aggression_breakdown(_snap(), _snap(), 158,
                                     meaningful=False)
@@ -77,7 +77,7 @@ class TestAggressionReward(unittest.TestCase):
         # 開局（第4回合前）減半護留牌
         bd = r.aggression_breakdown(
             _snap(turn=2), _snap(turn=2), 158, meaningful=True)
-        self.assertAlmostEqual(bd["pass_penalty"], -0.03)
+        self.assertAlmostEqual(bd["pass_penalty"], -0.045)
         # 後期拖回合額外扣（第15回合 -0.01）
         bd = r.aggression_breakdown(
             _snap(turn=15, cur_pp=0), _snap(turn=15, cur_pp=0),
