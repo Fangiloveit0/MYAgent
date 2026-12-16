@@ -1761,7 +1761,7 @@ def _amulet_identity_features(card) -> tuple:
 class SVHeadlessEnv:
     """無 UI 極速對戰模擬器：支援連擊、土印、死靈術、增幅與超進化分支"""
     __slots__ = (
-        "turn", "active", "hp", "max_pp", "cur_pp", "ep", "sep", "extra_pp_used",
+        "turn", "active", "first_player", "hp", "max_pp", "cur_pp", "ep", "sep", "extra_pp_used",
         "combo_count", "earth_sigils", "graveyard", "has_super_evolved",
         "hands", "decks", "boards", "done", "winner",
         # Step111E：本 step 內首次致死方（0/1），未致死為 None。
@@ -1840,6 +1840,10 @@ class SVHeadlessEnv:
                  seed: int = None):
         self.turn = 1
         self.active = 0
+        # 第一層 Batch A：先攻座位解耦。預設 0＝訓練/沙盒
+        # 語意（先攻恆 seat0）完全不變；live 快照我方後攻時
+        # 寫入 1（我方 seat0 為後攻、對手 seat1 為先攻）。
+        self.first_player = 0
         self.hp = [20, 20]
         self.max_pp = [1, 0]
         self.cur_pp = [1, 0]
@@ -2089,6 +2093,7 @@ class SVHeadlessEnv:
     def clone(self) -> "SVHeadlessEnv":
         env = SVHeadlessEnv.__new__(SVHeadlessEnv)
         env.turn, env.active = self.turn, self.active
+        env.first_player = getattr(self, "first_player", 0) or 0
         env.hp = [self.hp[0], self.hp[1]]
         env.max_pp, env.cur_pp = [self.max_pp[0], self.max_pp[1]], [self.cur_pp[0], self.cur_pp[1]]
         env.ep, env.sep = [self.ep[0], self.ep[1]], [self.sep[0], self.sep[1]]
@@ -2305,6 +2310,7 @@ class SVHeadlessEnv:
         if getattr(self, "rng", None) is None:
             self.rng = FastRNG(random.getrandbits(64))
         for attr, default in (
+                ("first_player", 0),
                 ("max_hp_leader", [20, 20]),
                 ("leader_barrier", [False, False]),
                 ("evidence_count", [0, 0]),
@@ -2605,13 +2611,17 @@ class SVHeadlessEnv:
             # Step149：進化解禁回合依先後攻不同（先攻T5/後攻
             # T4，Step75 官方規則）；單一 turn 門檻無法表達，
             # 供「已進化解禁的回合」類條件使用。
-            return int((p == 0 and self.turn >= 5)
-                       or (p == 1 and self.turn >= 4))
+            # 第一層 Batch A：先攻座位依 first_player 解耦
+            # （first_player=0 時與舊版逐字等價）。
+            return int(self.turn >= (
+                5 if p == (getattr(self, "first_player", 0) or 0)
+                else 4))
         if name == "super_evolve_unlocked":
             # Step149：超進化解禁先攻T7/後攻T6（沖田總司
             # 入場曲原以 turn>=6 近似，先攻T6 提早一回合誤觸）。
-            return int((p == 0 and self.turn >= 7)
-                       or (p == 1 and self.turn >= 6))
+            return int(self.turn >= (
+                7 if p == (getattr(self, "first_player", 0) or 0)
+                else 6))
         if name == "my_super_evolved_on_board":
             return sum(1 for f in self.boards[p]
                        if f.hp > 0
@@ -4570,8 +4580,12 @@ class SVHeadlessEnv:
                 # mask 誤擋、規劃只剩結束回合（Step 24 實機）。
                 mask[i * 13 + 0] = 1.0
 
-        can_evo = (p == 0 and self.turn >= 5) or (p == 1 and self.turn >= 4)
-        can_sevo = (p == 0 and self.turn >= 7) or (p == 1 and self.turn >= 6)
+        # 第一層 Batch A：進化/超進化解禁依 first_player
+        # 判先後攻（先攻 T5/T7、後攻 T4/T6）；first_player=0
+        # 時與舊版逐字等價，live 我方後攻不再誤擋 T4/T6。
+        _fp = getattr(self, "first_player", 0) or 0
+        can_evo = self.turn >= (5 if p == _fp else 4)
+        can_sevo = self.turn >= (7 if p == _fp else 6)
         # Step75 官方規則：耗點進化/超進化每回合合計上限1次，
         # 同回合不可進化+超進化（原無上限，可單回合傾瀉
         # 2EP+2SEP）；超進化只能對未進化者（原已進化再超
@@ -4615,7 +4629,7 @@ class SVHeadlessEnv:
                     continue
                 mask[127 + i * 6 + (j + 1)] = 1.0
 
-        if p == 1 and ((self.turn <= 5 and not self.extra_pp_used[0]) or (self.turn >= 6 and not self.extra_pp_used[1])):
+        if p == 1 - (getattr(self, "first_player", 0) or 0) and ((self.turn <= 5 and not self.extra_pp_used[0]) or (self.turn >= 6 and not self.extra_pp_used[1])):
             mask[157] = 1.0
 
         # 策動獨立補丁：160-164 主動策動，索引=合併實體序
@@ -12224,7 +12238,7 @@ class SVHeadlessEnv:
             self.amulet_acted_this_turn = [0, 0]
             self.evidence_acted_this_turn = [0, 0]
             self.active = opp
-            if self.active == 0:
+            if self.active == (getattr(self, "first_player", 0) or 0):
                 self.turn += 1
             if self.max_pp[self.active] < 10:
                 self.max_pp[self.active] += 1
@@ -12446,7 +12460,7 @@ class SVHeadlessEnv:
             len(self.hands[opp]) / 9.0,
             min(1.0, len(self.decks[p]) / 40.0),
             min(1.0, len(self.decks[opp]) / 40.0),
-            float(p == 1),
+            float(p == 1 - (getattr(self, "first_player", 0) or 0)),
             self.combo_count[p] / 10.0,
             self.earth_sigils[p] / 5.0,
             self.graveyard[p] / 30.0,

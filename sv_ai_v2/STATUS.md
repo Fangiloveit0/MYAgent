@@ -604,3 +604,6 @@ DAG transposition 評估+evaluator 快取（Nai 2026-12-16 明示繼續/多看�
 
 ## Step328
 留牌合法化（Nai 2026-12-16 核准推送）：meaningful 傳入 hand_types 時法術出牌不算 meaningful，guard/training_pi 不再逼提前丟 payoff 法術；從者/護符舖場、攻擊（含打臉）、策動維持，滿 PP 真閒置（攻擊/可舖從者護符）與 idle 遮罩不變。蒐集與貪婪推演路徑傳入手牌型別；buffer pass_sample_flags 以 hand 編碼型別碼排除法術留牌，AWR 不再降權正確留牌。型別未知維持舊語意。契約246/32/24未動；效果待 A/B，未宣稱變強。
+
+## Step329
+live 後攻接線修復（Nai 2026-12-17 核准推送，第一層正確性複查 Batch A）：sim 寫死 seat1=後攻、live 快照恆定我方 seat0，我方後攻時搜尋根節點 +PP 永不合法、對手反拿 +PP、g_vec[11] 與訓練相反、進化/超進化解禁門檻（後攻 T4/T6）誤擋。修：env 加 first_player（預設0，訓練/沙盒語意逐字不變）解耦先攻座位，+PP 合法、g_vec[11]、turn 相位、進化/超進化門檻四處改依 first_player；live 快照依 fsm.is_first_player 寫入，未知保守維持舊行為並標低信心。extra_pp_used 無感知來源維持未知標記，待感知補源。test_layer1_first_player 11項OK。契約246/32/24未動、buffer不需隔離；fsm.is_first_player 實機準確率待驗。
