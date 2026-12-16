@@ -3626,6 +3626,50 @@ class SVHeadlessEnv:
                    for br in (getattr(f, "granted_branches", [])
                               or []))
 
+    @staticmethod
+    def _restore_alt_form(card):
+        """線LK255B：結晶/激奏替代形態離場還原原卡身分。
+
+        替代形態只存在於戰場/結算中；回手、進已破壞池、
+        墓地身分、複製入手時須還原原從者卡（類型/印刷
+        費用/身材/原 effects_v2），否則回手後仍是 1 費
+        倒數護符可無限重打、已破壞池召喚/複製亦洩漏
+        護符形態（實測）。原身分由打出時 _alt_orig_* 暫存；
+        舊狀態無暫存者以 original_cost + ALT_FORMS 謝幕
+        召喚身材還原（激奏無身材資訊維持 0，effects 交
+        _restore_printed_identity 的覆寫還原）。就地改
+        傳入的複本並回傳；非替代形態原樣回傳。"""
+        if not isinstance(card, dict) or not card.get("alt_form"):
+            return card
+        card["type"] = card.pop("_alt_orig_type", None) or "follower"
+        _cost = card.pop("_alt_orig_cost", None)
+        if _cost is None:
+            _cost = card.get("original_cost")
+        if _cost is not None:
+            card["cost"] = _cost
+        _atk = card.pop("_alt_orig_atk", None)
+        _hp = card.pop("_alt_orig_hp", None)
+        if _atk is None or _hp is None:
+            _spec = ALT_FORMS.get(_card_source_id(card))
+            if _spec:
+                for _br in _spec[3]:
+                    for _a in _br.get("actions", []):
+                        if _a.get("action_type") == \
+                                "summon_follower":
+                            _atk = _a.get("value", _atk)
+                            _hp = _a.get("hp_value", _hp)
+        if _atk is not None:
+            card["atk"] = _atk
+        if _hp is not None:
+            card["hp"] = _hp
+        _fx = card.pop("_alt_orig_effects_v2", None)
+        if _fx is not None:
+            card["effects_v2"] = _fx
+        card.pop("alt_form", None)
+        card.pop("original_cost", None)
+        card.pop("countdown", None)
+        return card
+
     def _note_destroyed_card(self, side, card):
         """Step167：登記「已被破壞的卡片」（從者/護符）。
 
@@ -3641,7 +3685,8 @@ class SVHeadlessEnv:
         # 招出者須入過場、不能僅僅是爆牌）。本函式只由真
         # 破壞漏斗呼叫，被破壞者必曾在戰場上（召喚
         # 後破壞）；燒牌/捨棄/融合/放逐/回手不經此處。
-        _entry = self._reset_cost_mods(dict(card))
+        _entry = self._restore_alt_form(
+            self._reset_cost_mods(dict(card)))
         # Step212D：已破壞身分是原卡，非場上狀態——進化/
         # 超進化/沉默旗標不入池，召還複本不繼承
         for _k in ("evolved", "super_evolved", "silenced"):
@@ -3686,6 +3731,7 @@ class SVHeadlessEnv:
         無覆寫者（token/變身）維持原樣，不臆測。"""
         if not isinstance(entry, dict):
             return entry
+        SVHeadlessEnv._restore_alt_form(entry)
         _base = entry.get("_buff_base") or entry.get(
             "_deck_buff_base")
         if isinstance(_base, dict):
@@ -3726,7 +3772,7 @@ class SVHeadlessEnv:
         tpl.pop("_entered_field", None)  # Step175 複本重新進場
         for _k in ("evolved", "super_evolved", "silenced"):
             tpl.pop(_k, None)  # Step212D 複本原卡身分
-        if self._normalized_card_type(chosen) == "amulet":
+        if self._normalized_card_type(tpl) == "amulet":
             v2 = tpl.get("effects_v2") or {}
             # Step136：經 _enter_amulet_entity 登記，證據
             # 護符複本進場同樣合併消失舊證據護符。
@@ -5999,9 +6045,9 @@ class SVHeadlessEnv:
         # 在手牌觸發快照去重下只觸發一張，once/seq 狀態
         # 亦互染。真卡移動（抽牌/檢索/回手/墓地回收）
         # 不走此路徑，實例身分保留。
-        copied = self._stamp_skybound(
+        copied = self._restore_alt_form(self._stamp_skybound(
             self._reset_cost_mods(
-                self._copy_card_dict(card)), side)
+                self._copy_card_dict(card)), side))
         copied.pop("_instance_uid", None)
         return copied
 
@@ -6593,6 +6639,20 @@ class SVHeadlessEnv:
             # 場攻可斬殺威脅（可合法打臉者合計）
             if face_atk >= self.hp[foe] > 0:
                 score += sign * 6.0
+            # 線LK255：護符/紋章計值（原不計，白銀巴哈姆特
+            # 10804110 模式2/3 與模式1 同分恆取模式1——場上
+            # 只有敵護符/紋章時亦不清除；獲得紋章的模式
+            # 亦被低估）。倒數越近到期價值越高（謝幕曲將
+            # 發）；信仰實體不計紋章值，信仰值另計小額。
+            for _ent in self.amulet_entities[side]:
+                _cd = _ent.get("countdown")
+                score += sign * (0.8 + (0.6 / _cd
+                                        if _cd else 0.0))
+            for _emb in self.emblems[side]:
+                if not _emb.get("is_faith"):
+                    score += sign * 0.9
+            score += sign * 0.06 * min(
+                10, getattr(self, "faith_count", [0, 0])[side])
         for c in self.hands[p]:
             cost = int(c.get("cost", 0))
             score += 1.35 + 0.12 * min(cost, 8)
@@ -8840,9 +8900,10 @@ class SVHeadlessEnv:
                                     self._sync_earth_sigils(
                                         side, force=True)
                                 if len(self.hands[side]) < MAX_HAND:
-                                    _bc = self._stamp_skybound(
-                                        self._reset_cost_mods(
-                                            dict(_card)), side)
+                                    _bc = self._restore_alt_form(
+                                        self._stamp_skybound(
+                                            self._reset_cost_mods(
+                                                dict(_card)), side))
                                     self.hands[side].append(_bc)
                                     self._fire_left_field(
                                         side, _card)
@@ -11434,6 +11495,15 @@ class SVHeadlessEnv:
                 _alt_cost, _alt_kind, _alt_cd, _alt_br = _alt
                 card = dict(card)
                 card["original_cost"] = card.get("cost")
+                # 線LK255B：暫存原卡身分供離場還原
+                # （_restore_alt_form），替代形態不洩漏
+                # 至手牌/已破壞池/墓地身分。
+                card["_alt_orig_type"] = card.get("type")
+                card["_alt_orig_cost"] = card.get("cost")
+                card["_alt_orig_atk"] = card.get("atk")
+                card["_alt_orig_hp"] = card.get("hp")
+                card["_alt_orig_effects_v2"] = \
+                    card.get("effects_v2")
                 card["cost"] = _alt_cost
                 card["type"] = ("amulet"
                                 if _alt_kind == "crystallize"
@@ -11511,7 +11581,10 @@ class SVHeadlessEnv:
                     if _cd is not None and \
                             card.get("countdown") is None:
                         card["countdown"] = _cd
-                    self.graveyard_cards[p].append(card)
+                    # 線LK255B：激奏法術形態墓地身分還原
+                    # 原從者卡（結算中的 card 本體不動）。
+                    self.graveyard_cards[p].append(
+                        self._restore_alt_form(dict(card)))
             _entered_amulet = None
             if c_type == "amulet":
                 # Step72B：紋章不佔格/不計護符；土之印只計
