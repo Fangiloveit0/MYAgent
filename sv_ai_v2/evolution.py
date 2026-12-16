@@ -589,6 +589,14 @@ def make_heuristic_greedy_policy():
     """
     def policy(env, player):
         mask = env.get_legal_mask()
+        # 攻完才進化遮罩（與模型 masking 同口徑）：老師
+        # 原只計身材不計 EP/SEP，攻完超進化恆正分，
+        # 蒸餾把浪費順序教給模型。
+        try:
+            from shared_model import mask_wasteful_evolutions
+            mask = mask_wasteful_evolutions(env, player, mask)
+        except Exception:
+            pass
         legal = [i for i in range(len(mask)) if mask[i] > 0]
         if not legal:
             return END_TURN_ACTION
@@ -609,6 +617,27 @@ def make_heuristic_greedy_policy():
                 _atk = (env.boards[player][_idx].atk
                         if _idx < len(env.boards[player]) else 0)
                 score += 0.35 * max(0, _atk)
+            if 117 <= action <= 126:
+                # EP/SEP 資源價格：純身材進化（+2/+2 分
+                # 1.8、+3/+3 分 2.7）不值進化點；有效果、
+                # 給突進攻擊、守護防守者不扣（價值在別處）。
+                _idx = action - (122 if action >= 122 else 117)
+                _f = (env.boards[player][_idx]
+                      if _idx < len(env.boards[player]) else None)
+                _useful = bool(_f is not None and (
+                    getattr(_f, "ward", False)
+                    or (int(getattr(_f, "attacks_used", 0) or 0)
+                        < int(getattr(_f, "attack_count", 1) or 1)
+                        and not getattr(_f, "can_attack", False))))
+                if not _useful and _f is not None:
+                    try:
+                        from shared_model import _evolution_has_effect
+                        _useful = _evolution_has_effect(
+                            env, player, _f, action >= 122)
+                    except Exception:
+                        _useful = True
+                if not _useful:
+                    score -= 3.2 if action >= 122 else 2.2
             if action == END_TURN_ACTION:
                 score -= 0.01  # 同分時偏好有動作而非空過
             if best_score is None or score > best_score:
