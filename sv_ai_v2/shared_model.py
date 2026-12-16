@@ -173,6 +173,53 @@ SEARCH_DISTILL_SIMS = 24
 SEARCH_DISTILL_TREES = 2
 SEARCH_DISTILL_MIX = 0.75
 SEARCH_DISTILL_MIN_TURN = 3
+# 第二波A 弱套搜尋抽樣（Step328 整晚未突破後）：搜尋蒸餾
+# 是非 argmax 發現通道，弱套（增幅/融合）狀態抽樣率提高
+# 至基礎 3 倍，強套相應降低使期望總抽樣率約等於基礎率
+# （總預算上限 SEARCH_DISTILL_MAX 不變）。弱套判定沿用
+# 既有 weak_a/weak_b（curriculum：指定 slug 或勝率<40%
+# 且>=30局，ladder_sandbox 逐方傳入），不新增判定來源。
+# 弱套佔比高時以預算份額上限封頂倍率，避免強套歸零；
+# 強套保留基礎率 25% 下限，期望總率最多約基礎率 1.02 倍
+# （弱佔比約 0.28 附近，估計；實際以 metrics 為準）。
+SEARCH_DISTILL_WEAK_MULT = 3.0
+SEARCH_DISTILL_WEAK_BUDGET_SHARE_MAX = 0.85
+SEARCH_DISTILL_STRONG_FLOOR_FRAC = 0.25
+
+
+def search_distill_rates(base_rate, weak_share):
+    """弱/強套搜尋抽樣率（純函式）：回 (weak_rate, strong_rate)。
+
+    weak_share 為弱套決策佔比估計（以對局雙方弱套標記
+    平均近似，實際決策佔比受局長/歷史方/斬殺線排除影響，
+    以 search_distill_weak/strong metrics 實測為準）。
+    期望總率 weak_share*weak+(1-weak_share)*strong 約等於
+    base_rate；壞輸入回 (0,0) 或退回基礎率，不捏造抽樣。
+    """
+    try:
+        base = float(base_rate)
+    except (TypeError, ValueError):
+        return 0.0, 0.0
+    if not math.isfinite(base) or base <= 0:
+        return 0.0, 0.0
+    base = min(1.0, base)
+    try:
+        w = float(weak_share)
+    except (TypeError, ValueError):
+        w = 0.0
+    if not math.isfinite(w):
+        w = 0.0
+    w = min(1.0, max(0.0, w))
+    if w <= 0.0:
+        return min(1.0, SEARCH_DISTILL_WEAK_MULT * base), base
+    if w >= 1.0:
+        return base, 0.0
+    weak = min(1.0, SEARCH_DISTILL_WEAK_MULT * base,
+               base * SEARCH_DISTILL_WEAK_BUDGET_SHARE_MAX / w)
+    strong = (base - w * weak) / (1.0 - w)
+    strong = min(base, weak, max(
+        SEARCH_DISTILL_STRONG_FLOOR_FRAC * base, strong))
+    return weak, strong
 # 線LQ255 ByteRL OSFP（Xi et al. CoG2023 Hearthstone）：
 # 純 self-play 最新模型互打易策略循環/被針對性剋制
 # （Haluska & Schmid ALA2024 實證 ByteRL 可被 best
@@ -1567,6 +1614,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "search_distill_queries":0,"search_distill_applied":0,
                "search_distill_changed":0,"search_distill_failed":0,
                "search_distill_sims":0,"search_distill_ms":0.0,
+               "search_distill_weak_queries":0,
+               "search_distill_weak_applied":0,
+               "search_distill_weak_ms":0.0,
+               "search_distill_strong_queries":0,
+               "search_distill_strong_applied":0,
+               "search_distill_strong_ms":0.0,
+               "search_distill_by_slug":{},
                "fusion_actions":0,"wasteful_fusions_masked":0,"wasteful_evolutions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
                "evolution_actions":0,"evolution_wasteful":0,
@@ -1575,6 +1629,14 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "evolution_face_gain_sum":0,
                "osfp_games":0,"osfp_historical_decisions":0,
                "decisions":0,"first_decisions":0,"second_decisions":0,"extra_pp_actions":0,"extra_pp_end_unused":0,"guard":guard,"total_steps":total_steps}
+    # 第二波A：弱套決策佔比估計與弱/強抽樣率（預算中性）
+    _weak_share_est = (
+        sum((1.0 if m.get("weak_a") else 0.0)
+            + (1.0 if m.get("weak_b") else 0.0)
+            for m in matches) / (2.0 * len(matches))
+        if matches else 0.0)
+    _sd_weak_rate, _sd_strong_rate = search_distill_rates(
+        search_distill_rate, _weak_share_est)
     if not matches:
         return {"results": results, "samples": samples,
                 "sample_weights": [],
@@ -1644,6 +1706,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     else match.get("sample_weight")),
                 "weak_a": bool(match.get("weak_a")),
                 "weak_b": bool(match.get("weak_b")),
+                "slug_a": match.get("slug_a"),
+                "slug_b": match.get("slug_b"),
                 # 線LE255：對手牌型構築（已知套牌）供
                 # 跨回合斬殺回復估計逐卡計算
                 "deck_cards_a": [cards[c] for c in
@@ -1918,10 +1982,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
             # 斬殺線優先、回放局不搜（展示原行為）、每輪
             # 上限封頂成本，失敗明示計數不假裝搜尋成功。
             _search_applied = False
-            try:
-                _sd_rate = float(search_distill_rate)
-            except (TypeError, ValueError):
-                _sd_rate = 0.0
+            _is_weak_actor = bool(game.get(
+                "weak_a" if actor == game["a_player"]
+                else "weak_b"))
+            _sd_rate = (_sd_weak_rate if _is_weak_actor
+                        else _sd_strong_rate)
             if (collect_training and game["replay"] is None
                     and not _is_hist
                     and not _line and _sd_rate > 0
@@ -1932,6 +1997,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     and len(_meaningful_acts) >= 3
                     and game["rng"].random() < min(1.0, _sd_rate)):
                 metrics["search_distill_queries"] += 1
+                metrics["search_distill_weak_queries"
+                        if _is_weak_actor else
+                        "search_distill_strong_queries"] += 1
                 try:
                     from alphazero_search import (
                         blend_search_pi, search_policy)
@@ -1970,6 +2038,19 @@ def play_model_games_batched(matches, cards, db, evaluator,
                             _sinfo.get("sims_done", 0))
                         metrics["search_distill_ms"] += float(
                             _sinfo.get("elapsed_ms", 0.0))
+                        _cls = ("weak" if _is_weak_actor
+                                else "strong")
+                        metrics[f"search_distill_{_cls}_applied"] += 1
+                        metrics[f"search_distill_{_cls}_ms"] += float(
+                            _sinfo.get("elapsed_ms", 0.0))
+                        _slug = game.get(
+                            "slug_a" if actor == game["a_player"]
+                            else "slug_b")
+                        if isinstance(_slug, str) and _slug:
+                            _by_slug = metrics.setdefault(
+                                "search_distill_by_slug", {})
+                            _by_slug[_slug] = int(
+                                _by_slug.get(_slug, 0)) + 1
                 except Exception:
                     metrics["search_distill_failed"] += 1
             # 線LI255 DAgger：模型自己到達的空過狀態查
@@ -2295,6 +2376,17 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "search_distill_failed": metrics.get("search_distill_failed",0),
            "search_distill_sims": metrics.get("search_distill_sims",0),
            "search_distill_ms": round(metrics.get("search_distill_ms",0.0),1),
+           "search_distill_weak_queries": metrics.get("search_distill_weak_queries",0),
+           "search_distill_weak_applied": metrics.get("search_distill_weak_applied",0),
+           "search_distill_weak_ms": round(metrics.get("search_distill_weak_ms",0.0),1),
+           "search_distill_strong_queries": metrics.get("search_distill_strong_queries",0),
+           "search_distill_strong_applied": metrics.get("search_distill_strong_applied",0),
+           "search_distill_strong_ms": round(metrics.get("search_distill_strong_ms",0.0),1),
+           "search_distill_by_slug": dict(sorted(
+               (metrics.get("search_distill_by_slug") or {}).items())),
+           "search_distill_weak_share_est": round(_weak_share_est,4),
+           "search_distill_weak_rate": round(_sd_weak_rate,4),
+           "search_distill_strong_rate": round(_sd_strong_rate,4),
            "fusion_actions": metrics.get("fusion_actions",0),
            "wasteful_fusions_masked": metrics.get(
                "wasteful_fusions_masked",0),

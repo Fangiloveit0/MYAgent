@@ -607,3 +607,6 @@ DAG transposition 評估+evaluator 快取（Nai 2026-12-16 明示繼續/多看�
 
 ## Step329
 live 後攻接線修復（Nai 2026-12-17 核准推送，第一層正確性複查 Batch A）：sim 寫死 seat1=後攻、live 快照恆定我方 seat0，我方後攻時搜尋根節點 +PP 永不合法、對手反拿 +PP、g_vec[11] 與訓練相反、進化/超進化解禁門檻（後攻 T4/T6）誤擋。修：env 加 first_player（預設0，訓練/沙盒語意逐字不變）解耦先攻座位，+PP 合法、g_vec[11]、turn 相位、進化/超進化門檻四處改依 first_player；live 快照依 fsm.is_first_player 寫入，未知保守維持舊行為並標低信心。extra_pp_used 無感知來源維持未知標記，待感知補源。test_layer1_first_player 11項OK。契約246/32/24未動、buffer不需隔離；fsm.is_first_player 實機準確率待驗。
+
+## Step330
+第二波 wave2a 弱套搜尋抽樣（Nai 2026-12-17 核准推送）：Step328 整晚 A/B 未突破（對啟發式32.5%、後攻27%），AWR argmax 錨使非 argmax 留牌/payoff 發現通道在搜尋蒸餾。沿用既有 weak_a/weak_b 判定（curriculum 指定護符/增幅，或勝率<40%且>=30局），弱套狀態搜尋蒸餾抽樣 2%->6%（3x），強套解預算中性降低（弱預算份額上限85%、強套下限基礎率25%），總上限256不變、期望搜尋成本約不變（實際看 search_distill_ms）。監控新增 weak/strong queries/applied/ms、逐 slug 搜尋標籤數、weak_share_est 與實際率。test_wave2a_weak_search_sampling 4項OK。契約246/32/24與buffer schema2未動、buffer不需隔離；效果待判讀逐套搜尋標籤數與弱套近期勝率，未宣稱變強。wave2b value混root未含本批，待分段核准。
