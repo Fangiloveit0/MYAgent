@@ -11406,8 +11406,8 @@
       "choose_group": 0,
       "condition_metric": "",
       "condition_op": ">=",
-      "condition_threshold": 0,
-      "condition_type": "none",
+      "condition_threshold": 5,
+      "condition_type": "spellboost",
       "trigger": "fanfare"
      }
     ],
@@ -11419,7 +11419,7 @@
     "鋼鐵的小憩",
     "鋼鉄の微睡み"
    ],
-   "reading_notes": "法術X由0起、魔力增幅時X+1（以spellboost次數對應）。抽2；X>=5回復主戰者2並回復PP2（Step101修正：PP回復2為獨立無條件句，見JA「自分のPPを2回復」與CHT「回復自己的PP 2點」，自spellboost>=5條件分支拆出為無條件分支；抽2與X>=5回復主戰者仍照原文）。",
+   "reading_notes": "法術X由0起、魔力增幅時X+1（以spellboost次數對應）。抽2；X>=5回復主戰者2並回復PP2（2026-12-16增幅巫複稽核更正Step101：PP回復同在X>=5條件內，非無條件獨立句。證據GameWith增幅巫攻略明言宿題/鋼鐵皆增幅5次才1費可用，3費-回復2=淨1費；無條件回復則永遠淨1費與原文門檻設計矛盾）。",
    "source": "Step101 重核（官方原文）"
   },
 {
