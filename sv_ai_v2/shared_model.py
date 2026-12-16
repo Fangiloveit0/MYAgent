@@ -142,7 +142,12 @@ PASS_UNLIKELIHOOD_COEF = 0.25
 TEACHER_CORRECTION_START = 0.50
 TEACHER_CORRECTION_FLOOR = 0.20
 TEACHER_CORRECTION_DECAY_STEPS = 50000
-TEACHER_PI_MIX = 0.50
+TEACHER_PI_MIX = 0.75
+# Nai 2026-12-16：模型vs啟發式貪婪僅31%，原DAgger只糾正空過太窄。
+# 一般決策抽樣查教師、不一致就執行教師並強混pi，隨步退火防教師偏差封頂。
+TEACHER_DISTILL_START = 0.20
+TEACHER_DISTILL_FLOOR = 0.05
+TEACHER_DISTILL_DECAY_STEPS = 100000
 KL_ANCHOR_COEF = 0.01
 # 線LP255 AlphaZero 混合式（Silver et al. Nature2018）：
 # 不全改（不完美資訊+隨機抽牌+246動作+沙盒吞吐，
@@ -433,6 +438,16 @@ def teacher_correction_rate(total_steps=0) -> float:
     return (TEACHER_CORRECTION_START
             - (TEACHER_CORRECTION_START
                - TEACHER_CORRECTION_FLOOR) * frac)
+
+def teacher_distill_rate(total_steps=0) -> float:
+    """一般決策教師抽樣率：0.20退火至0.05下限（10萬步）。"""
+    t = _strict_float(total_steps)
+    if t is None or not math.isfinite(t) or t < 0:
+        t = 0.0
+    frac = min(1.0, t / TEACHER_DISTILL_DECAY_STEPS)
+    return (TEACHER_DISTILL_START
+            - (TEACHER_DISTILL_START
+               - TEACHER_DISTILL_FLOOR) * frac)
 
 
 def teacher_query_state(env, actor, legal_mask=None) -> bool:
@@ -1292,7 +1307,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "lethal_missed":0,"two_turn_windows":0,
                "two_turn_progress":0,"two_turn_missed":0,
                "opp_bonus_sum":0.0,"opp_bonus_n":0,"opp_lethal_prob_sum":0.0,"opp_lethal_prob_n":0,"opp_lethal_curve_sum":0.0,"idle_pass_states":0,
-               "teacher_queries":0,"teacher_corrections":0,
+               "teacher_queries":0,"teacher_corrections":0,"teacher_general_queries":0,"teacher_disagreements":0,
                "search_distill_queries":0,"search_distill_applied":0,
                "search_distill_changed":0,"search_distill_failed":0,
                "search_distill_sims":0,"search_distill_ms":0.0,
@@ -1697,13 +1712,20 @@ def play_model_games_batched(matches, cards, db, evaluator,
             # 攻擊打臉（免費傷害不容漏，全面進攻）。
             _face_acts = [127 + _i * 6 for _i in range(5)
                           if mask[127 + _i * 6] > 0]
+            _pass_query = (
+                action == END_TURN_ACTION
+                and teacher_query_state(env, actor, mask)
+                and (_face_acts or game["rng"].random()
+                     < teacher_correction_rate(total_steps)))
+            _general_query = (
+                action != END_TURN_ACTION
+                and len(_meaningful_acts) >= 2
+                and game["rng"].random()
+                < teacher_distill_rate(total_steps))
             if (collect_training and game["replay"] is None
                     and not _is_hist
                     and not _line and not _search_applied
-                    and action == END_TURN_ACTION
-                    and teacher_query_state(env, actor, mask)
-                    and (_face_acts or game["rng"].random()
-                         < teacher_correction_rate(total_steps))):
+                    and (_pass_query or _general_query)):
                 try:
                     if _teacher_policy[0] is None:
                         from evolution import (
@@ -1711,7 +1733,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                         _teacher_policy[0] = (
                             make_heuristic_greedy_policy())
                     metrics["teacher_queries"] += 1
+                    if _general_query:
+                        metrics["teacher_general_queries"] += 1
                     _ta = int(_teacher_policy[0](env, actor))
+                    if _ta != action:
+                        metrics["teacher_disagreements"] += 1
                     if _face_acts and _ta not in _face_acts:
                         _ta = max(
                             _face_acts,
@@ -1721,12 +1747,16 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                 if (_a - 127) // 6 < len(
                                     env.boards[actor]) else 0,
                                 -_a))
-                    if (_ta != END_TURN_ACTION
+                    if (_ta != END_TURN_ACTION and _ta != action
                             and 0 <= _ta < len(mask)
                             and mask[_ta] > 0):
                         action = _ta
                         pi = blend_teacher_pi(pi, _ta)
                         metrics["teacher_corrections"] += 1
+                    elif (_general_query and _ta == action
+                            and 0 <= _ta < len(mask)
+                            and mask[_ta] > 0):
+                        pi = blend_teacher_pi(pi, _ta)
                 except Exception:
                     pass
             _p=np.asarray(pi,dtype=np.float64); _p=_p[_p>0]
@@ -1928,6 +1958,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "teacher_queries": metrics.get("teacher_queries",0),
            "teacher_corrections": metrics.get("teacher_corrections",0),
            "teacher_correction_rate": teacher_correction_rate(total_steps),
+           "teacher_general_queries": metrics.get("teacher_general_queries",0),
+           "teacher_disagreements": metrics.get("teacher_disagreements",0),
+           "teacher_distill_rate": teacher_distill_rate(total_steps),
            "search_distill_queries": metrics.get("search_distill_queries",0),
            "search_distill_applied": metrics.get("search_distill_applied",0),
            "search_distill_changed": metrics.get("search_distill_changed",0),

@@ -37,8 +37,8 @@ class TestTeacher(unittest.TestCase):
         pi=np.zeros(246,dtype=np.float32); pi[158]=0.8; pi[127]=0.2
         out=sm.blend_teacher_pi(pi,127)
         self.assertAlmostEqual(float(out.sum()),1.0,places=5)
-        self.assertAlmostEqual(float(out[127]),0.6,places=5)
-        self.assertAlmostEqual(float(out[158]),0.4,places=5)
+        self.assertAlmostEqual(float(out[127]),0.8,places=5)  # mix 0.50->0.75
+        self.assertAlmostEqual(float(out[158]),0.2,places=5)
     def test_blend_bad(self):
         pi=np.zeros(246,dtype=np.float32); pi[158]=1
         out=sm.blend_teacher_pi(pi,9999)
