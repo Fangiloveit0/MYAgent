@@ -1906,6 +1906,47 @@ def run_round(state, db, meta_pool=None,
             log("[天梯沙盒] 警告：共用模型不可用"
                 f"（{model_fallback}），本輪降級一步前瞻"
                 "貪婪策略；CR 與回饋樣本不以隨機模型污染")
+    # 線LQ255 OSFP 歷史對手池（ByteRL）：注入 evaluator
+    # 時不載歷史模型（測試口徑不變）；真模型模式先存
+    # 快照（步距門檻）再載池中歷史模型，載入失敗逐張
+    # 明示跳過，池空明示本輪無歷史對手不假裝。
+    osfp_evaluators = []
+    if model_evaluator is not None and evaluator is None:
+        try:
+            from shared_model import (
+                load_shared_evaluator as _lse,
+                load_train_state as _lts,
+                osfp_maybe_snapshot, osfp_pool_paths,
+                weights_fingerprint as _wfp,
+                weights_path_for as _wpf)
+            _steps = int((_lts(base_dir) or {}).get(
+                "total_steps") or 0)
+            _snap = osfp_maybe_snapshot(
+                base_dir=base_dir, weights_path=weights_path,
+                total_steps=_steps)
+            _cur_fp = _wfp(_wpf(base_dir, weights_path))
+            for _path in osfp_pool_paths(base_dir):
+                if _wfp(_path) == _cur_fp:
+                    continue
+                _info = _lse(db, base_dir=base_dir,
+                             weights_path=_path)
+                if _info.get("ok"):
+                    osfp_evaluators.append(_info["evaluator"])
+                else:
+                    log("[天梯沙盒] 警告：OSFP 歷史模型載入"
+                        f"失敗跳過 {_path}（"
+                        f"{_info.get('fallback_reason')}）")
+            log("[天梯沙盒] OSFP 歷史對手池："
+                f"{len(osfp_evaluators)} 張"
+                + ("（本輪新存快照）"
+                   if _snap.get("snapshotted") else "")
+                + ("，35% 對局一方用歷史模型"
+                   if osfp_evaluators
+                   else "，尚無歷史快照本輪全當前互打"))
+        except Exception as _oe:
+            osfp_evaluators = []
+            log(f"[天梯沙盒] 警告：OSFP 歷史池建立失敗"
+                f"（{_oe}），本輪全當前互打")
     pol = None
     if using_default_play and model_evaluator is None:
         from evolution import _resolve_policy
@@ -2090,13 +2131,14 @@ def run_round(state, db, meta_pool=None,
                     matches, getattr(db, "cards", db), db,
                     model_evaluator, batch_size=model_batch,
                     collect_training=bool(collect_training),
-                    record_flags=record_flags, base_dir=base_dir)
+                    record_flags=record_flags, base_dir=base_dir,
+                    opponent_evaluators=osfp_evaluators)
                 results = played_batch["results"]
                 if played_batch.get("metrics"):
                     _m=played_batch["metrics"]
                     from curriculum import sandbox_curriculum_phase as _scp
                     _phase = _scp(_m.get('total_steps'))
-                    log(f"[監控] 課程={_phase['phase']} 探索={_phase['explore']} entropy={_m.get('entropy')} 費用利用率={_m.get('pp_utilization')} 平均結束回合={_m.get('avg_end_turn')} 有牌空過率={_m.get('pass_with_play_rate')} 滿PP空過率={_m.get('full_pp_pass_rate')} 平均進攻獎勵={_m.get('avg_aggression')} 每局主戰者傷害={_m.get('face_damage_per_game')} guard={_m.get('guard')} 教師糾正={_m.get('teacher_corrections')}/{_m.get('teacher_queries')} 被斬機率={_m.get('opp_lethal_prob_avg')} 多回合被斬={_m.get('opp_lethal_curve_avg')} 搜尋蒸餾={_m.get('search_distill_applied')}/{_m.get('search_distill_queries')}(改招{_m.get('search_distill_changed')}) 融合={_m.get('fusion_actions')} 浪費融合遮罩={_m.get('wasteful_fusions_masked')} 融合獎勵={_m.get('fusion_adjust_avg')} 訓練步數={_m.get('total_steps')} 對規則AI勝率=無對照局")
+=======
                     from shared_model import training_health as _th
                     _health = _th(_m, sandbox_mode=mode)
                     if not _health["ok"]:

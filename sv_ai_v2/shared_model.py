@@ -156,6 +156,117 @@ SEARCH_DISTILL_SIMS = 24
 SEARCH_DISTILL_TREES = 2
 SEARCH_DISTILL_MIX = 0.50
 SEARCH_DISTILL_MIN_TURN = 3
+# 線LQ255 ByteRL OSFP（Xi et al. CoG2023 Hearthstone）：
+# 純 self-play 最新模型互打易策略循環/被針對性剋制
+# （Haluska & Schmid ALA2024 實證 ByteRL 可被 best
+# response 剋制），OSFP 以歷史策略混合為對手逼近 Nash。
+# 沙盒 35% 對局一方改用歷史快照模型（池上限 8、每
+# >=512 訓練步存一張、指紋去重），歷史方決策不入
+# buffer（只訓當前模型面對歷史對手的樣本）；其餘
+# 65% 維持當前互打。快照池 data/osfp_pool/，不改
+# 契約/buffer schema；無歷史池時明示 0 不假裝。
+OSFP_HISTORICAL_RATE = 0.35
+OSFP_POOL_MAX = 8
+OSFP_SNAPSHOT_MIN_STEPS = 512
+# 線LQ255 loss 對齊（DouZero/PerfectDou 蒸餾思想）：
+# 沙盒 pi 含搜尋蒸餾/DAgger 教師/斬殺一熱改進分布，
+# 原 policy loss 只以 AWR 強化 act、分布資訊全丟，且
+# log_softmax 對全部 246（含非法）正規化與推論遮罩
+# argmax 不一致。改合法支撐（pi>0 ∪ {act}，防 float16
+# 下溢）遮罩 logp，AWR 與 pi 蒸餾 CE（係數 0.15，
+# 多數 pi 為自身行為分布防凍結）共用。
+PI_DISTILL_COEF = 0.15
+
+
+def osfp_assignments(n_matches, pool_size, rng=None,
+                     rate=OSFP_HISTORICAL_RATE):
+    """OSFP 對局分配（純函式）：回傳 [(pool_idx, side)]，
+    pool_idx=-1 表示當前互打，side 為歷史方 'a'/'b'。
+    rng 需 random.Random 相容（random/randrange/choice）。"""
+    import random as _random
+    rng = rng or _random.Random(0)
+    try:
+        rate = float(rate)
+    except (TypeError, ValueError):
+        rate = 0.0
+    rate = min(1.0, max(0.0, rate)) if math.isfinite(rate) else 0.0
+    out = []
+    for _ in range(max(0, int(n_matches or 0))):
+        if pool_size and rng.random() < rate:
+            out.append((rng.randrange(int(pool_size)),
+                        "a" if rng.random() < 0.5 else "b"))
+        else:
+            out.append((-1, None))
+    return out
+
+
+def osfp_pool_paths(base_dir=None):
+    """歷史快照池路徑（舊到新，檔名時間戳序）。"""
+    import glob as _glob
+    base = base_dir or os.path.dirname(os.path.abspath(__file__))
+    paths = sorted(_glob.glob(os.path.join(
+        base, "data", "osfp_pool", "*.pt")))
+    return [p for p in paths if os.path.isfile(p)
+            and os.path.getsize(p) > 0]
+
+
+def osfp_maybe_snapshot(base_dir=None, weights_path=None,
+                        total_steps=0):
+    """訓練步距上次快照 >=512 且指紋不同才存歷史快照，
+    池封頂 8 張刪最舊。回傳 {snapshotted, pool_size,
+    path}；權重不存在/複製失敗明示不假裝。"""
+    import shutil as _shutil
+    import time as _time
+    base = base_dir or os.path.dirname(os.path.abspath(__file__))
+    src = weights_path_for(base_dir, weights_path)
+    pool = osfp_pool_paths(base_dir)
+    info = {"snapshotted": False, "pool_size": len(pool),
+            "path": None}
+    if not os.path.isfile(src):
+        info["error"] = "尚無權重可快照"
+        return info
+    meta_path = os.path.join(base, "data", "osfp_pool.json")
+    meta = {}
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f) or {}
+    except (OSError, ValueError):
+        meta = {}
+    try:
+        last_steps = int(meta.get("last_snapshot_steps") or 0)
+    except (TypeError, ValueError):
+        last_steps = 0
+    steps = int(total_steps or 0)
+    fp = weights_fingerprint(src)
+    if pool and meta.get("last_fingerprint") == fp:
+        return info
+    if pool and steps - last_steps < OSFP_SNAPSHOT_MIN_STEPS:
+        return info
+    pool_dir = os.path.join(base, "data", "osfp_pool")
+    try:
+        os.makedirs(pool_dir, exist_ok=True)
+        stamp = _time.strftime("%Y%m%d_%H%M%S")
+        dst = os.path.join(
+            pool_dir, f"osfp_{stamp}_{steps}.pt")
+        suffix = 0
+        while os.path.exists(dst):
+            suffix += 1
+            dst = os.path.join(
+                pool_dir, f"osfp_{stamp}_{steps}_{suffix}.pt")
+        _shutil.copyfile(src, dst)
+        pool = osfp_pool_paths(base_dir)
+        while len(pool) > OSFP_POOL_MAX:
+            os.remove(pool.pop(0))
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump({"last_snapshot_steps": steps,
+                       "last_fingerprint": fp}, f)
+    except OSError as e:
+        info["error"] = f"OSFP 快照失敗（{e}）"
+        return info
+    info.update({"snapshotted": True,
+                 "pool_size": len(osfp_pool_paths(base_dir)),
+                 "path": dst})
+    return info
 # Step135 Gemini hydrogen 三次諮詢採納（AWR 階段一）
 AWR_BETA = 0.5            # advantage 溫度
 AWR_W_MAX = 20.0          # 權重封頂防少數樣本主導
@@ -1092,7 +1203,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                              search_distill_rate=SEARCH_DISTILL_RATE,
                              search_distill_max=SEARCH_DISTILL_MAX,
                              search_distill_sims=SEARCH_DISTILL_SIMS,
-                             search_distill_trees=SEARCH_DISTILL_TREES) -> dict:
+                             search_distill_trees=SEARCH_DISTILL_TREES,
+                             opponent_evaluators=None,
+                             osfp_rate=OSFP_HISTORICAL_RATE) -> dict:
     """多局 lockstep 批次推論打完 matches（順序對齊回傳）。
 
     matches: [{deck_ids_a, deck_ids_b, a_is_first, seed,
@@ -1169,6 +1282,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "search_distill_sims":0,"search_distill_ms":0.0,
                "fusion_actions":0,"wasteful_fusions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
+               "osfp_games":0,"osfp_historical_decisions":0,
                "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
         return {"results": results, "samples": samples,
@@ -1177,6 +1291,14 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 "avg_batch_size": 0.0, **stats}
 
     from reward_system import value_target
+    # 線LQ255 OSFP：歷史對手分配（種子由首局 seed 派生
+    # 可重現）；回放局不分配歷史方（展示當前模型）。
+    _opp_evals = list(opponent_evaluators or [])
+    _osfp_rng = random.Random(
+        int(matches[0].get("seed") or 0) ^ 0x05F9)
+    _osfp_assign = osfp_assignments(
+        len(matches), len(_opp_evals), rng=_osfp_rng,
+        rate=osfp_rate if collect_training else 0.0)
     active = []  # {index, env, a_player, steps, traj, replay}
     next_index = 0
 
@@ -1185,8 +1307,20 @@ def play_model_games_batched(matches, cards, db, evaluator,
         env = _new_env(match["deck_ids_a"], match["deck_ids_b"],
                        cards, bool(match["a_is_first"]),
                        int(match["seed"]))
+        _pool_idx, _hist_side = _osfp_assign[index]
+        if index < len(flags) and flags[index]:
+            _pool_idx, _hist_side = -1, None
+        _a_player = 0 if match["a_is_first"] else 1
         game = {"index": index, "env": env,
-                "a_player": 0 if match["a_is_first"] else 1,
+                "a_player": _a_player,
+                # 線LQ255 OSFP 歷史方玩家索引（None=當前互打）
+                "hist_player": (
+                    _a_player if _hist_side == "a"
+                    else 1 - _a_player if _hist_side == "b"
+                    else None),
+                "hist_evaluator": (
+                    _opp_evals[_pool_idx]
+                    if _pool_idx >= 0 else None),
                 "steps": 0, "traj": [], "replay": None,
                 "rng": random.Random(int(match["seed"]) ^ 0x5EED),
                 # 線C15：NaN/Inf/負 sample_weight 原入
@@ -1218,6 +1352,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                             in match.get("deck_ids_a") or [] if cid in cards],
                 "prior_b": [cards[cid] for cid
                             in match.get("deck_ids_b") or [] if cid in cards]}
+        if game["hist_player"] is not None:
+            metrics["osfp_games"] += 1
         if index < len(flags) and flags[index]:
             from sandbox_replay import snapshot_env
             names = list(match.get("player_names")
@@ -1260,6 +1396,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
         if collect_training and env.done:
             for _t in game["traj"]:
                 state_tuple, pi, player, shaping = _t[:4]
+                # 線LQ255 OSFP：歷史方決策不入 buffer，
+                # 只訓當前模型面對歷史對手的樣本
+                if player == game.get("hist_player"):
+                    continue
                 _pen = _t[4] if len(_t) > 4 else 0.0
                 _bonus = _t[10] if len(_t) > 10 else 0.0
                 _fusion_adj = _t[11] if len(_t) > 11 else 0.0
@@ -1307,19 +1447,35 @@ def play_model_games_batched(matches, cards, db, evaluator,
             continue
         states = [game["env"].encode_structured_state(db)
                   for game in active]
-        logits_batch, _values = evaluator(states)
-        logits_batch = np.asarray(logits_batch, dtype=np.float64)
+        # 線LQ255 OSFP 分組推論：歷史方回合用歷史模型，
+        # 其餘用當前模型；同組堆 batch 維持吞吐。
+        _groups = {}
+        for _gi, game in enumerate(active):
+            _ev = (game.get("hist_evaluator")
+                   if int(game["env"].active)
+                   == game.get("hist_player")
+                   else evaluator)
+            _groups.setdefault(id(_ev), (_ev, []))[1].append(_gi)
+        logits_batch = np.zeros((len(active), _ACTION_SIZE),
+                                dtype=np.float64)
+        _values = np.zeros(len(active), dtype=np.float64)
+        for _ev, _idxs in _groups.values():
+            _lg, _vl = _ev([states[i] for i in _idxs])
+            _lg = np.asarray(_lg, dtype=np.float64)
+            _vl = np.asarray(_vl, dtype=np.float64).reshape(-1)
+            if _lg.shape != (len(_idxs), _ACTION_SIZE) \
+                    or _vl.shape != (len(_idxs),):
+                raise ValueError(
+                    "批次推論 logits/values shape "
+                    f"{_lg.shape}/{_vl.shape} != "
+                    f"({len(_idxs)}, {_ACTION_SIZE})/"
+                    f"({len(_idxs)},)")
+            logits_batch[_idxs] = _lg
+            _values[_idxs] = _vl
+            stats["evaluator_calls"] += 1
         # 模型線E2：批次列數/動作維度不符時 zip 會靜默
         # 丟局（results 留 None、樣本遺失），明示報錯。
         # 線C15：values 列數原未驗（錯位被忽略），同驗。
-        _values = np.asarray(_values, dtype=np.float64).reshape(-1)
-        if logits_batch.shape != (len(active), _ACTION_SIZE) \
-                or _values.shape != (len(active),):
-            raise ValueError(
-                "批次推論 logits/values shape "
-                f"{logits_batch.shape}/{_values.shape} != "
-                f"({len(active)}, {_ACTION_SIZE})/({len(active)},)")
-        stats["evaluator_calls"] += 1
         stats["states_evaluated"] += len(active)
         stats["max_batch_size"] = max(stats["max_batch_size"],
                                       len(active))
@@ -1327,6 +1483,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
         for game, state_tuple, logits in zip(active, states, logits_batch):
             env = game["env"]
             actor = int(env.active)
+            _is_hist = actor == game.get("hist_player")
+            if _is_hist:
+                metrics["osfp_historical_decisions"] += 1
             mask = np.asarray(env.get_legal_mask())
             # 線LN255：浪費融合 masking（無即時收益且素材/
             # 手牌代價高）；斬殺線覆蓋在後，關鍵融合保留。
@@ -1439,6 +1598,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
             except (TypeError, ValueError):
                 _sd_rate = 0.0
             if (collect_training and game["replay"] is None
+                    and not _is_hist
                     and not _line and _sd_rate > 0
                     and metrics["search_distill_queries"]
                     < max(0, int(search_distill_max or 0))
@@ -1492,6 +1652,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
             # 執行動作與樣本act、pi混教師一熱；回放局不糾正
             # （展示模型原行為），斬殺線優先不覆蓋。
             if (collect_training and game["replay"] is None
+                    and not _is_hist
                     and not _line and not _search_applied
                     and action == END_TURN_ACTION
                     and teacher_query_state(env, actor, mask)
@@ -1636,8 +1797,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 _bonus = strategic_bonus(
                     _last[8],
                     strategic_potential(env, actor, _last[9]))
+                # 線LQ255 修 traj 欄位聯集遺失：原 _last[11:]
+                # 把 index10 fusion_adjust 丟掉，finish_game
+                # 讀 _t[11] 恆 0，融合獎懲從未入 target。
                 game["traj"][-1] = _last[:10] + (_bonus,) \
-                    + _last[11:]
+                    + _last[10:11]
                 metrics["opp_bonus_sum"] += _bonus
                 metrics["opp_bonus_n"] += 1
             game["steps"] += 1
@@ -1681,6 +1845,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
                metrics.get("fusion_adjust_sum",0.0)
                / metrics["fusion_adjust_n"],5)
                if metrics.get("fusion_adjust_n") else None,
+           "osfp_games": metrics.get("osfp_games", 0),
+           "osfp_historical_decisions": metrics.get(
+               "osfp_historical_decisions", 0),
+           "osfp_pool_size": len(_opp_evals),
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
     return {"results": results, "samples": samples,
@@ -2496,9 +2664,16 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             # （探索/guard 下兩者常不同，見 finish_game）。
             act = torch.tensor(
                 arrays["act"][idx].astype(np.int64), device=device)
-            logp = F.log_softmax(logits, dim=-1)
-            policy_loss = -(w * logp.gather(
+            _support = pi > 0
+            _support.scatter_(1, act.unsqueeze(1), True)
+            logp = F.log_softmax(
+                logits.masked_fill(~_support, -1e9), dim=-1)
+            _pi_norm = pi / pi.sum(
+                dim=-1, keepdim=True).clamp(min=1e-9)
+            _pi_ce = -(_pi_norm * logp).sum(-1).mean()
+            policy_loss = (-(w * logp.gather(
                 1, act.unsqueeze(1)).squeeze(1)).mean()
+                + PI_DISTILL_COEF * _pi_ce)
             # 線LH255 unlikelihood：有攻擊可打卻空過的樣本
             # 直接壓低 end 機率（AWR 正權重永不反向學習）。
             _ul_loss = logits.new_zeros(())
@@ -2515,9 +2690,8 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             # pi 對非法恆 0）；舊版對全部 246 logits 攤平，
             # 系統性把機率推向非法動作且 train_entropy
             # 上限 ln246 與合法集 ln(~20) 不可比。
-            _sup = (pi > 0).to(logits.dtype)
-            _mlogp = F.log_softmax(
-                logits.masked_fill(pi <= 0, -1e9), dim=-1)
+            _sup = _support.to(logits.dtype)
+            _mlogp = logp
             entropy = -(_sup * _mlogp.exp()
                         * _mlogp).sum(-1).mean()
             _value_loss = F.huber_loss(v, z, delta=1.0)

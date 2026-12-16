@@ -32,7 +32,7 @@ class TestF11(unittest.TestCase):
         src = open(os.path.join(ROOT, "sv_ai_v2",
                                 "shared_model.py"),
                    encoding="utf-8").read()
-        self.assertIn("masked_fill(pi <= 0", src)
+        self.assertIn("masked_fill(~_support", src)  # LQ255 支撐=pi>0∪{act}
         self.assertNotIn("entropy = -(logp.exp() * logp)", src)
 
     def test_main_diag_split(self):

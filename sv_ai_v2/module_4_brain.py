@@ -156,12 +156,109 @@ class EntityAttentionAdapter(nn.Module):
                 opp_items + residual[:, n_hand + n_my:])
 
 
+class ActionFeatureAdapter(nn.Module):
+    """線LQ255 DouZero/MTG action-encoding 殘差頭。
+
+    固定 246 logit 把「第幾槽打向第幾目標」當不同輸出
+    位置，同一張卡換槽、同一效果換目標需重學（DouZero
+    ICML2021 以動作卡牌矩陣編碼泛化罕見組合；MTG
+    candidate-scoring 同理綁實際卡牌與目標）。本 adapter
+    以 action_features 描述子（來源實體+目標實體+動作
+    類型+互動特徵 79 維，由既有 GLOBAL32/ITEM24 重算）
+    評分 246 候選，zero-init 輸出層使初始殘差恆 0，
+    舊權重缺 action_adapter 鍵明示允許載入、函數不變
+    漸進學；不擴契約 246/32/24、buffer schema 不變。
+    參數約 3.9k。合法性仍由既有 mask 把關。"""
+
+    def __init__(self, feature_dim: int = 79, hidden: int = 48):
+        super().__init__()
+        from action_features import action_descriptors
+        desc = action_descriptors()
+
+        def _bank_idx(kind, idx):
+            # bank: 0=none/leader, 1-9 hand, 10-14 my, 15-19 opp
+            return {0: 0, 1: 1 + idx, 2: 10 + idx,
+                    3: 15 + idx, 4: 0, 5: 0}[kind]
+        self.register_buffer(
+            "src_idx", torch.tensor(
+                [_bank_idx(d[1], d[2]) for d in desc],
+                dtype=torch.long), persistent=False)
+        self.register_buffer(
+            "tgt_idx", torch.tensor(
+                [_bank_idx(d[3], d[4]) for d in desc],
+                dtype=torch.long), persistent=False)
+        type_oh = torch.zeros(246, 9)
+        kind_oh = torch.zeros(246, 6)
+        for a, d in enumerate(desc):
+            type_oh[a, d[0]] = 1.0
+            kind_oh[a, d[3]] = 1.0
+        self.register_buffer("type_oh", type_oh,
+                             persistent=False)
+        self.register_buffer("kind_oh", kind_oh,
+                             persistent=False)
+        self.fc1 = nn.Linear(feature_dim, hidden)
+        self.fc2 = nn.Linear(hidden, 1)
+        with torch.no_grad():
+            self.fc2.weight.zero_()
+            self.fc2.bias.zero_()
+
+    def forward(self, g_vec, hand_mat, my_b_mat, opp_b_mat):
+        b = g_vec.shape[0]
+        zeros = torch.zeros(b, 1, hand_mat.shape[-1],
+                            dtype=hand_mat.dtype,
+                            device=hand_mat.device)
+        bank = torch.cat([zeros, hand_mat, my_b_mat,
+                          opp_b_mat], dim=1)  # (B,20,24)
+        src = bank[:, self.src_idx]   # (B,246,24)
+        tgt = bank[:, self.tgt_idx]
+        g = g_vec.unsqueeze(1).expand(-1, 246, -1)
+        cost = src[:, :, 0] * 10.0
+        atk = src[:, :, 1] * 12.0
+        hp = src[:, :, 2] * 12.0
+        t_atk = tgt[:, :, 1] * 12.0
+        t_hp = tgt[:, :, 2] * 12.0
+        cur_pp = g[:, :, 3] * 10.0
+        my_hp = g[:, :, 1] * 20.0
+        opp_hp = g[:, :, 2] * 20.0
+        is_play = self.type_oh[:, 0].unsqueeze(0)
+        is_opp_tgt = self.kind_oh[:, 3].unsqueeze(0)
+        is_leader_tgt = self.kind_oh[:, 4].unsqueeze(0)
+        src_present = (src.abs().sum(-1) > 1e-6).to(src.dtype)
+        tgt_present = torch.clamp(
+            (tgt.abs().sum(-1) > 1e-6).to(src.dtype)
+            + is_leader_tgt
+            + self.kind_oh[:, 5].unsqueeze(0), max=1.0)
+        inter = torch.stack([
+            (cost - cur_pp) / 10.0,
+            is_play * cost / torch.clamp(cur_pp, min=1.0),
+            (atk - t_hp) / 12.0,
+            (t_atk - hp) / 12.0,
+            is_leader_tgt * (atk + 1e-4 >= opp_hp).to(src.dtype)
+            * (opp_hp > 0).to(src.dtype),
+            is_opp_tgt * (t_hp > 0).to(src.dtype)
+            * (atk + 1e-4 >= t_hp).to(src.dtype),
+            is_opp_tgt * (hp > t_atk).to(src.dtype),
+            src_present, tgt_present,
+            (my_hp - opp_hp) / 20.0,
+            g[:, :, 7] - g[:, :, 8],
+            g[:, :, 0], g[:, :, 5], g[:, :, 6],
+            src[:, :, 0], src[:, :, 1],
+        ], dim=-1)  # (B,246,16)
+        feats = torch.cat([
+            self.type_oh.unsqueeze(0).expand(b, -1, -1),
+            src, tgt,
+            self.kind_oh.unsqueeze(0).expand(b, -1, -1),
+            inter], dim=-1)
+        return self.fc2(F.gelu(self.fc1(feats))).squeeze(-1)
+
+
 class SVAlphaNetV2(nn.Module):
     def __init__(self, hidden_dim: int = 256,
                  dropout_rate: float = DEFAULT_DROPOUT_RATE):
         self.dropout_rate = clamp_dropout(dropout_rate)
         super().__init__()
         self.entity_adapter = EntityAttentionAdapter(64)
+        self.action_adapter = ActionFeatureAdapter()
         self.hand_enc = SetEncoder(ITEM_DIM, 64)
         self.my_board_enc = SetEncoder(ITEM_DIM, 64)
         self.opp_board_enc = SetEncoder(ITEM_DIM, 64)
@@ -252,6 +349,9 @@ class SVAlphaNetV2(nn.Module):
             play_logits, evolve_logits, super_logits,
             attack_logits, self.misc_head(feat),
             engage_logits, fusion_logits], dim=-1)
+        # 線LQ255 action-encoding 殘差（zero-init 恆等）
+        logits = logits + self.action_adapter(
+            g_vec, hand_mat, my_b_mat, opp_b_mat)
         return logits, self.value_head(feat).squeeze(-1)
 
 
@@ -1711,7 +1811,8 @@ def _state_dict_mismatch(model, state) -> str | None:
     # adapter 鍵可安全載入（函數不變）；其他缺鍵照拒。
     missing = sorted(
         k for k in set(current) - set(state)
-        if not k.startswith("entity_adapter."))
+        if not k.startswith(("entity_adapter.",
+                             "action_adapter.")))
     unexpected = sorted(set(state) - set(current))
     common = set(current) & set(state)
     bad_shape = sorted(
@@ -1912,7 +2013,8 @@ def _load_weights(model, path, device) -> bool:
         # 線LH255：補齊缺失的 zero-init adapter 鍵（舊權重
         # 續訓，初始函數與舊模型一致）
         for _k, _v in backup.items():
-            if _k.startswith("entity_adapter.") \
+            if _k.startswith(("entity_adapter.",
+                              "action_adapter.")) \
                     and _k not in state:
                 state = dict(state)
                 state[_k] = copy.deepcopy(_v)
@@ -2112,8 +2214,17 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
                     optimizer.state_dict())
             except Exception:
                 _opt_backup = None
+        # 線LQ255：舊 checkpoint 缺 zero-init adapter 鍵
+        # （entity/action）以現行零投影補齊，同 _load_weights
+        # 口徑；原 strict load 失敗靜默回 0 失去續訓。
+        _model_state = dict(ckpt["model"])
+        for _k, _v in _backup.items():
+            if _k.startswith(("entity_adapter.",
+                              "action_adapter.")) \
+                    and _k not in _model_state:
+                _model_state[_k] = copy.deepcopy(_v)
         try:
-            model.load_state_dict(ckpt["model"])
+            model.load_state_dict(_model_state)
             if optimizer is not None \
                     and ckpt.get("optimizer") is not None:
                 optimizer.load_state_dict(ckpt["optimizer"])
