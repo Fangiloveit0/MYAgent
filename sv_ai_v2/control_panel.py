@@ -9649,8 +9649,8 @@ class ControlPanel(QWidget):
             return
         self._sandbox_stop = True
         self.sandbox_log_box.append(
-            "已要求停止：將在本局結束後停止"
-            "（半輪不淘汰，進度保存可續跑）…")
+            "已要求停止：將在目前決策批次結束後停止"
+            "（未完成局不計，半輪不淘汰，進度保存可續跑）…")
         self.sandbox_stop_btn.setEnabled(False)
 
     def _on_reset_sandbox_params(self):

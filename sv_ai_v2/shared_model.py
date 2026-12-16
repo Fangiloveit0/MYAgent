@@ -1207,7 +1207,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                              search_distill_sims=SEARCH_DISTILL_SIMS,
                              search_distill_trees=SEARCH_DISTILL_TREES,
                              opponent_evaluators=None,
-                             osfp_rate=OSFP_HISTORICAL_RATE) -> dict:
+                             osfp_rate=OSFP_HISTORICAL_RATE,
+                             should_stop=None) -> dict:
     """多局 lockstep 批次推論打完 matches（順序對齊回傳）。
 
     matches: [{deck_ids_a, deck_ids_b, a_is_first, seed,
@@ -1228,6 +1229,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
           sample_weights, sample_weak_flags,
           evaluator_calls, states_evaluated, avg_batch_size,
           max_batch_size}。
+    線LW255：should_stop 每個 lockstep 決策檢查（原整批
+    128 局打完才看停止旗標，按停止長時間無效）；停止時
+    未完成局 results 留 None 不計、已完成局與其樣本照回，
+    回傳另含 stopped/completed_games/abandoned_games。
     """
     matches = list(matches or [])
     # 線C15：壞 batch_size/max_steps（NaN/Inf/字串/None）
@@ -1290,6 +1295,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
         return {"results": results, "samples": samples,
                 "sample_weights": [],
                 "sample_weak_flags": [], "metrics": {},
+                "stopped": False, "completed_games": 0,
+                "abandoned_games": 0,
                 "avg_batch_size": 0.0, **stats}
 
     from reward_system import value_target
@@ -1303,6 +1310,15 @@ def play_model_games_batched(matches, cards, db, evaluator,
         rate=osfp_rate if collect_training else 0.0)
     active = []  # {index, env, a_player, steps, traj, replay}
     next_index = 0
+    _stopped = [False]
+
+    def _stop_requested():
+        if should_stop is None:
+            return False
+        try:
+            return bool(should_stop())
+        except Exception:
+            return False
 
     def start_game(index):
         match = matches[index]
@@ -1433,6 +1449,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
 
     _teacher_policy = [None]  # 線LI255 DAgger教師懶載入
     while next_index < len(matches) or active:
+        if _stop_requested():
+            _stopped[0] = True
+            break
         while next_index < len(matches) \
                 and len(active) < batch_size:
             active.append(start_game(next_index))
@@ -1483,6 +1502,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                       len(active))
         survivors = []
         for game, state_tuple, logits in zip(active, states, logits_batch):
+            if _stop_requested():
+                _stopped[0] = True
+                break
             env = game["env"]
             actor = int(env.active)
             _is_hist = actor == game.get("hist_player")
@@ -1816,6 +1838,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
             else:
                 survivors.append(game)
         active = survivors
+        if _stopped[0]:
+            break
     avg = (stats["states_evaluated"] / stats["evaluator_calls"]
            if stats["evaluator_calls"] else 0.0)
     mon = {"entropy": round(metrics["entropy_sum"]/metrics["entropy_n"],4) if metrics["entropy_n"] else None,
@@ -1857,10 +1881,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "osfp_pool_size": len(_opp_evals),
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
+    _completed = sum(1 for r in results if r is not None)
     return {"results": results, "samples": samples,
             "sample_weights": sample_weights,
             "sample_weak_flags": sample_weak_flags,
-            "metrics": mon,
+            "metrics": mon, "stopped": bool(_stopped[0]),
+            "completed_games": _completed,
+            "abandoned_games": len(results) - _completed,
             "avg_batch_size": round(avg, 2), **stats}
 
 
