@@ -108,7 +108,7 @@ class TestArchitectureAdapter(unittest.TestCase):
             encoding="utf-8").read()
         self.assertIn("class EntityAttentionAdapter", src)
         self.assertIn("self.out.weight.zero_()", src)
-        self.assertIn('k.startswith("entity_adapter.")', src)
+        self.assertIn('"entity_adapter."', src)  # LQ255 起含 action_adapter 前綴
         self.assertIn("self.entity_adapter = "
                       "EntityAttentionAdapter(64)", src)
 
