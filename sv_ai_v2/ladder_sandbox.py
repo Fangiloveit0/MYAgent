@@ -2132,7 +2132,10 @@ def run_round(state, db, meta_pool=None,
                     model_evaluator, batch_size=model_batch,
                     collect_training=bool(collect_training),
                     record_flags=record_flags, base_dir=base_dir,
-                    opponent_evaluators=osfp_evaluators)
+                    opponent_evaluators=osfp_evaluators,
+                    # 線LW255：批次內逐決策看停止旗標，
+                    # 不再整批 128 局打完才停
+                    should_stop=should_stop)
                 results = played_batch["results"]
                 if played_batch.get("metrics"):
                     _m=played_batch["metrics"]
@@ -2188,6 +2191,17 @@ def run_round(state, db, meta_pool=None,
                     else:
                         batch_stats[key] += int(
                             played_batch.get(key) or 0)
+                if played_batch.get("stopped"):
+                    # 線LW255：未完成局不計 CR/局數，
+                    # 已完成局照套用保存進度
+                    stopped = True
+                    _pairs = [(m, r) for m, r in
+                              zip(batch, results) if r is not None]
+                    batch = [m for m, _r in _pairs]
+                    results = [r for _m, r in _pairs]
+                    log("[天梯沙盒] 已要求停止：本批未完成 "
+                        f"{played_batch.get('abandoned_games', 0)} "
+                        "局不計，已完成局進度保存")
             elif pool is not None:
                 tasks = []
                 for match in batch:
@@ -2205,7 +2219,39 @@ def run_round(state, db, meta_pool=None,
                             else [agent_b["name"], agent_a["name"]]),
                     })
                 try:
-                    results = pool.map(_sandbox_game_task, tasks)
+                    # 線LW255：pool.map 原整批打完才看停止；
+                    # 改逐局 async 輪詢，停止即 terminate，
+                    # 已完成局照計、未完成不計
+                    _async = [pool.apply_async(
+                        _sandbox_game_task, (t,)) for t in tasks]
+                    _done = {}
+                    while len(_done) < len(_async):
+                        if should_stop is not None and should_stop():
+                            stopped = True
+                            break
+                        _progress = False
+                        for _i, _ar in enumerate(_async):
+                            if _i not in _done and _ar.ready():
+                                _done[_i] = _ar.get()
+                                _progress = True
+                        if not _progress:
+                            time.sleep(0.05)
+                    if stopped:
+                        try:
+                            pool.terminate()
+                            pool.join()
+                        except Exception:
+                            pass
+                        pool = None
+                        _idx = sorted(_done)
+                        batch = [batch[i] for i in _idx]
+                        results = [_done[i] for i in _idx]
+                        log("[天梯沙盒] 已要求停止：平行批次"
+                            f"未完成 {len(tasks) - len(_idx)} "
+                            "局不計，已完成局進度保存")
+                    else:
+                        results = [_done[i]
+                                   for i in range(len(tasks))]
                 except Exception as e:
                     # 本批改單程序重打（同種子結果不變），
                     # 之後整輪降級，不假裝平行成功
@@ -2418,8 +2464,17 @@ def run_round(state, db, meta_pool=None,
                     f"→ 存入 {_ws}/{training_store['added']} 筆"
                     f"（{_ws / max(1, int(training_store['added'] or 0)):.1%}；"
                     f"加權 x{_weak_cfg['weight']:.2f}）")
-                from shared_model import train_on_sandbox_buffer
-                _tr = train_on_sandbox_buffer(base_dir=base_dir, weights_path=weights_path)
+                if stopped or (should_stop is not None
+                               and should_stop()):
+                    # 線LW255：停止時樣本已存 buffer，
+                    # 跳過參數更新快速結束（下輪照訓）
+                    log("[天梯沙盒] 已要求停止：樣本已存 "
+                        "buffer，跳過本輪參數更新")
+                    _tr = {"ok": False,
+                           "error": "使用者停止，跳過參數更新"}
+                else:
+                    from shared_model import train_on_sandbox_buffer
+                    _tr = train_on_sandbox_buffer(base_dir=base_dir, weights_path=weights_path)
                 log("[天梯沙盒] 模型參數更新：" + (f"{_tr['steps']}步 loss={_tr['loss']} policy={_tr.get('policy_loss')} value={_tr.get('value_loss')} entropy={_tr.get('train_entropy')} AWR-ESS={_tr.get('awr_ess')} valueEV={_tr.get('value_ev')} 變化={_tr['param_delta']} 指紋{_tr['fingerprint_before']}→{_tr['fingerprint_after']}" if _tr.get("ok") else f"未更新 {_tr.get('error')}"))
                 if _tr.get("ok"):
                     # 模型D2：訓練已更新權重，state/summary 指紋
