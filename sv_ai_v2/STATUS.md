@@ -601,3 +601,6 @@ DAG transposition 評估+evaluator 快取（Nai 2026-12-16 明示繼續/多看�
 
 ## Step327
 鋼鐵的小憩牌效更正（Nai 2026-12-16 核准推送）：增幅巫複稽核發現 PP 回復同在增幅 X>=5 條件內，非 Step101 認定的無條件獨立句（GameWith 攻略明言增幅5次才淨1費）。修 effect_overrides 該分支 condition spellboost>=5，test_line_lj255 同步期望（X<5 不回血不回PP、X>=5 回血2+回PP2）。契約246/32/24未動；修後增幅巫略弱屬正確牌效。
+
+## Step328
+留牌合法化（Nai 2026-12-16 核准推送）：meaningful 傳入 hand_types 時法術出牌不算 meaningful，guard/training_pi 不再逼提前丟 payoff 法術；從者/護符舖場、攻擊（含打臉）、策動維持，滿 PP 真閒置（攻擊/可舖從者護符）與 idle 遮罩不變。蒐集與貪婪推演路徑傳入手牌型別；buffer pass_sample_flags 以 hand 編碼型別碼排除法術留牌，AWR 不再降權正確留牌。型別未知維持舊語意。契約246/32/24未動；效果待 A/B，未宣稱變強。
