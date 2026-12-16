@@ -35,9 +35,9 @@ Step49C 依 Nai 流程重整分頁：匯入牌組 → 針對性訓練 →
       效能量測 bench 入口（結果呈現、不寫入設定）。
       Step114 新增 bench「套用建議 sims」確認按鈕（寫入
       ismcts_config.json，run_bench_for_ui 本身仍唯讀）。
-  6 天梯沙盒（Step59/60/64/66）：控制列固定可見
-      （啟動/先跑一輪/停止不進捲動區，Step66 修正
-      按鈕被輸入框擠出畫面），每職業 AI 數量與同時
+  6 天梯沙盒（Step59/60/64/66，線MC255整頁捲動）
+      （①~⑥單一捲動區整頁一起捲，輸入框限寬防按鈕
+      擠出右側），每職業 AI 數量與同時
       打牌 worker 數（自動/1/2/4/8）可調整
       （預設 10）拿主流/變體構築依 CR 配對如真實天梯，
       CR<1500 淘汰並自動填補新變體維持設定名額；可捲動
@@ -155,6 +155,10 @@ try:
         from PyQt6.QtGui import QColor, QPainter, QPen
     except Exception:
         QScrollArea = QRectF = QColor = QPainter = QPen = None
+    try:  # 線MC255 整頁捲動滾輪轉交（缺席時僅不轉交）
+        from PyQt6.QtCore import QObject, QEvent
+    except Exception:
+        QObject = QEvent = None
 except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     _QT_AVAILABLE = False
     _QT_ERROR = _e
@@ -170,8 +174,76 @@ except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     QDialog = QSlider = None
     QSettings = None
     QScrollArea = QRectF = QColor = QPainter = QPen = None
+    QObject = QEvent = None
     QMenu = QToolButton = QWidgetAction = None
     QInputDialog = None
+
+
+def sandbox_table_height(row_count, max_visible_rows,
+                         min_height=None):
+    """線MC255：表格適高（表頭+可見列），封頂不無限長。
+
+    彙總14列全高顯示；明細350列封頂15列，整頁捲動+
+    表格捲軸拖曳看其餘列，頁面長度合理。"""
+    try:
+        rows = max(0, int(row_count))
+    except (TypeError, ValueError):
+        rows = 0
+    visible = min(rows, max(1, int(max_visible_rows)))
+    if min_height is None:
+        min_height = SANDBOX_TABLE_MIN_HEIGHT
+    return max(int(min_height),
+               SANDBOX_TABLE_HEADER_HEIGHT
+               + visible * TABLE_ROW_HEIGHT)
+
+
+def wheel_scroll_delta(angle_y, pixel_y=0):
+    """線MC255：滾輪位移換算整頁捲軸位移（正=往下捲）。
+
+    觸控板 pixelDelta 優先；滑鼠一格 angleDelta=120，
+    換算捲 60px（約1.5列），不跳太遠。"""
+    try:
+        pixel = int(pixel_y or 0)
+    except (TypeError, ValueError):
+        pixel = 0
+    if pixel:
+        return -pixel
+    try:
+        angle = int(angle_y or 0)
+    except (TypeError, ValueError):
+        angle = 0
+    return -angle // 2
+
+
+class _PageWheelFilter(QObject if QObject else object):
+    """線MC255：內層表格/文字框/下拉的滾輪轉交整頁捲動。
+
+    巢狀捲動衝突根因：滑鼠停在排行榜/回放框上滾輪被
+    內層吃掉、整頁不動。轉交後任何位置滾輪都捲整頁；
+    內層內容超出封頂高度時仍可拖其自身捲軸。"""
+
+    def __init__(self, scroll_getter):
+        try:
+            super().__init__()
+        except Exception:
+            pass
+        self._scroll_getter = scroll_getter
+
+    def eventFilter(self, obj, event):  # noqa: N802 (Qt API)
+        try:
+            if QEvent is None or event.type() != QEvent.Type.Wheel:
+                return False
+            scroll = self._scroll_getter()
+            if scroll is None:
+                return False
+            bar = scroll.verticalScrollBar()
+            delta = wheel_scroll_delta(
+                event.angleDelta().y(), event.pixelDelta().y())
+            if delta:
+                bar.setValue(bar.value() + delta)
+            return True
+        except Exception:
+            return False
 
 
 class _ModelComboBox(QComboBox if QComboBox else object):
@@ -459,6 +531,13 @@ CONTROL_TEXT_LINE_HEIGHT = 21
 CONTROL_MIN_TOTAL_HEIGHT = 43
 # Step64 沙盒展示尺寸：排行榜至少看得到約 11 列，其餘捲動
 SANDBOX_TABLE_MIN_HEIGHT = 440
+# 線MC255 整頁捲動：排行榜高度依列數適高（表頭+列高），
+# 彙總14套全顯示不需內捲；明細封頂可見列數，超出拖
+# 表格自身捲軸（滾輪一律轉交整頁，不巢狀搶捲）
+SANDBOX_TABLE_HEADER_HEIGHT = 46
+SANDBOX_TABLE_MAX_VISIBLE_ROWS = 15
+SANDBOX_USER_TABLE_MIN_HEIGHT = 120
+SANDBOX_USER_TABLE_MAX_VISIBLE_ROWS = 8
 SANDBOX_LOG_MAX_HEIGHT = 170
 SANDBOX_CHAMPIONS_MIN_HEIGHT = 320
 SANDBOX_PIE_MIN_HEIGHT = 260
@@ -4794,8 +4873,9 @@ class ControlPanel(QWidget):
         for build, label in zip(builders, TAB_LABELS):
             page = build()
             self._wrap_tab_labels(page)
-            # 線KF255：除沙盒（內部已有捲動區）外每頁包捲動區，
-            # 內容高於視窗/DPI縮放時捲動而非壓縮裁切控制項
+            # 線KF255/MC255：除沙盒（自帶單一整頁捲動區）
+            # 外每頁包捲動區，避免雙層捲動；內容高於視窗/
+            # DPI縮放時捲動而非壓縮裁切控制項
             if label != "6 天梯沙盒":
                 page = self._scrollable_tab(page)
             self.tabs.addTab(page, label)
@@ -4954,7 +5034,7 @@ class ControlPanel(QWidget):
     @staticmethod
     def _tab_layout():
         """Step80 版面整理：各分頁統一邊距 16 與間距 12，
-        區塊不貼邊、不擠在一起（沙盒固定控制列沿用其版面）。"""
+        區塊不貼邊、不擠在一起。"""
         layout = QVBoxLayout()
         try:
             layout.setContentsMargins(16, 16, 16, 16)
@@ -4976,6 +5056,60 @@ class ControlPanel(QWidget):
             return scroll
         except Exception:
             return page
+
+    def _install_page_wheel_forward(self, widget):
+        """線MC255：內層元件滾輪轉交第6頁整頁捲動區。"""
+        if widget is None or QObject is None:
+            return False
+        try:
+            filt = getattr(self, "_sandbox_wheel_filter", None)
+            if filt is None:
+                filt = _PageWheelFilter(
+                    lambda: getattr(
+                        self, "sandbox_scroll_area", None))
+                self._sandbox_wheel_filter = filt
+            targets = [widget]
+            viewport = getattr(widget, "viewport", None)
+            if callable(viewport):
+                try:
+                    targets.append(viewport())
+                except Exception:
+                    pass
+            for target in targets:
+                if target is not None:
+                    target.installEventFilter(filt)
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def _fit_sandbox_table_height(table, row_count,
+                                  max_visible_rows,
+                                  min_height):
+        """線MC255：表格依列數適高封頂，整頁捲動為主。"""
+        height = sandbox_table_height(
+            row_count, max_visible_rows, min_height)
+        try:
+            table.setMinimumHeight(int(min_height))
+        except Exception:
+            pass
+        try:
+            table.setMaximumHeight(height)
+        except Exception:
+            pass
+        try:
+            table.setFixedHeight(height)
+        except Exception:
+            pass
+        if Qt is not None:
+            try:
+                table.setVerticalScrollBarPolicy(
+                    Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+                table.setHorizontalScrollBarPolicy(
+                    Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            except Exception:
+                pass
+        return height
 
     @staticmethod
     def _wrap_tab_labels(page):
@@ -7076,13 +7210,20 @@ class ControlPanel(QWidget):
 
     # -- 6 天梯沙盒（Step59，同一 UI 分頁不另開視窗） -------------
     def _build_sandbox_tab(self):
-        # Step66：控制列固定在捲動區外永遠可見（Step64 整頁
-        # 捲動 + 輸入框過寬把啟動/先跑一輪/停止按鈕擠出
-        # 畫面右側，Nai 實機截圖按鈕不見）；排行榜以下才捲動
+        # 線MC255：整頁單一 QScrollArea 一起往下滑（Nai：
+        # 為何不改整個畫面一起捲動）。①~⑥ 全在同一捲動
+        # 區，控制列不再固定；輸入框限寬（Step66）保留，
+        # 橫向捲動關閉、寬度跟視窗走，按鈕不被擠出右側。
+        # 內層表格/文字框/下拉滾輪轉交整頁（見
+        # _PageWheelFilter），不巢狀搶捲。
         tab = QWidget()
         content = QWidget()
         layout = QVBoxLayout()
         layout.setSpacing(12)
+        try:
+            layout.setContentsMargins(16, 16, 16, 16)
+        except Exception:
+            pass
         header = QWidget()
         header.setObjectName("sandboxControlBar")
         self.sandbox_control_bar = header
@@ -7354,6 +7495,7 @@ class ControlPanel(QWidget):
         if self.sandbox_progress is not None:
             header_layout.addWidget(self.sandbox_progress)
         header.setLayout(header_layout)
+        layout.addWidget(header)  # 線MC255：①~④隨整頁捲動
         leaderboard_row = QHBoxLayout()
         leaderboard_row.setSpacing(8)
         leaderboard_title = QLabel("⑤ 排行榜（全部現役 AI，依 CR 排名）")
@@ -7447,7 +7589,8 @@ class ControlPanel(QWidget):
             ["名次", "匯入牌組", "CR", "段位", "勝率",
              "勝-敗-和", "局數", "狀態"])
         try:
-            self.sandbox_user_table.setMinimumHeight(120)
+            self.sandbox_user_table.setMinimumHeight(
+                SANDBOX_USER_TABLE_MIN_HEIGHT)
         except Exception:
             pass
         layout.addWidget(self.sandbox_user_table)
@@ -7776,13 +7919,26 @@ class ControlPanel(QWidget):
             REPLAY_TIMELINE_BOX_MAX_HEIGHT)
         layout.addWidget(self.sandbox_replay_timeline_box)
         content.setLayout(layout)
+        self.sandbox_page_content = content
         tab_layout = QVBoxLayout()
-        tab_layout.setSpacing(12)
-        tab_layout.addWidget(header)  # Step66 固定控制列
+        tab_layout.setSpacing(0)
+        try:
+            tab_layout.setContentsMargins(0, 0, 0, 0)
+        except Exception:
+            pass
         if QScrollArea is not None:
             scroll = QScrollArea()
             try:
+                scroll.setObjectName("sandboxPageScroll")
+            except Exception:
+                pass
+            try:
                 scroll.setWidgetResizable(True)
+                if Qt is not None:
+                    scroll.setHorizontalScrollBarPolicy(
+                        Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+                    scroll.setVerticalScrollBarPolicy(
+                        Qt.ScrollBarPolicy.ScrollBarAsNeeded)
                 scroll.setWidget(content)
             except Exception:
                 pass
@@ -7792,6 +7948,17 @@ class ControlPanel(QWidget):
             self.sandbox_scroll_area = None
             tab_layout.addWidget(content)
         tab.setLayout(tab_layout)
+        # 線MC255：頁內所有表格/文字框/下拉滾輪轉交整頁，
+        # 滑鼠停在排行榜/回放上滾輪也捲整頁不被內層吃掉
+        for cls in (QTableWidget, QTextEdit, QComboBox):
+            if cls is None:
+                continue
+            try:
+                children = content.findChildren(cls) or []
+            except Exception:
+                children = []
+            for child in children:
+                self._install_page_wheel_forward(child)
         return tab
 
     def _sandbox_replay_selector_widget(self):
@@ -9248,6 +9415,10 @@ class ControlPanel(QWidget):
                               (list, tuple)) else []
             try:
                 utable.setRowCount(len(urows))
+                self._fit_sandbox_table_height(
+                    utable, len(urows),
+                    SANDBOX_USER_TABLE_MAX_VISIBLE_ROWS,
+                    SANDBOX_USER_TABLE_MIN_HEIGHT)
                 for i, r in enumerate(urows):
                     winrate = _sandbox_ui_float(r.get("winrate"))
                     cr = _sandbox_ui_float(r.get("cr"))
@@ -9536,6 +9707,10 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         self.sandbox_table.setRowCount(len(meta_rows))
+        self._fit_sandbox_table_height(
+            self.sandbox_table, len(meta_rows),
+            SANDBOX_TABLE_MAX_VISIBLE_ROWS,
+            SANDBOX_TABLE_MIN_HEIGHT)
         for i, row in enumerate(meta_rows):
             winrate_value = _sandbox_ui_float(row.get("winrate"))
             avg_cr = _sandbox_ui_float(row.get("avg_cr"))
@@ -9584,6 +9759,10 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         self.sandbox_table.setRowCount(len(rows))
+        self._fit_sandbox_table_height(
+            self.sandbox_table, len(rows),
+            SANDBOX_TABLE_MAX_VISIBLE_ROWS,
+            SANDBOX_TABLE_MIN_HEIGHT)
         for i, row in enumerate(rows):
             winrate_value = _sandbox_ui_float(row.get("winrate"))
             cr_value = _sandbox_ui_float(row.get("cr"))
