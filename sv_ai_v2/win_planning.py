@@ -172,6 +172,14 @@ def win_key_factors(env, side, opp_heal_estimate=0.0,
         _lethal["expected_damage"], 3)
     factors["opp_lethal_prior_known"] = bool(
         _lethal["prior_known"])
+    # 線LO255 多回合被斬曲線（依對手牌型/費用節奏）
+    factors["opp_lethal_probability_horizon"] = round(
+        _finite(_lethal.get("probability_horizon")), 4)
+    factors["expected_opp_damage_horizon"] = round(
+        _finite(_lethal.get("expected_damage_horizon")), 3)
+    factors["opp_lethal_curve"] = _lethal.get("curve") or []
+    factors["opp_lethal_window_offset"] = _lethal.get(
+        "lethal_window_offset")
     return factors
 
 
@@ -212,6 +220,11 @@ def heuristic_win_probability(env, side, opp_heal_estimate=0.0,
         score += 0.35 * (5 - f["lethal_distance"])
     # 線LM255：被斬機率直接壓低勝率估計
     score -= 2.5 * _finite(f.get("opp_lethal_probability"))
+    # 多回合曲線折扣計入：下回合不死但3-4回合內高機率
+    # 被斬，勝率估計亦下修（提前防守價值）
+    score -= 1.2 * max(0.0, _finite(
+        f.get("opp_lethal_probability_horizon"))
+        - _finite(f.get("opp_lethal_probability")))
     if f["death_threat"]:
         score -= 3.0
     elif f["death_distance"] <= 4:
@@ -479,10 +492,15 @@ def win_path_summary(factors, rollout=None) -> str:
     if factors.get("lethal_now"):
         return "斬殺線已到：場面打臉即可斬殺（計入預估回復）"
     if factors.get("death_threat") or \
-            factors.get("opp_lethal_probability", 0) >= 0.5:
+            factors.get("opp_lethal_probability", 0) >= 0.5 or \
+            factors.get("opp_lethal_probability_horizon", 0) >= 0.85:
+        _win = factors.get("opp_lethal_window_offset")
         return (f"防守求生：被斬機率"
-                f"{factors.get('opp_lethal_probability', 0):.0%}，"
-                "優先解場/守護/回復")
+                f"{factors.get('opp_lethal_probability', 0):.0%}"
+                f"（多回合累計"
+                f"{factors.get('opp_lethal_probability_horizon', 0):.0%}"
+                + (f"，斬殺窗口T+{_win}" if _win else "")
+                + "），優先解場/守護/回復")
     if factors.get("lethal_distance", 99) <= 6 \
             and factors.get("board_atk_diff", 0) >= 0:
         return (f"斬殺競速：距斬殺 {factors['lethal_distance']:.0f} 傷"
