@@ -864,14 +864,35 @@ class _DeterminizedTree:
                     if isinstance(c, dict)]
         except TypeError:
             pool = []
-        random.shuffle(pool)
+        # 線LT255 likelihood-weighted determinization：
+        # pool 切手牌/牌庫依公開證據（對手 max_pp 費用
+        # 節奏、墓地/場上已打出同名）似然加權，取代均勻
+        # shuffle；只讀公開欄位，不讀對手手牌/牌庫身分。
+        # pool 不足改 fill_hidden_pool 補齊（舊版以原
+        # 手牌+牌庫身分補，先驗不足時偷看；live 原手牌
+        # 本為 unknown_hand 佔位故行為近似不變，訓練
+        # 路徑 pool 恆足量不觸發）。加權失敗退回均勻
+        # shuffle＋原補齊，不讓搜尋崩潰。
         h_len = len(self.base_sim.hands[opp])
         need = h_len + len(self.base_sim.decks[opp])
-        pool = pool[:need]
-        if len(pool) < need:
-            original = (self.base_sim.hands[opp]
-                        + self.base_sim.decks[opp])
-            pool = pool + original[len(pool):need]
+        try:
+            from alphazero_search import (
+                determinization_weights, fill_hidden_pool,
+                weighted_pool_order)
+            pool = weighted_pool_order(
+                pool,
+                determinization_weights(
+                    self.base_sim, self.base_sim.active, pool),
+                self._rng if self._rng is not None else random)
+            pool = fill_hidden_pool(
+                pool, need, self.base_sim, self.base_sim.active)
+        except Exception:
+            random.shuffle(pool)
+            pool = pool[:need]
+            if len(pool) < need:
+                original = (self.base_sim.hands[opp]
+                            + self.base_sim.decks[opp])
+                pool = pool + original[len(pool):need]
         self.base_sim.hands[opp] = pool[:h_len]
         self.base_sim.decks[opp] = pool[h_len:]
         self.root = MCTSNode(1.0)
