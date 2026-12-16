@@ -401,6 +401,19 @@ DIRICHLET_EPSILON = 0.25
 # 動作，屬保守值。訓練與 live 皆預設啟用（搜尋品質修正，
 # 非探索噪聲）；設 0 即未訪問 Q = 父 Q（非舊版恆 0）。
 FPU_REDUCTION = 0.2
+# Gumbel improved-policy 目標（Danihelka et al., ICLR 2022
+# "Policy improvement by planning with Gumbel"）：pi' =
+# softmax(log prior + sigma(completed Q))，取代 visit-count
+# 目標。低 sims 時 visit 目標粒度粗（1/N）且未訪問動作恆 0；
+# completed Q 讓未訪問動作以 v_mix 計、每動作都有合理目標。
+# sigma(q) = (c_visit + max visits) * c_scale * (q+1)/2，
+# q 夾 [-1,1] 映射 [0,1]（不做 min-max 重縮放，避免微小
+# Q 差被放大成大 logit 差）。c_visit=50 為論文值；c_scale
+# 採 mctx 未正規化 Q 的 0.1（論文正規化 Q 用 1.0 過銳，
+# 本專案 Q 含決定化抽樣噪聲，取保守值）。Step321
+# Nai 核准第一波：訓練/沙盒搜尋路徑啟用，live 不變。
+from alphazero_search import (  # noqa: E402
+    GUMBEL_C_SCALE, GUMBEL_C_VISIT, gumbel_improved_policy)
 # 梯度裁剪：全域範數上限 1.0（AdamW + 雙頭 loss 的慣例值），
 # 防 value 目標跳變/稀有局面造成單步梯度爆炸；正常梯度
 # 範數遠小於 1 時不介入。<=0 停用。
@@ -631,6 +644,8 @@ def unvisited_q(parent_q: float,
     return float(max(-1.0, min(1.0, parent_q - fpu_reduction)))
 
 
+
+
 def gradient_updates_for_episode(
         traj_len: int, updates_per_episode: int = None) -> int:
     """每 episode 梯度更新次數（Step41A，純函式）。
@@ -821,7 +836,8 @@ class _DeterminizedTree:
     def __init__(self, root_env, db, hidden_pool, sims: int = 30,
                  fpu_reduction: float = FPU_REDUCTION,
                  dirichlet_alpha: float = 0.0,
-                 dirichlet_epsilon: float = 0.0, rng=None):
+                 dirichlet_epsilon: float = 0.0, rng=None,
+                 gumbel_target: bool = False):
         # Step41A：FPU 預設啟用（訓練/live 皆然，見常數註解）；
         # Dirichlet 噪聲預設關（alpha=epsilon=0），僅訓練
         # 路徑傳入開啟，live 行為與隨機流不變。
@@ -851,6 +867,7 @@ class _DeterminizedTree:
         self.dirichlet_epsilon = _finite_or(
             dirichlet_epsilon, 0.0)
         self._rng = rng
+        self.gumbel_target = bool(gumbel_target)
         self.base_sim = root_env.clone()
         opp = 1 - self.base_sim.active
         # 線F22：pool=None/含非 dict 原崩潰或污染 sim；
@@ -1097,6 +1114,20 @@ class _DeterminizedTree:
                            for c in self.root.children.values()
                            ) / total_visits
             root_val = max(-1.0, min(1.0, float(root_val)))
+            if self.gumbel_target and self.root.children:
+                # Gumbel completed-Q 目標（預設關）：未訪問
+                # 合法動作不再恆 0、低 sims 目標粒度不再
+                # 受 1/N 限制；root_val 與 visits/Q 語意不變。
+                acts = list(self.root.children)
+                probs = gumbel_improved_policy(
+                    [self.root.children[a].prior for a in acts],
+                    [self.root.children[a].visits for a in acts],
+                    [self.root.children[a].q for a in acts],
+                    root_value=root_val)
+                if probs.size == len(acts) and probs.sum() > 0:
+                    pi = np.zeros(ACTION_SIZE, dtype=np.float32)
+                    for a, pr in zip(acts, probs):
+                        pi[a] = float(pr)
         elif self.root.visits > 0 and not self.root.children:
             # 線F22：終局根節點（首 sim 即終局、無展開）
             # root_val 原恆 0，勝局顯示 50%；root.q 為
@@ -1163,6 +1194,7 @@ def run_single_determinized_tree(
     evaluator=None, fpu_reduction: float = FPU_REDUCTION,
     dirichlet_alpha: float = 0.0, dirichlet_epsilon: float = 0.0,
     rng=None, deadline=None, budget_info=None,
+    gumbel_target: bool = False,
 ) -> tuple:
     """在固定一組貝葉斯抽樣對手手牌的平行宇宙中執行 MCTS（循序版）。
 
@@ -1175,7 +1207,8 @@ def run_single_determinized_tree(
         root_env, db, hidden_pool, sims,
         fpu_reduction=fpu_reduction,
         dirichlet_alpha=dirichlet_alpha,
-        dirichlet_epsilon=dirichlet_epsilon, rng=rng)
+        dirichlet_epsilon=dirichlet_epsilon, rng=rng,
+        gumbel_target=gumbel_target)
     # 線BC255：逾時降級——deadline 到且已完成至少 1 sim
     # （根節點已展開、pi 至少有先驗/visits）即停，以部分
     # 搜尋結果回傳；未給 deadline（訓練路徑）語意不變。
@@ -1204,6 +1237,7 @@ def run_parallel_determinized_trees(
     fpu_reduction: float = FPU_REDUCTION,
     dirichlet_alpha: float = 0.0, dirichlet_epsilon: float = 0.0,
     rng=None, deadline=None, budget_info=None,
+    gumbel_target: bool = False,
 ) -> list:
     """多棵決定化樹平行搜尋，葉節點合併批次評估（batch<=len(pools)）。
 
@@ -1231,7 +1265,8 @@ def run_parallel_determinized_trees(
     trees = [_DeterminizedTree(
         root_env, db, pool, sims, fpu_reduction=fpu_reduction,
         dirichlet_alpha=dirichlet_alpha,
-        dirichlet_epsilon=dirichlet_epsilon, rng=rng)
+        dirichlet_epsilon=dirichlet_epsilon, rng=rng,
+        gumbel_target=gumbel_target)
         for pool in hidden_pools]
     # 線BC255：逾時降級（同 run_single）。每輪開始前檢查；
     # 至少完成 1 輪（每樹根展開）才允許截斷，避免 pi 全零。
@@ -2908,10 +2943,13 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
     _league_every = None
     if targeted:
         from league_training import LeaguePool, snapshot_interval
+        # Step321 PSRO-lite 啟用（Nai 核准第一波）：依主方
+        # 對各快照勝率加權抽歷史對手，結果於 _ingest_result
+        # 回報 record_result；越打不贏的快照越常遇到。
         _league_pool = LeaguePool(
             league_size=league_size,
             current_ratio=league_current_ratio,
-            enabled=opponent_league)
+            enabled=opponent_league, weighted=True)
         _league_every = snapshot_interval(
             episodes, league_size=league_size,
             snapshot_every=league_snapshot_every)
@@ -3359,7 +3397,10 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 # Step41A：訓練專用 Dirichlet 根噪聲 + FPU
                 fpu_reduction=fpu_reduction,
                 dirichlet_alpha=dirichlet_alpha,
-                dirichlet_epsilon=dirichlet_epsilon)
+                dirichlet_epsilon=dirichlet_epsilon,
+                # Step321 Gumbel completed-Q 啟用（Nai 核准
+                # 第一波）：訓練 pi 目標改 improved policy。
+                gumbel_target=True)
             step_idx = len(traj)
             # 線LD255 進攻性獎勵：行動前快照+有意義動作
             # 判定，step 後算逐動作 credit（與沙盒同公式）。
@@ -3486,6 +3527,18 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                     _deck_pair_counts):
                 _deck_pair_counts[_di] += 1
         update_reward_stats(_reward_stats, result)
+        # Step321 PSRO-lite 接線：league 局結果回報池中，
+        # 供加權抽樣；截斷局勝負未知不計（不假裝和局）。
+        if (_league_pool is not None
+                and result.get("opponent_source") == "league"
+                and result.get("main_is_first") is not None
+                and not result.get("truncated")):
+            _main_side = 0 if result["main_is_first"] else 1
+            _winner = result.get("winner")
+            _league_pool.record_result(
+                result.get("opponent_label"),
+                True if _winner == _main_side else
+                False if _winner in (0, 1) else None)
         for group in optimizer.param_groups:
             group["lr"] = lr_for_episode(lr, ep, episodes)
         if targeted_stats is not None:

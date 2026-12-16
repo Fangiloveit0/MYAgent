@@ -57,6 +57,9 @@ MAX_TREES = 16
 # 極端設定下 key+logits 約 4KB/條無界成長。達上限後
 # 仍查表、只停新增（命中率下降不影響正確性）。
 EVAL_CACHE_MAX = 4096
+# Step321 Gumbel completed-Q（Danihelka et al. ICLR 2022）
+GUMBEL_C_VISIT = 50.0
+GUMBEL_C_SCALE = 0.1
 
 # 線LT255 likelihood-weighted determinization（Bridge
 # NooK 式似然加權決定化）：未見池切手牌/牌庫不再均勻，
@@ -420,14 +423,80 @@ def _run_tree(root_env, db, evaluator, sims, rng,
     return root, sims_done
 
 
+def _gumbel_float(value):
+    try:
+        if isinstance(value, bool):
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def gumbel_improved_policy(priors, visits, q_values,
+                           root_value: float = 0.0,
+                           c_visit: float = GUMBEL_C_VISIT,
+                           c_scale: float = GUMBEL_C_SCALE):
+    """Gumbel completed-Q improved policy（純函式）。
+
+    輸入為 root 合法動作子集的 prior/visits/Q（等長一維），
+    回傳同長機率分布。未訪問動作 completed Q = v_mix
+    （root value 與已訪問動作 prior 加權 Q 的插值，論文
+    Appendix D 形式）；已訪問用其 Q（夾 [-1,1]）。
+    pi' = softmax(log prior + (c_visit+max visits)*c_scale
+    *(completed Q+1)/2)。壞輸入（長度不符/非有限/全零
+    prior）回退 prior 正規化分布，prior 亦壞則均勻分布，
+    不崩潰、不捏造質量到輸入外動作。
+    """
+    try:
+        prior = np.asarray(priors, dtype=np.float64).reshape(-1)
+        vis = np.asarray(visits, dtype=np.float64).reshape(-1)
+        q = np.asarray(q_values, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return np.zeros(0, dtype=np.float64)
+    n = prior.size
+    if n == 0 or vis.size != n or q.size != n:
+        return np.zeros(0, dtype=np.float64)
+    prior = np.where(np.isfinite(prior) & (prior > 0), prior, 0.0)
+    if prior.sum() <= 0:
+        return np.full(n, 1.0 / n)
+    prior = prior / prior.sum()
+    vis = np.where(np.isfinite(vis) & (vis > 0), vis, 0.0)
+    q = np.where(np.isfinite(q), np.clip(q, -1.0, 1.0), 0.0)
+    rv = _gumbel_float(root_value)
+    rv = 0.0 if rv is None or not math.isfinite(rv) else \
+        max(-1.0, min(1.0, rv))
+    visited = vis > 0
+    if visited.any():
+        w = prior[visited]
+        v_mix = (rv + float((w * q[visited]).sum())) / \
+            (1.0 + float(w.sum()))
+    else:
+        v_mix = rv
+    completed = np.where(visited, q, v_mix)
+    cv = _gumbel_float(c_visit)
+    cs = _gumbel_float(c_scale)
+    cv = GUMBEL_C_VISIT if cv is None or not math.isfinite(cv) \
+        or cv < 0 else cv
+    cs = GUMBEL_C_SCALE if cs is None or not math.isfinite(cs) \
+        or cs < 0 else cs
+    sigma = (cv + float(vis.max())) * cs * (completed + 1.0) / 2.0
+    logits = np.log(np.maximum(prior, 1e-12)) + sigma
+    logits = logits - logits.max()
+    out = np.exp(logits)
+    total = out.sum()
+    if not math.isfinite(total) or total <= 0:
+        return prior
+    return out / total
+
 def search_policy(env, db, evaluator, prior_cards=None,
                   sims=24, trees=2, rng=None,
                   action_size=246, deadline=None,
                   eval_cache=True):
     """決定化 PUCT 搜尋，回 (pi, value, info)。
 
-    pi 為跨樹 visit 分布（float32，總和 1；無 visit 時
-    回根先驗聚合）。value 為 root 行動方視角 visit 加權
+    pi 為跨樹等權平均的 Gumbel completed-Q improved
+    policy（Step321，Nai 核准第一波；float32，總和 1；
+    無子節點時回根先驗聚合）。value 為 root 行動方視角 visit 加權
     Q。info 明示實際 sims/trees/耗時/逾時，不假裝搜滿。
     eval_cache=True（預設，線LU255）跨樹共用 evaluator
     結果快取（key=編碼狀態精確 bytes，見模組 docstring）；
@@ -450,6 +519,7 @@ def search_policy(env, db, evaluator, prior_cards=None,
     actor = int(env.active)
     visits = np.zeros(int(action_size), dtype=np.float64)
     priors = np.zeros(int(action_size), dtype=np.float64)
+    gumbel_pi = np.zeros(int(action_size), dtype=np.float64)
     value_sum = 0.0
     value_weight = 0
     sims_done = 0
@@ -477,7 +547,25 @@ def search_policy(env, db, evaluator, prior_cards=None,
                 if child.visits:
                     value_sum += child.value_sum
                     value_weight += child.visits
-    pi = visits if visits.sum() > 0 else priors
+        # Step321：每棵決定化樹先算 completed-Q improved
+        # policy 再跨樹等權平均（PIMC 等權聚合；visit 加權
+        # 會讓先驗偏好的世界權重更大、prior 重複計入）。
+        if root.children:
+            try:
+                _acts = [a for a in root.children
+                         if 0 <= a < len(gumbel_pi)]
+                _probs = gumbel_improved_policy(
+                    [root.children[a].prior for a in _acts],
+                    [root.children[a].visits for a in _acts],
+                    [root.children[a].q for a in _acts],
+                    root_value=root.q)
+                if _probs.size == len(_acts):
+                    for _a, _p in zip(_acts, _probs):
+                        gumbel_pi[_a] += float(_p)
+            except Exception:
+                pass  # 匯入失敗退回 visit 分布，不假裝啟用
+    pi = (gumbel_pi if gumbel_pi.sum() > 0
+          else visits if visits.sum() > 0 else priors)
     if pi.sum() <= 0:
         raise ValueError("搜尋無合法動作分布")
     pi = (pi / pi.sum()).astype(np.float32)

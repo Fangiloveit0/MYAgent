@@ -110,7 +110,8 @@ class LeaguePool:
     """
 
     def __init__(self, league_size=DEFAULT_LEAGUE_SIZE,
-                 current_ratio=DEFAULT_CURRENT_RATIO, enabled=True):
+                 current_ratio=DEFAULT_CURRENT_RATIO, enabled=True,
+                 weighted=False, weight_power=2.0, weight_floor=0.05):
         try:
             size = int(league_size)
         except (TypeError, ValueError):
@@ -118,8 +119,16 @@ class LeaguePool:
         self.league_size = max(1, size)
         self.current_ratio = clamp_current_ratio(current_ratio)
         self.enabled = bool(enabled)
-        self._entries = []  # [{label, episode, state_dict}]
+        # PSRO-lite（opt-in，預設關）：依主方對各快照的勝率
+        # 加權抽歷史對手（越打不贏的快照權重越高，近似
+        # PSRO meta-Nash / AlphaStar PFSP），取代均勻輪替。
+        # weighted=False 時行為與舊版完全相同。
+        self.weighted = bool(weighted)
+        self.weight_power = max(0.0, float(weight_power))
+        self.weight_floor = max(0.0, min(0.5, float(weight_floor)))
+        self._entries = []  # [{label, episode, state_dict, w, l, d}]
         self._league_assignments = 0
+        self._deficits = {}  # label -> 累計應分配額度（低差異序列）
         self.counts = {SOURCE_CURRENT: 0, SOURCE_LEAGUE: 0}
 
     def __len__(self):
@@ -143,7 +152,8 @@ class LeaguePool:
             return False
         self._entries.append({
             "label": label, "episode": int(episode or 0),
-            "state_dict": snapshot_state_dict(state_dict)})
+            "state_dict": snapshot_state_dict(state_dict),
+            "wins": 0, "losses": 0, "draws": 0})
         while len(self._entries) > self.league_size:
             # index 0 為錨點不淘汰；size=1 時只留錨點
             del self._entries[1 if len(self._entries) > 1 else 0]
@@ -158,13 +168,68 @@ class LeaguePool:
             return {"source": SOURCE_CURRENT, "label": "最新權重",
                     "snapshot_episode": None, "state_dict": None,
                     "episode": ep}
-        entry = self._entries[
-            self._league_assignments % len(self._entries)]
+        entry = (self._pick_weighted() if self.weighted
+                 else self._entries[
+                     self._league_assignments % len(self._entries)])
         self._league_assignments += 1
         self.counts[SOURCE_LEAGUE] += 1
         return {"source": SOURCE_LEAGUE, "label": entry["label"],
                 "snapshot_episode": entry["episode"],
                 "state_dict": entry["state_dict"], "episode": ep}
+
+    def record_result(self, label, main_won) -> bool:
+        """記錄主方對某快照的一局結果（PSRO-lite 加權依據）。
+
+        main_won: True 主方勝 / False 主方敗 / None 和局。
+        label 不在池中回 False。weighted=False 時也可記錄，
+        供 summary 觀察各快照勝率，不影響 assign 行為。
+        """
+        for entry in self._entries:
+            if entry["label"] == str(label):
+                key = ("wins" if main_won else
+                       "losses" if main_won is False else "draws")
+                entry[key] += 1
+                return True
+        return False
+
+    def meta_weights(self) -> dict:
+        """各快照抽樣權重（正規化，和為 1；池空回 {}）。
+
+        勝率以 Beta(2,2) 平滑（無紀錄時 0.5），權重
+        ∝ (1-勝率)^weight_power，混入 weight_floor 均勻
+        保底防遺忘（錨點與弱快照仍打得到）。
+        """
+        if not self._entries:
+            return {}
+        raw = {}
+        for entry in self._entries:
+            games = entry["wins"] + entry["losses"] + entry["draws"]
+            winrate = (entry["wins"] + 0.5 * entry["draws"] + 2.0) / (
+                games + 4.0)
+            raw[entry["label"]] = (1.0 - winrate) ** self.weight_power
+        total = sum(raw.values()) or 1.0
+        uniform = 1.0 / len(self._entries)
+        return {label: (1.0 - self.weight_floor) * value / total
+                + self.weight_floor * uniform
+                for label, value in raw.items()}
+
+    def _pick_weighted(self) -> dict:
+        """依 meta_weights 以累計額度（deficit）低差異選快照。
+
+        無 RNG：每次把權重加進額度、選額度最高者並扣 1，
+        長期比例精確趨近權重，與 Bresenham 來源序列同哲學。
+        """
+        weights = self.meta_weights()
+        best = None
+        for entry in self._entries:
+            label = entry["label"]
+            self._deficits[label] = (
+                self._deficits.get(label, 0.0) + weights[label])
+            if best is None or self._deficits[label] > \
+                    self._deficits[best["label"]]:
+                best = entry
+        self._deficits[best["label"]] -= 1.0
+        return best
 
     def summary(self) -> dict:
         """可序列化摘要（不含 state_dict 本體）。"""
@@ -173,9 +238,13 @@ class LeaguePool:
             "league_size": self.league_size,
             "current_ratio": self.current_ratio,
             "pool_size": len(self._entries),
+            "weighted": self.weighted,
             "snapshots": [
-                {"label": e["label"], "episode": e["episode"]}
+                {"label": e["label"], "episode": e["episode"],
+                 "wins": e["wins"], "losses": e["losses"],
+                 "draws": e["draws"]}
                 for e in self._entries],
+            "meta_weights": self.meta_weights(),
             "counts": dict(self.counts),
         }
 

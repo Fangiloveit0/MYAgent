@@ -614,7 +614,9 @@ def collect_episode_task(task) -> dict:
             sims=ctx.get("sims", 32), evaluator=active_evaluator,
             fpu_reduction=ctx.get("fpu_reduction", 0.2),
             dirichlet_alpha=ctx.get("dirichlet_alpha", 0.0),
-            dirichlet_epsilon=ctx.get("dirichlet_epsilon", 0.0))
+            dirichlet_epsilon=ctx.get("dirichlet_epsilon", 0.0),
+            # Step321 Gumbel completed-Q（同單程序訓練路徑）
+            gumbel_target=True)
         # 線LD255 進攻性獎勵（與單程序/沙盒同公式）
         _actor = env.active
         _agg_before = aggression_snapshot(env, _actor)
