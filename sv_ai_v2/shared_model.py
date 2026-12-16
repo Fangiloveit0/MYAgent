@@ -1517,6 +1517,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "search_distill_sims":0,"search_distill_ms":0.0,
                "fusion_actions":0,"wasteful_fusions_masked":0,"wasteful_evolutions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
+               "evolution_actions":0,"evolution_wasteful":0,
+               "wasteful_evolutions_masked":0,
+               "evolution_adjust_sum":0.0,"evolution_adjust_n":0,
+               "evolution_face_gain_sum":0,
                "osfp_games":0,"osfp_historical_decisions":0,
                "decisions":0,"first_decisions":0,"second_decisions":0,"extra_pp_actions":0,"extra_pp_end_unused":0,"guard":guard,"total_steps":total_steps}
     if not matches:
@@ -1985,6 +1989,34 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                                agree=True))
                 except Exception:
                     pass
+            # 進化收益（Nai 攻擊完才超進化）：收益併入
+            # lethal_adjust（不改 buffer schema）；浪費進化
+            # 已 masking，此處扣分涵蓋有效果分支的低收益
+            # 進化與搜尋/教師改招後的進化。
+            if collect_training and 117 <= action <= 126:
+                try:
+                    from lethal import evolution_assessment
+                    _evo = evolution_assessment(
+                        env, action, side=actor)
+                except Exception:
+                    _evo = None
+                if _evo:
+                    _lethal_adj = max(-0.15, min(
+                        0.10, _lethal_adj + _evo["adjust"]))
+                    metrics["evolution_actions"] = metrics.get(
+                        "evolution_actions", 0) + 1
+                    metrics["evolution_wasteful"] = metrics.get(
+                        "evolution_wasteful", 0) + int(
+                            _evo["wasteful"])
+                    metrics["evolution_adjust_sum"] = metrics.get(
+                        "evolution_adjust_sum", 0.0) \
+                        + _evo["adjust"]
+                    metrics["evolution_adjust_n"] = metrics.get(
+                        "evolution_adjust_n", 0) + 1
+                    metrics["evolution_face_gain_sum"] = \
+                        metrics.get(
+                            "evolution_face_gain_sum", 0) \
+                        + _evo["face_gain"]
             _p=np.asarray(pi,dtype=np.float64); _p=_p[_p>0]
             metrics['entropy_sum']+=float(-(_p*np.log(_p)).sum()); metrics['entropy_n']+=1; metrics['decisions']+=1; metrics['second_decisions' if actor==1 else 'first_decisions']+=1; metrics['extra_pp_actions']+=int(action==157); metrics['extra_pp_end_unused']+=int(action==END_TURN_ACTION and extra_pp_enables_play(env,actor,mask))
             if action==END_TURN_ACTION and _meaningful_acts:
@@ -2218,6 +2250,20 @@ def play_model_games_batched(matches, cards, db, evaluator,
                metrics.get("fusion_adjust_sum",0.0)
                / metrics["fusion_adjust_n"],5)
                if metrics.get("fusion_adjust_n") else None,
+           "evolution_actions": metrics.get(
+               "evolution_actions",0),
+           "evolution_wasteful": metrics.get(
+               "evolution_wasteful",0),
+           "wasteful_evolutions_masked": metrics.get(
+               "wasteful_evolutions_masked",0),
+           "evolution_adjust_avg": round(
+               metrics.get("evolution_adjust_sum",0.0)
+               / metrics["evolution_adjust_n"],5)
+               if metrics.get("evolution_adjust_n") else None,
+           "evolution_face_gain_avg": round(
+               metrics.get("evolution_face_gain_sum",0)
+               / metrics["evolution_adjust_n"],3)
+               if metrics.get("evolution_adjust_n") else None,
            "osfp_games": metrics.get("osfp_games", 0),
            "osfp_historical_decisions": metrics.get(
                "osfp_historical_decisions", 0),
