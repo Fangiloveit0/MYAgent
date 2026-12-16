@@ -638,6 +638,21 @@ def make_heuristic_greedy_policy():
                         _useful = True
                 if not _useful:
                     score -= 3.2 if action >= 122 else 2.2
+                # 進化收益（Nai 攻擊完才超進化）：一步前瞻
+                # 只看到身材變大會教浪費進化；以 lethal
+                # 收益評估扣浪費、獎打臉收益，教師先學會
+                # 攻擊前進化。
+                try:
+                    from lethal import evolution_assessment
+                    _evo = evolution_assessment(
+                        env, action, side=player)
+                except Exception:
+                    _evo = None
+                if _evo:
+                    score += (0.35 * _evo["face_gain"]
+                              + 0.10 * _evo["effect_value"])
+                    if _evo["wasteful"]:
+                        score -= 3.0
             if action == END_TURN_ACTION:
                 score -= 0.01  # 同分時偏好有動作而非空過
             if best_score is None or score > best_score:

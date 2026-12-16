@@ -270,11 +270,25 @@ def lethal_estimate(env, side=None, fast=False,
             attacks.append((atk, ignore, can_face, bane))
         if can_face:
             board_damage += atk * remaining
-            if not getattr(f, "evolved", False) and not \
-                    getattr(f, "cannot_evolve", False):
-                evo_candidates.append(
-                    (remaining, max(0, _int(
-                        getattr(f, "sevo_face", 0)))))
+        # 進化收益候選不限可打臉者：本回合進場者進化得
+        # 突進解守護、進化時直傷/增益皆入斬殺估計；
+        # 已攻擊完者 remaining=0，進化只剩效果直傷。
+        if not getattr(f, "evolved", False) and not \
+                getattr(f, "cannot_evolve", False):
+            _br = (getattr(f, "card_data", {}) or {}).get(
+                "effects_v2", {}).get("branches") or []
+            _sevo_br = any(b.get("trigger") == "super_evolve"
+                           for b in _br)
+            evo_candidates.append((
+                remaining if not getattr(
+                    f, "cannot_attack", False) else 0,
+                0 if _sevo_br else max(0, _int(
+                    getattr(f, "sevo_face", 0))),
+                bool(can_face),
+                _branch_face_damage(_br, ("evolve",)),
+                _branch_face_damage(_br, ("super_evolve",)),
+                _branch_buff_atk(_br, ("evolve",)),
+                _branch_buff_atk(_br, ("super_evolve",))))
 
     if assume_turn:
         pp_budget = min(10, _int(env.max_pp[p]) + 1)
@@ -336,9 +350,19 @@ def lethal_estimate(env, side=None, fast=False,
                 if "storm" in kw:
                     attack = (atk, "ignore_ward" in kw, True,
                               "bane" in kw)
-                    evo_cand = (1, max(0, _int(
-                        (card.get("effects") or {}).get(
-                            "sevo_face", 0))))
+                    _sevo_br = any(
+                        b.get("trigger") == "super_evolve"
+                        for b in branches)
+                    evo_cand = (
+                        1, 0 if _sevo_br else max(0, _int(
+                            (card.get("effects") or {}).get(
+                                "sevo_face", 0))), True,
+                        _branch_face_damage(branches, ("evolve",)),
+                        _branch_face_damage(
+                            branches, ("super_evolve",)),
+                        _branch_buff_atk(branches, ("evolve",)),
+                        _branch_buff_atk(
+                            branches, ("super_evolve",)))
                 elif "rush" in kw:
                     # 突進進場不可打臉，但可解守護
                     attack = (atk, "ignore_ward" in kw, False,
@@ -400,11 +424,24 @@ def lethal_estimate(env, side=None, fast=False,
         if not evo_available or not cands:
             return 0
         best = 0
-        for remaining, sevo_face in cands:
+        for cand in cands:
+            remaining, sevo_face = cand[0], cand[1]
+            can_face = cand[2] if len(cand) > 2 else True
+            evo_direct = cand[3] if len(cand) > 3 else 0
+            sevo_direct = cand[4] if len(cand) > 4 else 0
+            evo_buff = cand[5] if len(cand) > 5 else 0
+            sevo_buff = cand[6] if len(cand) > 6 else 0
+            face_rem = remaining if can_face else 0
             if can_evo and _int(env.ep[p]) > 0:
-                best = max(best, 2 * remaining)
+                best = max(best, evo_direct
+                           + (2 + evo_buff) * face_rem
+                           if face_rem else evo_direct)
             if can_sevo and _int(env.sep[p]) > 0:
-                best = max(best, 3 * remaining + sevo_face)
+                # 超進化同時觸發進化時，兩段直傷/增益疊加
+                buff = evo_buff + sevo_buff
+                best = max(
+                    best, evo_direct + sevo_direct + sevo_face
+                    + ((3 + buff) * face_rem if face_rem else 0))
         return best
 
     wards = _ward_blockers(env, opp)
@@ -693,6 +730,226 @@ def maybe_lethal_line(env, side=None, node_budget=150,
         return None
     return find_lethal_line(env, side=p, max_depth=max_depth,
                             node_budget=node_budget)
+
+
+# --- 進化收益評估（Nai 2026-12-16 截圖攻擊完才超進化）---
+# 進化點稀缺（2EP+2SEP）：收益以本回合可兌現者計——
+# 即時直傷＋增攻×剩餘打臉次數（斬殺線口徑）、突進交換、
+# 效果（解場/抽牌/回復/守護）。攻擊完才進化且無效果者
+# 收益為零（只剩身材），屬浪費：masking＋獎勵扣分，
+# 教模型進化要在攻擊前、或留給有效果/可突進者。
+
+def _board_value(env, side):
+    return sum(max(0, _int(f.atk)) + max(0, _int(f.hp))
+               for f in env.boards[side][:5] if f.hp > 0)
+
+
+def _evo_face_gain_analytic(env, p, idx, super_evo):
+    board = env.boards[p]
+    if idx >= len(board):
+        return 0
+    f = board[idx]
+    if f.hp <= 0 or getattr(f, "evolved", False) or \
+            getattr(f, "cannot_evolve", False):
+        return 0
+    branches = (getattr(f, "card_data", {}) or {}).get(
+        "effects_v2", {}).get("branches") or []
+    direct = _branch_face_damage(branches, ("evolve",))
+    buff = _branch_buff_atk(branches, ("evolve",))
+    if super_evo:
+        direct += _branch_face_damage(
+            branches, ("super_evolve",))
+        buff += _branch_buff_atk(branches, ("super_evolve",))
+        if not any(b.get("trigger") == "super_evolve"
+                   for b in branches):
+            direct += max(0, _int(getattr(f, "sevo_face", 0)))
+    remaining = max(0, _int(getattr(f, "attack_count", 1), 1)
+                    - _int(getattr(f, "attacks_used", 0)))
+    if getattr(f, "can_face", False) and not getattr(
+            f, "cannot_attack", False):
+        direct += ((3 if super_evo else 2) + buff) * remaining
+    return direct
+
+
+def evolution_assessment(env, action, side=None):
+    """評估單一進化/超進化動作收益（clone 實際結算）。
+
+    回傳 dict 或 None（非進化動作/非法）。face_gain 為
+    斬殺口徑收益（即時直傷＋增攻×剩餘打臉），
+    opportunity_loss 為與本回合最佳進化目標的 face_gain
+    差，wasteful 為攻擊完/不能攻且無任何效果收益，
+    adjust 併入訓練 lethal_adjust（夾 [-0.10, +0.06]）。
+    """
+    try:
+        action = int(action)
+    except (TypeError, ValueError):
+        return None
+    if not 117 <= action <= 126:
+        return None
+    p = env.active if side is None else side
+    opp = 1 - p
+    super_evo = action >= 122
+    idx = action - 122 if super_evo else action - 117
+    board = env.boards[p]
+    if idx >= len(board) or env.done or env.active != p:
+        return None
+    f = board[idx]
+    atk_before, hp_before = _int(f.atk), _int(f.hp)
+    can_attack_before = bool(getattr(f, "can_attack", False))
+    ward_before = bool(getattr(f, "ward", False))
+    attacks_used = _int(getattr(f, "attacks_used", 0))
+    opp_hp_before = _int(env.hp[opp])
+    own_hp_before = _int(env.hp[p])
+    hand_before = len(env.hands[p])
+    own_board_before = _board_value(env, p)
+    opp_board_before = _board_value(env, opp)
+    try:
+        potential_before = lethal_estimate(
+            env, side=p, fast=True)["potential"]
+    except Exception:
+        potential_before = 0
+    child = env.clone()
+    if not child.step(action):
+        return None
+    immediate = max(0, opp_hp_before - _int(child.hp[opp]))
+    # 進化後目標（同格優先，離場/變身則找同名已進化者）
+    target = None
+    cboard = child.boards[p]
+    if idx < len(cboard) and cboard[idx].name == f.name:
+        target = cboard[idx]
+    else:
+        for g in cboard[:5]:
+            if g.name == f.name and getattr(g, "evolved", False):
+                target = g
+                break
+    atk_gain = hp_gain = remaining = 0
+    can_face_after = can_attack_after = False
+    ward_gain = False
+    if target is not None and target.hp > 0:
+        atk_gain = max(0, _int(target.atk) - atk_before)
+        hp_gain = max(0, _int(target.hp) - hp_before)
+        can_attack_after = bool(
+            getattr(target, "can_attack", False)) and not \
+            getattr(target, "cannot_attack", False)
+        can_face_after = bool(getattr(target, "can_face", False))
+        if can_attack_after:
+            remaining = max(
+                0, _int(getattr(target, "attack_count", 1), 1)
+                - _int(getattr(target, "attacks_used", 0)))
+        ward_gain = bool(getattr(target, "ward", False)) \
+            and not ward_before
+    face_gain = immediate + (
+        atk_gain * remaining if can_face_after else 0)
+    trade_gain = atk_gain * remaining if can_attack_after else 0
+    opp_board_removed = max(
+        0, opp_board_before - _board_value(child, opp))
+    own_beyond_stat = max(
+        0, (_board_value(child, p) - own_board_before)
+        - (atk_gain + hp_gain))
+    hand_gain = max(0, len(child.hands[p]) - hand_before)
+    heal_gain = max(0, _int(child.hp[p]) - own_hp_before)
+    rush_gain = bool(remaining > 0 and not can_attack_before)
+    has_effect = bool(
+        immediate or opp_board_removed or own_beyond_stat
+        or hand_gain or heal_gain or ward_gain or rush_gain)
+    wasteful = bool(remaining <= 0 and not has_effect
+                    and not ward_before)
+    best_alt = 0
+    for j in range(len(board)):
+        for sup in (False, True):
+            if sup and _int(env.sep[p]) <= 0:
+                continue
+            if not sup and _int(env.ep[p]) <= 0:
+                continue
+            best_alt = max(best_alt, _evo_face_gain_analytic(
+                env, p, j, sup))
+    opportunity_loss = max(0, best_alt - face_gain)
+    closes_lethal = False
+    if child.done and child.winner == p:
+        closes_lethal = True
+    elif opp_hp_before > 0:
+        try:
+            after_pot = lethal_estimate(
+                child, side=p, fast=True)["potential"] \
+                if child.active == p and not child.done else 0
+        except Exception:
+            after_pot = 0
+        closes_lethal = bool(
+            immediate + after_pot >= opp_hp_before)
+    if wasteful:
+        adjust = -0.08 if super_evo else -0.06
+    else:
+        adjust = min(0.04, 0.01 * face_gain)
+        if closes_lethal:
+            adjust += 0.02
+        if trade_gain >= 4 and not face_gain:
+            adjust += 0.01
+        if opportunity_loss >= 3 and not face_gain:
+            adjust -= 0.02
+    adjust = max(-0.10, min(0.06, adjust))
+    return {
+        "action": action, "super_evo": super_evo,
+        "index": idx, "name": str(f.name),
+        "immediate_face": int(immediate),
+        "atk_gain": int(atk_gain), "hp_gain": int(hp_gain),
+        "remaining_attacks": int(remaining),
+        "can_face_after": bool(can_face_after),
+        "face_gain": int(face_gain),
+        "trade_gain": int(trade_gain),
+        "effect_value": int(opp_board_removed
+                            + own_beyond_stat + hand_gain
+                            + heal_gain),
+        "attacks_used_before": int(attacks_used),
+        "opportunity_loss": int(opportunity_loss),
+        "closes_lethal": bool(closes_lethal),
+        "wasteful": wasteful, "adjust": round(adjust, 6),
+    }
+
+
+def wasteful_evolution_actions(env, side, legal_mask):
+    """浪費進化動作清單（masking 對象，熱路徑廉價預篩）。
+
+    只篩攻擊次數已用完（或不能攻擊）、無守護防守價值、
+    且進化/超進化分支無任何動作、無 sevo 直傷者——
+    此類進化確定零收益，不需 clone；有效果分支者交
+    evolution_assessment 獎勵判讀，不硬遮（效果可能
+    依局面有價值）。"""
+    out = []
+    try:
+        board = env.boards[side]
+    except Exception:
+        return out
+    for action in range(117, 127):
+        try:
+            if legal_mask[action] <= 0:
+                continue
+        except Exception:
+            continue
+        super_evo = action >= 122
+        idx = action - 122 if super_evo else action - 117
+        if idx >= len(board):
+            continue
+        f = board[idx]
+        if f.hp <= 0 or getattr(f, "ward", False):
+            continue
+        remaining = _int(getattr(f, "attack_count", 1), 1) \
+            - _int(getattr(f, "attacks_used", 0))
+        if remaining > 0 and not getattr(
+                f, "cannot_attack", False):
+            continue
+        branches = (getattr(f, "card_data", {}) or {}).get(
+            "effects_v2", {}).get("branches") or []
+        triggers = ("evolve", "super_evolve") if super_evo \
+            else ("evolve",)
+        if any(b.get("trigger") in triggers
+               and (b.get("actions") or []) for b in branches):
+            continue
+        if super_evo and _int(getattr(f, "sevo_face", 0)) > 0 \
+                and not any(b.get("trigger") == "super_evolve"
+                            for b in branches):
+            continue
+        out.append(action)
+    return out
 
 
 # --- 線LE255 補充：跨回合（兩回合）斬殺規劃 ---
