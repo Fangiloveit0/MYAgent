@@ -958,13 +958,40 @@ def _sanitize_guard(guard) -> float:
     return max(0.0, min(1.0, g))
 
 
-def meaningful_actions(legal_mask):
+def _hand_type_names(hand):
+    """手牌型別名清單（卡 dict 或型別值皆可）；壞輸入回 None。"""
+    if hand is None or isinstance(hand, (str, bytes, dict)):
+        return None
+    try:
+        items = list(hand)[:9]
+    except Exception:
+        return None
+    out = []
+    for c in items:
+        if isinstance(c, dict):
+            out.append(_card_type_name(c))
+        elif isinstance(c, bool):
+            out.append("unknown")
+        elif isinstance(c, (int, float)):
+            out.append({1: "follower", 2: "amulet", 3: "amulet",
+                        4: "spell"}.get(int(c), "unknown"))
+        else:
+            out.append(_card_type_name({"type": c}))
+    return out
+
+
+def meaningful_actions(legal_mask, hand_types=None):
     """出牌/攻擊/策動合法動作（進化可選不算）。
     線LN255：融合（165-245）不再算 meaningful——融合
     免費消耗手牌資源，原 guard 因融合存在遮罩結束回合，
     逼模型回合1連融手牌（Nai 截圖痴迷才女融3張只剩
     自己）；僅融合可動時應可結束回合保留資源。策動
-    （160-164）維持 meaningful。"""
+    （160-164）維持 meaningful。
+    留牌合法化（Nai 核准）：傳入 hand_types 時法術出牌
+    不算 meaningful——payoff 法術留待增幅/門檻是合法
+    忍住，guard 不再逼提前丟；從者/護符舖場、攻擊、
+    策動維持。hand_types=None（純 mask 呼叫、型別未知）
+    維持舊語意出牌全算，不捏造型別。"""
     # 線F29：mask None/字串原比較崩潰；壞 mask 回空清單。
     # 線D36：字串數字元素原解析捏造、2D 攤平錯位、
     # 超過 ACTION_SIZE 的索引原冒充融合動作。
@@ -985,8 +1012,18 @@ def meaningful_actions(legal_mask):
     # 246 次/呼叫，沙盒每決策呼叫多次）；篩選範圍與
     # 回傳 list[int] 語意不變，NaN>0 為 False 同原版。
     _idx = np.flatnonzero(_raw[:_ACTION_SIZE] > 0)
-    return [int(a) for a in _idx
-            if a < 117 or 127 <= a <= 156 or 160 <= a <= 164]
+    _types = _hand_type_names(hand_types)
+    def _keep(a):
+        if 127 <= a <= 156 or 160 <= a <= 164:
+            return True
+        if a >= 117:
+            return False
+        if _types is None:
+            return True
+        slot = int(a) // 13
+        return (slot < len(_types)
+                and _types[slot] in ("follower", "amulet"))
+    return [int(a) for a in _idx if _keep(int(a))]
 
 
 def _card_type_name(card) -> str:
@@ -1228,7 +1265,7 @@ def mask_wasteful_evolutions(env, actor, legal_mask):
     return m
 
 
-def pass_sample_flags(pi, act):
+def pass_sample_flags(pi, act, hand=None):
     """buffer 樣本空過標記（純函式）：回 (有牌空過, 有攻空過)
     bool 陣列。pi 支撐=合法集（training_pi masked），act=158
     且支撐含 meaningful 動作為有牌空過；支撐含攻擊動作為
@@ -1243,10 +1280,21 @@ def pass_sample_flags(pi, act):
         return (np.zeros(0, dtype=bool),
                 np.zeros(0, dtype=bool))
     sup = p > 0
-    meaningful = np.zeros(p.shape[1], dtype=bool)
-    meaningful[:117] = True
-    meaningful[127:157] = True
-    meaningful[160:165] = True  # 線LN255 融合不算有牌空過
+    meaningful = np.zeros((p.shape[0], p.shape[1]), dtype=bool)
+    meaningful[:, :117] = True
+    # 留牌合法化：有 hand 編碼（9x24，vec[3] 從者1/護符
+    # 0.5/法術0.25）時，法術槽出牌不算有牌空過，AWR
+    # 不再降權正確留牌樣本；無 hand 維持舊語意。
+    try:
+        h = np.asarray(hand, dtype=np.float64)
+    except Exception:
+        h = None
+    if h is not None and h.ndim == 3 and h.shape[0] == p.shape[0] \
+            and h.shape[1] >= 9 and h.shape[2] > 3:
+        slot_ok = h[:, :9, 3] >= 0.5 - 1e-6
+        meaningful[:, :117] = np.repeat(slot_ok, 13, axis=1)
+    meaningful[:, 127:157] = True
+    meaningful[:, 160:165] = True  # 線LN255 融合不算有牌空過
     is_end = a == END_TURN_ACTION
     return (is_end & (sup & meaningful).any(axis=1),
             is_end & sup[:, 127:157].any(axis=1))
@@ -1269,7 +1317,7 @@ def apply_pass_dampen(weights, pass_flags,
 
 
 def choose_model_action(logits, legal_mask, guard=1.0,
-                        idle_pass=False) -> int:
+                        idle_pass=False, hand_types=None) -> int:
     """Step133防空過+Step134熱身退火：guard=1有可打/可攻遮罩
     結束回合；guard遞減後結束回合須以(1-guard)*5 logit邊際
     勝過最佳有意義動作才可空過；guard=0完全解除。"""
@@ -1280,7 +1328,7 @@ def choose_model_action(logits, legal_mask, guard=1.0,
     scores, mask = _coerced
     scores = np.where(np.isfinite(scores), scores, 0.0)
     scores[mask <= 0] = -1e18
-    acts = meaningful_actions(mask)
+    acts = meaningful_actions(mask, hand_types)
     if idle_pass and not acts:
         # +PP 啟用出牌時 meaningful 為空（157 不在內），
         # idle 仍須遮罩結束，否則判定了卻放行。
@@ -1298,7 +1346,7 @@ def choose_model_action(logits, legal_mask, guard=1.0,
 
 def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
                         explore=None, total_steps=0,
-                        idle_pass=False) -> int:
+                        idle_pass=False, hand_types=None) -> int:
     """探索採樣（Step135）：(1-explore) argmax、explore 以
     T=0.5 masked softmax 採樣；guard 遮罩結束回合同
     choose_model_action，探索不重蹈空過。rng 可注入重現。"""
@@ -1326,16 +1374,18 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
             raise ValueError("non-finite rng")
     except Exception:
         return choose_model_action(logits, legal_mask, guard=guard,
-                                   idle_pass=idle_pass)
+                                   idle_pass=idle_pass,
+                                   hand_types=hand_types)
     if rate <= 0 or _u >= rate:
         return choose_model_action(logits, legal_mask, guard=guard,
-                                   idle_pass=idle_pass)
+                                   idle_pass=idle_pass,
+                                   hand_types=hand_types)
     _coerced = _coerce_action_inputs(logits, legal_mask)
     if _coerced is None:
         return END_TURN_ACTION
     scores, mask = _coerced
     scores = np.where(np.isfinite(scores), scores, 0.0)
-    acts = meaningful_actions(mask)
+    acts = meaningful_actions(mask, hand_types)
     if idle_pass and not acts:
         acts = [int(a) for a in np.flatnonzero(mask > 0)
                 if a != END_TURN_ACTION]
@@ -1348,7 +1398,8 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
         scores, mask, temperature=EXPLORE_TEMPERATURE)
     if pi.sum() <= 0:
         return choose_model_action(logits, legal_mask, guard=guard,
-                                   idle_pass=idle_pass)
+                                   idle_pass=idle_pass,
+                                   hand_types=hand_types)
     try:
         _act = r.choices(range(len(pi)), weights=pi.tolist())[0]
         if isinstance(_act, bool):
@@ -1359,24 +1410,25 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
         return _act
     except Exception:
         return choose_model_action(logits, legal_mask, guard=guard,
-                                   idle_pass=idle_pass)
+                                   idle_pass=idle_pass,
+                                   hand_types=hand_types)
 
 
 def training_pi(logits, legal_mask, temperature=1.0, guard=1.0,
-                idle_pass=False):
+                idle_pass=False, hand_types=None):
     """pi目標：結束回合質量封頂隨guard退火0.05→0.50；
     真閒置封頂 0.05（線LH255，不教空過質量）。"""
     pi = masked_policy_distribution(logits, legal_mask, temperature).astype(np.float64)
     _g = 1.0 if idle_pass else _sanitize_guard(guard)
     cap = 0.05 + (1.0-_g)*0.45
-    if (meaningful_actions(legal_mask) or idle_pass) and pi[END_TURN_ACTION] > cap:
+    if (meaningful_actions(legal_mask, hand_types) or idle_pass) and pi[END_TURN_ACTION] > cap:
         excess = pi[END_TURN_ACTION] - cap
         pi[END_TURN_ACTION] = cap
         others = pi.copy(); others[END_TURN_ACTION] = 0
         if others.sum() > 0:
             pi += excess * others / others.sum()
         else:
-            acts = meaningful_actions(legal_mask) or [157]
+            acts = meaningful_actions(legal_mask, hand_types) or [157]
             for a in acts: pi[a] += excess / len(acts)
     return (pi / pi.sum()).astype(np.float32)
 
@@ -1760,21 +1812,28 @@ def play_model_games_batched(matches, cards, db, evaluator,
             # 線LS255：meaningful 每決策只算一次供搜尋/
             # 空過/懲罰共用（mask 此後不變，融合不算
             # meaningful 故浪費融合遮罩不影響此清單）
-            _meaningful_acts = meaningful_actions(mask)
+            try:
+                _hand_types = _hand_type_names(env.hands[actor])
+            except Exception:
+                _hand_types = None
+            _meaningful_acts = meaningful_actions(mask, _hand_types)
             _idle = idle_pass_state(env, actor, mask)
             if _idle:
                 metrics["idle_pass_states"] = metrics.get(
                     "idle_pass_states", 0) + 1
             pi = training_pi(logits, mask, temperature=temperature,
-                             guard=guard, idle_pass=_idle)
+                             guard=guard, idle_pass=_idle,
+                             hand_types=_hand_types)
             # Step135 探索採樣；錄製回放局維持貪婪展示
             action = (choose_model_action(logits, mask, guard=guard,
-                                          idle_pass=_idle)
+                                          idle_pass=_idle,
+                                          hand_types=_hand_types)
                       if game["replay"] is not None else
                       sample_model_action(logits, mask, guard=guard,
                                           rng=game["rng"], explore=explore,
                                           total_steps=total_steps,
-                                          idle_pass=_idle))
+                                          idle_pass=_idle,
+                                          hand_types=_hand_types))
             # 線LE255 算斬殺：估計閘門通過才跑精確搜尋。
             # 有斬殺線時 pi 一熱教首招；回放/推演局直接
             # 選斬殺首招，訓練局保留採樣動作並以把握/
@@ -2361,9 +2420,14 @@ def make_model_greedy_policy(db, evaluator,
             env, player, mask_wasteful_fusions(
                 env, player, np.asarray(env.get_legal_mask())))
         logits, _ = evaluator([env.encode_structured_state(db)])
+        try:
+            _ht = _hand_type_names(env.hands[player])
+        except Exception:
+            _ht = None
         return choose_model_action(
             logits[0], mask,
-            idle_pass=idle_pass_state(env, player, mask))
+            idle_pass=idle_pass_state(env, player, mask),
+            hand_types=_ht)
     return policy
 
 
@@ -3076,7 +3140,9 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             w_np, ess = awr_weights(adv)
             # 線LH255：空過樣本 AWR 降權（勝局拖延不強化）
             _pass_flags, _atk_pass_flags = pass_sample_flags(
-                arrays["pi"][idx], arrays["act"][idx])
+                arrays["pi"][idx], arrays["act"][idx],
+                hand=arrays.get("hand", [None] * len(idx))[idx]
+                if "hand" in arrays else None)
             if len(_pass_flags) == len(w_np):
                 w_np = apply_pass_dampen(w_np, _pass_flags)
                 _pass_rate.append(float(_pass_flags.mean()))
