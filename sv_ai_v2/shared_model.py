@@ -730,8 +730,12 @@ def _sanitize_guard(guard) -> float:
 
 
 def meaningful_actions(legal_mask):
-    """出牌/攻擊/策動/融合合法動作（進化可選不算）。
-    模型線B：原截157，僅策動/融合可動時防空過不生效。"""
+    """出牌/攻擊/策動合法動作（進化可選不算）。
+    線LN255：融合（165-245）不再算 meaningful——融合
+    免費消耗手牌資源，原 guard 因融合存在遮罩結束回合，
+    逼模型回合1連融手牌（Nai 截圖痴迷才女融3張只剩
+    自己）；僅融合可動時應可結束回合保留資源。策動
+    （160-164）維持 meaningful。"""
     # 線F29：mask None/字串原比較崩潰；壞 mask 回空清單。
     # 線D36：字串數字元素原解析捏造、2D 攤平錯位、
     # 超過 ACTION_SIZE 的索引原冒充融合動作。
@@ -751,7 +755,7 @@ def meaningful_actions(legal_mask):
     mask = _raw.astype(np.float64)
     return [a for a in range(min(len(mask), _ACTION_SIZE))
             if mask[a] > 0 and (a < 117 or 127 <= a <= 156
-                                or a >= 160)]
+                                or 160 <= a <= 164)]
 
 
 def _card_type_name(card) -> str:
@@ -817,6 +821,73 @@ def idle_pass_state(env, actor, legal_mask=None) -> bool:
     return False
 
 
+
+def fusion_action_assessment(env, actor, action):
+    """融合動作資源評估（線LN255）：非融合/損壞回 None。
+    material_returns：素材有 hand_fused_as_material 變身
+    留手分支（核類）時素材價值折減。"""
+    try:
+        action = int(action)
+        actor = int(actor)
+    except (TypeError, ValueError):
+        return None
+    if action < 165 or action >= _ACTION_SIZE:
+        return None
+    rel = action - 165
+    i, j = rel // 9, rel % 9
+    try:
+        hand = env.hands[actor]
+        target, material = hand[i], hand[j]
+        board_space = 5 - len(env.boards[actor])
+        cur_pp = float(env.cur_pp[actor])
+        turn = int(getattr(env, "turn", 0) or 0)
+    except Exception:
+        return None
+    mat_v2 = (material.get("effects_v2") or {}) \
+        if isinstance(material, dict) else {}
+    returns = any(
+        isinstance(br, dict)
+        and br.get("trigger") == "hand_fused_as_material"
+        and any(isinstance(a, dict)
+                and a.get("action_type")
+                == "transform_self_in_hand"
+                for a in (br.get("actions") or []))
+        for br in (mat_v2.get("branches") or []))
+    from reward_system import fusion_assessment
+    return fusion_assessment(
+        target, material, len(hand), turn, cur_pp=cur_pp,
+        board_space=board_space, material_returns=returns)
+
+
+def wasteful_fusion_actions(env, actor, legal_mask):
+    """無收益浪費融合動作清單（線LN255 masking 對象）：
+    adjust 達門檻且無即時場面收益者。斬殺線首招由呼叫
+    端優先不遮（lethal line 在 masking 後仍可覆蓋）。"""
+    try:
+        m = np.asarray(legal_mask, dtype=np.float64).reshape(-1)
+    except Exception:
+        return []
+    out = []
+    for a in range(165, min(len(m), _ACTION_SIZE)):
+        if m[a] <= 0:
+            continue
+        assess = fusion_action_assessment(env, actor, a)
+        if assess and assess.get("wasteful"):
+            out.append(a)
+    return out
+
+
+def mask_wasteful_fusions(env, actor, legal_mask):
+    """回傳遮罩浪費融合後的 mask 複本（不改輸入）。"""
+    try:
+        m = np.asarray(legal_mask, dtype=np.float64).copy()
+    except Exception:
+        return legal_mask
+    for a in wasteful_fusion_actions(env, actor, m):
+        m[a] = 0.0
+    return m
+
+
 def pass_sample_flags(pi, act):
     """buffer 樣本空過標記（純函式）：回 (有牌空過, 有攻空過)
     bool 陣列。pi 支撐=合法集（training_pi masked），act=158
@@ -835,7 +906,7 @@ def pass_sample_flags(pi, act):
     meaningful = np.zeros(p.shape[1], dtype=bool)
     meaningful[:117] = True
     meaningful[127:157] = True
-    meaningful[160:] = True
+    meaningful[160:165] = True  # 線LN255 融合不算有牌空過
     is_end = a == END_TURN_ACTION
     return (is_end & (sup & meaningful).any(axis=1),
             is_end & sup[:, 127:157].any(axis=1))
@@ -1077,6 +1148,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "two_turn_progress":0,"two_turn_missed":0,
                "opp_bonus_sum":0.0,"opp_bonus_n":0,"opp_lethal_prob_sum":0.0,"opp_lethal_prob_n":0,"idle_pass_states":0,
                "teacher_queries":0,"teacher_corrections":0,
+               "fusion_actions":0,"wasteful_fusions_masked":0,
+               "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
                "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
         return {"results": results, "samples": samples,
@@ -1170,6 +1243,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 state_tuple, pi, player, shaping = _t[:4]
                 _pen = _t[4] if len(_t) > 4 else 0.0
                 _bonus = _t[10] if len(_t) > 10 else 0.0
+                _fusion_adj = _t[11] if len(_t) > 11 else 0.0
                 # 線B28：樣本帶實際執行動作（探索採樣/guard
                 # 遮罩後動作常 != argmax(pi)，AWR 原以
                 # argmax(pi) 歸因：pi 結束回合封頂 0.05 仍
@@ -1184,7 +1258,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                  env.turn, pass_penalty=_pen,
                                  aggression=_agg,
                                  lethal_adjust=_lethal_adj,
-                                 strategic_bonus=_bonus),
+                                 strategic_bonus=_bonus,
+                                 fusion_adjust=_fusion_adj),
                     int(_act)))
                 # 線KW255-A：權重/弱套標記依決策方歸屬
                 # （player 為 env 玩家索引，a_player 對照）
@@ -1234,6 +1309,14 @@ def play_model_games_batched(matches, cards, db, evaluator,
             env = game["env"]
             actor = int(env.active)
             mask = np.asarray(env.get_legal_mask())
+            # 線LN255：浪費融合 masking（無即時收益且素材/
+            # 手牌代價高）；斬殺線覆蓋在後，關鍵融合保留。
+            _wasteful = wasteful_fusion_actions(env, actor, mask)
+            if _wasteful:
+                mask = mask.copy()
+                mask[_wasteful] = 0.0
+                metrics["wasteful_fusions_masked"] = metrics.get(
+                    "wasteful_fusions_masked", 0) + len(_wasteful)
             _idle = idle_pass_state(env, actor, mask)
             if _idle:
                 metrics["idle_pass_states"] = metrics.get(
@@ -1393,11 +1476,22 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 metrics["opp_lethal_prob_sum"] += _threat[
                     "opp_lethal_probability"]
                 metrics["opp_lethal_prob_n"] += 1
+                _fassess = fusion_action_assessment(
+                    env, actor, action)
+                _fusion_adj = (_fassess["adjust"]
+                               if _fassess else 0.0)
+                if _fassess:
+                    metrics["fusion_actions"] = metrics.get(
+                        "fusion_actions", 0) + 1
+                    metrics["fusion_adjust_sum"] = metrics.get(
+                        "fusion_adjust_sum", 0.0) + _fusion_adj
+                    metrics["fusion_adjust_n"] = metrics.get(
+                        "fusion_adjust_n", 0) + 1
                 game["traj"].append((
                     state_tuple, pi, actor,
                     _state_shaping(env, actor, total_steps), _pen,
                     int(action), 0.0, float(_lethal_adj),
-                    _phi_before, _prior))
+                    _phi_before, _prior, _fusion_adj))
             replay = game["replay"]
             label = None
             if replay is not None:
@@ -1431,7 +1525,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 if collect_training and game["traj"]:
                     _last = game["traj"][-1]
                     game["traj"][-1] = _last[:5] + (
-                        END_TURN_ACTION, _agg_val) + _last[7:]
+                        END_TURN_ACTION, _agg_val) \
+                        + _last[7:11] + (0.0,)
                 if replay is not None:
                     append_step(action, label + "（非法，未執行）",
                                 illegal=True)
@@ -1462,7 +1557,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 _bonus = strategic_bonus(
                     _last[8],
                     strategic_potential(env, actor, _last[9]))
-                game["traj"][-1] = _last[:10] + (_bonus,)
+                game["traj"][-1] = _last[:10] + (_bonus,) \
+                    + _last[11:]
                 metrics["opp_bonus_sum"] += _bonus
                 metrics["opp_bonus_n"] += 1
             game["steps"] += 1
@@ -1492,6 +1588,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "teacher_queries": metrics.get("teacher_queries",0),
            "teacher_corrections": metrics.get("teacher_corrections",0),
            "teacher_correction_rate": teacher_correction_rate(total_steps),
+           "fusion_actions": metrics.get("fusion_actions",0),
+           "wasteful_fusions_masked": metrics.get(
+               "wasteful_fusions_masked",0),
+           "fusion_adjust_avg": round(
+               metrics.get("fusion_adjust_sum",0.0)
+               / metrics["fusion_adjust_n"],5)
+               if metrics.get("fusion_adjust_n") else None,
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
     return {"results": results, "samples": samples,
@@ -1580,6 +1683,8 @@ def make_model_greedy_policy(db, evaluator,
         except Exception:
             pass
         mask = np.asarray(env.get_legal_mask())
+        mask = mask_wasteful_fusions(
+            env, player, np.asarray(env.get_legal_mask()))
         logits, _ = evaluator([env.encode_structured_state(db)])
         return choose_model_action(
             logits[0], mask,

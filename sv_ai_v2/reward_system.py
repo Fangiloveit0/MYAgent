@@ -464,11 +464,210 @@ def reward_breakdown(winner, player, hp, board_values, turn,
 
 
 STRATEGIC_BONUS_CAP = 0.08  # 線LF255 對手建模獎勵上限
+# 線LN255 融合資源獎懲（Nai 截圖回合1痴迷才女連融3張
+# 只剩自己）：融合免費且原 meaningful 含融合，guard 逼
+# 模型以融合代替結束回合；手牌資源無價格。逐融合動作
+# 以素材價值/即時收益/門檻解鎖/手牌耗盡計 adjust，
+# 夾 [-0.12,+0.06] 不翻勝負；無收益浪費融合另由
+# shared_model masking（見 wasteful_fusion_actions）。
+FUSION_ADJUST_FLOOR = -0.12
+FUSION_ADJUST_CAP = 0.06
+FUSION_WASTE_MASK_THRESHOLD = -0.055
+
+
+
+def _fusion_card_value(card) -> float:
+    """手牌素材價值粗估（費用+身材+效果存在），純函式。"""
+    if not isinstance(card, dict):
+        return 0.0
+    cost = max(0.0, _finite(card.get("cost")))
+    atk = max(0.0, _finite(card.get("atk")))
+    hp = max(0.0, _finite(card.get("hp")))
+    v2 = card.get("effects_v2") or {}
+    branches = v2.get("branches") or [] if isinstance(v2, dict) else []
+    kw = card.get("keywords") or []
+    value = 0.55 + 0.28 * cost + 0.10 * (atk + hp)
+    if branches:
+        value += 0.35
+    if isinstance(kw, (list, tuple)) and kw:
+        value += 0.20
+    if card.get("unusable") or (isinstance(v2, dict)
+                                and v2.get("unusable")):
+        value *= 0.25  # 核類不可用素材本就只能融合/留手
+    return value
+
+
+def fusion_assessment(target, material, hand_size, turn,
+                      cur_pp=0, board_space=5,
+                      material_returns=False) -> dict:
+    """一次手牌融合的資源評估（線LN255，純函式）。
+
+    benefit：hand_fusion 即時分支（召喚身材/抽牌/傷害/
+    回復/變身/紋章/關鍵字，restore_pp 負值為付費成本，
+    PP 不足付費段不發則收益打折）＋門檻解鎖（fused_
+    count/kind/cost_sum 本次跨門檻，如才女 fused>=1
+    超進化吸血只值小額未來收益，第二次起不再解鎖）。
+    cost：素材價值（變身留手素材 material_returns 時
+    大幅折減）＋手牌耗盡（融後剩<=1 重扣、剩2 輕扣）
+    ＋前期低收益（T<=2 且 benefit<素材價值）。
+    adjust 夾 [FUSION_ADJUST_FLOOR, FUSION_ADJUST_CAP]；
+    wasteful=adjust<=門檻且無即時場面收益，供 masking。
+    損壞輸入回中性 0 不捏造。"""
+    neutral = {"benefit": 0.0, "material_value": 0.0,
+               "hand_penalty": 0.0, "adjust": 0.0,
+               "wasteful": False, "threshold_unlock": False}
+    if not isinstance(target, dict) \
+            or not isinstance(material, dict):
+        return neutral
+    v2 = target.get("effects_v2") or {}
+    branches = v2.get("branches") or [] \
+        if isinstance(v2, dict) else []
+    if not isinstance(branches, (list, tuple)):
+        branches = []
+    pp = max(0.0, _finite(cur_pp))
+    benefit = 0.0
+    immediate = 0.0
+    for br in branches:
+        if not isinstance(br, dict) \
+                or br.get("trigger") != "hand_fusion":
+            continue
+        # 條件分支（種類數門檻變身等）未達不計即時收益
+        if br.get("condition_type") not in (None, "none"):
+            continue
+        acts = br.get("actions") or []
+        pay = sum(-_finite(a.get("value")) for a in acts
+                  if isinstance(a, dict)
+                  and a.get("action_type") == "restore_pp"
+                  and _finite(a.get("value")) < 0)
+        if pay > pp:
+            continue  # 付費段不發（如 PP<2 融瑟霏無召喚）
+        benefit -= 0.10 * pay
+        for a in acts:
+            if not isinstance(a, dict):
+                continue
+            at = a.get("action_type")
+            val = _finite(a.get("value"))
+            if at == "summon_follower" and board_space > 0:
+                gain = 0.35 + 0.16 * (max(0.0, val)
+                                      + max(0.0, _finite(
+                                          a.get("hp_value"))))
+                benefit += gain; immediate += gain
+            elif at in ("draw", "tutor"):
+                benefit += 0.55 * max(0.0, val)
+                immediate += 0.55 * max(0.0, val)
+            elif at in ("dmg_face", "dmg_leader",
+                        "damage_leader"):
+                benefit += 0.30 * max(0.0, val)
+                immediate += 0.30 * max(0.0, val)
+            elif at in ("dmg_follower", "destroy_follower",
+                        "destroy_amulet"):
+                benefit += 0.45
+                immediate += 0.45
+            elif at == "heal":
+                benefit += 0.12 * max(0.0, val)
+            elif at == "transform_self_in_hand":
+                benefit += 0.80; immediate += 0.80
+            elif at in ("gain_emblem", "gain_keyword",
+                        "buff_self", "gain_evidence",
+                        "restore_pp"):
+                if val > 0 or at != "restore_pp":
+                    benefit += 0.30
+    # 門檻解鎖：本次融合使 fused_count/kind/cost_sum 跨線
+    fused_before = int(_finite(target.get("fused_count")))
+    kind_before = len({str(k) for k in
+                       (target.get("fused_kinds") or [])})
+    mat_name = str(material.get("name") or "")
+    kind_after = kind_before + (
+        0 if mat_name in {str(k) for k in
+                          (target.get("fused_kinds") or [])}
+        else 1)
+    cost_before = _finite(target.get("fused_cost_sum"))
+    cost_after = cost_before + max(
+        0.0, _finite(material.get("cost")))
+    unlock = False
+    for br in branches:
+        if not isinstance(br, dict):
+            continue
+        metric = br.get("condition_metric")
+        thr = _finite(br.get("condition_threshold"))
+        if thr <= 0:
+            continue
+        before = after = None
+        if metric == "fused_count":
+            before, after = fused_before, fused_before + 1
+        elif metric == "self_fusion_kind_count":
+            before, after = kind_before, kind_after
+        elif metric == "self_fusion_cost_sum":
+            before, after = cost_before, cost_after
+        if before is not None and before < thr <= after:
+            unlock = True
+    if unlock:
+        benefit += 0.45  # 未來收益折現，非即時場面
+    mat_value = _fusion_card_value(material)
+    if material_returns:
+        mat_value *= 0.20
+    hand_after = int(_finite(hand_size)) - 1
+    hand_pen = 0.0
+    if hand_after <= 1:
+        hand_pen = 0.55
+    elif hand_after == 2:
+        hand_pen = 0.22
+    early_pen = 0.0
+    if _finite(turn) <= 2 and benefit < mat_value:
+        early_pen = 0.25
+    net = benefit - mat_value - hand_pen - early_pen
+    adjust = _clamp(0.045 * net, FUSION_ADJUST_FLOOR,
+                    FUSION_ADJUST_CAP)
+    return {"benefit": round(benefit, 4),
+            "material_value": round(mat_value, 4),
+            "hand_penalty": round(hand_pen + early_pen, 4),
+            "adjust": round(adjust, 6),
+            "wasteful": bool(
+                adjust <= FUSION_WASTE_MASK_THRESHOLD
+                and immediate <= 0.0),
+            "threshold_unlock": bool(unlock)}
+
+
+
+def fusion_adjust_for_action(env, actor, action) -> float:
+    """由 env 手牌解碼融合動作 adjust（線LN255 三路共用）；
+    非融合/損壞回 0。素材變身留手折減同 shared_model。"""
+    try:
+        action = int(action); actor = int(actor)
+    except (TypeError, ValueError):
+        return 0.0
+    if action < 165 or action >= 246:
+        return 0.0
+    rel = action - 165
+    i, j = rel // 9, rel % 9
+    try:
+        hand = env.hands[actor]
+        target, material = hand[i], hand[j]
+        board_space = 5 - len(env.boards[actor])
+        cur_pp = float(env.cur_pp[actor])
+        turn = int(getattr(env, "turn", 0) or 0)
+    except Exception:
+        return 0.0
+    mat_v2 = (material.get("effects_v2") or {}) \
+        if isinstance(material, dict) else {}
+    returns = any(
+        isinstance(br, dict)
+        and br.get("trigger") == "hand_fused_as_material"
+        and any(isinstance(a, dict)
+                and a.get("action_type")
+                == "transform_self_in_hand"
+                for a in (br.get("actions") or []))
+        for br in (mat_v2.get("branches") or []))
+    return fusion_assessment(
+        target, material, len(hand), turn, cur_pp=cur_pp,
+        board_space=board_space,
+        material_returns=returns)["adjust"]
 
 
 def value_target(winner, player, shaping, turn, pass_penalty=0.0,
                  aggression=0.0, lethal_adjust=0.0,
-                 strategic_bonus=0.0) -> float:
+                 strategic_bonus=0.0,
+                 fusion_adjust=0.0) -> float:
     """訓練樣本 value target：勝負+shaping+效率-空過
     +進攻獎勵+斬殺調整+戰略獎勵，clamp [-1,1]。
     總量不翻勝負（勝局最差 > 敗局最好）。
@@ -486,7 +685,9 @@ def value_target(winner, player, shaping, turn, pass_penalty=0.0,
            + _clamp(_finite(lethal_adjust),
                     -LETHAL_ADJUST_CAP, LETHAL_ADJUST_CAP)
            + _clamp(_finite(strategic_bonus),
-                    -STRATEGIC_BONUS_CAP, STRATEGIC_BONUS_CAP))
+                    -STRATEGIC_BONUS_CAP, STRATEGIC_BONUS_CAP)
+           + _clamp(_finite(fusion_adjust),
+                    FUSION_ADJUST_FLOOR, FUSION_ADJUST_CAP))
     return _clamp(raw)
 
 

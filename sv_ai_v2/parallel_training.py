@@ -598,6 +598,7 @@ def collect_episode_task(task) -> dict:
                                 temperature_for_step)
     from reward_system import (aggression_reward,
                                aggression_snapshot,
+                               fusion_adjust_for_action,
                                value_target)
     env = SVHeadlessEnv(decks[task["i0"]], decks[task["i1"]])
     traj = []
@@ -636,13 +637,15 @@ def collect_episode_task(task) -> dict:
             tau_init=ctx.get("tau_init", 1.0),
             tau_final=ctx.get("tau_final", 0.1))
         _action = sample_action_from_pi(pi, tau)
+        _fusion_adj = fusion_adjust_for_action(
+            env, _actor, _action)
         if not env.step(_action):
             _agg = aggression_reward(
                 _agg_before, _agg_before, 158,
                 meaningful=_meaningful)
             if not env.step(158):
                 traj.append((_state_tuple, pi, _actor, _shaping,
-                             _agg, 0.0))
+                             _agg, 0.0, 0.0))
                 break
         else:
             _agg = aggression_reward(
@@ -654,7 +657,7 @@ def collect_episode_task(task) -> dict:
         _bonus = strategic_bonus(
             _phi_before, strategic_potential(env, _actor, _prior))
         traj.append((_state_tuple, pi, _actor, _shaping,
-                     _agg, _bonus))
+                     _agg, _bonus, _fusion_adj))
     truncated = not env.done
     if truncated:
         traj = []  # 截斷局勝負未知，樣本不進訓練（不假裝和局目標）
@@ -664,6 +667,7 @@ def collect_episode_task(task) -> dict:
         state_tuple, pi, player, shaping = _entry[:4]
         _agg = _entry[4] if len(_entry) > 4 else 0.0
         _bonus = _entry[5] if len(_entry) > 5 else 0.0
+        _fusion_adj = _entry[6] if len(_entry) > 6 else 0.0
         # Step54：歷史局凍結對手樣本不訓練（pi 為舊策略）
         if main_side is not None and player != main_side:
             skipped_opponent += 1
@@ -672,7 +676,8 @@ def collect_episode_task(task) -> dict:
         # +回合效率），與單程序完全一致
         target = value_target(env.winner, player, shaping,
                               env.turn, aggression=_agg,
-                              strategic_bonus=_bonus)
+                              strategic_bonus=_bonus,
+                              fusion_adjust=_fusion_adj)
         samples.append((state_tuple, pi, target))
     return {"episode": task["episode"], "i0": task["i0"],
             "i1": task["i1"], "opp_idx": task.get("opp_idx"),

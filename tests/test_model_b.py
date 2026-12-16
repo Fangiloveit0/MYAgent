@@ -10,12 +10,17 @@ import numpy as np  # noqa
 import shared_model as sm  # noqa
 
 class TestModelB(unittest.TestCase):
-    def test_meaningful_includes_engage_fusion(self):
+    def test_meaningful_includes_engage_not_fusion(self):
+        # 線LN255：融合消耗手牌資源，不再算 meaningful
+        # 逼模型以融合代替結束回合（回合1連融手牌）。
         mask=np.zeros(246); mask[158]=1; mask[162]=1; mask[200]=1
-        self.assertEqual(sm.meaningful_actions(mask),[162,200])
+        self.assertEqual(sm.meaningful_actions(mask),[162])
         logits=np.zeros(246); logits[158]=10
-        self.assertIn(sm.choose_model_action(logits,mask,guard=1.0),
-                      (162,200))
+        self.assertEqual(sm.choose_model_action(logits,mask,guard=1.0),
+                         162)
+        mask2=np.zeros(246); mask2[158]=1; mask2[200]=1
+        self.assertEqual(sm.choose_model_action(logits,mask2,guard=1.0),
+                         158)
         pi=sm.training_pi(logits,mask,guard=1.0)
         self.assertEqual(pi.shape,(246,))
         self.assertLessEqual(float(pi[158]),0.06)
