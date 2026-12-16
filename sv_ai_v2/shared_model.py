@@ -491,6 +491,52 @@ def teacher_pi_mix(exit_scale=1.0, agree=False) -> float:
     return mix * TEACHER_AGREE_MIX_FACTOR if agree else mix
 
 
+def extra_pp_enables_play(env, actor, legal_mask=None) -> bool:
+    """後攻 +PP(157) 能啟用一張原本差 1 費的從者/護符。
+
+    GLOBAL 只編 p==1，未編 extra_pp_used 段別；meaningful
+    又排除 157，模型可帶著可用 +PP 與差1費鋪場牌直接
+    結束回合，且不觸發 idle/teacher/pass 監控。此判定
+    只認「+PP 立刻能多鋪一張」：不強制提早用掉 +PP
+    （保留時機選擇），法術留解不算。壞輸入回 False。"""
+    try:
+        actor = int(actor)
+        if actor != 1:
+            return False
+        cur = float(env.cur_pp[actor])
+        hand = list(env.hands[actor])[:9]
+    except Exception:
+        return False
+    mask = legal_mask
+    if mask is None:
+        try:
+            mask = env.get_legal_mask()
+        except Exception:
+            return False
+    try:
+        m = np.asarray(mask, dtype=np.float64).reshape(-1)
+    except Exception:
+        return False
+    if len(m) <= 157 or m[157] <= 0:
+        return False
+    for card in hand:
+        if _card_type_name(card) not in ("follower", "amulet"):
+            continue
+        try:
+            eff = env._effective_cost(card)
+        except Exception:
+            try:
+                eff = (card or {}).get("cost", 0)
+            except Exception:
+                continue
+        try:
+            if float(eff) == cur + 1:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
 def teacher_query_state(env, actor, legal_mask=None) -> bool:
     """值得查教師的空過狀態（線ME255 全面加強）：有攻擊
     合法不分回合查（打臉免費傷害，開局漏打同樣糾正），
@@ -515,6 +561,8 @@ def teacher_query_state(env, actor, legal_mask=None) -> bool:
     if len(m) <= END_TURN_ACTION or m[END_TURN_ACTION] <= 0:
         return False
     if any(m[a] > 0 for a in range(127, min(157, len(m)))):
+        return True
+    if extra_pp_enables_play(env, actor, m):
         return True
     if turn < IDLE_PASS_MIN_TURN:
         return False
@@ -988,6 +1036,8 @@ def idle_pass_state(env, actor, legal_mask=None) -> bool:
     if any(127 + i * 6 < len(m) and m[127 + i * 6] > 0
            for i in range(5)):
         return True
+    if extra_pp_enables_play(env, actor, m):
+        return True
     if turn < IDLE_PASS_MIN_TURN or cur < mx:
         return False
     if any(m[a] > 0 for a in range(127, min(157, len(m)))):
@@ -1126,6 +1176,11 @@ def choose_model_action(logits, legal_mask, guard=1.0,
     scores = np.where(np.isfinite(scores), scores, 0.0)
     scores[mask <= 0] = -1e18
     acts = meaningful_actions(mask)
+    if idle_pass and not acts:
+        # +PP 啟用出牌時 meaningful 為空（157 不在內），
+        # idle 仍須遮罩結束，否則判定了卻放行。
+        acts = [int(a) for a in np.flatnonzero(mask > 0)
+                if a != END_TURN_ACTION]
     g = 1.0 if idle_pass else _sanitize_guard(guard)
     if acts and mask[END_TURN_ACTION] > 0:
         if g >= 1.0:
@@ -1176,6 +1231,9 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
     scores, mask = _coerced
     scores = np.where(np.isfinite(scores), scores, 0.0)
     acts = meaningful_actions(mask)
+    if idle_pass and not acts:
+        acts = [int(a) for a in np.flatnonzero(mask > 0)
+                if a != END_TURN_ACTION]
     g = 1.0 if idle_pass else _sanitize_guard(guard)
     if acts and mask[END_TURN_ACTION] > 0 and g > 0.0:
         best = max(scores[a] for a in acts)
@@ -1206,14 +1264,14 @@ def training_pi(logits, legal_mask, temperature=1.0, guard=1.0,
     pi = masked_policy_distribution(logits, legal_mask, temperature).astype(np.float64)
     _g = 1.0 if idle_pass else _sanitize_guard(guard)
     cap = 0.05 + (1.0-_g)*0.45
-    if meaningful_actions(legal_mask) and pi[END_TURN_ACTION] > cap:
+    if (meaningful_actions(legal_mask) or idle_pass) and pi[END_TURN_ACTION] > cap:
         excess = pi[END_TURN_ACTION] - cap
         pi[END_TURN_ACTION] = cap
         others = pi.copy(); others[END_TURN_ACTION] = 0
         if others.sum() > 0:
             pi += excess * others / others.sum()
         else:
-            acts = meaningful_actions(legal_mask)
+            acts = meaningful_actions(legal_mask) or [157]
             for a in acts: pi[a] += excess / len(acts)
     return (pi / pi.sum()).astype(np.float32)
 
@@ -1355,7 +1413,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "fusion_actions":0,"wasteful_fusions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
                "osfp_games":0,"osfp_historical_decisions":0,
-               "decisions":0,"guard":guard,"total_steps":total_steps}
+               "decisions":0,"first_decisions":0,"second_decisions":0,"extra_pp_actions":0,"extra_pp_end_unused":0,"guard":guard,"total_steps":total_steps}
     if not matches:
         return {"results": results, "samples": samples,
                 "sample_weights": [],
@@ -1816,7 +1874,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 except Exception:
                     pass
             _p=np.asarray(pi,dtype=np.float64); _p=_p[_p>0]
-            metrics['entropy_sum']+=float(-(_p*np.log(_p)).sum()); metrics['entropy_n']+=1; metrics['decisions']+=1
+            metrics['entropy_sum']+=float(-(_p*np.log(_p)).sum()); metrics['entropy_n']+=1; metrics['decisions']+=1; metrics['second_decisions' if actor==1 else 'first_decisions']+=1; metrics['extra_pp_actions']+=int(action==157); metrics['extra_pp_end_unused']+=int(action==END_TURN_ACTION and extra_pp_enables_play(env,actor,mask))
             if action==END_TURN_ACTION and _meaningful_acts:
                 metrics['pass_with_play']+=1
                 # 線KY255：滿PP空過（T>=4、全額PP未用仍有
@@ -2011,6 +2069,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "opp_lethal_prob_avg": round(metrics["opp_lethal_prob_sum"]/metrics["opp_lethal_prob_n"],4) if metrics.get("opp_lethal_prob_n") else None,
            "opp_lethal_curve_avg": round(metrics.get("opp_lethal_curve_sum",0.0)/metrics["opp_lethal_prob_n"],4) if metrics.get("opp_lethal_prob_n") else None,
            "idle_pass_state_rate": round(metrics.get("idle_pass_states",0)/metrics["decisions"],4) if metrics["decisions"] else None,
+           "first_decisions": metrics.get("first_decisions",0),
+           "second_decisions": metrics.get("second_decisions",0),
+           "extra_pp_actions": metrics.get("extra_pp_actions",0),
+           "extra_pp_end_unused": metrics.get("extra_pp_end_unused",0),
            "teacher_queries": metrics.get("teacher_queries",0),
            "teacher_corrections": metrics.get("teacher_corrections",0),
            "teacher_correction_rate": teacher_correction_rate(total_steps),
