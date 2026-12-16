@@ -591,8 +591,16 @@ def find_lethal_line(env, side=None, max_depth=14,
         # 融合與無關出牌/貿易不入線（觸發型斬殺可能
         # 漏檢，屬預算取捨，估計閘門仍提示機會）。
         actions = []
-        for a in range(len(mask)):
-            if mask[a] <= 0 or a in (END_TURN_ACTION, 159):
+        # 線MA255：只迭代合法動作（原逐格 range(246) +
+        # numpy 純量索引，DFS 每節點付全表成本）；合法
+        # 索引升序與原掃描同序，動作集合/排序逐值相同。
+        try:
+            _legal = [a for a, v in enumerate(mask.tolist())
+                      if v > 0]
+        except AttributeError:
+            _legal = [a for a, v in enumerate(mask) if v > 0]
+        for a in _legal:
+            if a in (END_TURN_ACTION, 159):
                 continue
             if a >= 165:
                 continue

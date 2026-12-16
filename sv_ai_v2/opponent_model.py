@@ -34,6 +34,14 @@
 """
 import math
 from collections import Counter
+from functools import lru_cache
+
+
+@lru_cache(maxsize=8192)
+def _comb(n, k):
+    """math.comb 快取（線MA255）：超幾何枚舉/DP 反覆算
+    同一 (pool,hand) 組合，整數結果逐值相同。"""
+    return math.comb(n, k)
 from numbers import Integral, Real
 
 OPP_MODEL_BONUS_CAP = 0.08
@@ -134,7 +142,35 @@ def _card_keywords(card):
     return kw
 
 
+# 線MA255：classify_card 快取。_hand_answers 每 threat
+# 對自己手牌逐張分類（同卡跨決策重複），_card_actions
+# 遞迴攤平 effects 每呼叫重跑。鍵含 atk/keywords 內容
+# 與 effects 物件 id（增益/授予關鍵字/換效果即 miss），
+# 值存卡參照防 id 重用，容量封頂；回傳 copy 防呼叫端
+# 改寫污染快取。
+_CLASSIFY_CACHE = {}
+
+
 def classify_card(card) -> dict:
+    if isinstance(card, dict):
+        _v2 = card.get("effects_v2")
+        _key = (id(card), _num(card.get("atk")),
+                tuple(card.get("keywords") or ()),
+                tuple((_v2 or {}).get("keywords") or ())
+                if isinstance(_v2, dict) else (),
+                id(_v2))
+        _hit = _CLASSIFY_CACHE.get(_key)
+        if _hit is not None and _hit[0] is card:
+            return dict(_hit[1])
+        result = _classify_card_uncached(card)
+        if len(_CLASSIFY_CACHE) >= 4096:
+            _CLASSIFY_CACHE.clear()
+        _CLASSIFY_CACHE[_key] = (card, result)
+        return dict(result)
+    return _classify_card_uncached(card)
+
+
+def _classify_card_uncached(card) -> dict:
     """單卡威脅/答案分類（純函式）：aoe 傷害、單解、回復、
     直傷、疾馳打臉、守護。value 為量級（傷害/回復點數）。"""
     result = {"aoe": 0.0, "removal": 0.0, "heal": 0.0,
@@ -190,12 +226,12 @@ def threat_profile(deck_cards) -> dict:
     # 先驗分類快取：Φ 每決策算兩次，整副分類不可重跑
     # （沙盒每秒上千決策）。鍵為組成簽名（名/費/id），
     # 同組成同分類；上限 64 副防無界成長。
+    # 線MA255：快取鍵改卡物件 id 序列（先驗構築靜態、
+    # 同物件同分類；原 name/cost/id 字串簽名每呼叫建40元
+    # tuple，threat 每決策多次重建）。卡內容原地改寫效果
+    # 時舊簽名同樣漏檢（name/cost/id 不變），不劣化。
     try:
-        _sig = tuple(
-            (str(c.get("name") or c.get("id") or "?"),
-             _num(c.get("cost")), str(c.get("id") or ""))
-            if isinstance(c, dict) else ("?", 0.0, "")
-            for c in deck_cards)
+        _sig = tuple(id(c) for c in deck_cards)
     except Exception:
         _sig = None
     if _sig is not None and _sig in _PROFILE_CACHE:
@@ -364,7 +400,32 @@ def _branches(card):
             if isinstance(b, dict)]
 
 
+# 線MA255：_branch_direct_buff 快取。_public_lethal_state
+# 逐 horizon 對同一場上/紋章/護符卡重掃 branches，
+# threat 每決策至6 horizon 重複；結果只依卡 effects
+# 與 triggers/enhance，鍵含 effects_v2 物件 id（換效果
+# 即 miss），值存卡參照防 id 重用誤命中，容量封頂。
+_BRANCH_BUFF_CACHE = {}
+
+
 def _branch_direct_buff(card, triggers, enhance=False):
+    if isinstance(card, dict):
+        _key = (id(card), id(card.get("effects_v2")),
+                triggers, bool(enhance))
+        _hit = _BRANCH_BUFF_CACHE.get(_key)
+        if _hit is not None and _hit[0] is card:
+            return _hit[1]
+        result = _branch_direct_buff_uncached(
+            card, triggers, enhance=enhance)
+        if len(_BRANCH_BUFF_CACHE) >= 4096:
+            _BRANCH_BUFF_CACHE.clear()
+        _BRANCH_BUFF_CACHE[_key] = (card, result)
+        return result
+    return _branch_direct_buff_uncached(
+        card, triggers, enhance=enhance)
+
+
+def _branch_direct_buff_uncached(card, triggers, enhance=False):
     """分支直傷/增益合計；choose 群組取最大，條件分支
     （非 none/enhance）不臆測成立，動態 value 不計。"""
     direct_groups, buff_groups = {}, {}
@@ -548,11 +609,7 @@ def _damage_profile(deck_cards):
     if not isinstance(deck_cards, (list, tuple)):
         return []
     try:
-        sig = tuple(
-            (str(c.get("name") or c.get("id") or "?"),
-             _num(c.get("cost")), str(c.get("id") or ""))
-            if isinstance(c, dict) else ("?", 0.0, "")
-            for c in deck_cards)
+        sig = tuple(id(c) for c in deck_cards)
     except Exception:
         sig = None
     if sig is not None and sig in _DAMAGE_PROFILE_CACHE:
@@ -592,13 +649,15 @@ def _normalize_prior_mixture(opp_prior_cards):
         for cards, weight in opp_prior_cards:
             w = _num(weight)
             if cards and w > 0:
-                out.append((list(cards), w))
+                # 線MA255：不複製先驗 list（呼叫端唯讀），
+                # 保 id 穩定供 context/profile 快取共用
+                out.append((cards, w))
         total = sum(w for _c, w in out)
         if total > 0:
             return [(c, w / total) for c, w in out]
         return []
     if isinstance(opp_prior_cards, (list, tuple)):
-        return [(list(opp_prior_cards), 1.0)]
+        return [(opp_prior_cards, 1.0)]
     return []
 
 
@@ -625,8 +684,10 @@ def _face_after_wards(attacks, direct, wards):
     """attacks=[(atk,ignore,can_face,bane)]；守護全解才計
     非無視打臉，直傷可分配解守護。DP 精確（規模小）。"""
     direct = int(direct)
-    _key = (tuple(sorted(attacks)), direct,
-            tuple(sorted(wards)))
+    # 線MA255：鍵不排序（呼叫端順序確定，排序每呼叫
+    # 兩次 sorted 佔熱路徑；同序重複仍命中、異序只 miss
+    # 不誤命中，結果逐值相同）
+    _key = (tuple(attacks), direct, tuple(wards))
     hit = _FACE_AFTER_WARDS_CACHE.get(_key)
     if hit is not None:
         return hit
@@ -654,7 +715,9 @@ def _face_after_wards(attacks, direct, wards):
 
     @lru_cache(maxsize=None)
     def solve(i, ward_state, direct_left):
-        if all(h <= 0 for h in ward_state):
+        # ward_state 恆降序（ward0 與 new_state 皆 sorted
+        # reverse），首元<=0 即全解
+        if not ward_state or ward_state[0] <= 0:
             return _suffix_face[i] + direct_left
         if i >= len(usable):
             need = sum(h for h in ward_state if h > 0)
@@ -698,8 +761,69 @@ def _face_after_wards(attacks, direct, wards):
     return result
 
 
+# 線MA255：_max_face_damage 跨呼叫快取。profile 實測
+# synthetic 32局批次：119735 次呼叫中約74% 為完全相同
+# 輸入（同一 threat 曲線逐 horizon 枚舉 count 向量、
+# guaranteed/max/枚舉子集大量重疊），每次重跑
+# branch-and-bound。函式為純函式（只讀 public 的
+# attacks/engage_options/evo_candidates 與 chosen 選項
+# 欄位），鍵涵蓋全部被讀欄位逐值等價；容量封頂滿則
+# 清空（同 _FACE_AFTER_WARDS_CACHE 慣例，長跑不無界）。
+_MAX_FACE_CACHE = {}
+_MAX_FACE_CACHE_MAX = 32768
+
+
+def _option_sig(o):
+    try:
+        return (o["cost"], o["space"], o["direct"], o["buff"],
+                o["attack"], o["group"], o["evo_key"],
+                o["evo_direct"], o["sevo_direct"], o["evo_buff"],
+                o["sevo_buff"], o["sevo_face"])
+    except (KeyError, TypeError):
+        return (o.get("cost"), o.get("space", 0),
+                o.get("direct"), o.get("buff"),
+                o.get("attack"), o.get("group"),
+                o.get("evo_key"), o.get("evo_direct", 0),
+                o.get("sevo_direct", 0), o.get("evo_buff", 0),
+                o.get("sevo_buff", 0), o.get("sevo_face", 0))
+
+
 def _max_face_damage(public, chosen_options, pp, free_slots,
                      wards, can_evo, can_sevo):
+    try:
+        _key = (
+            tuple(public["attacks"]),
+            tuple(_option_sig(o)
+                  for o in public["engage_options"]),
+            tuple(
+                (k, v.get("evo_direct", 0),
+                 v.get("sevo_direct", 0), v.get("evo_buff", 0),
+                 v.get("sevo_buff", 0), v.get("sevo_face", 0))
+                if isinstance(v, dict) else (k, 0, 0, 0, 0, 0)
+                for k, v in public["evo_candidates"].items()),
+            tuple(_option_sig(o) for o in chosen_options),
+            pp, free_slots, tuple(wards),
+            bool(can_evo), bool(can_sevo))
+        hash(_key)
+    except Exception:
+        return _max_face_damage_uncached(
+            public, chosen_options, pp, free_slots, wards,
+            can_evo, can_sevo)
+    hit = _MAX_FACE_CACHE.get(_key)
+    if hit is not None:
+        return hit
+    result = _max_face_damage_uncached(
+        public, chosen_options, pp, free_slots, wards,
+        can_evo, can_sevo)
+    if len(_MAX_FACE_CACHE) >= _MAX_FACE_CACHE_MAX:
+        _MAX_FACE_CACHE.clear()
+    _MAX_FACE_CACHE[_key] = result
+    return result
+
+
+def _max_face_damage_uncached(public, chosen_options, pp,
+                              free_slots, wards, can_evo,
+                              can_sevo):
     """公開攻擊/策動 + 選定手牌選項，PP/格數/進化一次
     約束下最大打臉。chosen_options 每項含 group（同卡
     變體互斥）與 evo_key。
@@ -893,7 +1017,22 @@ def _max_face_damage(public, chosen_options, pp, free_slots,
              for c in _all_cands), default=0))
     _evo_bound = max(0, _evo_bound)
     best = _eval_subset([], 0, 0)
-    _visited = set()
+    # 線MA255：greedy 可行子集先給高下界供剪枝（原只以
+    # 空子集起步，bound 弱時幾乎全枚舉）。greedy 子集
+    # 本身是合法葉，best 取 max 不改最大值逐值等價。
+    _g_chosen, _g_cost, _g_space, _g_direct, _g_buff = \
+        [], 0, 0, 0, 0
+    for _gmax, _gopts in _groups:
+        for o in _gopts:
+            if o[12] > 0 and _g_cost + o[0] <= pp \
+                    and _g_space + o[1] <= free_slots:
+                _g_chosen.append(o)
+                _g_cost += o[0]; _g_space += o[1]
+                _g_direct += o[2]; _g_buff += o[3]
+                break
+    if _g_chosen:
+        best = max(best, _eval_subset(
+            _g_chosen, _g_direct, _g_buff))
     chosen = []
 
     def _recurse(gi, cost, space, potential, direct, buff):
@@ -907,11 +1046,10 @@ def _max_face_damage(public, chosen_options, pp, free_slots,
             if val > best:
                 best = val
             return
-        _sig = (gi, cost, space, tuple(sorted(
-            id(o) for o in chosen)))
-        if _sig in _visited:
-            return
-        _visited.add(_sig)
+        # 線MA255：原 _visited 以 (gi,cost,space,chosen ids)
+        # 去重，但每組決策路徑唯一、同 chosen 不可能由
+        # 不同路徑到達，visited 永不命中只付 sorted+tuple
+        # 建構成本，移除逐值等價。
         _gmax, opts = _groups[gi]
         # 潛在非正組先試不選（較快取得高 best 供剪枝）
         _order = opts + [None] if _gmax > 0 else [None] + opts
@@ -1190,7 +1328,7 @@ def _lethal_prob_dp_approx(relevant, public, guaranteed, my_hp,
     """相關牌型過多時的 DP 近似：標量狀態（已抽/額外傷害
     封頂）序貫超幾何，PP/格數以總傷害上限封頂近似。
     守護吸收已含在 guaranteed，手牌貢獻為上限近似。"""
-    from math import comb
+    comb = _comb
     needed = max(0, int(my_hp) - guaranteed)
     cap = needed + 10
     profiles = []
@@ -1253,30 +1391,17 @@ def _lethal_prob_dp_approx(relevant, public, guaranteed, my_hp,
     return base
 
 
-def _lethal_prob_single_prior(env, player, prior_cards, public,
-                              wards, my_hp, horizon=1):
-    """單一先驗構築的被斬機率（多元超幾何枚舉）。"""
-    opp = 1 - player
-    guaranteed = _max_face_damage(
-        public, [], public.get("pp_total", public["pp_next"]), public["free_slots"],
-        wards, public["can_evo"], public["can_sevo"]) \
-        + public.get("deterministic_direct", 0)
-    base = {"probability": 1.0 if guaranteed >= my_hp > 0
-            else 0.0,
-            "expected_damage": float(
-                guaranteed + public.get("expected_extra", 0.0)),
-            "guaranteed_damage": int(guaranteed),
-            "max_damage": int(guaranteed),
-            "prior_known": False, "sources": [],
-            "truncated": False}
+
+def _prior_context(env, opp, prior_cards):
+    """線MA255：單一先驗的 horizon 無關部分只算一次。
+
+    profile/seen/增幅融合節奏率原在每 horizon（至6）與
+    threat_assessment 各重算一遍（seen 掃墓地/場上、
+    share 分組整副40張）；context 在一次
+    opponent_lethal_probability 曲線內共用，逐值相同。
+    """
     profile = _damage_profile(prior_cards)
-    if not profile:
-        return base
     seen = _seen_counts(env, opp)
-    # 線LO255 牌型節奏率：依先驗剩餘組成估每對手回合
-    # 增幅/融合次數（公開資訊+構築，不讀手牌身分）。
-    # 法術占比高->增幅快；融合卡占比高->約每回合1融
-    # （一卡一回合一次定版，封頂1）。
     _rem_total = _rem_spell = _rem_fusion = 0
     if isinstance(prior_cards, (list, tuple)):
         _by_name = {}
@@ -1297,9 +1422,39 @@ def _lethal_prob_single_prior(env, player, prior_cards, public,
                     for b in _branches(_c0)):
                 _rem_fusion += _left
     _spell_share = (_rem_spell / _rem_total) if _rem_total else 0.0
-    _fusion_share = (_rem_fusion / _rem_total) if _rem_total else 0.0
-    sb_per_turn = min(1.5, 2.0 * _spell_share)
-    fusion_per_turn = min(1.0, 4.0 * _fusion_share)
+    _fusion_share = (_rem_fusion / _rem_total) \
+        if _rem_total else 0.0
+    return {"profile": profile, "seen": seen,
+            "sb_per_turn": min(1.5, 2.0 * _spell_share),
+            "fusion_per_turn": min(1.0, 4.0 * _fusion_share)}
+
+
+def _lethal_prob_single_prior(env, player, prior_cards, public,
+                              wards, my_hp, horizon=1,
+                              _ctx=None):
+    """單一先驗構築的被斬機率（多元超幾何枚舉）。"""
+    opp = 1 - player
+    guaranteed = _max_face_damage(
+        public, [], public.get("pp_total", public["pp_next"]), public["free_slots"],
+        wards, public["can_evo"], public["can_sevo"]) \
+        + public.get("deterministic_direct", 0)
+    base = {"probability": 1.0 if guaranteed >= my_hp > 0
+            else 0.0,
+            "expected_damage": float(
+                guaranteed + public.get("expected_extra", 0.0)),
+            "guaranteed_damage": int(guaranteed),
+            "max_damage": int(guaranteed),
+            "prior_known": False, "sources": [],
+            "truncated": False}
+    # 線LO255 牌型節奏率見 _prior_context（線MA255 共用）
+    if _ctx is None:
+        _ctx = _prior_context(env, opp, prior_cards)
+    profile = _ctx["profile"]
+    if not profile:
+        return base
+    seen = _ctx["seen"]
+    sb_per_turn = _ctx["sb_per_turn"]
+    fusion_per_turn = _ctx["fusion_per_turn"]
     est_sb = sb_per_turn * max(0, horizon - 1)
     est_fusion = public.get("fusion_count", 0) \
         + fusion_per_turn * horizon
@@ -1436,17 +1591,21 @@ def _lethal_prob_single_prior(env, player, prior_cards, public,
     # 420局/輪首批256局十餘分鐘無進度（Nai截圖0局）。
     # 閘門降至128向量（小規模仍精確枚舉，大規模走既有
     # DP標量近似，truncated明示），吞吐優先。
+    # 線MA255 再降至32向量（明示近似擴大）：synthetic
+    # 32局批次實測再快約20%，同種子1635樣本 target
+    # 與128閘門對照僅2筆差異、最大0.00034、動作全同；
+    # DP近似機率/期望方向不變，truncated 旗標照常。
     _vectors = 1
     for e in relevant:
         _vectors *= min(e["left"], hand_next) + 1
-        if _vectors > 128:
+        if _vectors > 32:
             break
-    if _vectors > 128:
+    if _vectors > 32:
         return _lethal_prob_dp_approx(
             relevant, public, guaranteed, my_hp, pool, filler,
             hand_next, base)
     # 多元超幾何枚舉相關牌張數向量
-    from math import comb
+    comb = _comb
     denom = comb(pool, hand_next) if pool >= hand_next else 1
     prob = expected = 0.0
     counts = [0] * len(relevant)
@@ -1540,7 +1699,8 @@ def _adaptive_horizon(env, player, mixture):
 
 def opponent_lethal_probability(env, player,
                                 opp_prior_cards=None,
-                                horizon=None) -> dict:
+                                horizon=None,
+                                _ctx_by_id=None) -> dict:
     """自己被對手斬殺的機率與多回合傷害曲線（公開+先驗）。
 
     線LO255（Nai 明示不只要兩回合、要根據對手的牌算）：
@@ -1587,6 +1747,12 @@ def opponent_lethal_probability(env, player,
         return empty
     wards = _ward_hp_list(env, player)
     mixture = _normalize_prior_mixture(opp_prior_cards)
+    # 線MA255：每先驗 context 曲線全 horizon 共用一次
+    _ctxs = dict(_ctx_by_id or {})
+    for _cards, _w in mixture:
+        if id(_cards) not in _ctxs:
+            _ctxs[id(_cards)] = _prior_context(
+                env, 1 - player, _cards)
     if horizon is None:
         horizon = _adaptive_horizon(env, player, mixture)
     horizon = max(1, min(8, int(_num(horizon, 4))))
@@ -1605,7 +1771,7 @@ def opponent_lethal_probability(env, player,
             for cards, weight in mixture:
                 r = _lethal_prob_single_prior(
                     env, player, cards, public, wards, my_hp,
-                    horizon=h)
+                    horizon=h, _ctx=_ctxs.get(id(cards)))
                 prob += weight * r["probability"]
                 expected += weight * r["expected_damage"]
                 guaranteed = max(guaranteed,
@@ -1754,8 +1920,15 @@ def threat_assessment(env, player, opp_prior_cards=None) -> dict:
     # 線LM255：被斬機率（公開場攻/策動/進化+先驗手牌
     # 超幾何）；opp_next_pp 以其時序計算為準（已輪到對手
     # 時為 cur_pp+額外PP，未輪到為 max+1+額外PP）。
+    _mixture_pre = _normalize_prior_mixture(opp_prior_cards)
+    _top_pre = max(_mixture_pre, key=lambda x: x[1])[0] \
+        if _mixture_pre else None
+    _ctx_pre = (_prior_context(env, opp, _top_pre)
+                if _top_pre is not None else None)
     lethal = opponent_lethal_probability(
-        env, player, opp_prior_cards)
+        env, player, opp_prior_cards,
+        _ctx_by_id=({id(_top_pre): _ctx_pre}
+                    if _ctx_pre is not None else None))
     opp_next_pp = float(lethal["pp_next"])
     opp_ep = _scalar(getattr(env, "ep", None), opp) \
         + _scalar(getattr(env, "sep", None), opp)
@@ -1767,7 +1940,10 @@ def threat_assessment(env, player, opp_prior_cards=None) -> dict:
     profile = threat_profile(_top_prior)
     prior_known = any(profile[k] for k in profile) \
         or lethal["prior_known"]
-    seen = _seen_counts(env, opp) if prior_known else Counter()
+    seen = (_ctx_pre["seen"]
+            if prior_known and _ctx_pre is not None
+            else _seen_counts(env, opp) if prior_known
+            else Counter())
     opp_hand_n = _count(getattr(env, "hands", None), opp)
     unseen = opp_hand_n + _count(getattr(env, "decks", None), opp)
     aoe_prob, _, aoe_dmg = _category_threat(

@@ -93,7 +93,7 @@ class TestLineLZ255(unittest.TestCase):
                             "sv_ai_v2")
         om = open(os.path.join(root, "opponent_model.py"),
                   encoding="utf-8").read()
-        self.assertIn("_vectors > 128", om)
+        self.assertIn("_vectors > 32", om)  # 線MA255 再降閘門
         self.assertNotIn("_vectors > 4000", om)
         src = open(os.path.join(root, "shared_model.py"),
                    encoding="utf-8").read()
