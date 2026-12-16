@@ -1123,6 +1123,111 @@ def mask_wasteful_fusions(env, actor, legal_mask):
     return m
 
 
+def _evolution_has_effect(env, actor, follower, super_evo):
+    """進化是否帶即時效果/形態關鍵字/監視觸發（保守判定）。
+
+    任一不確定或有效果即回 True 不遮罩：本體 evolve/
+    super_evolve 分支、sevo_face、evo_keywords/evo_* 旗標，
+    或自己場上/手牌/紋章有 ally_(super_)evolved 監視。
+    """
+    try:
+        card = getattr(follower, "card_data", None) or {}
+        if super_evo and getattr(follower, "sevo_face", 0):
+            return True
+        v2 = card.get("effects_v2") or {}
+        if not isinstance(v2, dict):
+            return True
+        triggers = {"evolve", "super_evolve"} if super_evo \
+            else {"evolve"}
+        if any(isinstance(br, dict)
+               and br.get("trigger") in triggers
+               for br in (v2.get("branches") or [])):
+            return True
+        if v2.get("evo_keywords"):
+            return True
+        if any(v2.get("evo_" + flag) for flag in (
+                "untargetable", "immune_damage", "cannot_attack",
+                "double_attack", "cannot_be_attacked",
+                "cannot_be_destroyed_by_effects",
+                "must_be_targeted", "light_rune")):
+            return True
+        watch = {"ally_evolved", "ally_super_evolved",
+                 "hand_ally_evolved", "hand_ally_super_evolved"}
+        zones = []
+        zones.extend(getattr(env.boards[actor], "__iter__", lambda: [])())
+        for item in zones:
+            data = getattr(item, "card_data", None) or {}
+            branches = ((data.get("effects_v2") or {})
+                        .get("branches") or [])
+            if any(isinstance(br, dict)
+                   and br.get("trigger") in watch
+                   for br in branches):
+                return True
+        for card2 in list(env.hands[actor]) + list(
+                getattr(env, "emblems", [[], []])[actor]):
+            if not isinstance(card2, dict):
+                continue
+            branches = ((card2.get("effects_v2") or {})
+                        .get("branches") or [])
+            if any(isinstance(br, dict)
+                   and br.get("trigger") in watch
+                   for br in branches):
+                return True
+    except Exception:
+        return True
+    return False
+
+
+def wasteful_evolution_actions(env, actor, legal_mask):
+    """攻擊完才進化/超進化的浪費動作（Nai 截圖：5/5 攻完
+    才超進化，+3 攻/追擊/當回合免疫全浪費，只剩身材）。
+
+    根因：meaningful 不含進化、EP/SEP 無資源價格、老師
+    一步前瞻只計身材不計進化點，攻完進化恆正分被蒸餾。
+    窄遮罩：目標本回合已無攻擊次數（或 cannot_attack）、
+    無進化效果/形態關鍵字/監視、非守護（守護身材有
+    防守價值保留）者。未攻擊/召喚回合進化給突進者、
+    有效果者一律不遮；損壞輸入回空不捏造。"""
+    try:
+        actor = int(actor)
+        m = np.asarray(legal_mask, dtype=np.float64).reshape(-1)
+        board = list(env.boards[actor])
+    except Exception:
+        return []
+    out = []
+    for base, super_evo in ((117, False), (122, True)):
+        for i, follower in enumerate(board[:5]):
+            a = base + i
+            if a >= len(m) or m[a] <= 0:
+                continue
+            try:
+                exhausted = (
+                    int(getattr(follower, "attacks_used", 0) or 0)
+                    >= int(getattr(follower, "attack_count", 1) or 1)
+                    or bool(getattr(follower, "cannot_attack", False)))
+            except Exception:
+                continue
+            if not exhausted:
+                continue
+            if getattr(follower, "ward", False):
+                continue
+            if _evolution_has_effect(env, actor, follower, super_evo):
+                continue
+            out.append(a)
+    return out
+
+
+def mask_wasteful_evolutions(env, actor, legal_mask):
+    """回傳遮罩浪費進化後的 mask 複本（不改輸入）。"""
+    try:
+        m = np.asarray(legal_mask, dtype=np.float64).copy()
+    except Exception:
+        return legal_mask
+    for a in wasteful_evolution_actions(env, actor, m):
+        m[a] = 0.0
+    return m
+
+
 def pass_sample_flags(pi, act):
     """buffer 樣本空過標記（純函式）：回 (有牌空過, 有攻空過)
     bool 陣列。pi 支撐=合法集（training_pi masked），act=158
@@ -1410,7 +1515,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "search_distill_queries":0,"search_distill_applied":0,
                "search_distill_changed":0,"search_distill_failed":0,
                "search_distill_sims":0,"search_distill_ms":0.0,
-               "fusion_actions":0,"wasteful_fusions_masked":0,
+               "fusion_actions":0,"wasteful_fusions_masked":0,"wasteful_evolutions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
                "osfp_games":0,"osfp_historical_decisions":0,
                "decisions":0,"first_decisions":0,"second_decisions":0,"extra_pp_actions":0,"extra_pp_end_unused":0,"guard":guard,"total_steps":total_steps}
@@ -1646,6 +1751,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 mask[_wasteful] = 0.0
                 metrics["wasteful_fusions_masked"] = metrics.get(
                     "wasteful_fusions_masked", 0) + len(_wasteful)
+            _wasteful_evo = wasteful_evolution_actions(
+                env, actor, mask)
+            if _wasteful_evo:
+                mask = mask.copy()
+                mask[_wasteful_evo] = 0.0
+                metrics["wasteful_evolutions_masked"] = metrics.get(
+                    "wasteful_evolutions_masked", 0) + len(_wasteful_evo)
             # 線LS255：meaningful 每決策只算一次供搜尋/
             # 空過/懲罰共用（mask 此後不變，融合不算
             # meaningful 故浪費融合遮罩不影響此清單）
@@ -2100,6 +2212,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "fusion_actions": metrics.get("fusion_actions",0),
            "wasteful_fusions_masked": metrics.get(
                "wasteful_fusions_masked",0),
+           "wasteful_evolutions_masked": metrics.get(
+               "wasteful_evolutions_masked",0),
            "fusion_adjust_avg": round(
                metrics.get("fusion_adjust_sum",0.0)
                / metrics["fusion_adjust_n"],5)
@@ -2202,8 +2316,9 @@ def make_model_greedy_policy(db, evaluator,
         except Exception:
             pass
         mask = np.asarray(env.get_legal_mask())
-        mask = mask_wasteful_fusions(
-            env, player, np.asarray(env.get_legal_mask()))
+        mask = mask_wasteful_evolutions(
+            env, player, mask_wasteful_fusions(
+                env, player, np.asarray(env.get_legal_mask())))
         logits, _ = evaluator([env.encode_structured_state(db)])
         return choose_model_action(
             logits[0], mask,
