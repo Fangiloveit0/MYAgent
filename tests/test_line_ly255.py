@@ -277,7 +277,7 @@ class UiWiringTest(unittest.TestCase):
         src = (ROOT / "sv_ai_v2" / "control_panel.py").read_text(
             encoding="utf-8")
         self.assertIn('"只清CR（保留模型/buffer）"', src)
-        self.assertIn("button_row.addWidget("
+        self.assertIn("danger_row.addWidget("
                       "self.sandbox_reset_cr_btn)", src)
         self.assertIn("reset_cr_only(base_dir=self.base_dir,",
                       src)

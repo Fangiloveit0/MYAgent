@@ -38,7 +38,8 @@ class TestSanitizeSandboxParams(unittest.TestCase):
         raw = {"hours": "12.5", "games_per_agent": "4",
                "agents_per_class": "20", "workers": "8",
                "policy": "貪婪",
-               "sandbox_mode": "主流專用（僅14套主流）"}
+               "sandbox_mode": "主流專用（僅14套主流）",
+               "copies_per_deck": "15"}
         self.assertEqual(cp.sanitize_sandbox_params(raw), raw)
 
     def test_invalid_fields_fall_back_individually(self):
@@ -98,7 +99,8 @@ class TestSandboxParamsPersistence(unittest.TestCase):
             "hours": "12", "games_per_agent": "4",
             "agents_per_class": "20", "workers": "8",
             "policy": "貪婪",
-            "sandbox_mode": "一般（主流+變體演化）"})
+            "sandbox_mode": "一般（主流+變體演化）",
+            "copies_per_deck": "10"})
 
     def test_load_defaults_when_nothing_saved(self):
         self.assertEqual(self.panel._load_sandbox_params(),

@@ -303,6 +303,8 @@ QLabel#titleLabel { font-size:24px; font-weight:700; color:#1c1c1e; }
 QLabel#summaryLabel { color:#636366; font-size:14px; }
 QLabel#sectionLabel { font-size:16px; font-weight:700; color:#1c1c1e; }
 QLabel#hintLabel { color:#636366; font-size:14px; }
+QLabel#dangerLabel { color:#b3261e; font-size:15px; font-weight:700; }
+QPushButton#dangerButton { color:#b3261e; border:1px solid #e5a09c; }
 QLabel#updateLabel { color:#636366; font-size:14px; }
 QLabel#workflowLabel { color:#007aff; font-size:15px; font-weight:600; }
 QTabWidget::pane { background:#ffffff; border:1px solid #e5e5ea;
@@ -462,6 +464,10 @@ SANDBOX_CHAMPIONS_MIN_HEIGHT = 320
 SANDBOX_PIE_MIN_HEIGHT = 260
 SANDBOX_AGENTS_PER_CLASS_DEFAULT = 10
 SANDBOX_AGENTS_PER_CLASS_RANGE = (1, 100)  # Step69 上限 100/職業
+# 線MB255：主流專用每套相同副本數下拉（原每職業名額分套
+# 致單套職業副本過多偏科）；預設10x14套=140名
+SANDBOX_COPIES_PER_DECK_OPTIONS = (1, 2, 5, 10, 15, 20, 25, 50)
+SANDBOX_COPIES_PER_DECK_DEFAULT = 10
 SANDBOX_AUTO_REFRESH_SEC = 5.0  # Step66 推演中自動刷新排行榜間隔
 SANDBOX_CR_PIE_THRESHOLD = 1800
 # 線KS255：回放文字框自動適高。logBox 14px 微軟正黑體行高約
@@ -2174,7 +2180,8 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
                          model_batch_size=None,
                          progress_callback=None,
                          weights_path=None,
-                         sandbox_mode="general") -> dict:
+                         sandbox_mode="general",
+                         copies_per_deck=None) -> dict:
     """天梯沙盒（Step59/64/66）：每職業 AI 數量與同時
     打牌 worker 數可調整、CR 配對。
 
@@ -2185,8 +2192,11 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
     卡池，否則 ladder_sandbox 自行載入。
     """
     from ladder_sandbox import (parse_agents_per_class,
+                                parse_copies_per_deck,
                                 parse_sandbox_mode, run_sandbox)
     agents_per_class = parse_agents_per_class(agents_per_class)
+    if copies_per_deck is not None:
+        copies_per_deck = parse_copies_per_deck(copies_per_deck)
     sandbox_mode = parse_sandbox_mode(sandbox_mode)
     workers = parse_workers(workers)
     db = getattr(manager, "db", None) if manager is not None else None
@@ -2199,7 +2209,8 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
         workers=workers, policy_mode=policy_mode,
         model_batch_size=model_batch_size,
         progress_callback=progress_callback,
-        weights_path=weights_path, sandbox_mode=sandbox_mode)
+        weights_path=weights_path, sandbox_mode=sandbox_mode,
+        copies_per_deck=copies_per_deck)
 
 def run_sandbox_showcase(manager=None, base_dir=None,
                          seed=None, policy_mode="model",
@@ -2251,6 +2262,8 @@ def load_sandbox_leaderboard(base_dir=None,
                     sandbox_mode_label(sandbox_mode),
                 "agents_per_class":
                     SANDBOX_AGENTS_PER_CLASS_DEFAULT,
+                "copies_per_deck":
+                    SANDBOX_COPIES_PER_DECK_DEFAULT,
                 "cr_distribution": distribution,
                 "cr_distribution_text":
                     format_cr_class_distribution(
@@ -2274,6 +2287,10 @@ def load_sandbox_leaderboard(base_dir=None,
                 state.get("agents_per_class"),
                 SANDBOX_AGENTS_PER_CLASS_DEFAULT)
             or SANDBOX_AGENTS_PER_CLASS_DEFAULT,
+            "copies_per_deck": _sandbox_ui_int(
+                state.get("copies_per_deck"),
+                SANDBOX_COPIES_PER_DECK_DEFAULT)
+            or SANDBOX_COPIES_PER_DECK_DEFAULT,
             "cr_distribution": distribution,
             "cr_distribution_text":
                 format_cr_class_distribution(
@@ -2712,6 +2729,7 @@ SANDBOX_PARAMS_DEFAULTS = {
     "workers": "自動",
     "policy": "模型（預設）",
     "sandbox_mode": "一般（主流+變體演化）",
+    "copies_per_deck": str(SANDBOX_COPIES_PER_DECK_DEFAULT),
 }
 
 SANDBOX_PARAMS_SETTINGS_PREFIX = "sandbox/params/"
@@ -2751,6 +2769,12 @@ def sanitize_sandbox_params(raw) -> dict:
         out["policy"] = "模型（預設）"
     elif policy in ("貪婪", "heuristic"):
         out["policy"] = "貪婪"
+    try:
+        copies = int(str(raw.get("copies_per_deck", "")).strip())
+        if copies in SANDBOX_COPIES_PER_DECK_OPTIONS:
+            out["copies_per_deck"] = str(copies)
+    except (TypeError, ValueError):
+        pass
     mode = str(raw.get("sandbox_mode") or "").strip()
     if mode in ("主流專用（僅14套主流）", "meta_only"):
         out["sandbox_mode"] = "主流專用（僅14套主流）"
@@ -2760,7 +2784,8 @@ def sanitize_sandbox_params(raw) -> dict:
 
 
 def sandbox_params_backup_payload(hours, games, agents, workers,
-                                  policy, workers_value=None,
+                                  policy, copies_per_deck=None,
+                                  workers_value=None,
                                   policy_value=None,
                                   timestamp=None) -> dict:
     """沙盒參數重設備份 payload（純函式）。
@@ -2779,6 +2804,8 @@ def sandbox_params_backup_payload(hours, games, agents, workers,
         "workers_value": workers_value,
         "policy": "" if policy is None else str(policy),
         "policy_value": policy_value,
+        "copies_per_deck": ("" if copies_per_deck is None
+                            else str(copies_per_deck)),
     }
 
 
@@ -5115,6 +5142,60 @@ class ControlPanel(QWidget):
                 else "general")
 
     @staticmethod
+    def _sandbox_copies_selector(initial=None):
+        """線MB255 每套副本數下拉（主流專用；每套拉齊
+        不偏科）。QComboBox 缺席退文字輸入。"""
+        try:
+            initial = int(str(initial).strip())
+        except (TypeError, ValueError):
+            initial = SANDBOX_COPIES_PER_DECK_DEFAULT
+        if initial not in SANDBOX_COPIES_PER_DECK_OPTIONS:
+            initial = SANDBOX_COPIES_PER_DECK_DEFAULT
+        if QComboBox is not None:
+            combo = QComboBox()
+            for copies in SANDBOX_COPIES_PER_DECK_OPTIONS:
+                label = f"每套 {copies} 副本（共 {copies * 14} 名）"
+                try:
+                    combo.addItem(label, copies)
+                except Exception:
+                    combo.addItem(label)
+            try:
+                combo.setCurrentIndex(
+                    SANDBOX_COPIES_PER_DECK_OPTIONS.index(initial))
+                combo.setToolTip(
+                    "主流專用：14套每套相同副本數，各套訓練量"
+                    "一致；一般模式用每職業 AI 數量")
+            except Exception:
+                pass
+            return combo
+        edit = QLineEdit()
+        edit.setText(str(initial))
+        edit.setPlaceholderText("每套副本數：1/2/5/10/15/20/25/50")
+        return edit
+
+    def _selected_copies_per_deck(self) -> int:
+        widget = getattr(self, "sandbox_copies_widget", None)
+        if widget is None:
+            return SANDBOX_COPIES_PER_DECK_DEFAULT
+        current_data = getattr(widget, "currentData", None)
+        if callable(current_data):
+            data = current_data()
+            if data in SANDBOX_COPIES_PER_DECK_OPTIONS:
+                return int(data)
+        text = ""
+        current_text = getattr(widget, "currentText", None)
+        if callable(current_text) and current_text():
+            text = str(current_text())
+        elif hasattr(widget, "text"):
+            text = str(widget.text() or "")
+        import re as _re
+        match = _re.search(r"(\d+)", text)
+        if match and int(match.group(1)) in \
+                SANDBOX_COPIES_PER_DECK_OPTIONS:
+            return int(match.group(1))
+        return SANDBOX_COPIES_PER_DECK_DEFAULT
+
+    @staticmethod
     def _sandbox_leaderboard_view_selector():
         """線KU255 排行榜檢視：按套牌彙總/副本明細切換。
 
@@ -5408,6 +5489,10 @@ class ControlPanel(QWidget):
             "sandbox_mode": _selector(getattr(
                 self, "sandbox_mode_widget", None),
                 "一般（主流+變體演化）"),
+            "copies_per_deck": str(
+                self._selected_copies_per_deck()
+                if hasattr(self, "_selected_copies_per_deck")
+                else SANDBOX_COPIES_PER_DECK_DEFAULT),
         }
 
     def _save_sandbox_params(self, params=None):
@@ -7008,29 +7093,13 @@ class ControlPanel(QWidget):
             header_layout.setContentsMargins(12, 10, 12, 10)
         except Exception:
             pass
+        # 線MB255 第6頁整合：說明縮短、分區標題、危險區隔
         hint = QLabel(
-            "天梯沙盒：每職業 AI 數量可調整（預設 10 名、"
-            "範圍 1-100），各拿一套主流代表/變體構築（不足者"
-            "交叉/突變新變體補滿；資料庫已匯入與使用中牌組"
-            "亦納入名單，使用中優先保留），依 CR 接近程度配對如"
-            "真實天梯，勝負 Elo 增減分（CR 最高 2400，1650 起"
-            "分段壓縮：分越高贏加分越少、輸扣分越多）；CR 跌"
-            "破 1500 且打滿 "
-            "30 局者自動淘汰，並自動填補新 AI 維持設定名額。"
-            "睡覺時整夜運行，醒來看排行榜、冠軍構築與最終 "
-            "CR>1800 職業分布。預設以與針對性訓練相同的"
-            "模型批次推演（同一 AI，無權重時降級貪婪並在 "
-            "log 明示），對局樣本回饋訓練。同時打牌 worker "
-            "數可選自動/1/2/4/8（模型模式映射批次併發局數）。"
-            "啟動前請把 Windows "
-            "電源改為「永不睡眠」；與睡眠持續訓練擇一"
-            "啟動，避免 CPU 互搶。CR/勝率為自我對局相對"
-            "指標，非實戰。訓練環境可選一般（主流+變體"
-            "演化淘汰）或主流專用（14套主流每套多副本對打、"
-            "每職業名額分給各套作副本，如20名共140名、"
-            "無變體生成/無淘汰、獨立狀態檔不污染一般族群，"
-            "樣本照入 buffer；兩種模型強弱用第5頁固定 "
-            "seed 評估比對）。")
+            "天梯沙盒：AI 依 CR 配對自我對局，樣本回饋訓練。"
+            "主流專用＝14套每套相同副本數（各套訓練量一致"
+            "不偏科、無變體/無淘汰）；一般＝主流+變體演化淘汰。"
+            "啟動前 Windows 電源設「永不睡眠」；CR/勝率為"
+            "自我對局相對指標，非實戰。")
         hint.setObjectName("hintLabel")
         try:
             hint.setWordWrap(True)
@@ -7039,6 +7108,16 @@ class ControlPanel(QWidget):
         header_layout.addWidget(hint)
         # 線AV254：還原上次保存的沙盒參數（無保存用預設）
         _saved_params = self._load_sandbox_params()
+        def _section(text):
+            label = QLabel(text)
+            label.setObjectName("sectionLabel")
+            try:
+                label.setWordWrap(True)
+            except Exception:
+                pass
+            header_layout.addWidget(label)
+            return label
+        _section("① 訓練設定")
         control_row = QHBoxLayout()
         control_row.setSpacing(8)
         def _compact(widget, width):
@@ -7068,7 +7147,7 @@ class ControlPanel(QWidget):
             _saved_params["games_per_agent"])
         self.sandbox_games_edit.setPlaceholderText("預設 6")
         control_row.addWidget(_compact(self.sandbox_games_edit, 80))
-        agents_label = QLabel("每職業 AI 數量")
+        agents_label = QLabel("每職業 AI（一般）")
         agents_label.setObjectName("hintLabel")
         control_row.addWidget(agents_label)
         self.sandbox_agents_edit = QLineEdit()
@@ -7099,7 +7178,7 @@ class ControlPanel(QWidget):
         try:
             self.sandbox_mode_widget.setToolTip(
                 "一般：主流+變體演化淘汰；主流專用：14套主流"
-                "每套多副本（每職業名額分給各套，如20名共140名）、"
+                "每套相同副本數（如每套10副本共140名）、"
                 "無變體/無淘汰、獨立狀態檔")
         except Exception:
             pass
@@ -7117,6 +7196,31 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         header_layout.addLayout(control_row)
+        copies_row = QHBoxLayout()
+        copies_row.setSpacing(8)
+        copies_label = QLabel("每套副本數（主流專用）")
+        copies_label.setObjectName("hintLabel")
+        copies_row.addWidget(copies_label)
+        self.sandbox_copies_widget = \
+            self._sandbox_copies_selector(
+                _saved_params.get("copies_per_deck"))
+        copies_row.addWidget(
+            _compact(self.sandbox_copies_widget, 240))
+        copies_hint = QLabel(
+            "14套拉齊：選10＝每套10副本共140名；"
+            "一般模式改用上方每職業 AI 數量")
+        copies_hint.setObjectName("hintLabel")
+        try:
+            copies_hint.setWordWrap(True)
+        except Exception:
+            pass
+        copies_row.addWidget(copies_hint)
+        try:
+            copies_row.addStretch(1)
+        except Exception:
+            pass
+        header_layout.addLayout(copies_row)
+        _section("② 訓練模型")
         # Step127：沙盒選要訓練的模型參數（運行中不可切換）
         sandbox_model_row = QHBoxLayout()
         sandbox_model_label = QLabel("訓練模型")
@@ -7143,18 +7247,16 @@ class ControlPanel(QWidget):
         sandbox_model_row.addWidget(self.sandbox_model_hint)
         header_layout.addLayout(sandbox_model_row)
         agents_hint = QLabel(
-            "每職業 AI 例如填 20 就是共 140 名、填 100 共 "
-            "700 名（7 職業，每輪每名 6 局共 2100 局），"
-            "調大補新 AI、調小保留高 CR；同時打牌 worker "
-            "「自動」依 CPU 偵測（保留 1 核），模型模式"
-            "映射批次併發 8-128 局吃 GPU，啟動/先跑"
-            "一輪時套用。")
+            "一般模式：每職業填20共140名、填100共700名，"
+            "調大補新AI、調小保留高CR。主流專用只看每套"
+            "副本數。worker「自動」依CPU偵測，啟動時套用。")
         agents_hint.setObjectName("hintLabel")
         try:
             agents_hint.setWordWrap(True)
         except Exception:
             pass
         header_layout.addWidget(agents_hint)
+        _section("③ 控制")
         button_row = QHBoxLayout()
         button_row.setSpacing(8)
         self.sandbox_btn = QPushButton("啟動天梯沙盒（睡眠運行）")
@@ -7176,6 +7278,18 @@ class ControlPanel(QWidget):
         self.sandbox_reset_params_btn.clicked.connect(
             self._on_reset_sandbox_params)
         button_row.addWidget(self.sandbox_reset_params_btn)
+        header_layout.addLayout(button_row)
+        # 線MB255：危險操作獨立一區，與執行按鈕區隔防誤按
+        danger_label = QLabel(
+            "危險區（會清資料，確認後才按）")
+        danger_label.setObjectName("dangerLabel")
+        try:
+            danger_label.setWordWrap(True)
+        except Exception:
+            pass
+        header_layout.addWidget(danger_label)
+        danger_row = QHBoxLayout()
+        danger_row.setSpacing(8)
         # 線LY255（Step309）：只清 CR 與舊重設按鈕並排常駐
         # 可見；舊按鈕會刪 buffer/回放/全部變體/兩模式狀態，
         # 只想清分數保留模型時按這顆（見 _on_reset_cr_only）
@@ -7190,7 +7304,7 @@ class ControlPanel(QWidget):
                 "回放與另一模式狀態（舊狀態先備份）")
         except Exception:
             pass
-        button_row.addWidget(self.sandbox_reset_cr_btn)
+        danger_row.addWidget(self.sandbox_reset_cr_btn)
         # Step122：重設 AI 牌組+清變體移到控制列常駐可見
         # （原在排行榜下方捲動區，Nai 截圖看不到）
         self.sandbox_reset_all_btn = QPushButton("重設AI牌組+清變體")
@@ -7203,8 +7317,17 @@ class ControlPanel(QWidget):
                 "構築與匯入牌組。只清分數請按「只清CR」")
         except Exception:
             pass
-        button_row.addWidget(self.sandbox_reset_all_btn)
-        header_layout.addLayout(button_row)
+        try:
+            self.sandbox_reset_all_btn.setObjectName("dangerButton")
+        except Exception:
+            pass
+        danger_row.addWidget(self.sandbox_reset_all_btn)
+        try:
+            danger_row.addStretch(1)
+        except Exception:
+            pass
+        header_layout.addLayout(danger_row)
+        _section("④ 進度")
         self.sandbox_summary_label = QLabel("尚無天梯沙盒紀錄")
         self.sandbox_summary_label.setObjectName("hintLabel")
         try:
@@ -7233,7 +7356,7 @@ class ControlPanel(QWidget):
         header.setLayout(header_layout)
         leaderboard_row = QHBoxLayout()
         leaderboard_row.setSpacing(8)
-        leaderboard_title = QLabel("排行榜（全部現役 AI，依 CR 排名）")
+        leaderboard_title = QLabel("⑤ 排行榜（全部現役 AI，依 CR 排名）")
         leaderboard_title.setObjectName("sectionLabel")
         try:
             leaderboard_title.setWordWrap(True)
@@ -7272,6 +7395,10 @@ class ControlPanel(QWidget):
             '<span style="background:#e1bee7">變體</span> '
             '<span style="background:#c8e6c9">生成/填補</span>')
         legend.setObjectName("hintLabel")
+        try:
+            legend.setWordWrap(True)
+        except Exception:
+            pass
         layout.addWidget(legend)
         self._build_sandbox_meta_selector(layout)
         self._build_sandbox_import_selector(layout)
@@ -7310,7 +7437,7 @@ class ControlPanel(QWidget):
             except Exception:
                 pass
         layout.addWidget(self.sandbox_table)
-        user_title = QLabel("★ 匯入牌組排名（金色）")
+        user_title = QLabel("⑤-1 ★ 匯入牌組排名（金色）")
         user_title.setObjectName("sectionLabel")
         self.sandbox_user_title = user_title
         layout.addWidget(user_title)
@@ -7328,7 +7455,7 @@ class ControlPanel(QWidget):
             "尚無匯入牌組排名資料（勾選匯入牌組並跑一輪後顯示）")
         self.sandbox_user_empty.setObjectName("hintLabel")
         layout.addWidget(self.sandbox_user_empty)
-        log_title = QLabel("推演紀錄（淘汰與填補）")
+        log_title = QLabel("⑤-2 推演紀錄（淘汰與填補）")
         log_title.setObjectName("sectionLabel")
         layout.addWidget(log_title)
         self.sandbox_log_box = self._result_box(
@@ -7350,7 +7477,7 @@ class ControlPanel(QWidget):
         btn_row.addWidget(self.sandbox_reset_btn)
         layout.addLayout(btn_row)
         # Step64 最終 CR>1800 職業圓餅圖 + 文字圖例
-        pie_title = QLabel("最終 CR>1800 職業分布（圓餅圖）")
+        pie_title = QLabel("⑤-3 最終 CR>1800 職業分布（圓餅圖）")
         pie_title.setObjectName("sectionLabel")
         layout.addWidget(pie_title)
         pie_row = QHBoxLayout()
@@ -7366,7 +7493,7 @@ class ControlPanel(QWidget):
         pie_row.addWidget(self.sandbox_pie_text_box)
         layout.addLayout(pie_row)
         # Step64 冠軍構築專用大框（不再塞進 log 被截斷）
-        champions_title = QLabel("各職業第 1 名構築")
+        champions_title = QLabel("⑤-4 各職業第 1 名構築")
         champions_title.setObjectName("sectionLabel")
         self.sandbox_champions_title = champions_title
         layout.addWidget(champions_title)
@@ -7381,6 +7508,13 @@ class ControlPanel(QWidget):
         layout.addWidget(self.sandbox_champions_box)
         # Step60 對局回放：選冠軍/精選對局逐步播放
         # Step62：展示改仿真實遊戲畫面版面，保留重要訊息
+        replay_title = QLabel("⑥ 回放（精選對局／現場推演）")
+        replay_title.setObjectName("sectionLabel")
+        try:
+            replay_title.setWordWrap(True)
+        except Exception:
+            pass
+        layout.addWidget(replay_title)
         replay_hint = QLabel(
             "對局展示：推演中預設不錄製、不一直產生資料；"
             "訓練/推演完按「現場推演一局」即時以排行榜"
@@ -7389,6 +7523,10 @@ class ControlPanel(QWidget):
             "場上從者與手牌（雙方手牌全公開的上帝視角，"
             "模擬對局非實戰）。")
         replay_hint.setObjectName("hintLabel")
+        try:
+            replay_hint.setWordWrap(True)
+        except Exception:
+            pass
         layout.addWidget(replay_hint)
         showcase_row = QHBoxLayout()
         self.sandbox_showcase_btn = QPushButton(
@@ -7617,7 +7755,7 @@ class ControlPanel(QWidget):
             REPLAY_DETAIL_BOX_MAX_HEIGHT)
         layout.addWidget(self.sandbox_replay_box)
         # Step112B：單局摘要＋回放統計、事件時間線（檢核用文字呈現）
-        summary_title = QLabel("單局摘要與回放統計")
+        summary_title = QLabel("⑥-1 單局摘要與回放統計")
         summary_title.setObjectName("sectionLabel")
         layout.addWidget(summary_title)
         self.sandbox_replay_summary_box = self._result_box(
@@ -7627,7 +7765,7 @@ class ControlPanel(QWidget):
             REPLAY_SUMMARY_BOX_MIN_HEIGHT,
             REPLAY_SUMMARY_BOX_MAX_HEIGHT)
         layout.addWidget(self.sandbox_replay_summary_box)
-        timeline_title = QLabel("事件時間線")
+        timeline_title = QLabel("⑥-2 事件時間線")
         timeline_title.setObjectName("sectionLabel")
         layout.addWidget(timeline_title)
         self.sandbox_replay_timeline_box = self._result_box(
@@ -8987,8 +9125,10 @@ class ControlPanel(QWidget):
                 f"第 {max(0, _sandbox_ui_int(state.get('round')))} 輪，"
                 f"累計 {max(0, _sandbox_ui_int(state.get('total_games')))} 局，"
                 f"現役 {len(rows)} 名 AI"
-                f"（每職業設定 {agents_per_class} 名），"
-                f"累計淘汰 {len(eliminated) if isinstance(eliminated, (list, tuple)) else 0} 名")
+                + (f"（每套 {info.get('copies_per_deck')} 副本拉齊），"
+                   if info.get("sandbox_mode") == "meta_only"
+                   else f"（每職業設定 {agents_per_class} 名），")
+                + f"累計淘汰 {len(eliminated) if isinstance(eliminated, (list, tuple)) else 0} 名")
         else:
             self.sandbox_summary_label.setText(
                 "尚無天梯沙盒紀錄（模式："
@@ -9046,16 +9186,16 @@ class ControlPanel(QWidget):
             try:
                 if view == "meta":
                     title.setText(
-                        "排行榜（主流專用：按套牌彙總，"
+                        "⑤ 排行榜（主流專用：按套牌彙總，"
                         "平均 CR 排名；雙擊展開副本）")
                 elif getattr(self, "_sandbox_detail_filter", None):
                     title.setText(
-                        "排行榜（副本明細："
+                        "⑤ 排行榜（副本明細："
                         + str(self._sandbox_detail_filter)
                         + "；切「副本明細」看全部）")
                 else:
                     title.setText(
-                        "排行榜（全部現役 AI，依 CR 排名）")
+                        "⑤ 排行榜（全部現役 AI，依 CR 排名）")
             except Exception:
                 pass
         try:
@@ -9082,17 +9222,17 @@ class ControlPanel(QWidget):
         if utitle is not None:
             try:
                 utitle.setText(
-                    "★ 匯入牌組排名（主流專用不納入匯入牌組）"
-                    if meta_only else "★ 匯入牌組排名（金色）")
+                    "⑤-1 ★ 匯入牌組排名（主流專用不納入匯入牌組）"
+                    if meta_only else "⑤-1 ★ 匯入牌組排名（金色）")
             except Exception:
                 pass
         ctitle = getattr(self, "sandbox_champions_title", None)
         if ctitle is not None:
             try:
                 ctitle.setText(
-                    "各職業第 1 名構築（主流專用：僅14套主流，"
+                    "⑤-4 各職業第 1 名構築（主流專用：僅14套主流，"
                     "無變體）" if meta_only
-                    else "各職業第 1 名構築")
+                    else "⑤-4 各職業第 1 名構築")
             except Exception:
                 pass
         utable = getattr(self, "sandbox_user_table", None)
@@ -9589,6 +9729,7 @@ class ControlPanel(QWidget):
             workers = self._selected_sandbox_workers()
             policy_mode = self._selected_sandbox_policy()
             sandbox_mode = self._selected_sandbox_mode()
+            copies_per_deck = self._selected_copies_per_deck()
             weights_path = self._selected_sandbox_weights()
         except ValueError as e:
             self.sandbox_log_box.setPlainText(
@@ -9608,8 +9749,12 @@ class ControlPanel(QWidget):
             f"天梯沙盒啟動（模式："
             f"{'主流專用（僅14套主流）' if sandbox_mode == 'meta_only' else '一般（主流+變體演化）'}，"
             f"{scope}，每輪每名 {games} 局；"
-            f"每職業 {agents_per_class} 名 AI"
-            f"（共 {agents_per_class * 7} 名）、同時打牌 "
+            + (f"每套 {copies_per_deck} 副本"
+               f"（共 {copies_per_deck * 14} 名）"
+               if sandbox_mode == "meta_only" else
+               f"每職業 {agents_per_class} 名 AI"
+               f"（共 {agents_per_class * 7} 名）")
+            + "、同時打牌 "
             f"worker {format_workers(workers)}、策略 "
             f"{'共用模型' if policy_mode == 'model' else '貪婪'}、"
             "CR 配對、"
@@ -9631,6 +9776,11 @@ class ControlPanel(QWidget):
                 pass
         if getattr(self, 'sandbox_model_combo', None) is not None:
             self.sandbox_model_combo.setEnabled(False)
+        if getattr(self, 'sandbox_copies_widget', None) is not None:
+            try:
+                self.sandbox_copies_widget.setEnabled(False)
+            except Exception:
+                pass
         self.sandbox_one_round_btn.setEnabled(False)
         self.sandbox_stop_btn.setEnabled(True)
         self._set_progress(
@@ -9654,6 +9804,7 @@ class ControlPanel(QWidget):
                     workers=workers, policy_mode=policy_mode,
                     weights_path=weights_path,
                     sandbox_mode=sandbox_mode,
+                    copies_per_deck=copies_per_deck,
                     record_replays=bool(getattr(
                         self, "_sandbox_record_replays", False)))
             except Exception as e:
@@ -9748,6 +9899,7 @@ class ControlPanel(QWidget):
             policy_value = None
         payload = sandbox_params_backup_payload(
             hours, games, agents, workers_text, policy_text,
+            copies_per_deck=self._selected_copies_per_deck(),
             workers_value=workers_value, policy_value=policy_value)
         backup_path = ""
         try:
@@ -9780,11 +9932,24 @@ class ControlPanel(QWidget):
                         defaults["policy"])
         _reset_selector(getattr(self, "sandbox_mode_widget", None),
                         defaults["sandbox_mode"])
+        _copies_w = getattr(self, "sandbox_copies_widget", None)
+        if _copies_w is not None:
+            try:
+                _copies_w.setCurrentIndex(
+                    SANDBOX_COPIES_PER_DECK_OPTIONS.index(
+                        SANDBOX_COPIES_PER_DECK_DEFAULT))
+            except Exception:
+                try:
+                    _copies_w.setText(
+                        defaults["copies_per_deck"])
+                except Exception:
+                    pass
         # 線AV254：重設亦保存，否則下次開啟又還原舊參數
         self._save_sandbox_params(defaults)
         message = (f"沙盒參數已重設為預設值（時長 {defaults['hours']} "
                    f"小時、每輪每名 {defaults['games_per_agent']} 局、"
                    f"每職業 {defaults['agents_per_class']} 名、"
+                   f"每套 {defaults['copies_per_deck']} 副本、"
                    f"worker {defaults['workers']}、策略 "
                    f"{defaults['policy']}），舊參數已備份：{backup_path}")
         try:
@@ -10795,6 +10960,12 @@ class ControlPanel(QWidget):
                 if getattr(self, 'sandbox_mode_widget', None) is not None:
                     try:
                         self.sandbox_mode_widget.setEnabled(True)
+                    except Exception:
+                        pass
+                if getattr(self, 'sandbox_copies_widget',
+                           None) is not None:
+                    try:
+                        self.sandbox_copies_widget.setEnabled(True)
                     except Exception:
                         pass
                 if getattr(self, 'sandbox_model_combo', None) is not None:

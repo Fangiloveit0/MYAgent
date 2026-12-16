@@ -111,6 +111,14 @@ AGENTS_PER_CLASS = 10
 # 共 700 名；Nai CPU 47% 不吃壓力，要求調到 100/職業）
 MIN_AGENTS_PER_CLASS = 1
 MAX_AGENTS_PER_CLASS = 100
+# 線MB255：主流專用改「每套相同副本數」（原每職業名額
+# 平均分給該職業套牌，單套職業如夢魘拿滿20副本、3套
+# 職業每套僅約7副本，訓練樣本量差近3倍致偏科）。
+# 下拉選項；預設10副本x14套=140名，與舊20名/職業同量級。
+COPIES_PER_DECK_OPTIONS = (1, 2, 5, 10, 15, 20, 25, 50)
+DEFAULT_COPIES_PER_DECK = 10
+MIN_COPIES_PER_DECK = 1
+MAX_COPIES_PER_DECK = 50
 # Step69 效能保護：大族群配對只掃 CR 最接近的視窗候選
 # （成本懲罰上限 90 分，視窗外 CR 差通常已不划算），
 # 小族群（<=視窗）維持全掃描、行為與舊版完全相同。
@@ -340,8 +348,8 @@ SANDBOX_HINT = (
     "啟動前請把 Windows 電源改為「永不睡眠」。"
     "CR/勝率為自我對局相對指標，非實戰。"
     "模式可選一般（主流+變體演化）或主流專用"
-    "（14套主流每套多副本、無變體/無淘汰，獨立狀態檔，"
-    "每職業名額分給各套作副本，如20名共140名；"
+    "（14套主流每套相同副本數、無變體/無淘汰，獨立狀態檔，"
+    "如每套10副本共140名，各套訓練量一致不偏科；"
     "樣本照入 buffer；兩種模型用第5頁固定 seed 比對）。")
 
 
@@ -370,6 +378,49 @@ def parse_agents_per_class(value, default=AGENTS_PER_CLASS) -> int:
             f"每職業 AI 數量須介於 {MIN_AGENTS_PER_CLASS} 與 "
             f"{MAX_AGENTS_PER_CLASS} 之間（目前 {number}）")
     return number
+
+
+def parse_copies_per_deck(value, default=DEFAULT_COPIES_PER_DECK) -> int:
+    """線MB255 每套副本數正規化：None/空用 default；
+    須為 MIN-MAX 整數，超出拋 ValueError 明示不亂猜。"""
+    if value is None or (isinstance(value, str)
+                         and not value.strip()):
+        value = default
+    if isinstance(value, bool):
+        raise ValueError(
+            f"每套副本數須為 {MIN_COPIES_PER_DECK}-"
+            f"{MAX_COPIES_PER_DECK} 的整數")
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(
+            f"每套副本數須為 {MIN_COPIES_PER_DECK}-"
+            f"{MAX_COPIES_PER_DECK} 的整數") from None
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError(
+            f"每套副本數須為 {MIN_COPIES_PER_DECK}-"
+            f"{MAX_COPIES_PER_DECK} 的整數")
+    if not MIN_COPIES_PER_DECK <= number <= MAX_COPIES_PER_DECK:
+        raise ValueError(
+            f"每套副本數須介於 {MIN_COPIES_PER_DECK} 與 "
+            f"{MAX_COPIES_PER_DECK} 之間（目前 {number}）")
+    return number
+
+
+def derive_copies_per_deck(agents_per_class=None, state=None) -> int:
+    """舊狀態遷移：無 copies_per_deck 時由每職業名額推估
+    （14套/7職業平均2套，20名/職業 -> 每套10副本保總量）。"""
+    if isinstance(state, dict) and state.get("copies_per_deck"):
+        try:
+            return parse_copies_per_deck(state["copies_per_deck"])
+        except ValueError:
+            pass
+    try:
+        per_class = parse_agents_per_class(agents_per_class)
+    except ValueError:
+        return DEFAULT_COPIES_PER_DECK
+    return min(MAX_COPIES_PER_DECK,
+               max(MIN_COPIES_PER_DECK, round(per_class / 2)))
 
 
 DEFAULT_SANDBOX_WORKERS = -1  # -1 = 自動偵測同時打牌數
@@ -632,6 +683,7 @@ def default_state(sandbox_mode=None) -> dict:
     return {"version": 1, "cr_scale_version": CR_SCALE_VERSION,
             "sandbox_mode": parse_sandbox_mode(sandbox_mode),
             "agents_per_class": AGENTS_PER_CLASS,
+            "copies_per_deck": None,
             "round": 0, "total_games": 0,
             "next_agent_seq": 1, "agents": [], "eliminated": [],
             "baselines": {},
@@ -743,6 +795,11 @@ def load_state(base_dir=None, sandbox_mode=None):
         state["agents_per_class"] = min(
             MAX_AGENTS_PER_CLASS,
             max(MIN_AGENTS_PER_CLASS, inferred or AGENTS_PER_CLASS))
+    # 線MB255：每套副本數（舊檔無此欄由每職業名額推估，
+    # 下次 ensure 時各套副本拉齊、超額封存不足補齊）
+    state["copies_per_deck"] = derive_copies_per_deck(
+        state.get("agents_per_class"),
+        data if "copies_per_deck" in data else None)
     # 線KQ255：模式以讀取的狀態檔為準，不被檔內舊值帶偏
     # （線KR255：須在去重前設定，主流專用多副本不去重）
     state["sandbox_mode"] = mode
@@ -1097,23 +1154,29 @@ def _generate_variant_deck(state, db, class_id, parents, rng,
 
 def _ensure_meta_only_roster(state, db, meta_pool=None,
                              created_round=0,
-                             agents_per_class=AGENTS_PER_CLASS) -> dict:
-    """線KQ255/KR255 主流專用名單：只有主流代表構築，
-    每套多副本 AI（牌組相同、CR/戰績各自獨立統計）。
+                             agents_per_class=AGENTS_PER_CLASS,
+                             copies_per_deck=None) -> dict:
+    """線KQ255/KR255/MB255 主流專用名單：只有主流代表，
+    每套相同副本數（牌組相同、CR/戰績各自獨立）。
 
-    名額沿用每職業 AI 數量：該職業名額平均分給其主流
-    套牌（每職業 20 名、2 套主流 -> 每套 10 副本，
-    共 140 名，每輪局數與一般模式同量級）。名額小於
-    套數時每套至少 1 副本。不納入變體/生成/匯入牌組、
-    不受主流勾選子集影響。舊 14 名狀態自動擴充副本，
-    既有副本 CR/戰績保留；超額副本封存（roster_resize），
-    非代表修剪（meta_only_prune）。無變體生成/無淘汰。
+    線MB255：副本數以 copies_per_deck 為準（下拉選單，
+    預設10x14套=140名）；未給時由狀態/舊每職業名額推估
+    （20名/職業->每套10）。原每職業名額平均分套使單套
+    職業副本過多、3套職業過少，訓練量差近3倍致偏科，
+    改每套拉齊：配對每名局數相同 -> 各套樣本量一致
+    （弱套加權為刻意額外加權，不在此拉齊範圍）。
+    不納入變體/生成/匯入、不受主流勾選子集影響；
+    既有副本保留高CR者、超額封存（roster_resize）、
+    不足補新、非代表修剪（meta_only_prune）。無淘汰。
     """
     from evolution import deck_rotation_violations
     try:
-        target = parse_agents_per_class(agents_per_class)
+        copies = parse_copies_per_deck(copies_per_deck) \
+            if copies_per_deck is not None else \
+            derive_copies_per_deck(agents_per_class)
     except ValueError:
-        target = AGENTS_PER_CLASS
+        copies = derive_copies_per_deck(agents_per_class)
+    target = copies * 2  # 相容舊 agents_per_class 顯示/推估
     candidates = _candidates_by_class(meta_pool, [])
     reps = [c for cid in CLASS_IDS
             for c in candidates.get(cid) or []
@@ -1128,13 +1191,10 @@ def _ensure_meta_only_roster(state, db, meta_pool=None,
             continue
         rep_by_fp[cand["fingerprint"]] = cand
         reps_by_class.setdefault(cand["class_id"], []).append(cand)
-    # 每套副本配額：職業名額平均分配，餘數依序 +1
-    quota = {}
-    for cid, class_reps in reps_by_class.items():
-        n = len(class_reps)
-        base, rem = divmod(max(target, n), n)
-        for i, cand in enumerate(class_reps):
-            quota[cand["fingerprint"]] = base + (1 if i < rem else 0)
+    # 線MB255 每套副本配額：全套相同 copies，不分職業套數
+    quota = {cand["fingerprint"]: copies
+             for class_reps in reps_by_class.values()
+             for cand in class_reps}
     kept, kept_per_fp = [], {}
     for agent in sorted(
             state.get("agents") or [],
@@ -1180,6 +1240,7 @@ def _ensure_meta_only_roster(state, db, meta_pool=None,
             added.append(_agent_summary(agent))
     counts = roster_counts(state)
     state["agents_per_class"] = target
+    state["copies_per_deck"] = copies
     pruned_non_rep = [r for r in pruned
                       if r.get("reason") == "meta_only_prune"]
     if pruned_non_rep:
@@ -1187,12 +1248,15 @@ def _ensure_meta_only_roster(state, db, meta_pool=None,
             f"主流專用模式修剪 {len(pruned_non_rep)} 名非主流代表"
             "AI（變體/生成/匯入不進此環境，紀錄已封存）")
     return {"added": added, "pruned": pruned,
-            "warnings": warnings, "roster_counts": counts}
+            "warnings": warnings, "roster_counts": counts,
+            "copies_per_deck": copies,
+            "agents_per_class": target}
 
 def ensure_roster(state, db, meta_pool=None,
                   agents_per_class=AGENTS_PER_CLASS, rng=None,
                   created_round=None, base_dir=None,
-                  user_decks=None, sandbox_mode=None) -> dict:
+                  user_decks=None, sandbox_mode=None,
+                  copies_per_deck=None) -> dict:
     """補滿每職業 agents_per_class 名（初始建立與淘汰填補共用）。
 
     填補優先序：未上場既有變體/代表表（已淘汰指紋冷卻
@@ -1215,7 +1279,8 @@ def ensure_roster(state, db, meta_pool=None,
         return _ensure_meta_only_roster(
             state, db, meta_pool=meta_pool,
             created_round=created_round,
-            agents_per_class=agents_per_class)
+            agents_per_class=agents_per_class,
+            copies_per_deck=copies_per_deck)
     if user_decks is None:
         user_decks = load_user_decks(base_dir, db)
     # Step130：只納入勾選的匯入牌組（無設定=全選）
@@ -1389,7 +1454,8 @@ def roster_counts(state) -> dict:
 def resize_roster(state, db, meta_pool=None,
                   agents_per_class=AGENTS_PER_CLASS,
                   rng=None, base_dir=None, user_decks=None,
-                  sandbox_mode=None) -> dict:
+                  sandbox_mode=None,
+                  copies_per_deck=None) -> dict:
     """調整每職業 AI 數量（Step64）。
 
     調大：沿用 ensure_roster 補新 AI（既有變體優先、其次
@@ -1397,25 +1463,29 @@ def resize_roster(state, db, meta_pool=None,
     現役並以 reason=roster_resize 封存紀錄（不刪牌表、
     不算淘汰，之後調大可重新入選）。回傳 added/retired/
     warnings/roster_counts/agents_per_class。
-    線KR255：主流專用名額調整=每套副本數增減（沿用
-    每職業 AI 數量），超額副本封存、不足補新副本。
+    線MB255：主流專用名額調整=每套副本數增減
+    （copies_per_deck 下拉），超額封存、不足補新。
     """
     mode = parse_sandbox_mode(
         sandbox_mode if sandbox_mode is not None
         else state.get("sandbox_mode"))
     state["sandbox_mode"] = mode
     if mode == SANDBOX_MODE_META_ONLY:
-        target = parse_agents_per_class(agents_per_class)
+        copies = parse_copies_per_deck(copies_per_deck) \
+            if copies_per_deck is not None else \
+            derive_copies_per_deck(agents_per_class)
         info = ensure_roster(state, db, meta_pool=meta_pool,
-                             agents_per_class=target,
+                             agents_per_class=agents_per_class,
                              rng=rng, base_dir=base_dir,
-                             sandbox_mode=mode)
+                             sandbox_mode=mode,
+                             copies_per_deck=copies)
         retired = [r for r in info.get("pruned") or []
                    if r.get("reason") == "roster_resize"]
         return {"added": info["added"], "retired": retired,
                 "warnings": info["warnings"],
                 "roster_counts": info["roster_counts"],
-                "agents_per_class": target}
+                "agents_per_class": info["agents_per_class"],
+                "copies_per_deck": copies}
     target = parse_agents_per_class(agents_per_class)
     state["agents_per_class"] = target
     retired = []
@@ -1464,7 +1534,8 @@ def create_sandbox_state(db, meta_pool=None,
                          agents_per_class=AGENTS_PER_CLASS,
                          rng=None, base_dir=None,
                          user_decks=None,
-                         sandbox_mode=None) -> tuple:
+                         sandbox_mode=None,
+                         copies_per_deck=None) -> tuple:
     """新建沙盒族群：每職業指定名額（主流+變體+生成補滿）。
 
     線KQ255：sandbox_mode=meta_only 只建主流代表名單。"""
@@ -1476,7 +1547,8 @@ def create_sandbox_state(db, meta_pool=None,
     info = ensure_roster(state, db, meta_pool=meta_pool,
                          agents_per_class=agents_per_class, rng=rng,
                          created_round=0, base_dir=base_dir,
-                         user_decks=user_decks, sandbox_mode=mode)
+                         user_decks=user_decks, sandbox_mode=mode,
+                         copies_per_deck=copies_per_deck)
     return state, info
 
 
@@ -1784,7 +1856,8 @@ def eliminate_and_refill(state, db, meta_pool=None,
                          min_games=MIN_GAMES_BEFORE_ELIMINATION,
                          max_per_class=None,
                          rng=None, base_dir=None,
-                         sandbox_mode=None) -> dict:
+                         sandbox_mode=None,
+                         copies_per_deck=None) -> dict:
     """淘汰 CR<門檻者並自動填補，維持每職業 agents_per_class。
 
     淘汰條件：cr < elimination_cr 且 games >= min_games；
@@ -1802,7 +1875,10 @@ def eliminate_and_refill(state, db, meta_pool=None,
             state, db, meta_pool=meta_pool, rng=rng,
             agents_per_class=agents_per_class,
             created_round=_safe_int(state.get("round")),
-            base_dir=base_dir, sandbox_mode=mode)
+            base_dir=base_dir, sandbox_mode=mode,
+            copies_per_deck=(copies_per_deck
+                             if copies_per_deck is not None
+                             else state.get("copies_per_deck")))
         return {"eliminated": [], "refilled": refill["added"],
                 "warnings": refill["warnings"],
                 "roster_counts": refill["roster_counts"]}
@@ -1872,7 +1948,8 @@ def run_round(state, db, meta_pool=None,
               shared_model_info=None,
               weights_path=None, sandbox_mode=None,
               weak_deck_config=None,
-              progress_callback=None) -> dict:
+              progress_callback=None,
+              copies_per_deck=None) -> dict:
     """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
 
     線KQ255：sandbox_mode=meta_only 只有主流代表對打，
@@ -1924,7 +2001,10 @@ def run_round(state, db, meta_pool=None,
         state, db, meta_pool=meta_pool,
         agents_per_class=agents_per_class, rng=rng,
         created_round=int(state.get("round") or 0),
-        base_dir=base_dir, sandbox_mode=mode)
+        base_dir=base_dir, sandbox_mode=mode,
+        copies_per_deck=(copies_per_deck
+                         if copies_per_deck is not None
+                         else state.get("copies_per_deck")))
     for warning in pre_refill["warnings"]:
         log(f"[天梯沙盒] 警告：{warning}")
     if len(state["agents"]) < 2:
@@ -2640,7 +2720,8 @@ def run_round(state, db, meta_pool=None,
             agents_per_class=agents_per_class,
             elimination_cr=elimination_cr, min_games=min_games,
             max_per_class=max_eliminations_per_class, rng=rng,
-            base_dir=base_dir, sandbox_mode=mode)
+            base_dir=base_dir, sandbox_mode=mode,
+            copies_per_deck=copies_per_deck)
         summary["eliminated"] = outcome["eliminated"]
         summary["refilled"] = outcome["refilled"]
         summary["warnings"] += outcome["warnings"]
@@ -3570,7 +3651,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 model_batch_size=None, collect_training=True,
                 training_samples_per_round=8192,
                 sandbox_mode="general",
-                weak_deck_config=None) -> dict:
+                weak_deck_config=None,
+                copies_per_deck=None) -> dict:
     """天梯沙盒整夜推演（同步，UI 放背景執行緒）。
 
     hours 為時長上限（預設 8 小時，睡覺運行）；max_rounds
@@ -3597,6 +3679,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
               "elapsed_hours": 0.0,
               "state": None, "leaderboard": [], "champions": [],
               "cr_distribution": None, "agents_per_class": None,
+              "copies_per_deck": None,
               "workers_requested": None, "workers_effective": None,
               "parallel_mode": None, "parallel_fallback": None,
               "roster_adjustment": None,
@@ -3621,6 +3704,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             raise ValueError("每輪局數須為正整數")
         games_per_agent = max(1, _safe_int(games_per_agent))
         agents_per_class = parse_agents_per_class(agents_per_class)
+        if copies_per_deck is not None:
+            copies_per_deck = parse_copies_per_deck(copies_per_deck)
         workers = parse_sandbox_workers(workers)
         from shared_model import parse_policy_mode
         policy_mode = parse_policy_mode(policy_mode)
@@ -3739,7 +3824,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         state, info = create_sandbox_state(
             db, meta_pool=meta_pool,
             agents_per_class=agents_per_class, rng=rng,
-            base_dir=base_dir, sandbox_mode=sandbox_mode)
+            base_dir=base_dir, sandbox_mode=sandbox_mode,
+            copies_per_deck=copies_per_deck)
         result["warnings"].extend(info["warnings"])
         result["refilled_total"] += len(info["added"])
         counts = info["roster_counts"]
@@ -3747,7 +3833,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             + "、".join(f"{CLASS_NAMES_ZH[cid]} {counts[cid]} 名"
                         for cid in CLASS_IDS)
             + f"，共 {sum(counts.values())} 名 AI"
-            + ("（主流每套多副本，無變體/無淘汰）"
+            + (f"（主流每套 {state.get('copies_per_deck')} 副本"
+               "拉齊，無變體/無淘汰）"
                if sandbox_mode == SANDBOX_MODE_META_ONLY else
                "（主流代表+變體，不足者交叉/突變新變體補滿）"))
     else:
@@ -3760,7 +3847,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         adjustment = resize_roster(
             state, db, meta_pool=meta_pool,
             agents_per_class=agents_per_class, rng=rng,
-            base_dir=base_dir, sandbox_mode=sandbox_mode)
+            base_dir=base_dir, sandbox_mode=sandbox_mode,
+            copies_per_deck=copies_per_deck)
         result["roster_adjustment"] = adjustment
         result["warnings"].extend(adjustment["warnings"])
         result["refilled_total"] += len(adjustment["added"])
@@ -3774,6 +3862,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 + "、".join(f"{CLASS_NAMES_ZH[cid]} {counts[cid]} 名"
                             for cid in CLASS_IDS))
     result["state"] = state
+    result["copies_per_deck"] = state.get("copies_per_deck")
+    result["agents_per_class"] = state.get("agents_per_class")
     try:
         save_state(state, base_dir, sandbox_mode)
     except OSError as e:
@@ -3788,7 +3878,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         + (f"/{max_rounds} 輪" if max_rounds else "")
         + f"，每輪每名 {games_per_agent} 局，"
         f"同時打牌 worker {format_sandbox_workers(workers)}，"
-        + ("主流每套多副本對打、無淘汰/無變體生成，"
+        + (f"主流每套 {state.get('copies_per_deck')} 副本"
+           "拉齊對打、無淘汰/無變體生成，"
            "樣本照入 buffer、CR 照常統計"
            if sandbox_mode == SANDBOX_MODE_META_ONLY else
            f"CR<{float(elimination_cr):.0f} 且打滿 {min_games} 局淘汰"
@@ -3884,7 +3975,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 weights_path=weights_path,
                 sandbox_mode=sandbox_mode,
                 weak_deck_config=weak_deck_config,
-                progress_callback=report_in_progress)
+                progress_callback=report_in_progress,
+                copies_per_deck=copies_per_deck)
         except Exception as e:
             summary = {"ok": False,
                        "error": f"{type(e).__name__}: {e}",

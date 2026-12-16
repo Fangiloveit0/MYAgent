@@ -108,8 +108,9 @@ class TestLineKR255(unittest.TestCase):
         self.assertEqual(len(state["agents"]), 140)
 
     def test_ui_hint_mentions_copies(self):
-        self.assertIn("每套多副本", SRC)
-        self.assertIn("20名共140名", SRC)
+        # 線MB255：每套相同副本數下拉取代每職業分套
+        self.assertIn("每套副本數（主流專用）", SRC)
+        self.assertIn("每套10副本", SRC)
 
 
 if __name__ == "__main__":
