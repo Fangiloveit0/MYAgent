@@ -436,15 +436,15 @@ def teacher_correction_rate(total_steps=0) -> float:
 
 
 def teacher_query_state(env, actor, legal_mask=None) -> bool:
-    """值得查教師的空過狀態：T>=4且有攻擊合法，或有
-    可打從者/護符（鋪場閒置）。僅法術留解/進化/策動/
-    融合不查，保留控制牌合法保留；壞輸入回False。"""
+    """值得查教師的空過狀態（線ME255 全面加強）：有攻擊
+    合法不分回合查（打臉免費傷害，開局漏打同樣糾正），
+    或 T>=4 有可打從者/護符（鋪場閒置）。僅法術留解/
+    進化/策動/融合不查，保留控制牌合法保留；壞輸入
+    回False。"""
     try:
         actor = int(actor)
         turn = int(getattr(env, "turn", 0) or 0)
     except Exception:
-        return False
-    if turn < IDLE_PASS_MIN_TURN:
         return False
     mask = legal_mask
     if mask is None:
@@ -460,6 +460,8 @@ def teacher_query_state(env, actor, legal_mask=None) -> bool:
         return False
     if any(m[a] > 0 for a in range(127, min(157, len(m)))):
         return True
+    if turn < IDLE_PASS_MIN_TURN:
+        return False
     try:
         hand = env.hands[actor]
     except Exception:
@@ -899,17 +901,18 @@ def _card_type_name(card) -> str:
 
 
 def idle_pass_state(env, actor, legal_mask=None) -> bool:
-    """真閒置判定（線LH255）：T>=4 且（打臉攻擊合法，或
-    滿PP未用且有攻擊/可鋪場從者/護符）。僅法術可打
-    （留解）、僅進化/策動/融合可動者非閒置，保留控制
-    牌空間；損壞輸入回 False 不捏造遮罩。"""
+    """真閒置判定（線LH255，線ME255 全面加強）：打臉攻擊
+    合法不分回合即閒置（免費傷害，結束回合一律遮罩）；
+    或 T>=4 滿PP未用且有攻擊/可鋪場從者/護符。僅法術
+    可打（留解）、僅進化/策動/融合可動者非閒置，保留
+    控制牌空間；損壞輸入回 False 不捏造遮罩。"""
     try:
         actor = int(actor)
         turn = int(getattr(env, "turn", 0) or 0)
         cur = float(env.cur_pp[actor]); mx = float(env.max_pp[actor])
     except Exception:
         return False
-    if turn < IDLE_PASS_MIN_TURN or mx <= 0:
+    if mx <= 0:
         return False
     mask = legal_mask
     if mask is None:
@@ -924,11 +927,12 @@ def idle_pass_state(env, actor, legal_mask=None) -> bool:
     if len(m) <= END_TURN_ACTION or m[END_TURN_ACTION] <= 0:
         return False
     # 打臉攻擊合法（無守護阻擋）卻空過：免費傷害閒置，
-    # 不論 PP 是否已花（截圖多數空過在花部分 PP 後）。
+    # 不論回合/PP 是否已花（線ME255：截圖 T5 PP0 場上
+    # 1/2+3/5 對空場結束回合；開局漏打同樣遮罩）。
     if any(127 + i * 6 < len(m) and m[127 + i * 6] > 0
            for i in range(5)):
         return True
-    if cur < mx:
+    if turn < IDLE_PASS_MIN_TURN or cur < mx:
         return False
     if any(m[a] > 0 for a in range(127, min(157, len(m)))):
         return True
@@ -1688,13 +1692,18 @@ def play_model_games_batched(matches, cards, db, evaluator,
             # heuristic教師（beta退火），教師非空過才糾正
             # 執行動作與樣本act、pi混教師一熱；回放局不糾正
             # （展示模型原行為），斬殺線優先不覆蓋。
+            # 線ME255 打臉教師：有合法打臉卻結束回合不抽
+            # beta、必糾正，且教師若選非打臉動作改教最大
+            # 攻擊打臉（免費傷害不容漏，全面進攻）。
+            _face_acts = [127 + _i * 6 for _i in range(5)
+                          if mask[127 + _i * 6] > 0]
             if (collect_training and game["replay"] is None
                     and not _is_hist
                     and not _line and not _search_applied
                     and action == END_TURN_ACTION
                     and teacher_query_state(env, actor, mask)
-                    and game["rng"].random()
-                    < teacher_correction_rate(total_steps)):
+                    and (_face_acts or game["rng"].random()
+                         < teacher_correction_rate(total_steps))):
                 try:
                     if _teacher_policy[0] is None:
                         from evolution import (
@@ -1703,6 +1712,15 @@ def play_model_games_batched(matches, cards, db, evaluator,
                             make_heuristic_greedy_policy())
                     metrics["teacher_queries"] += 1
                     _ta = int(_teacher_policy[0](env, actor))
+                    if _face_acts and _ta not in _face_acts:
+                        _ta = max(
+                            _face_acts,
+                            key=lambda _a: (
+                                env.boards[actor][
+                                    (_a - 127) // 6].atk
+                                if (_a - 127) // 6 < len(
+                                    env.boards[actor]) else 0,
+                                -_a))
                     if (_ta != END_TURN_ACTION
                             and 0 <= _ta < len(mask)
                             and mask[_ta] > 0):
@@ -1732,14 +1750,16 @@ def play_model_games_batched(matches, cards, db, evaluator,
             if collect_training:
                 from reward_system import PASS_PENALTY
                 # Step135 空過懲罰條件化（護控制牌留解）：
-                # 僅第4回合後且滿PP未用才扣
+                # 第4回合後滿PP未用才扣；線ME255 漏打臉
+                # 不分回合/PP 必扣（與 missed_face 疊加）。
                 _mx = float((getattr(env, 'max_pp', [0, 0]) or [0, 0])[actor] or 0)
                 _cur = float((getattr(env, 'cur_pp', [0, 0]) or [0, 0])[actor] or 0)
                 _pen = PASS_PENALTY if (
                     action == END_TURN_ACTION
                     and _meaningful_acts
-                    and int(getattr(env, "turn", 0) or 0) >= 4
-                    and _mx > 0 and _cur >= _mx) else 0.0
+                    and (_face_acts
+                         or (int(getattr(env, "turn", 0) or 0) >= 4
+                             and _mx > 0 and _cur >= _mx))) else 0.0
                 # 線LF255：動作前戰略勢能 Φ（公開資訊+對手
                 # 牌型先驗），step 後差分入樣本獎勵
                 from opponent_model import threat_assessment

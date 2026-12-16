@@ -636,6 +636,15 @@ def collect_episode_task(task) -> dict:
             len(traj), temp_moves=ctx.get("temp_moves", 30),
             tau_init=ctx.get("tau_init", 1.0),
             tau_final=ctx.get("tau_final", 0.1))
+        # 線ME255：pi 目標與採樣同步遮罩漏打臉結束。
+        try:
+            if any(_mask[127 + _i * 6] > 0 for _i in range(5)):
+                pi = np.array(pi, copy=True)
+                pi[158] = 0
+                if pi.sum() > 0:
+                    pi = pi / pi.sum()
+        except Exception:
+            pass
         _action = sample_action_from_pi(pi, tau)
         _fusion_adj = fusion_adjust_for_action(
             env, _actor, _action)

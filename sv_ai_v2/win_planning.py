@@ -384,6 +384,10 @@ def _default_policy(rng):
     def _policy(env, player):
         if rng.random() < 0.15:
             legal = _legal_actions(env)
+            # 線ME255：探索不漏打臉結束回合。
+            if any(127 + i * 6 in legal for i in range(5)):
+                legal = [a for a in legal
+                         if a != END_TURN_ACTION]
             if legal:
                 return rng.choice(legal)
         return fast_rollout_policy(env, player)

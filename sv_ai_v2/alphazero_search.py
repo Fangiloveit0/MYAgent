@@ -368,6 +368,9 @@ def _run_tree(root_env, db, evaluator, sims, rng,
                 continue
             mask = np.asarray(sim.get_legal_mask())
             legal = [int(a) for a in np.flatnonzero(mask)]
+            # 線ME255：有合法打臉搜尋不展開結束回合。
+            if any(127 + _i * 6 in legal for _i in range(5)):
+                legal = [a for a in legal if a != 158]
             if not legal:
                 _backprop(path, -1.0, sim.active, symmetric=True)
                 sims_done += 1
