@@ -1494,13 +1494,33 @@ def _finite_cr(agent) -> float:
     return cr if cr == cr and abs(cr) != float("inf") else 1500.0
 
 
-def pair_agents(agents, rng=None, recent_pairs=None):
-    """一局配對：CR 接近者優先（真實天梯佇列概念）。
+def _pairing_cr_cost(diff: float) -> float:
+    """線LX255：CR 差軟上限（PFSP 學習訊號近似）。
 
-    貪婪：CR 最高未配對者先選對手，成本 = CR 差 +
-    同原型懲罰 30 + 立即重賽懲罰 60 + 小隨機擾動；
-    鏡像對局允許但不優先。回傳 (pairs, byes)，
-    pairs 為 (agent_a, agent_b) 清單。
+    AlphaStar league/PFSP（Vinyals et al. Nature 2019）以
+    勝率權重選對手、避免只打必勝/必敗局；ByteRL OSFP
+    （Xi et al. CoG2023, arXiv:2303.05197）以歷史策略
+    混合保多樣性。純線性 CR 差使低 CR 套牌（1200 以下）
+    只打同層弱套、單套墊底時 30/30 全鏡像（實測），
+    樣本無跨套牌訊號。軟上限 140*(1-exp(-diff/90))：
+    差 20 約 28、100 約 94、400 約 138、700 約 140，
+    近分仍優先、遠分不再無限貴。
+    """
+    import math
+    return 140.0 * (1.0 - math.exp(-abs(diff) / 90.0))
+
+
+def pair_agents(agents, rng=None, recent_pairs=None,
+                matchup_counts=None, diverse=False):
+    """一局配對：CR 接近優先＋多樣性（線LX255）。
+
+    成本 = CR 差軟上限 + 同原型懲罰 160（原 30，鏡像
+    只在無其他選擇時）+ 本輪同套牌對局重複懲罰
+    12/次（封頂 3 次） + 立即重賽 60 + 小隨機擾動。
+    diverse=True（每 3 子輪 1 次）：隨機順序選人、
+    候選含跨 CR 隨機抽樣、CR 成本打 5 折，保弱套
+    也打得到強套與其他套牌（league 多樣性）。
+    回傳 (pairs, byes)。
     """
     rng = rng or random.Random()
     # Step69：recent 改雙向 tuple 集合，避免每候選建 frozenset
@@ -1527,24 +1547,46 @@ def pair_agents(agents, rng=None, recent_pairs=None):
         _seen_ids.add(_a["id"])
         _valid.append(_a)
     unpaired = sorted(_valid, key=_finite_cr, reverse=True)
+    if diverse:
+        # 隨機順序：低 CR 不再永遠最後只剩同套副本
+        rng.shuffle(unpaired)
+    _matchups = matchup_counts or {}
     pairs = []
     while len(unpaired) >= 2:
         a = unpaired.pop(0)
         a_id, a_cr = a["id"], _finite_cr(a)
         a_arch = a.get("archetype")
-        # Step69 視窗化：700 名全掃描每子輪約 12 萬次成本
-        # 計算；a 為 CR 最高者，合理對手必在 CR 最接近的
-        # 前段，掃前 PAIRING_CANDIDATE_WINDOW 名即可。
-        # 名單 <= 視窗時全掃描，行為與舊版完全相同。
-        window = unpaired[:PAIRING_CANDIDATE_WINDOW]
+        if diverse and len(unpaired) > PAIRING_CANDIDATE_WINDOW:
+            # 跨 CR 隨機候選視窗（保效能又不分層隔離）
+            window = rng.sample(
+                unpaired, PAIRING_CANDIDATE_WINDOW)
+        elif diverse:
+            window = list(unpaired)
+        else:
+            # Step69 視窗化：a 為 CR 最高者，合理對手在
+            # CR 最接近前段；另加尾端抽樣讓低 CR 副本
+            # 在強者選人時也可被選（跨層訊號）。
+            window = unpaired[:PAIRING_CANDIDATE_WINDOW]
+            if len(unpaired) > PAIRING_CANDIDATE_WINDOW:
+                window = window + rng.sample(
+                    unpaired[PAIRING_CANDIDATE_WINDOW:],
+                    min(16, len(unpaired)
+                        - PAIRING_CANDIDATE_WINDOW))
         best, best_cost = None, None
         for b in window:
-            cost = abs(a_cr - _finite_cr(b))
-            if a_arch and a_arch == b.get("archetype"):
-                cost += 30.0
+            cost = _pairing_cr_cost(a_cr - _finite_cr(b))
+            if diverse:
+                cost *= 0.5
+            b_arch = b.get("archetype")
+            if a_arch and a_arch == b_arch:
+                cost += 160.0
+            elif a_arch and b_arch:
+                _key = (a_arch, b_arch) if a_arch <= b_arch \
+                    else (b_arch, a_arch)
+                cost += 12.0 * min(3, _matchups.get(_key, 0))
             if (a_id, b["id"]) in recent:
                 cost += 60.0
-            cost += rng.random() * 10.0
+            cost += rng.random() * (30.0 if diverse else 10.0)
             if best_cost is None or cost < best_cost:
                 best, best_cost = b, cost
         unpaired.remove(best)
@@ -1590,7 +1632,9 @@ def schedule_round(agents, games_per_agent, rng=None) -> list:
     # 局數最少者輪空（同數取 CR 低者先輪空），局數差 <=1。
     scheduled_counts = {a["id"]: 0 for a in agents}
     bye_counts = {a["id"]: 0 for a in agents}
-    for _ in range(games_per_agent):
+    # 線LX255：本輪套牌對局計數（防同一 matchup 洗版）
+    matchup_counts = {}
+    for _sub in range(games_per_agent):
         pool_agents = agents
         if len(agents) % 2 == 1 and len(agents) >= 3:
             _min_byes = min(bye_counts.values())
@@ -1601,9 +1645,19 @@ def schedule_round(agents, games_per_agent, rng=None) -> list:
             bye_counts[_bye["id"]] += 1
             pool_agents = [a for a in agents
                            if a["id"] != _bye["id"]]
-        pairs, _byes = pair_agents(pool_agents, rng=rng,
-                                   recent_pairs=recent)
+        # 每 3 子輪 1 次多樣配對（league/PFSP 精神）：
+        # 其餘維持 CR 接近，學習訊號與多樣性兼顧。
+        pairs, _byes = pair_agents(
+            pool_agents, rng=rng, recent_pairs=recent,
+            matchup_counts=matchup_counts,
+            diverse=(_sub % 3 == 2))
         recent = [(a["id"], b["id"]) for a, b in pairs]
+        for a, b in pairs:
+            _aa, _ba = a.get("archetype"), b.get("archetype")
+            if _aa and _ba and _aa != _ba:
+                _key = (_aa, _ba) if _aa <= _ba else (_ba, _aa)
+                matchup_counts[_key] = \
+                    matchup_counts.get(_key, 0) + 1
         for a, b in pairs:
             scheduled_counts[a["id"]] += 1
             scheduled_counts[b["id"]] += 1
