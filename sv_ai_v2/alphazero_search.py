@@ -34,6 +34,25 @@ DIRICHLET_EPSILON = 0.25
 MAX_SIMS = 512
 MAX_TREES = 16
 
+# 線LT255 likelihood-weighted determinization（Bridge
+# NooK 式似然加權決定化）：未見池切手牌/牌庫不再均勻，
+# 依公開證據給每張未見卡「現在在手牌」的相對似然。
+# 證據只用公開資訊：對手 max_pp（費用節奏）、墓地/場上
+# 已打出卡（保留行為）。永不讀對手手牌/牌庫身分。
+# - 費用 <= 對手 max_pp：早就能打卻留到現在（若早抽到）
+#   似然隨可打回合數遞減；同名已公開打出過者再降
+#   （對手有這張時傾向打出）。
+# - 費用 > 對手 max_pp：至今打不出、必然保留，似然
+#   隨超出費用遞增（高費卡在手牌累積）。
+# 係數刻意保守並夾 [0.25, 4.0]，避免決定化過度自信
+# （strategy fusion 反噬）；費用未知/無公開證據回 1.0
+# 均勻，不捏造先驗。
+DET_WEIGHT_MIN = 0.25
+DET_WEIGHT_MAX = 4.0
+_DET_PLAYABLE_DECAY = 0.12   # 每多一回合可打未打
+_DET_SEEN_DECAY = 0.10       # 同名已公開打出（每張，上限2）
+_DET_UNPLAYABLE_GAIN = 0.10  # 每超出1費（上限3費）
+
 
 def _card_id(card):
     if isinstance(card, dict):
@@ -51,11 +70,7 @@ def unseen_hidden_pool(env, actor, prior_cards):
     if not prior_cards:
         return []
     opp = 1 - int(actor)
-    seen = Counter()
-    for card in list(getattr(env, "graveyard_cards", [[], []])[opp]):
-        seen[_card_id(card)] += 1
-    for follower in list(getattr(env, "boards", [[], []])[opp]):
-        seen[_card_id(getattr(follower, "card", follower))] += 1
+    seen = _public_seen_counts(env, opp)
     pool = []
     for card in prior_cards:
         cid = _card_id(card)
@@ -66,18 +81,147 @@ def unseen_hidden_pool(env, actor, prior_cards):
     return pool
 
 
+def _public_seen_counts(env, opp):
+    seen = Counter()
+    try:
+        grave = list(getattr(env, "graveyard_cards",
+                             [[], []])[opp])
+    except (TypeError, IndexError, KeyError):
+        grave = []
+    for card in grave:
+        seen[_card_id(card)] += 1
+    try:
+        board = list(getattr(env, "boards", [[], []])[opp])
+    except (TypeError, IndexError, KeyError):
+        board = []
+    for follower in board:
+        seen[_card_id(getattr(follower, "card", follower))] += 1
+    return seen
+
+
+def _card_cost(card):
+    raw = card.get("cost") if isinstance(card, dict) \
+        else getattr(card, "cost", None)
+    if isinstance(raw, bool):
+        return None
+    try:
+        cost = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return cost if math.isfinite(cost) and cost >= 0 else None
+
+
+def determinization_weights(env, actor, pool):
+    """未見池每張卡在對手手牌的相對似然（公開證據 only）。
+
+    只讀 env 的公開欄位（對手 max_pp、墓地、場上）與
+    pool 卡面費用；不讀對手 hands/decks 身分——換掉對手
+    實際手牌/牌庫（張數不變）權重逐值不變，測試鎖定。
+    無證據（max_pp<=0/費用未知）回 1.0 均勻下界。
+    """
+    pool = list(pool or [])
+    if not pool:
+        return []
+    opp = 1 - int(actor)
+    try:
+        max_pp = float(getattr(env, "max_pp", [0, 0])[opp])
+    except (TypeError, ValueError, IndexError, KeyError):
+        max_pp = 0.0
+    if not math.isfinite(max_pp) or max_pp <= 0:
+        return [1.0] * len(pool)
+    seen = _public_seen_counts(env, opp)
+    weights = []
+    for card in pool:
+        cost = _card_cost(card)
+        if cost is None:
+            weights.append(1.0)
+            continue
+        if cost <= max_pp:
+            log_w = -_DET_PLAYABLE_DECAY * (max_pp - cost)
+            log_w -= _DET_SEEN_DECAY * min(
+                seen.get(_card_id(card), 0), 2)
+        else:
+            log_w = _DET_UNPLAYABLE_GAIN * min(cost - max_pp, 3.0)
+        weights.append(max(DET_WEIGHT_MIN,
+                           min(DET_WEIGHT_MAX, math.exp(log_w))))
+    return weights
+
+
+def weighted_pool_order(pool, weights, rng):
+    """Efraimidis-Spirakis 加權無放回排序（key=u^(1/w)）。
+
+    權重全等時分布等同均勻 shuffle；手牌取排序前段即
+    似然加權抽樣。rng 須有 random()，缺失退回模組 random。
+    """
+    pool = list(pool or [])
+    if len(pool) <= 1:
+        return pool
+    rand = getattr(rng, "random", None)
+    if not callable(rand):
+        rand = random.random
+    keyed = []
+    for i, card in enumerate(pool):
+        try:
+            w = float(weights[i])
+        except (TypeError, ValueError, IndexError):
+            w = 1.0
+        if not math.isfinite(w) or w <= 0:
+            w = 1.0
+        u = rand()
+        # u=0 時 key=0 沉底，不崩潰
+        key = u ** (1.0 / w) if u > 0 else 0.0
+        keyed.append((key, i, card))
+    keyed.sort(key=lambda t: (t[0], -t[1]), reverse=True)
+    return [card for _key, _i, card in keyed]
+
+
+def fill_hidden_pool(pool, need, env, actor):
+    """未見池不足 need 張時補齊（保張數、不讀身分）。
+
+    線LT255 修既有洩漏：舊版以對手實際手牌/牌庫身分
+    補齊，先驗不足時決定化直接偷看。改為池內循環複製
+    （先驗 bootstrap）；池全空（先驗未知）以 unknown_hand
+    佔位卡補齊（費用=對手 max_pp+2 公開下界保留牌，
+    同 module_5 未辨識手牌格式），不捏造牌型身分。
+    """
+    pool = list(pool or [])[:need]
+    if len(pool) >= need:
+        return pool
+    if pool:
+        base = list(pool)
+        i = 0
+        while len(pool) < need:
+            pool.append(base[i % len(base)])
+            i += 1
+        return pool
+    opp = 1 - int(actor)
+    try:
+        max_pp = int(float(getattr(env, "max_pp", [0, 0])[opp]))
+    except (TypeError, ValueError, OverflowError, IndexError,
+            KeyError):
+        max_pp = 0
+    placeholder = {
+        "id": "unknown_hand", "name": "未辨識手牌",
+        "cost": max(1, max_pp + 2), "atk": 2, "hp": 2,
+        "type": "follower", "target": "none",
+        "keywords": [], "effects": {}, "effects_v2": {
+            "branches": [], "keywords": [],
+            "target_mode": "none"}}
+    return [dict(placeholder) for _ in range(need)]
+
+
 def _determinize(env, actor, prior_cards, rng):
-    """clone env 並以未見池抽樣對手手牌/牌庫（保張數）。"""
+    """clone env 並以未見池似然加權抽樣對手手牌/牌庫
+    （保張數；先驗不足以 fill_hidden_pool 補齊，
+    永不讀對手實際手牌/牌庫身分）。"""
     sim = env.clone()
     opp = 1 - int(actor)
     pool = list(unseen_hidden_pool(env, actor, prior_cards))
-    rng.shuffle(pool)
+    pool = weighted_pool_order(
+        pool, determinization_weights(env, actor, pool), rng)
     h_len = len(sim.hands[opp])
     need = h_len + len(sim.decks[opp])
-    pool = pool[:need]
-    if len(pool) < need:
-        original = list(sim.hands[opp]) + list(sim.decks[opp])
-        pool = pool + original[len(pool):need]
+    pool = fill_hidden_pool(pool, need, env, actor)
     sim.hands[opp] = pool[:h_len]
     sim.decks[opp] = pool[h_len:]
     return sim
