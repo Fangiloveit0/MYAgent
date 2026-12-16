@@ -614,26 +614,48 @@ def _ward_hp_list(env, player):
     return out
 
 
+# 線LS255：_face_after_wards 跨呼叫快取。同一 threat 評估
+# 內子集/進化指派大量重複同一 (attacks,direct,wards)；
+# 結果為純函式，鍵正規化排序後逐值相同。容量封頂防長跑
+# 無限成長（滿則清空，同 _DAMAGE_PROFILE_CACHE 慣例）。
+_FACE_AFTER_WARDS_CACHE = {}
+
+
 def _face_after_wards(attacks, direct, wards):
     """attacks=[(atk,ignore,can_face,bane)]；守護全解才計
     非無視打臉，直傷可分配解守護。DP 精確（規模小）。"""
+    direct = int(direct)
+    _key = (tuple(sorted(attacks)), direct,
+            tuple(sorted(wards)))
+    hit = _FACE_AFTER_WARDS_CACHE.get(_key)
+    if hit is not None:
+        return hit
     ignore_face = sum(a for a, ig, cf, _b in attacks
                       if ig and cf)
     if not wards:
-        return ignore_face + sum(
+        result = ignore_face + sum(
             a for a, ig, cf, _b in attacks if not ig and cf) \
             + direct
+        if len(_FACE_AFTER_WARDS_CACHE) >= 8192:
+            _FACE_AFTER_WARDS_CACHE.clear()
+        _FACE_AFTER_WARDS_CACHE[_key] = result
+        return result
     usable = tuple(sorted(
         ((a, cf, b) for a, ig, cf, b in attacks if not ig),
         reverse=True))
     ward0 = tuple(sorted(wards, reverse=True))
+    # 線LS255：後綴可打臉攻和預算，葉節點免逐次 sum 切片
+    _suffix_face = [0] * (len(usable) + 1)
+    for _i in range(len(usable) - 1, -1, -1):
+        _a, _cf, _b = usable[_i]
+        _suffix_face[_i] = _suffix_face[_i + 1] + \
+            (_a if _cf else 0)
     from functools import lru_cache
 
     @lru_cache(maxsize=None)
     def solve(i, ward_state, direct_left):
         if all(h <= 0 for h in ward_state):
-            return sum(a for a, cf, _b in usable[i:] if cf) \
-                + direct_left
+            return _suffix_face[i] + direct_left
         if i >= len(usable):
             need = sum(h for h in ward_state if h > 0)
             return direct_left - need \
@@ -665,21 +687,39 @@ def _face_after_wards(attacks, direct, wards):
                 break
         return best
 
-    result = solve(0, ward0, int(direct))
+    result = solve(0, ward0, direct)
     if result <= -10 ** 8:
-        return ignore_face + direct
-    return ignore_face + result
+        result = ignore_face + direct
+    else:
+        result = ignore_face + result
+    if len(_FACE_AFTER_WARDS_CACHE) >= 8192:
+        _FACE_AFTER_WARDS_CACHE.clear()
+    _FACE_AFTER_WARDS_CACHE[_key] = result
+    return result
 
 
 def _max_face_damage(public, chosen_options, pp, free_slots,
                      wards, can_evo, can_sevo):
     """公開攻擊/策動 + 選定手牌選項，PP/格數/進化一次
     約束下最大打臉。chosen_options 每項含 group（同卡
-    變體互斥）與 evo_key。"""
+    變體互斥）與 evo_key。
+
+    線LS255 效能：原 <=12 選項全子集枚舉（4096 子集 ×
+    進化指派 × _face_after_wards）使單次 threat_assessment
+    實測 5.5s（沙盒每決策算兩次 Φ，不可接受）。改同組
+    互斥遞迴 + 上界剪枝（branch-and-bound）：上界 =
+    公開可打臉攻 + 已選/剩餘每組最大潛在（direct+buff+
+    可打臉攻）+ 進化增益上界，恆 >= 實際打臉（守護只會
+    折減、進化增攻至多 evo_atk+直傷/增益），剪枝不改
+    最大值，結果與全子集枚舉逐值相同（測試以舊實作
+    對照隨機案例鎖定）。選項預轉 tuple、遞迴增量維護
+    direct/buff、無守護時葉評估走公式免逐指派重建。
+    >12 選項維持原貪婪子集近似不變。
+    """
     engage = public["engage_options"]
     all_opts = list(engage) + list(chosen_options)
     _greedy_mode = len(all_opts) > 12
-    if len(all_opts) > 12:
+    if _greedy_mode:
         # 貪婪選子集（PP/格數/同卡變體互斥），防子集枚舉
         # 爆炸拖垮沙盒每決策 Φ 計算
         def _eff(o):
@@ -695,44 +735,92 @@ def _max_face_damage(public, chosen_options, pp, free_slots,
                 _pp -= o["cost"]
                 _slots -= o.get("space", 0)
                 if o.get("group") is not None:
-                    _groups.add(o["group"])
+                    _groups.add(o.get("group"))
         all_opts = _chosen
-    best = 0
-    n = len(all_opts)
-    if _greedy_mode:
-        _subsets = [list(all_opts), []] + [
-            [o for j, o in enumerate(all_opts) if j != i]
-            for i in range(n)]
-    else:
-        _subsets = [[all_opts[i] for i in range(n)
-                     if bits >> i & 1]
-                    for bits in range(1 << n)]
-    for chosen in _subsets:
-        if sum(o["cost"] for o in chosen) > pp:
-            continue
-        if sum(o.get("space", 0) for o in chosen) > free_slots:
-            continue
-        groups = [o.get("group") for o in chosen
-                  if o.get("group") is not None]
-        if len(groups) != len(set(groups)):
-            continue
-        attacks = list(public["attacks"])  # (atk,ig,cf,bane,key)
-        direct = sum(o["direct"] for o in chosen)
-        buff = sum(o["buff"] for o in chosen)
-        evo_cands = dict(public["evo_candidates"])
+
+    # 選項預轉 tuple：(cost,space,direct,buff,attack,group,
+    # evo_key,evo_direct,sevo_direct,evo_buff,sevo_buff,
+    # sevo_face,potential)；葉評估免逐次 dict.get。
+    def _to_tuple(o):
+        atk = o.get("attack")
+        potential = max(0, o["direct"]) + max(0, o["buff"]) + (
+            max(0, atk[0]) if atk and atk[2] else 0)
+        return (o["cost"], o.get("space", 0), o["direct"],
+                o["buff"], atk, o.get("group"),
+                o.get("evo_key"), o.get("evo_direct", 0),
+                o.get("sevo_direct", 0), o.get("evo_buff", 0),
+                o.get("sevo_buff", 0), o.get("sevo_face", 0),
+                potential)
+    _opts = [_to_tuple(o) for o in all_opts]
+    _pub_atk = list(public["attacks"])  # (atk,ig,cf,bane,key)
+    _pub_evo = {}
+    for _k, _c in public["evo_candidates"].items():
+        _c = _c if isinstance(_c, dict) else {}
+        _pub_evo[_k] = (_c.get("evo_direct", 0),
+                        _c.get("sevo_direct", 0),
+                        _c.get("evo_buff", 0),
+                        _c.get("sevo_buff", 0),
+                        _c.get("sevo_face", 0))
+
+    def _eval_subset(chosen, direct, buff):
+        """單一子集最佳進化指派打臉（原枚舉內層逐字語意）。"""
+        attacks = list(_pub_atk)
+        evo_cands = dict(_pub_evo)
         for idx, o in enumerate(chosen):
-            if o.get("attack"):
-                key = o.get("evo_key", f"hand{idx}")
-                attacks.append(o["attack"] + (key,))
-                evo_cands[key] = o
-            elif o.get("evo_direct") or o.get("sevo_direct"):
-                evo_cands[o.get("evo_key", f"hand{idx}")] = o
-        # 進化指派：不用 / 進化某候選 / 超進化某候選
+            if o[4]:
+                key = o[6] if o[6] is not None else f"hand{idx}"
+                attacks.append(o[4] + (key,))
+                evo_cands[key] = o[7:12]
+            elif o[7] or o[8]:
+                key = o[6] if o[6] is not None else f"hand{idx}"
+                evo_cands[key] = o[7:12]
+        if not wards:
+            # 公式：ignore+cf 攻和+direct，buff 套最大 cf
+            # 攻擊者（無 cf 則浪費，含無攻擊時）；進化增益
+            # = 直傷 + cf 攻擊增攻 + 增益 buff（有 cf 才計）。
+            _ignore = _cf_sum = 0
+            _has_cf = False
+            _cf_atk_by_key = {}
+            for a, ig, cf, _b, key in attacks:
+                if cf:
+                    _has_cf = True
+                    _cf_sum += a
+                    _cf_atk_by_key[key] = \
+                        _cf_atk_by_key.get(key, 0) + 1
+            best = _cf_sum + direct + (buff if _has_cf else 0)
+            for evo_atk, _allowed, _di, _bi in (
+                    (2, can_evo, 0, 2), (3, can_sevo, 1, 3)):
+                if not _allowed:
+                    continue
+                for k, cand in evo_cands.items():
+                    _extra_d = cand[_di] + (
+                        cand[4] if evo_atk == 3 else 0)
+                    val = _cf_sum + direct + _extra_d \
+                        + evo_atk * _cf_atk_by_key.get(k, 0) \
+                        + (buff + cand[_bi] if _has_cf else 0)
+                    if val > best:
+                        best = val
+            return best if best > 0 else 0
         assignments = [(None, 0)]
-        if can_evo:
-            assignments += [(k, 2) for k in evo_cands]
-        if can_sevo:
-            assignments += [(k, 3) for k in evo_cands]
+        _seen_assign = set()
+        _atk_by_key = {}
+        for a, ig, cf, b, key in attacks:
+            _atk_by_key.setdefault(key, []).append((a, ig, cf, b))
+        for evo_atk, _allowed in ((2, can_evo), (3, can_sevo)):
+            if not _allowed:
+                continue
+            for k, cand in evo_cands.items():
+                if evo_atk == 3:
+                    _extra = (cand[1] + cand[4], cand[3])
+                else:
+                    _extra = (cand[0], cand[2])
+                _sig = (evo_atk, _extra,
+                        tuple(_atk_by_key.get(k, ())))
+                if _sig in _seen_assign:
+                    continue
+                _seen_assign.add(_sig)
+                assignments.append((k, evo_atk))
+        best = 0
         for evo_key, evo_atk in assignments:
             atk_list = []
             extra_direct = 0
@@ -741,17 +829,14 @@ def _max_face_damage(public, chosen_options, pp, free_slots,
                 add = evo_atk if key == evo_key else 0
                 atk_list.append((a + add, ig, cf, bane))
             if evo_key is not None:
-                cand = evo_cands.get(evo_key) or {}
-                if isinstance(cand, dict):
+                cand = evo_cands.get(evo_key)
+                if cand is not None:
                     if evo_atk == 3:
-                        extra_direct += cand.get(
-                            "sevo_direct", 0) + cand.get(
-                            "sevo_face", 0)
-                        extra_buff += cand.get("sevo_buff", 0)
+                        extra_direct += cand[1] + cand[4]
+                        extra_buff += cand[3]
                     else:
-                        extra_direct += cand.get(
-                            "evo_direct", 0)
-                        extra_buff += cand.get("evo_buff", 0)
+                        extra_direct += cand[0]
+                        extra_buff += cand[2]
             if extra_buff and atk_list:
                 idx = max(range(len(atk_list)),
                           key=lambda i: atk_list[i][0]
@@ -764,6 +849,87 @@ def _max_face_damage(public, chosen_options, pp, free_slots,
                 + (extra_buff if atk_list else 0), wards)
             if dmg > best:
                 best = dmg
+        return best
+
+    if _greedy_mode:
+        n = len(_opts)
+        subsets = [list(_opts), []] + [
+            [o for j, o in enumerate(_opts) if j != i]
+            for i in range(n)]
+        return max((_eval_subset(
+            c, sum(o[2] for o in c), sum(o[3] for o in c))
+            for c in subsets), default=0)
+
+    # 同組互斥分組（group=None 各自獨立組）
+    _groups_map = {}
+    _group_order = []
+    for _i, o in enumerate(_opts):
+        _key = ("g", o[5]) if o[5] is not None else ("i", _i)
+        if _key not in _groups_map:
+            _groups_map[_key] = []
+            _group_order.append(_key)
+        _groups_map[_key].append(o)
+    _groups = []
+    for _key in _group_order:
+        opts = sorted(_groups_map[_key],
+                      key=lambda o: o[12], reverse=True)
+        _groups.append((max(0, opts[0][12]), opts))
+    _groups.sort(key=lambda t: -t[0])
+    _suffix = [0] * (len(_groups) + 1)
+    for _i in range(len(_groups) - 1, -1, -1):
+        _suffix[_i] = _suffix[_i + 1] + _groups[_i][0]
+    _public_cf = sum(max(0, a) for a, _ig, cf, _b, _k
+                     in _pub_atk if cf)
+    _evo_bound = 0
+    _all_cands = list(_pub_evo.values()) + [o[7:12]
+                                            for o in _opts]
+    if can_evo:
+        _evo_bound = max(_evo_bound, max(
+            (2 + max(0, c[0]) + max(0, c[2])
+             for c in _all_cands), default=0))
+    if can_sevo:
+        _evo_bound = max(_evo_bound, max(
+            (3 + max(0, c[1] + c[4]) + max(0, c[3])
+             for c in _all_cands), default=0))
+    _evo_bound = max(0, _evo_bound)
+    best = _eval_subset([], 0, 0)
+    _visited = set()
+    chosen = []
+
+    def _recurse(gi, cost, space, potential, direct, buff):
+        nonlocal best
+        # 上界剪枝：實際打臉恆 <= 此上界
+        if _public_cf + potential + _suffix[gi] \
+                + _evo_bound <= best:
+            return
+        if gi >= len(_groups):
+            val = _eval_subset(chosen, direct, buff)
+            if val > best:
+                best = val
+            return
+        _sig = (gi, cost, space, tuple(sorted(
+            id(o) for o in chosen)))
+        if _sig in _visited:
+            return
+        _visited.add(_sig)
+        _gmax, opts = _groups[gi]
+        # 潛在非正組先試不選（較快取得高 best 供剪枝）
+        _order = opts + [None] if _gmax > 0 else [None] + opts
+        for o in _order:
+            if o is None:
+                _recurse(gi + 1, cost, space, potential,
+                         direct, buff)
+                continue
+            _c = cost + o[0]
+            _sp = space + o[1]
+            if _c > pp or _sp > free_slots:
+                continue
+            chosen.append(o)
+            _recurse(gi + 1, _c, _sp, potential + o[12],
+                     direct + o[2], buff + o[3])
+            chosen.pop()
+
+    _recurse(0, 0, 0, 0, 0, 0)
     return best
 
 

@@ -875,10 +875,12 @@ def meaningful_actions(legal_mask):
         _raw = _raw.reshape(-1)
     if _raw.ndim != 1:
         return []
-    mask = _raw.astype(np.float64)
-    return [a for a in range(min(len(mask), _ACTION_SIZE))
-            if mask[a] > 0 and (a < 117 or 127 <= a <= 156
-                                or 160 <= a <= 164)]
+    # 線LS255：向量化取合法索引（原逐格 numpy 純量索引
+    # 246 次/呼叫，沙盒每決策呼叫多次）；篩選範圍與
+    # 回傳 list[int] 語意不變，NaN>0 為 False 同原版。
+    _idx = np.flatnonzero(_raw[:_ACTION_SIZE] > 0)
+    return [int(a) for a in _idx
+            if a < 117 or 127 <= a <= 156 or 160 <= a <= 164]
 
 
 def _card_type_name(card) -> str:
@@ -1495,6 +1497,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 mask[_wasteful] = 0.0
                 metrics["wasteful_fusions_masked"] = metrics.get(
                     "wasteful_fusions_masked", 0) + len(_wasteful)
+            # 線LS255：meaningful 每決策只算一次供搜尋/
+            # 空過/懲罰共用（mask 此後不變，融合不算
+            # meaningful 故浪費融合遮罩不影響此清單）
+            _meaningful_acts = meaningful_actions(mask)
             _idle = idle_pass_state(env, actor, mask)
             if _idle:
                 metrics["idle_pass_states"] = metrics.get(
@@ -1604,7 +1610,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     < max(0, int(search_distill_max or 0))
                     and int(getattr(env, "turn", 0) or 0)
                     >= SEARCH_DISTILL_MIN_TURN
-                    and len(meaningful_actions(mask)) >= 3
+                    and len(_meaningful_acts) >= 3
                     and game["rng"].random() < min(1.0, _sd_rate)):
                 metrics["search_distill_queries"] += 1
                 try:
@@ -1676,7 +1682,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     pass
             _p=np.asarray(pi,dtype=np.float64); _p=_p[_p>0]
             metrics['entropy_sum']+=float(-(_p*np.log(_p)).sum()); metrics['entropy_n']+=1; metrics['decisions']+=1
-            if action==END_TURN_ACTION and meaningful_actions(mask):
+            if action==END_TURN_ACTION and _meaningful_acts:
                 metrics['pass_with_play']+=1
                 # 線KY255：滿PP空過（T>=4、全額PP未用仍有
                 # 有意義動作）為真閒置，區別合法保留解牌/
@@ -1691,7 +1697,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
             from reward_system import (aggression_reward,
                                        aggression_snapshot)
             _agg_before = aggression_snapshot(env, actor)
-            _meaningful = bool(meaningful_actions(mask))
+            _meaningful = bool(_meaningful_acts)
             if collect_training:
                 from reward_system import PASS_PENALTY
                 # Step135 空過懲罰條件化（護控制牌留解）：
@@ -1700,7 +1706,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 _cur = float((getattr(env, 'cur_pp', [0, 0]) or [0, 0])[actor] or 0)
                 _pen = PASS_PENALTY if (
                     action == END_TURN_ACTION
-                    and meaningful_actions(mask)
+                    and _meaningful_acts
                     and int(getattr(env, "turn", 0) or 0) >= 4
                     and _mx > 0 and _cur >= _mx) else 0.0
                 # 線LF255：動作前戰略勢能 Φ（公開資訊+對手
@@ -2031,7 +2037,12 @@ def _validate_arrays(arrays) -> bool:
         if "act" in arrays and np.asarray(
                 arrays["act"]).dtype.kind not in "iuf":
             return False
-        f = {k: arrays[k].astype(np.float32) for k in
+        # 線LS255：原全陣列 astype(float32) 複製（65536
+        # 筆約 192MB、實測 validate 539ms/次，append/load
+        # 每輪多次）。檢查皆可在原 dtype 進行：有限性/
+        # 值域比較對 float16 值逐值相同，pi 列和以
+        # dtype=float32 累加同原精度，不複製全陣列。
+        f = {k: arrays[k] for k in
              ("g", "hand", "my_b", "opp_b", "pi", "target")}
         # 線B28：act（若有）須為合法動作索引且非保留槽
         # 159；pi 保留槽質量須為 0（原 pi[159]=1 可入
@@ -2049,7 +2060,8 @@ def _validate_arrays(arrays) -> bool:
             and (np.abs(f["target"]) <= 1.0001).all()
             and (f["pi"][:, 159] == 0).all()
             and (f["pi"] >= 0).all() and (f["pi"] <= 1.0001).all()
-            and (np.abs(f["pi"].sum(axis=1) - 1.0) <= 0.02).all()
+            and (np.abs(f["pi"].sum(axis=1, dtype=np.float32)
+                        - 1.0) <= 0.02).all()
             and all((np.abs(f[k]) <= 100.0).all()
                     for k in ("g", "hand", "my_b", "opp_b")))
     except Exception:

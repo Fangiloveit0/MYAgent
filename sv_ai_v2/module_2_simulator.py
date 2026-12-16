@@ -233,6 +233,10 @@ _SPELLBOOST_MECHANIC_CACHE: dict = {}
 # Step22：靜態費用修正（cost_reduce_self/set_cost_self）掃描快取，
 # 同上以 id(branches) 為鍵並保存參照防重用。
 _COST_STATIC_CACHE: dict = {}
+# 線LS255：爆能段門檻清單快取（鍵同上 id(branches)，
+# branches 唯讀共享；_play_cost_preview 每 mask/step
+# 逐手牌重掃 branches 找 enhance 段）。
+_ENHANCE_TIERS_CACHE: dict = {}
 
 
 def _cost_int(v) -> int:
@@ -3287,13 +3291,17 @@ class SVHeadlessEnv:
                 return int(act.get("value", 0) or 0)
         return None
 
-    def _alt_form(self, card: dict, p: int):
+    def _alt_form(self, card: dict, p: int, preview=None):
         """線JW255：PP 不足本體、足替代費用時回替代形態
-        (alt_cost, kind, countdown, branches)，否則 None。"""
+        (alt_cost, kind, countdown, branches)，否則 None。
+        線LS255：preview 為呼叫端已算的 _play_cost_preview
+        結果時免重算（mask 逐手牌原算兩次）。"""
         spec = ALT_FORMS.get(_card_source_id(card))
         if spec is None:
             return None
-        if self.cur_pp[p] >= self._play_cost_preview(card, p):
+        if preview is None:
+            preview = self._play_cost_preview(card, p)
+        if self.cur_pp[p] >= preview:
             return None
         if self.cur_pp[p] < spec[0]:
             return None
@@ -3314,13 +3322,24 @@ class SVHeadlessEnv:
         transformed = self._transformed_play_cost(card, p)
         if transformed is not None:
             return transformed
-        tiers = [int(b.get("condition_threshold", 0) or 0)
-                 for b in (card.get("effects_v2") or {}).get(
-                     "branches", [])
-                 if b.get("trigger") == "fanfare"
-                 and b.get("condition_type") == "enhance"
-                 and int(b.get("condition_threshold", 0) or 0)
-                 <= self.cur_pp[p]]
+        branches = (card.get("effects_v2") or {}).get(
+            "branches") or []
+        _hit = _ENHANCE_TIERS_CACHE.get(id(branches)) \
+            if branches else None
+        if _hit is not None and _hit[0] is branches:
+            _all_tiers = _hit[1]
+        else:
+            _all_tiers = tuple(
+                int(b.get("condition_threshold", 0) or 0)
+                for b in branches
+                if b.get("trigger") == "fanfare"
+                and b.get("condition_type") == "enhance")
+            if branches:
+                if len(_ENHANCE_TIERS_CACHE) >= 8192:
+                    _ENHANCE_TIERS_CACHE.clear()
+                _ENHANCE_TIERS_CACHE[id(branches)] = (
+                    branches, _all_tiers)
+        tiers = [t for t in _all_tiers if t <= self.cur_pp[p]]
         if tiers:
             return max(tiers)
         return self._effective_cost(card)
@@ -4399,14 +4418,15 @@ class SVHeadlessEnv:
             if card.get("unusable") or \
                     (card.get("effects_v2") or {}).get("unusable"):
                 continue
-            _alt = self._alt_form(card, p)
+            _preview = self._play_cost_preview(card, p)
+            _alt = self._alt_form(card, p, preview=_preview)
             if _alt is not None:
                 # 線JW255：替代形態無指定目標；結晶護符佔格
                 if _alt[1] == "crystallize" and _board_full:
                     continue
                 mask[i * 13 + 0] = 1.0
                 continue
-            if self._play_cost_preview(card, p) > _cur_pp:
+            if _preview > _cur_pp:
                 continue
             # Step 24/174: 從者/護符同樣佔場上格，滿場完全
             # 不可打出，必須先空出空間（法術/紋章不佔格可打；

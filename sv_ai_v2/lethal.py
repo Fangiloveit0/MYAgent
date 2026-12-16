@@ -41,7 +41,34 @@ def _keywords(card):
     return kw
 
 
+# 線LS255：branch 直傷/增益掃描快取。branches 定義唯讀
+# 共享（clone 不複製），結果只取決於 branches+triggers；
+# encode 每決策 lethal_estimate 兩次逐手牌重掃。鍵保存
+# branches 參照防 id 重用，容量封頂。
+_BRANCH_SCAN_CACHE = {}
+
+
+def _branch_scan(branches, triggers, kind):
+    if not branches:
+        return 0
+    _key = (id(branches), tuple(sorted(triggers)), kind)
+    _hit = _BRANCH_SCAN_CACHE.get(_key)
+    if _hit is not None and _hit[0] is branches:
+        return _hit[1]
+    _fn = _branch_face_damage_raw if kind == "face" \
+        else _branch_buff_atk_raw
+    _val = _fn(branches, triggers)
+    if len(_BRANCH_SCAN_CACHE) >= 8192:
+        _BRANCH_SCAN_CACHE.clear()
+    _BRANCH_SCAN_CACHE[_key] = (branches, _val)
+    return _val
+
+
 def _branch_face_damage(branches, triggers):
+    return _branch_scan(branches, triggers, "face")
+
+
+def _branch_face_damage_raw(branches, triggers):
     """分支直傷主戰者合計（dmg_face 敵/雙方/最低血；
     choose 群組只計最大選項，避免高估互斥選項）。"""
     total = 0
@@ -68,6 +95,10 @@ def _branch_face_damage(branches, triggers):
 
 
 def _branch_buff_atk(branches, triggers):
+    return _branch_scan(branches, triggers, "buff")
+
+
+def _branch_buff_atk_raw(branches, triggers):
     """增益我方從者攻擊合計（buff_ally/buff_all_ally/
     buff_self 的 value；choose 群組取最大）。"""
     total = 0
