@@ -101,15 +101,16 @@ class TestSpellboostAudit(unittest.TestCase):
         e.hands[0] = [card(10131320, sb=3)]
         self.assertTrue(play_first(e))
         self.assertEqual(e.boards[1][0].hp, 5)
-        e = env()  # 鋼鐵 X<5 不回血、PP 回2（原文獨立句）
+        e = env()  # 鋼鐵 X<5 不回血、不回PP（PP回復同在X>=5條件內，
+        # GameWith增幅5次才淨1費；2026-12-16複稽核更正）
         e.hands[0] = [card(10833310)]
         self.assertTrue(e.step(0))
         self.assertEqual((e.hp[0], e.cur_pp[0], len(e.hands[0])),
-                         (15, 9, 2))
-        e = env()  # 鋼鐵 X>=5 回血2
+                         (15, 7, 2))
+        e = env()  # 鋼鐵 X>=5 回血2+回PP2（淨1費）
         e.hands[0] = [card(10833310, sb=5)]
         self.assertTrue(e.step(0))
-        self.assertEqual(e.hp[0], 17)
+        self.assertEqual((e.hp[0], e.cur_pp[0]), (17, 9))
         e = env()  # 恩愛 X20 雙生成
         e.hands[0] = [card(10834110, sb=20)]
         self.assertTrue(e.step(0))
