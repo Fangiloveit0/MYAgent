@@ -270,20 +270,19 @@ class TestStep111DP2P3GreatWorld(unittest.TestCase):
         self.assertEqual(env.amulet_entities[0][0]["countdown"], 4)
 
     def test_great_world_excludes_played_card_itself(self):
-        # P3：場上無其他同費卡時，出牌不倒數（排除被打出卡自計；
-        # 舊 metric 從者自計，任何從者出牌皆恆成立）。
+        # MF255：打出1費卡時大遊戲世界自身1費計入，倒數-1。
         env = self._world_env()
         env.hands[0] = [_card("一費出牌", atk=1, hp=1, cost=1)]
         self.assertTrue(env.step(0))
-        self.assertEqual(env.amulet_entities[0][0]["countdown"], 5)
+        self.assertEqual(env.amulet_entities[0][0]["countdown"], 4)
 
     def test_great_world_excludes_played_amulet_itself(self):
-        # P3：打出護符時，剛打出的護符自身不計入。
+        # MF255：打出1費護符時大遊戲世界自身計入，倒數-1。
         env = self._world_env()
         env.hands[0] = [_card("一費護符", atk=0, hp=0, type="amulet",
                                cost=1)]
         self.assertTrue(env.step(0))
-        self.assertEqual(env.amulet_entities[0][0]["countdown"], 5)
+        self.assertEqual(env.amulet_entities[0][0]["countdown"], 4)
 
     def test_great_world_override_uses_new_metric(self):
         # P3：覆寫檔改用新 metric；全庫 validator 0 錯誤。

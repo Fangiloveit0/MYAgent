@@ -2784,12 +2784,13 @@ class SVHeadlessEnv:
                        if f.hp > 0
                        and self._follower_has_last_words(f))
         if name == "field_other_same_cost_as_context":
-            # Step111D：10503210 大遊戲世界——官方「場にそれ以外の元の
-            # コストXのカードがあるなら」（GameWith／官方 FAQ：僅敵方場上
-            # 有同費卡亦觸發，故「場に」含雙邊）。雙邊戰場計數，排除被
-            # 打出的卡本身（「其以外」）與執行中卡（大遊戲世界自身，沿
-            # 用 Step101 判斷；自身是否計入尚無官方 Q&A 定奪，見
-            # REPORT_D.md U5，維持排除）。
+            # Step111D／MF255：10503210 大遊戲世界——官方「自分が他の
+            # カードをプレイしたとき、場にそれ以外の元のコストXの
+            # カードがあるなら」（GameWith／官方 FAQ：僅敵方場上
+            # 有同費卡亦觸發，故「場に」含雙邊）。「それ以外」指被打出
+            # 的卡以外，執行中卡（大遊戲世界自身 1 費）計入：打出原
+            # 1 費卡（即使降費至 0）時倒數 -1（Nai 2026-12-16 截圖
+            # 定版）。雙邊戰場計數，僅排除被打出的卡本身。
             ctx = getattr(self, "_ctx_card", None)
             if not ctx:
                 return 0
@@ -2804,8 +2805,7 @@ class SVHeadlessEnv:
                 n += sum(
                     1 for e in self.amulet_entities[_side]
                     if int(e["card"].get("cost", 0) or 0) == want
-                    and e["card"] is not ctx
-                    and e["card"] is not card)
+                    and e["card"] is not ctx)
             return n
         if name == "my_emblem_count":
             return len(getattr(self, "emblems", [[], []])[p])
