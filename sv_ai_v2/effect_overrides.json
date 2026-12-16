@@ -1159,7 +1159,7 @@
     "大遊戲世界",
     "大遊戯世界"
    ],
-   "reading_notes": "逐段理解:護符倒數5;自己使用其他卡片時,若戰場上有其以外原始消費等於所使用卡片原始消費X的卡片,本卡倒數-1;謝幕曲抽2。Step87補完:頂層countdown=5;card_played分支event_other+condition threshold metric=my_other_board_same_cost_as_context>=1,adjust_countdown target=self value=-1;last_words抽2保留。 [Step111D 修復]倒數條件metric改為 field_other_same_cost_as_context：雙邊戰場計數、排除被打出的卡本身（官方 FAQ：僅敵方場上有同費卡亦觸發；另修 event_other None is None 使分支可執行）。殘留：大遊戲世界自身是否計入（1 費出牌時）尚無官方 Q&A，維持排除執行中卡，待 live 驗證。",
+   "reading_notes": "逐段理解:護符倒數5;自己使用其他卡片時,若戰場上有其以外原始消費等於所使用卡片原始消費X的卡片,本卡倒數-1;謝幕曲抽2。Step87補完:頂層countdown=5;card_played分支event_other+condition threshold metric=my_other_board_same_cost_as_context>=1,adjust_countdown target=self value=-1;last_words抽2保留。 [Step111D 修復]倒數條件metric改為 field_other_same_cost_as_context：雙邊戰場計數、排除被打出的卡本身（官方 FAQ：僅敵方場上有同費卡亦觸發；另修 event_other None is None 使分支可執行）。[MF255 修復]「それ以外」指被打出卡以外，大遊戲世界自身1費計入，打出原1費卡（含降費至0）倒數-1（Nai 2026-12-16截圖定版）。",
    "source": "Step101 重核（官方原文）"
   },
 {
