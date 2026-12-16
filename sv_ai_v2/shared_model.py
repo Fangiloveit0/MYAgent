@@ -1075,7 +1075,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "lethal_opportunities":0,"lethal_taken":0,
                "lethal_missed":0,"two_turn_windows":0,
                "two_turn_progress":0,"two_turn_missed":0,
-               "opp_bonus_sum":0.0,"opp_bonus_n":0,"idle_pass_states":0,
+               "opp_bonus_sum":0.0,"opp_bonus_n":0,"opp_lethal_prob_sum":0.0,"opp_lethal_prob_n":0,"idle_pass_states":0,
                "teacher_queries":0,"teacher_corrections":0,
                "decisions":0,"guard":guard,"total_steps":total_steps}
     if not matches:
@@ -1384,11 +1384,15 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     and _mx > 0 and _cur >= _mx) else 0.0
                 # 線LF255：動作前戰略勢能 Φ（公開資訊+對手
                 # 牌型先驗），step 後差分入樣本獎勵
-                from opponent_model import strategic_potential
+                from opponent_model import threat_assessment
                 _prior = game.get(
                     "prior_b" if actor == game["a_player"]
                     else "prior_a")
-                _phi_before = strategic_potential(env, actor, _prior)
+                _threat = threat_assessment(env, actor, _prior)
+                _phi_before = _threat["phi"]
+                metrics["opp_lethal_prob_sum"] += _threat[
+                    "opp_lethal_probability"]
+                metrics["opp_lethal_prob_n"] += 1
                 game["traj"].append((
                     state_tuple, pi, actor,
                     _state_shaping(env, actor, total_steps), _pen,
@@ -1483,6 +1487,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "two_turn_progress": metrics["two_turn_progress"],
            "two_turn_missed": metrics["two_turn_missed"],
            "opp_model_bonus_avg": round(metrics["opp_bonus_sum"]/metrics["opp_bonus_n"],5) if metrics["opp_bonus_n"] else None,
+           "opp_lethal_prob_avg": round(metrics["opp_lethal_prob_sum"]/metrics["opp_lethal_prob_n"],4) if metrics.get("opp_lethal_prob_n") else None,
            "idle_pass_state_rate": round(metrics.get("idle_pass_states",0)/metrics["decisions"],4) if metrics["decisions"] else None,
            "teacher_queries": metrics.get("teacher_queries",0),
            "teacher_corrections": metrics.get("teacher_corrections",0),
@@ -1496,7 +1501,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
             "avg_batch_size": round(avg, 2), **stats}
 
 
-def make_model_greedy_policy(db, evaluator):
+def make_model_greedy_policy(db, evaluator,
+                             opp_prior_cards=None):
     """單局模型貪婪 policy（現場推演展示用，batch=1）。
 
     線LE255：有已證明斬殺線優先選斬殺首招；否則若
@@ -1538,6 +1544,39 @@ def make_model_greedy_policy(db, evaluator):
                         best, best_key = a, key
                 if best is not None:
                     return int(best)
+        except Exception:
+            pass
+        # 線LM255 推演防守：被斬機率高且有動作能明顯降低
+        # （解場/鋪守護/回復）時優先防守，不送斬窗口。
+        try:
+            from opponent_model import (
+                opponent_lethal_probability)
+            _risk = opponent_lethal_probability(
+                env, player, opp_prior_cards)
+            if _risk["probability"] >= 0.7:
+                _mask = np.asarray(env.get_legal_mask())
+                _best, _best_key = None, None
+                for _a in range(len(_mask)):
+                    if _mask[_a] <= 0 or _a in (158, 159):
+                        continue
+                    _child = env.clone()
+                    if not _child.step(_a):
+                        continue
+                    if _child.done and _child.winner == player:
+                        return int(_a)
+                    _after = opponent_lethal_probability(
+                        _child, player, opp_prior_cards)
+                    _drop = (_risk["probability"]
+                             - _after["probability"])
+                    _margin = (_risk["expected_damage"]
+                               - _after["expected_damage"])
+                    _key = (_drop, _margin, -_a)
+                    if _best_key is None or _key > _best_key:
+                        _best, _best_key = _a, _key
+                if _best is not None and (
+                        _best_key[0] >= 0.2
+                        or _best_key[1] >= 3):
+                    return int(_best)
         except Exception:
             pass
         mask = np.asarray(env.get_legal_mask())

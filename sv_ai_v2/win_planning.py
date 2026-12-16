@@ -106,7 +106,8 @@ def _next_turn_face_damage(board):
 
 
 def win_key_factors(env, side, opp_heal_estimate=0.0,
-                    my_heal_estimate=0.0) -> dict:
+                    my_heal_estimate=0.0,
+                    opp_prior_cards=None) -> dict:
     """勝負關鍵因素（side 視角，純公開資訊）。
 
     opp_heal_estimate：對手牌型預估回復量（外部先驗，如
@@ -156,6 +157,21 @@ def win_key_factors(env, side, opp_heal_estimate=0.0,
         "graveyard_diff": _finite(env.graveyard[side])
         - _finite(env.graveyard[opp]),
     }
+    # 線LM255：被斬機率（公開場攻/策動/進化+先驗手牌
+    # 超幾何，不讀對手手牌身分）
+    try:
+        from opponent_model import opponent_lethal_probability
+        _lethal = opponent_lethal_probability(
+            env, side, opp_prior_cards)
+    except Exception:
+        _lethal = {"probability": 0.0, "expected_damage": 0.0,
+                   "prior_known": False}
+    factors["opp_lethal_probability"] = round(
+        _lethal["probability"], 4)
+    factors["expected_opp_damage"] = round(
+        _lethal["expected_damage"], 3)
+    factors["opp_lethal_prior_known"] = bool(
+        _lethal["prior_known"])
     return factors
 
 
@@ -177,7 +193,8 @@ _FACTOR_WEIGHTS = {
 
 
 def heuristic_win_probability(env, side, opp_heal_estimate=0.0,
-                              my_heal_estimate=0.0) -> float:
+                              my_heal_estimate=0.0,
+                              opp_prior_cards=None) -> float:
     """啟發式勝率 [0,1]（side 視角）。終局回確定值。"""
     side = 1 if side == 1 else 0
     if getattr(env, "done", False):
@@ -185,13 +202,16 @@ def heuristic_win_probability(env, side, opp_heal_estimate=0.0,
             return 1.0
         return 0.0  # 敗或和局（和局等同敗局定版）
     f = win_key_factors(env, side, opp_heal_estimate,
-                        my_heal_estimate)
+                        my_heal_estimate,
+                        opp_prior_cards=opp_prior_cards)
     score = sum(w * _finite(f[k]) for k, w in _FACTOR_WEIGHTS.items())
     # 斬殺/死亡距離非線性：越接近斬殺線權重越大
     if f["lethal_now"]:
         score += 3.0
     elif f["lethal_distance"] <= 4:
         score += 0.35 * (5 - f["lethal_distance"])
+    # 線LM255：被斬機率直接壓低勝率估計
+    score -= 2.5 * _finite(f.get("opp_lethal_probability"))
     if f["death_threat"]:
         score -= 3.0
     elif f["death_distance"] <= 4:
@@ -458,8 +478,11 @@ def win_path_summary(factors, rollout=None) -> str:
     """依關鍵因素給「怎麼贏」路徑分類（競速/壓制/資源/防守）。"""
     if factors.get("lethal_now"):
         return "斬殺線已到：場面打臉即可斬殺（計入預估回復）"
-    if factors.get("death_threat"):
-        return "防守求生：對手下回合場面可斬，優先解場/守護/回復"
+    if factors.get("death_threat") or \
+            factors.get("opp_lethal_probability", 0) >= 0.5:
+        return (f"防守求生：被斬機率"
+                f"{factors.get('opp_lethal_probability', 0):.0%}，"
+                "優先解場/守護/回復")
     if factors.get("lethal_distance", 99) <= 6 \
             and factors.get("board_atk_diff", 0) >= 0:
         return (f"斬殺競速：距斬殺 {factors['lethal_distance']:.0f} 傷"
@@ -479,7 +502,8 @@ def win_path_summary(factors, rollout=None) -> str:
 def plan_win_path(env, side=None, policy=None, candidate_actions=None,
                   depth_turns=4, simulations=16, time_budget_ms=800,
                   seed=255, opp_heal_estimate=0.0,
-                  max_candidates=8) -> dict:
+                  max_candidates=8,
+                  opp_prior_cards=None) -> dict:
     """對候選根動作逐一 rollout 排名，預測哪條路最會贏。
 
     candidate_actions 缺省取全部合法動作（上限 max_candidates，
@@ -537,7 +561,9 @@ def plan_win_path(env, side=None, policy=None, candidate_actions=None,
     ranked.sort(key=lambda r: (
         r["win_rate"] is not None, r["win_rate"] or 0.0),
         reverse=True)
-    factors = win_key_factors(env, side, opp_heal_estimate)
+    factors = win_key_factors(
+        env, side, opp_heal_estimate,
+        opp_prior_cards=opp_prior_cards)
     elapsed_ms = (time.perf_counter() - start) * 1000.0
     best = ranked[0] if ranked else None
     return {
@@ -545,7 +571,10 @@ def plan_win_path(env, side=None, policy=None, candidate_actions=None,
         "best_win_rate": best["win_rate"] if best else None,
         "ranked": ranked, "key_factors": factors,
         "heuristic_prob": round(heuristic_win_probability(
-            env, side, opp_heal_estimate), 4),
+            env, side, opp_heal_estimate,
+            opp_prior_cards=opp_prior_cards), 4),
+        "opp_lethal_probability":
+            factors["opp_lethal_probability"],
         "path_summary": win_path_summary(factors),
         "depth_turns": _clamp_int(depth_turns, 4, 1, MAX_DEPTH_TURNS),
         "simulations_per_action": _clamp_int(

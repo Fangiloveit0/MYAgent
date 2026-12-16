@@ -104,6 +104,7 @@ class ProbabilityTest(unittest.TestCase):
         self.assertGreater(a["aoe_prob"], 0.3)
         # 費用曲線未到：對手下回合 5PP 付不起 6 費清場
         env2 = _env(my_board=[(2, 2, [])] * 3, opp_max_pp=4)
+        env2.extra_pp_used = [True, True]  # 後段額外PP已用
         self.assertEqual(
             om.threat_assessment(env2, 0, prior)["aoe_prob"], 0.0)
         # 已公開見過 3 張清場：機率歸零
@@ -151,8 +152,10 @@ class PotentialTest(unittest.TestCase):
                       opp_board=[(5, 5, []), (4, 4, [])], my_hp=10)
         self.assertGreater(om.strategic_potential(warded, 0, prior),
                            om.strategic_potential(danger, 0, prior))
+        # 線LM255：手牌回復未打出不算防禦（對手先攻）；
+        # 已打出回復（血量上升）才降低被斬風險
         heal_hand = _env(opp_board=[(5, 5, []), (4, 4, [])],
-                         my_hp=10, my_hand=[dict(HEAL)])
+                         my_hp=15)
         self.assertGreater(
             om.strategic_potential(heal_hand, 0, prior),
             om.strategic_potential(danger, 0, prior))
