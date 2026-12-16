@@ -21,11 +21,11 @@ class T(unittest.TestCase):
         self.assertEqual(sm.teacher_exit_scale(200,100),1.0)  # 不可能值不捏造
         self.assertEqual(sm.teacher_exit_scale(float("nan"),100),1.0)
     def test_distill_rate_scaled(self):
-        self.assertAlmostEqual(sm.teacher_distill_rate(0),0.20)          # 預設不變
-        self.assertAlmostEqual(sm.teacher_distill_rate(999999),0.05)     # 步數下限不變
+        self.assertAlmostEqual(sm.teacher_distill_rate(0),0.05)          # 預設不變
+        self.assertAlmostEqual(sm.teacher_distill_rate(999999),0.0)     # 步數下限不變
         self.assertAlmostEqual(sm.teacher_distill_rate(999999,0.0),0.0)  # 追上後退場至0
-        self.assertAlmostEqual(sm.teacher_distill_rate(0,0.5),0.10)
-        self.assertAlmostEqual(sm.teacher_distill_rate(0,"bad"),0.20)   # 壞權重回全權
+        self.assertAlmostEqual(sm.teacher_distill_rate(0,0.5),0.025)
+        self.assertAlmostEqual(sm.teacher_distill_rate(0,"bad"),0.05)   # 壞權重回全權
     def test_pi_mix_scaled_and_agree_damped(self):
         self.assertAlmostEqual(sm.teacher_pi_mix(),0.75)
         self.assertAlmostEqual(sm.teacher_pi_mix(0.0),0.0)

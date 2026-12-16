@@ -734,6 +734,23 @@ def fusion_adjust_for_action(env, actor, action) -> float:
         material_returns=returns)["adjust"]
 
 
+TRAINING_TARGET_MODE = "outcome_only"  # Step326 大方向：搜尋當老師
+
+
+def training_value_target(winner, player) -> float:
+    """訓練 target 只留勝負：勝+1、敗-1、和-1。
+
+    Step326（Nai 同意改大方向）：手寫 shaping/效率/進攻/
+    斬殺/戰略/融合獎勵不再入訓練 target，避免補丁式獎勵
+    互相干擾；相關評估保留作 masking、診斷與監控。policy
+    改由搜尋蒸餾（ExIt/Gumbel）提供改進方向，value 只學
+    真實結局。舊 buffer 含手寫獎勵 target，啟用後應隔離。
+    """
+    if not _valid_side(player):
+        return DRAW_REWARD
+    return outcome_reward(winner, player)
+
+
 def value_target(winner, player, shaping, turn, pass_penalty=0.0,
                  aggression=0.0, lethal_adjust=0.0,
                  strategic_bonus=0.0,

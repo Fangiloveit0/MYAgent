@@ -595,3 +595,6 @@ DAG transposition 評估+evaluator 快取（Nai 2026-12-16 明示繼續/多看�
 
 ## Step325
 進化收益評估融合斬殺線（Nai 2026-12-16 截圖恩愛的大地5/5攻擊完才超進化、明示加評估進化收益融合進算斬殺線，線MH255）：根因進化不算meaningful、無收益獎懲，啟發式教師一步前瞻只看到身材+3/+3變大還會教浪費進化，斬殺估計進化增傷只計+2/+3×剩餘攻擊、漏進化時直傷/增益與本回合進場者突進解守護。修：lethal.evolution_assessment clone實際結算收益（即時直傷+增攻×剩餘打臉=face_gain斬殺口徑、突進trade_gain、效果解場/抽牌/回復/守護、與最佳進化目標opportunity_loss、closes_lethal），adjust夾[-0.10,+0.06]併入訓練lethal_adjust不改buffer schema；wasteful_evolution_actions廉價預篩攻擊完/不能攻且無效果分支無守護防守者，沙盒批次與推演貪婪masking（有效果分支不硬遮交獎勵判讀）；啟發式教師浪費進化-3.0、face_gain加分，蒸餾不再教攻擊完進化；lethal_estimate進化候選擴及全場未進化者並納入evolve/super_evolve直傷增益（超進化兩段疊加、sevo_face legacy不重複計）。監控新增evolution_actions/wasteful/masked/adjust_avg/face_gain_avg。契約246/32/24未動、舊模型續訓；實際浪費進化次數待沙盒監控。
+
+## Step326
+大方向改版（Nai 2026-12-16 同意：保留 sim 與模型、刪手寫獎勵、搜尋當老師）：三條訓練路徑（沙盒/一般/平行）value target 改 outcome-only（勝+1/敗-1/和-1），shaping/效率/進攻/斬殺/戰略/融合不再入 target，保留作 masking/診斷/監控；搜尋蒸餾抽樣 0.5%->2%、上限128->256、pi混0.50->0.75 為主老師，一般啟發式蒸餾 20%->5% 且下限0 可完全退場（空過/打臉規則糾正保留）。契約246/32/24與buffer schema2未動；舊 buffer 含手寫獎勵 target，啟用後應隔離；搜尋成本上升待實機 metrics，未宣稱變強。

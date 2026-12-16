@@ -145,8 +145,8 @@ TEACHER_CORRECTION_DECAY_STEPS = 50000
 TEACHER_PI_MIX = 0.75
 # Nai 2026-12-16：模型vs啟發式貪婪僅31%，原DAgger只糾正空過太窄。
 # 一般決策抽樣查教師、不一致就執行教師並強混pi，隨步退火防教師偏差封頂。
-TEACHER_DISTILL_START = 0.20
-TEACHER_DISTILL_FLOOR = 0.05
+TEACHER_DISTILL_START = 0.05  # Step326：啟發式降輔助
+TEACHER_DISTILL_FLOOR = 0.0  # Step326：可完全退場
 TEACHER_DISTILL_DECAY_STEPS = 100000
 # 老師自動退場（防弱老師封頂）：步數退火有下限、pi混
 # 固定0.75，模型追上後仍永久被拉向heuristic。改以
@@ -167,11 +167,11 @@ KL_ANCHOR_COEF = 0.01
 # visit分布蒸餾進pi並執行搜尋動作（搜尋改進進樣本，
 # 補AWR正權重永不反向學習的缺陷）。抽樣率0.5%、
 # 每輪上限128次、2樹x24 sims，成本以metrics明示。
-SEARCH_DISTILL_RATE = 0.005
-SEARCH_DISTILL_MAX = 128
+SEARCH_DISTILL_RATE = 0.02  # Step326：搜尋當主老師
+SEARCH_DISTILL_MAX = 256
 SEARCH_DISTILL_SIMS = 24
 SEARCH_DISTILL_TREES = 2
-SEARCH_DISTILL_MIX = 0.50
+SEARCH_DISTILL_MIX = 0.75
 SEARCH_DISTILL_MIN_TURN = 3
 # 線LQ255 ByteRL OSFP（Xi et al. CoG2023 Hearthstone）：
 # 純 self-play 最新模型互打易策略循環/被針對性剋制
@@ -1531,7 +1531,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 "abandoned_games": 0,
                 "avg_batch_size": 0.0, **stats}
 
-    from reward_system import value_target
+    from reward_system import training_value_target
     # 線LQ255 OSFP：歷史對手分配（種子由首局 seed 派生
     # 可重現）；回放局不分配歷史方（展示當前模型）。
     _opp_evals = list(opponent_evaluators or [])
@@ -1667,12 +1667,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 _lethal_adj = _t[7] if len(_t) > 7 else 0.0
                 samples.append((
                     state_tuple, pi,
-                    value_target(env.winner, player, shaping,
-                                 env.turn, pass_penalty=_pen,
-                                 aggression=_agg,
-                                 lethal_adjust=_lethal_adj,
-                                 strategic_bonus=_bonus,
-                                 fusion_adjust=_fusion_adj),
+                    training_value_target(env.winner, player),
                     int(_act)))
                 # 線KW255-A：權重/弱套標記依決策方歸屬
                 # （player 為 env 玩家索引，a_player 對照）
