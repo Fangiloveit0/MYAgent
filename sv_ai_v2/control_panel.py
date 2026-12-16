@@ -501,6 +501,19 @@ QLabel#amuletCardChanged { color:#1c1c1e; font-size:13px;
 QLabel#handCardDrawn { color:#ffffff; font-size:12px;
   font-weight:800; background:#0a84ff; border:4px solid #ffd60a;
   border-radius:8px; padding:4px 6px; }
+/* 線MD255 攻擊連線/降費/破壞消失 */
+QLabel#boardAttackLink { color:#ffffff; font-size:16px;
+  font-weight:800; background:#c81e1e; border:3px solid #ffd60a;
+  border-radius:12px; padding:6px 12px; }
+QLabel#followerCardAttacker { color:#ffffff; font-size:13px;
+  font-weight:800; background:#c81e1e; border:4px solid #ffd60a;
+  border-radius:10px; padding:6px 8px; }
+QLabel#followerCardTarget { color:#1c1c1e; font-size:13px;
+  font-weight:800; background:#ffd6d6; border:4px solid #c81e1e;
+  border-radius:10px; padding:6px 8px; }
+QLabel#handCardCostChanged { color:#1c1c1e; font-size:12px;
+  font-weight:800; background:#b8ffd0; border:4px solid #1e7d46;
+  border-radius:8px; padding:4px 6px; }
 QLabel#leaderBarHit { color:#ffffff; font-size:15px; font-weight:700;
   background:#c81e1e; border:2px solid #ffd60a; border-radius:12px;
   padding:8px 12px; }
@@ -4607,13 +4620,19 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
         if self.index >= self._total() - 1:
             self.stop()
             return
-        from sandbox_replay import autoplay_interval_ms
+        from sandbox_replay import (animation_frames,
+                                    animation_total_ms,
+                                    autoplay_interval_ms)
         if QTimer is not None:
             if self._timer is None:
                 self._timer = QTimer(self)
                 self._timer.setSingleShot(True)
                 self._timer.timeout.connect(self._advance)
-            self._timer.start(autoplay_interval_ms(self.speed))
+            self._timer.start(max(
+                autoplay_interval_ms(self.speed),
+                animation_total_ms(animation_frames(
+                    self.replay, self.index), self.speed)
+                + 300))
 
     def stop(self):
         self.playing = False
@@ -8657,7 +8676,10 @@ class ControlPanel(QWidget):
                     and change.get("index") == index
                     and change.get("kind") != "left"):
                 if zone_name == "hand":
-                    return "handCardDrawn"
+                    return ("handCardCostChanged"
+                            if change.get("kind")
+                            == "cost_changed"
+                            else "handCardDrawn")
                 if zone_name == "amulet":
                     return "amuletCardChanged"
                 return "followerCardChanged"
@@ -8677,6 +8699,11 @@ class ControlPanel(QWidget):
                 if highlight.get("kind") in ("evolve",
                                              "super_evolve"):
                     return "followerCardEvolve"
+                if highlight.get("kind") == "attack" \
+                        and zone_name == "board":
+                    return ("followerCardAttacker"
+                            if role == "source"
+                            else "followerCardTarget")
                 return ("handCardHighlight" if zone_name == "hand"
                         else "followerCardHighlight"
                         if zone_name == "board" else "leaderBarHit"
@@ -8930,11 +8957,19 @@ class ControlPanel(QWidget):
                               layout=layout, fixed_rows=fixed_rows)
         active_name = ("top" if view["top"].get("active")
                        else "bottom")
-        layout.addWidget(self._board_label(
-            "▲ 對手行動中 ───── 戰場 ─────"
-            if active_name == "top" else
-            "───── 戰場 ───── ▼ 我方行動中", "boardCenter",
-            collect=collect, fixed_height=_fh("center")))
+        _link = (frame or {}).get("link") or {}
+        if _link.get("text"):
+            # 線MD255：互攻/打主戰者/指定/融合連接線
+            # （戰場中央列，長動畫期間持續顯示查bug）
+            layout.addWidget(self._board_label(
+                _link["text"], "boardAttackLink",
+                collect=collect, fixed_height=_fh("center")))
+        else:
+            layout.addWidget(self._board_label(
+                "▲ 對手行動中 ───── 戰場 ─────"
+                if active_name == "top" else
+                "───── 戰場 ───── ▼ 我方行動中", "boardCenter",
+                collect=collect, fixed_height=_fh("center")))
         self._add_player_rows(view["bottom"], hand_first=False,
                               layout=layout, fixed_rows=fixed_rows)
         return view
@@ -9119,7 +9154,9 @@ class ControlPanel(QWidget):
         if index >= len(steps) - 1:
             self._stop_replay_autoplay()
             return
-        from sandbox_replay import autoplay_interval_ms
+        from sandbox_replay import (animation_frames,
+                                    animation_total_ms,
+                                    autoplay_interval_ms)
         if QTimer is not None:
             timer = self.__dict__.get("_replay_timer")
             if timer is None:
@@ -9127,8 +9164,11 @@ class ControlPanel(QWidget):
                 timer.setSingleShot(True)
                 timer.timeout.connect(self._advance_replay_autoplay)
                 self._replay_timer = timer
-            timer.start(autoplay_interval_ms(
-                getattr(self, "_replay_speed", 1.0)))
+            _speed = getattr(self, "_replay_speed", 1.0)
+            timer.start(max(
+                autoplay_interval_ms(_speed),
+                animation_total_ms(animation_frames(
+                    replay, index), _speed) + 300))
 
     def _play_step_animation(self, replay, index):
         """依序套用影格（highlight→impact→settle）；無 QTimer

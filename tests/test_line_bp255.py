@@ -76,7 +76,10 @@ class TestBoardChanges(unittest.TestCase):
             R(b, a, 0, vanished=[{"player": 0, "name": "V",
                                   "via": "召喚"}]), 0)
         change = next(f for f in frames if f["phase"] == "change")
-        self.assertIn("另2項", change["banner"])
+        self.assertIn("另1項", change["banner"])
+        destroy = next(f for f in frames
+                       if f["phase"] == "destroy")
+        self.assertIn("滿場消失：V", destroy["banner"])
         impact = next(f for f in frames if f["phase"] == "impact")
         self.assertIn("overflow_vanished",
                       [c["kind"] for c in impact["changes"]])

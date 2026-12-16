@@ -1739,8 +1739,19 @@ def replay_board_view(replay, index=-1) -> dict:
 # 版面仍由 replay_board_view 繪製，不重複存快照。
 # ------------------------------------------------------------------
 
-ANIMATION_FRAME_MS = 450       # 高亮影格停留
-ANIMATION_AUTOPLAY_MS = 1100   # 自動播放每步間隔（1x）
+ANIMATION_FRAME_MS = 900       # 線MD255 高亮影格停留（原450太快）
+ANIMATION_AUTOPLAY_MS = 1600   # 自動播放每步間隔下限（1x）
+# 線MD255：關鍵動作長動畫（查bug用，倍速可調）
+ANIMATION_PHASE_MS = {
+    "highlight": 1000, "change": 1000, "draw": 1100,
+    "cost": 1100, "destroy": 1300, "impact": 1100,
+    "settle": 0,
+}
+ANIMATION_KIND_MS = {
+    "attack": 1200, "play": 1000, "evolve": 1200,
+    "super_evolve": 1400, "engage": 1000, "fusion": 1200,
+    "extra_pp": 800,
+}
 REPLAY_SPEEDS = (0.5, 1.0, 1.5, 2.0, 4.0)  # Step119 倍速選項
 
 
@@ -1769,6 +1780,21 @@ def scaled_animation_ms(duration_ms, speed=1.0) -> int:
         return 0
     return max(1, int(round(
         duration / normalize_replay_speed(speed))))
+
+
+def animation_total_ms(frames, speed=1.0) -> int:
+    """一整步動畫總時長（倍速縮放後），供自動播放間隔取
+    max(下限, 總時長+停頓)，長動畫不被下一步截斷。"""
+    return sum(scaled_animation_ms(
+        (f or {}).get("duration_ms"), speed)
+        for f in frames or [])
+
+
+def _frame_duration(phase, kind=""):
+    base = ANIMATION_PHASE_MS.get(phase, ANIMATION_FRAME_MS)
+    if phase == "highlight":
+        return max(base, ANIMATION_KIND_MS.get(kind, 0))
+    return base
 
 
 # 線BI255 回放控制列：快捷鍵/倍速步進/按鈕狀態純函式，
@@ -2192,6 +2218,45 @@ def board_changes(before, after, played=None) -> list:
     return changes
 
 
+def _spot_name(spot, before, names):
+    """連接線端點名稱（動作前快照；缺資料明示位置不捏造）。"""
+    if not spot:
+        return ""
+    player = spot.get("player")
+    zone = spot.get("zone")
+    if zone == "leader":
+        return (names[player] if player in (0, 1)
+                and player < len(names) else "主戰者")
+    players = _snapshot_players(before)
+    items = _dict_items(players[player].get(
+        {"board": "board", "hand": "hand",
+         "amulet": "amulets"}.get(zone, ""))) \
+        if player in (0, 1) else []
+    idx = spot.get("index")
+    if isinstance(idx, int) and 0 <= idx < len(items):
+        return str(items[idx].get("name") or zone)
+    return {"board": "從者", "hand": "手牌",
+            "amulet": "護符"}.get(zone, str(zone or ""))
+
+
+def _animation_link(highlight, before, names):
+    """線MD255 連接線：互攻/打主戰者/指定/融合素材→目標。
+    回 {kind, from, to, text} 或 None（無目標不畫線）。"""
+    src, tgt = highlight.get("source"), highlight.get("target")
+    if not src or not tgt:
+        return None
+    kind = highlight.get("kind")
+    if kind not in ("attack", "play", "fusion"):
+        return None
+    a = _spot_name(src, before, names)
+    b = _spot_name(tgt, before, names)
+    arrow = {"attack": "⚔ ━━━━━▶", "play": "指定 ━━━▶",
+             "fusion": "融合素材 ━━━▶"}[kind]
+    return {"kind": kind, "from": src, "to": tgt,
+            "from_name": a, "to_name": b,
+            "text": f"{a} {arrow} {b}"}
+
+
 def animation_frames(replay, index=-1) -> list:
     """回放第 index 步的動畫影格（開局/無回放回 []）。
 
@@ -2211,8 +2276,16 @@ def animation_frames(replay, index=-1) -> list:
     after = _as_dict(step.get("snapshot"))
     highlight = _action_highlight(step, before)
     kind = highlight["kind"]
+    label = str(step.get("label") or "")
     banner = {"evolve": "✦ 進化 ✦",
-              "super_evolve": "✦✦ 超進化 ✦✦"}.get(kind, "")
+              "super_evolve": "✦✦ 超進化 ✦✦",
+              "play": "出牌", "engage": "策動",
+              "fusion": "融合", "attack": "攻擊",
+              "extra_pp": "+PP"}.get(kind, "")
+    if "爆能" in label and kind == "play":
+        banner = "爆能強化出牌"
+    link = _animation_link(highlight, before,
+                           _player_names(replay))
     # 線BR255：計數器變化（PP/EP/SEP/墓地等）掛 highlight
     # 影格並併入橫幅，不新增影格、不改既有序列；無變化時
     # 橫幅維持原樣（如進化橫幅不變）。
@@ -2227,8 +2300,8 @@ def animation_frames(replay, index=-1) -> list:
         "phase": "highlight", "kind": kind,
         "highlight": highlight, "banner": banner,
         "hp_deltas": [], "counter_deltas": cdeltas,
-        "changes": [], "drawn": [],
-        "duration_ms": ANIMATION_FRAME_MS,
+        "changes": [], "drawn": [], "link": link,
+        "duration_ms": _frame_duration("highlight", kind),
     }]
     # Step160：場面改變凸顯＋抽牌動畫影格（無變化不插入，
     # 維持既有影格序列相容）。change 亮進場/變化格並橫幅
@@ -2266,17 +2339,34 @@ def animation_frames(replay, index=-1) -> list:
                     f"（{entry.get('via') or '召喚'}，後入場）"})
     drawn = [c for c in changes if c["kind"] == "drawn"]
     added = [c for c in changes if c["kind"] == "added"]
-    if board_side:
+    # 線MD255：降費/破壞消失/謝幕獨立長影格，不混在場面變化
+    cost_side = [c for c in board_side
+                 if c["kind"] == "cost_changed"]
+    destroy_side = [c for c in board_side if c["kind"] in (
+        "left", "discarded", "banished_hand",
+        "shuffled_back", "overflow_vanished")]
+    change_side = [c for c in board_side
+                   if c not in cost_side
+                   and c not in destroy_side]
+    for phase, group, prefix in (
+            ("change", change_side, "場面變化："),
+            ("cost", cost_side, "降費／費用變化："),
+            ("destroy", destroy_side,
+             "謝幕曲／破壞消失：" if (
+                 "謝幕" in label or change_side or drawn
+                 or added) else "破壞／消失：")):
+        if not group:
+            continue
         frames.append({
-            "phase": "change", "kind": kind,
+            "phase": phase, "kind": kind,
             "highlight": highlight,
-            "banner": "場面變化：" + "、".join(
-                c["text"] for c in board_side[:4]) + (
-                f"（另{len(board_side) - 4}項）"
-                if len(board_side) > 4 else ""),
+            "banner": prefix + "、".join(
+                c["text"] for c in group[:4]) + (
+                f"（另{len(group) - 4}項）"
+                if len(group) > 4 else ""),
             "hp_deltas": [], "counter_deltas": [],
-            "changes": board_side, "drawn": [],
-            "duration_ms": ANIMATION_FRAME_MS,
+            "changes": group, "drawn": [], "link": link,
+            "duration_ms": _frame_duration(phase, kind),
         })
     if drawn or added:
         frames.append({
@@ -2285,25 +2375,30 @@ def animation_frames(replay, index=-1) -> list:
             "banner": "、".join(c["text"] for c in drawn + added),
             "hp_deltas": [], "counter_deltas": [],
             "changes": drawn + added,
-            "drawn": drawn,
-            "duration_ms": ANIMATION_FRAME_MS,
+            "drawn": drawn, "link": link,
+            "duration_ms": _frame_duration("draw", kind),
         })
     deltas = _hp_deltas(before, after)
     if deltas:
         frames.append({
             "phase": "impact", "kind": kind,
-            "highlight": highlight, "banner": banner,
+            "highlight": highlight,
+            "banner": ("回復：" if any(
+                d["kind"] == "heal" for d in deltas)
+                else "傷害：") + "、".join(
+                d["text"] for d in deltas),
             # 線BP255：impact 變化含滿場消失（原 changes 不含
             # overflow_vanished，與 change 影格不一致）
             "hp_deltas": deltas, "counter_deltas": [],
             "changes": board_side + drawn + added,
-            "drawn": drawn,
-            "duration_ms": ANIMATION_FRAME_MS,
+            "drawn": drawn, "link": link,
+            "duration_ms": _frame_duration("impact", kind),
         })
     frames.append({
         "phase": "settle", "kind": kind,
         "highlight": None, "banner": "", "hp_deltas": [],
         "counter_deltas": [],
-        "changes": [], "drawn": [], "duration_ms": 0,
+        "changes": [], "drawn": [], "link": None,
+        "duration_ms": 0,
     })
     return frames
