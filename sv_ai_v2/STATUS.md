@@ -583,3 +583,6 @@ DAG transposition 評估+evaluator 快取（Nai 2026-12-16 明示繼續/多看�
 
 ## Step321
 第一波啟用（Nai 2026-12-16 核准 Gumbel completed-Q＋PSRO-lite）：Gumbel improved policy pi'=softmax(log prior+sigma(completed Q))（c_visit=50、c_scale=0.1、未訪問以 v_mix 計）接線啟用於一般/針對性訓練單程序+平行蒐集與沙盒搜尋蒸餾（alphazero_search 每樹 completed-Q 跨樹等權平均，取代 visit 聚合）；live Alt+S votes 聚合不變。純函式移至 alphazero_search（無 torch 依賴）module_4_brain re-export。PSRO-lite：LeaguePool weighted=True 啟用，_ingest_result 對 league 局（非截斷）record_result 回報主方勝/敗/和，加權 (1-平滑勝率)^2+5% 保底 deficit 低差異抽樣取代均勻輪替。契約246/32/24與buffer schema2未動、舊模型續訓；效果待凍結錨點 A/B（SPRT）驗證，未宣稱已變強。
+
+## Step322
+後攻 +PP 漏用修復（Nai 2026-12-16 核准推送）：評估先攻65%/後攻38%，查配對無偏，真缺口為 +PP 能啟用差1費從者/護符時 meaningful 排除157、模型可直接結束且不觸發 idle/老師/空過監控。修 extra_pp_enables_play 判定（不強制提早用 +PP、法術留解不算），idle/teacher 查核與結束遮罩涵蓋，新增 first/second_decisions、extra_pp_actions、extra_pp_end_unused 監控。契約246/32/24未動、舊模型續訓；實際漏按次數待沙盒監控。
