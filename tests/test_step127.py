@@ -43,9 +43,8 @@ class T(unittest.TestCase):
             base_dir=self.base)
         self.assertEqual(prep["weights_path"],
                          os.path.abspath(dst))
-        self.assertTrue(prep["pre_backup"]
-                        and os.path.isfile(prep["pre_backup"]))
-        self.assertIn("訓練前", os.path.basename(prep["pre_backup"]))
+        # Step318：不再訓練前自動複製備份
+        self.assertIsNone(prep["pre_backup"])
         # 現役不另備
         prep2 = mr.prepare_sandbox_training_weights(
             self.cur, base_dir=self.base)

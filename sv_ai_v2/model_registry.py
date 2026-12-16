@@ -154,21 +154,15 @@ def load_sandbox_selected_model(base_dir=None):
 
 def prepare_sandbox_training_weights(path=None, base_dir=None,
                                      now=None):
-    """選定備份檔訓練前先自動時間備份，防覆蓋原備份。
+    """回訓練要寫回的選定權重路徑，不自動複製備份。
 
-    回 {weights_path, pre_backup}；現役不另備（訓練本身
-    有 .prev 備份）。備份失敗 raise，呼叫端中止訓練。
+    Step318（Nai 定版）：原每次啟動訓練前自動複製一份
+    「訓練前」備份會一直累積；改為關閉 UI 前才確認是否
+    備份。pre_backup 保留欄位相容舊呼叫端，恆 None。
     """
     target = os.path.abspath(path) if path else \
         load_sandbox_selected_model(base_dir)
-    pre = None
-    if is_deletable_backup(target, base_dir):
-        stem = os.path.basename(target)[:-3]
-        stem = re.sub(r"_\d{8}_\d{6}(?:_\d+)?$", "", stem)
-        pre = backup_model_file(
-            target, base_dir=base_dir, now=now,
-            custom_name=f"{stem}_訓練前")
-    return {"weights_path": target, "pre_backup": pre}
+    return {"weights_path": target, "pre_backup": None}
 
 
 # 線CQ255：備份檔名內嵌時間戳（自訂/自動 _YYYYMMDD_HHMMSS[_序]、
