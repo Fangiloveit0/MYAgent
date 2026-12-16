@@ -7176,6 +7176,21 @@ class ControlPanel(QWidget):
         self.sandbox_reset_params_btn.clicked.connect(
             self._on_reset_sandbox_params)
         button_row.addWidget(self.sandbox_reset_params_btn)
+        # 線LY255（Step309）：只清 CR 與舊重設按鈕並排常駐
+        # 可見；舊按鈕會刪 buffer/回放/全部變體/兩模式狀態，
+        # 只想清分數保留模型時按這顆（見 _on_reset_cr_only）
+        self.sandbox_reset_cr_btn = QPushButton(
+            "只清CR（保留模型/buffer）")
+        self.sandbox_reset_cr_btn.clicked.connect(
+            lambda checked=False: self._on_reset_cr_only())
+        try:
+            self.sandbox_reset_cr_btn.setToolTip(
+                "只清目前訓練環境模式的 CR 與個人戰績；保留"
+                "模型、訓練 buffer、牌組名單/副本、變體、"
+                "回放與另一模式狀態（舊狀態先備份）")
+        except Exception:
+            pass
+        button_row.addWidget(self.sandbox_reset_cr_btn)
         # Step122：重設 AI 牌組+清變體移到控制列常駐可見
         # （原在排行榜下方捲動區，Nai 截圖看不到）
         self.sandbox_reset_all_btn = QPushButton("重設AI牌組+清變體")
@@ -7183,8 +7198,9 @@ class ControlPanel(QWidget):
             lambda checked=False: self._on_reset_all_agent_decks())
         try:
             self.sandbox_reset_all_btn.setToolTip(
-                "刪除所有AI牌組與全部變體；保留模型備份、"
-                "高分主流構築與匯入牌組")
+                "刪除所有AI牌組、全部變體、沙盒訓練 buffer、"
+                "回放與兩模式狀態；保留模型備份、高分主流"
+                "構築與匯入牌組。只清分數請按「只清CR」")
         except Exception:
             pass
         button_row.addWidget(self.sandbox_reset_all_btn)
@@ -9777,9 +9793,66 @@ class ControlPanel(QWidget):
             return
         self._sandbox_reset_armed = False
         self.sandbox_reset_btn.setText("重置沙盒")
-        result = reset_ladder_sandbox(base_dir=self.base_dir)
+        # 線LY255：原未傳 sandbox_mode，meta_only 下會封存到
+        # 一般模式狀態檔（錯模式）；傳目前選定模式
+        result = reset_ladder_sandbox(
+            base_dir=self.base_dir,
+            sandbox_mode=self._selected_sandbox_mode())
         self.sandbox_log_box.setPlainText(result["message"])
         self.refresh_sandbox()
+
+    def _on_reset_cr_only(self):
+        """線LY255（Step309）：只清目前模式 CR，保留模型。
+
+        與「重設AI牌組+清變體」（刪 buffer/回放/全部變體/
+        兩模式狀態）不同：只把目前訓練環境模式狀態檔內
+        全體 CR 回 1500、個人戰績與淘汰紀錄歸零，模型/
+        buffer/牌組名單副本/變體/回放/另一模式/累計輪數
+        局數皆保留，舊狀態先備份（ladder_sandbox.
+        reset_cr_only）。確認對話框（無對話框環境兩段式
+        按鈕）；沙盒運行中拒絕。
+        """
+        if (getattr(self, "_sandbox_thread", None) is not None
+                and self._sandbox_thread.is_alive()):
+            self.sandbox_log_box.append(
+                "沙盒進行中，請先停止再清 CR")
+            return None
+        mode = self._selected_sandbox_mode()
+        # 兩段式確認期間模式被改：取消武裝，避免清錯模式
+        if getattr(self, "_sandbox_reset_cr_armed", False) \
+                and getattr(self, "_sandbox_reset_cr_armed_mode",
+                            mode) != mode:
+            self._sandbox_reset_cr_armed = False
+            self.sandbox_reset_cr_btn.setText(
+                "只清CR（保留模型/buffer）")
+            self.sandbox_log_box.append(
+                "訓練環境模式已變更，已取消清 CR 確認，"
+                "請重新按「只清CR（保留模型/buffer）」")
+            return None
+        self._sandbox_reset_cr_armed_mode = mode
+        from ladder_sandbox import sandbox_mode_label
+        confirmed = self._confirm_step(
+            "只清CR（保留模型/buffer）",
+            f"只清目前模式（{sandbox_mode_label(mode)}）的 "
+            "CR 與個人戰績：全體 CR 回 1500、勝敗和/局數/"
+            "先攻與對職業戰績、淘汰紀錄歸零，舊狀態先備份。\n"
+            "保留：模型、訓練 buffer、牌組名單/副本、變體、"
+            "回放、另一模式狀態、累計輪數/局數。\n"
+            "確定執行？",
+            "_sandbox_reset_cr_armed",
+            self.sandbox_reset_cr_btn,
+            "再按一次確認只清CR（保留模型/buffer）",
+            "只清CR（保留模型/buffer）")
+        if confirmed is not True:
+            return None
+        from ladder_sandbox import reset_cr_only
+        result = reset_cr_only(base_dir=self.base_dir,
+                               sandbox_mode=mode)
+        self.sandbox_log_box.setPlainText(result["message"])
+        self._sandbox_state_signature = None
+        self._sandbox_last_info = None
+        self.refresh_sandbox()
+        return result
 
     def _on_reset_all_agent_decks(self):
         """Step118：先備份模型（時間命名）再清 AI 牌與變體。
