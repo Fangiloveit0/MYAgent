@@ -8191,6 +8191,7 @@ class ControlPanel(QWidget):
             f"　血量 {player.get('hp')}"
             f"　PP {player.get('pp_pips')} "
             f"{player.get('cur_pp')}/{player.get('max_pp')}"
+            f"{' ' + player['extra_pp_label'] if player.get('extra_pp_label') else ''}"
             f"　EP {player.get('ep_pips')}"
             f" SEP {player.get('sep_pips')}"
             f"　牌庫 {player.get('deck_count')}"

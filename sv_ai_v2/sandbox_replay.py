@@ -551,6 +551,10 @@ def snapshot_env(env) -> dict:
     # 線AW254：主戰者屏障（舊 env 無此欄位視為無，不捏造）
     _lb = getattr(env, "leader_barrier", None) or [False, False]
     leader_barrier = [bool(_lb[0]), bool(_lb[1])]
+    _epp = getattr(env, "extra_pp_used", None)
+    extra_pp_used = ([bool(_epp[0]), bool(_epp[1])]
+                     if isinstance(_epp, (list, tuple))
+                     and len(_epp) >= 2 else None)
     rally = _pair(env, "rally_count")
     faith = _pair(env, "faith_count")
     fusion = _pair(env, "fusion_count")
@@ -566,6 +570,10 @@ def snapshot_env(env) -> dict:
         players.append({
             "hp": hp[player],
             "cur_pp": cur_pp[player], "max_pp": max_pp[player],
+            # 線LL255：後攻 BPP 兩段（T<=5/T>=6）使用狀態；
+            # 先攻 None 不誤標，舊 env 無欄位 None 不捏造
+            "extra_pp_used": (extra_pp_used if player == 1
+                              else None),
             "ep": ep[player], "sep": sep[player],
             "hand": [snapshot_hand_card(
                 c, env=env, player=player,
@@ -1163,6 +1171,27 @@ def _format_hand(hand) -> str:
     return "、".join(parts)
 
 
+def extra_pp_label(info, player, turn) -> str:
+    """後攻 +PP（BPP）標示：可用/已用+剩餘段數。
+
+    BPP 共兩段（自己回合 T<=5 一段、T>=6 一段，sim
+    extra_pp_used[0/1]）；先攻或舊快照無資料回空字串
+    不誤標不捏造。"""
+    if player != 1:
+        return ""
+    used = _as_dict(info).get("extra_pp_used")
+    if not isinstance(used, (list, tuple)) or len(used) < 2:
+        return ""
+    used = [bool(used[0]), bool(used[1])]
+    remaining = used.count(False)
+    current = 0 if _int(turn, 1) <= 5 else 1
+    if not used[current]:
+        return f"+PP可用（剩{remaining}）"
+    if remaining:
+        return f"+PP已用（後段剩{remaining}）"
+    return "+PP已用"
+
+
 def _snapshot_lines(replay, snapshot) -> list:
     names = _player_names(replay)
     snapshot = _as_dict(snapshot)
@@ -1171,9 +1200,12 @@ def _snapshot_lines(replay, snapshot) -> list:
             _dict_items(snapshot.get('players'))[:2]):
         name = names[player] if player < len(names) else f"玩家{player + 1}"
         active = "【行動中】" if snapshot.get("active") == player else ""
+        _epp = extra_pp_label(info, player,
+                              snapshot.get("turn", 1))
         lines.append(
             f"{name}{active}：血量 {info.get('hp')}，"
-            f"PP {info.get('cur_pp')}/{info.get('max_pp')}，"
+            f"PP {info.get('cur_pp')}/{info.get('max_pp')}"
+            f"{' ' + _epp if _epp else ''}，"
             f"EP {info.get('ep')} / SEP {info.get('sep')}，"
             f"牌庫 {info.get('deck_count')} 張，"
             f"墓地 {info.get('graveyard')}")
@@ -1336,6 +1368,12 @@ def _delta_lines(replay, before, after) -> list:
                     and old.get(key) != new.get(key):
                 changes.append(
                     f"{name}{label} {old.get(key)}→{new.get(key)}")
+        if player == 1:
+            _ou, _nu = old.get("extra_pp_used"), new.get(
+                "extra_pp_used")
+            if isinstance(_ou, (list, tuple)) and isinstance(
+                    _nu, (list, tuple)) and list(_ou) != list(_nu):
+                changes.append(f"{name}+PP已用")
         old_board = len(_as_list(old.get("board")))
         new_board = len(_as_list(new.get("board")))
         if old_board != new_board:
@@ -1620,6 +1658,9 @@ def _player_view(replay, snapshot, player) -> dict:
         "hp": _int(info.get("hp"), 20),
         "cur_pp": cur_pp, "max_pp": max_pp,
         "pp_pips": _pips(cur_pp, max_pp),
+        "extra_pp_used": info.get("extra_pp_used"),
+        "extra_pp_label": extra_pp_label(
+            info, player, snapshot.get("turn", 1)),
         "ep": _int(info.get("ep")), "sep": _int(info.get("sep")),
         "ep_pips": _pips(info.get("ep"), 2, "◆", "◇"),
         "sep_pips": _pips(info.get("sep"), 2, "◆", "◇"),
