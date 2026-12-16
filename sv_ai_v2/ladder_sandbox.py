@@ -2096,7 +2096,7 @@ def run_round(state, db, meta_pool=None,
                     _m=played_batch["metrics"]
                     from curriculum import sandbox_curriculum_phase as _scp
                     _phase = _scp(_m.get('total_steps'))
-                    log(f"[監控] 課程={_phase['phase']} 探索={_phase['explore']} entropy={_m.get('entropy')} 費用利用率={_m.get('pp_utilization')} 平均結束回合={_m.get('avg_end_turn')} 有牌空過率={_m.get('pass_with_play_rate')} 滿PP空過率={_m.get('full_pp_pass_rate')} 平均進攻獎勵={_m.get('avg_aggression')} 每局主戰者傷害={_m.get('face_damage_per_game')} guard={_m.get('guard')} 教師糾正={_m.get('teacher_corrections')}/{_m.get('teacher_queries')} 被斬機率={_m.get('opp_lethal_prob_avg')} 訓練步數={_m.get('total_steps')} 對規則AI勝率=無對照局")
+                    log(f"[監控] 課程={_phase['phase']} 探索={_phase['explore']} entropy={_m.get('entropy')} 費用利用率={_m.get('pp_utilization')} 平均結束回合={_m.get('avg_end_turn')} 有牌空過率={_m.get('pass_with_play_rate')} 滿PP空過率={_m.get('full_pp_pass_rate')} 平均進攻獎勵={_m.get('avg_aggression')} 每局主戰者傷害={_m.get('face_damage_per_game')} guard={_m.get('guard')} 教師糾正={_m.get('teacher_corrections')}/{_m.get('teacher_queries')} 被斬機率={_m.get('opp_lethal_prob_avg')} 融合={_m.get('fusion_actions')} 浪費融合遮罩={_m.get('wasteful_fusions_masked')} 融合獎勵={_m.get('fusion_adjust_avg')} 訓練步數={_m.get('total_steps')} 對規則AI勝率=無對照局")
                     from shared_model import training_health as _th
                     _health = _th(_m, sandbox_mode=mode)
                     if not _health["ok"]:

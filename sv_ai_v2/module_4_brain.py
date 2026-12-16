@@ -30,7 +30,8 @@ from reward_system import (SHAPING_CAP, empty_reward_stats,
                            outcome_reward, reward_stats_summary,
                            state_shaping, update_reward_stats,
                            aggression_reward,
-                           aggression_snapshot, value_target)
+                           aggression_snapshot, fusion_adjust_for_action,
+                           value_target)
 
 
 class SetEncoder(nn.Module):
@@ -3212,7 +3213,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 _mask = env.get_legal_mask()
                 _meaningful = bool(any(
                     _mask[i] > 0 for i in range(len(_mask))
-                    if i != 158))
+                    if i != 158 and i < 165))
             except Exception:
                 _meaningful = False
             _state_tuple = env.encode_structured_state(db)
@@ -3228,13 +3229,15 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 step_idx, temp_moves=temp_moves,
                 tau_init=tau_init, tau_final=tau_final)
             _action = sample_action_from_pi(pi, tau)
+            _fusion_adj = fusion_adjust_for_action(
+                env, _actor, _action)
             if not env.step(_action):
                 _agg = aggression_reward(
                     _agg_before, _agg_before, 158,
                     meaningful=_meaningful)
                 if not env.step(158):
                     traj.append((_state_tuple, pi, _actor,
-                                 _shaping, _agg, 0.0))
+                                 _shaping, _agg, 0.0, 0.0))
                     break
             else:
                 _agg = aggression_reward(
@@ -3246,7 +3249,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             _bonus = strategic_bonus(
                 _phi_before, strategic_potential(env, _actor, _prior))
             traj.append((_state_tuple, pi, _actor,
-                         _shaping, _agg, _bonus))
+                         _shaping, _agg, _bonus, _fusion_adj))
             # episode 內心跳：CPU 單局可能很久，每 15 秒報一次步數
             now = time.monotonic()
             if now - last_heartbeat >= 15.0:
@@ -3263,6 +3266,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             state_tuple, pi, player, shaping = _entry[:4]
             _agg = _entry[4] if len(_entry) > 4 else 0.0
             _bonus = _entry[5] if len(_entry) > 5 else 0.0
+            _fusion_adj = _entry[6] if len(_entry) > 6 else 0.0
             # Step54：歷史局凍結對手樣本不訓練（舊策略 pi）
             if main_side is not None and player != main_side:
                 skipped_opponent += 1
@@ -3271,7 +3275,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             # shaping + 回合效率，正反方對稱）
             target = value_target(env.winner, player, shaping,
                                   env.turn, aggression=_agg,
-                                  strategic_bonus=_bonus)
+                                  strategic_bonus=_bonus,
+                                  fusion_adjust=_fusion_adj)
             samples.append((state_tuple, pi, target))
         return {"episode": ep, "i0": i0, "i1": i1,
                 "opp_idx": opp_idx, "opp_name": opp_name,

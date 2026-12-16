@@ -52,6 +52,10 @@ class TestH8(unittest.TestCase):
         env = _env([_alpha(), _mat("破滅的創造物β"),
                     _mat("破滅的創造物γ")], pp=10)
         env.step(165 + 0 * 9 + 1)  # 融 β
+        # 線LN255 Nai 定版一張卡一回合只能融合一次：
+        # 同回合融 γ 被擋，下一自己回合才可融 γ 變身。
+        self.assertFalse(env.step(165 + 0 * 9 + 1))
+        env.turn += 1
         env.step(165 + 0 * 9 + 1)  # 融 γ（索引前移）
         self.assertEqual(env.hands[0][0]["name"],
                          "卓絕的創造物Ω")

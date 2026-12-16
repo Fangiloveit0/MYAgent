@@ -4628,16 +4628,37 @@ class SVHeadlessEnv:
         mask[158] = 1.0
         return mask
 
+    def _fused_this_turn(self, card) -> bool:
+        """線LN255 Nai 定版：一張卡一回合只能融合一次。
+        標記 (turn, active) 識別玩家回合（turn 只在先攻
+        回合開始遞增）；同名不同實例各自一次。"""
+        mark = (card or {}).get("_fused_turn") \
+            if isinstance(card, dict) else None
+        return (isinstance(mark, (list, tuple))
+                and len(mark) == 2
+                and mark[0] == getattr(self, "turn", None)
+                and mark[1] == getattr(self, "active", None))
+
+    def _mark_fused_this_turn(self, card) -> None:
+        if isinstance(card, dict):
+            card["_fused_turn"] = [self.turn, self.active]
+
     def _fusion_legal(self, p, i, j) -> bool:
         """融合自選合法性：融合卡有 fusion_target、素材為
-        手牌中另一張合格卡。自己回合由 active 保證（mask/
-        step 只對 active 產生）。不扣 PP（瑟霏 PP2 為
-        hand_fusion 付費段，PP 不足時該段不發、融合照常）。"""
+        手牌中另一張合格卡。線LN255 Nai 定版：融合只能
+        自己回合，且一張卡一回合只能融合一次——masking
+        與 step/_do_fusion 同走此判定雙擋。不扣 PP
+        （瑟霏 PP2 為 hand_fusion 付費段，PP 不足時該段
+        不發、融合照常）。"""
+        if p != getattr(self, "active", None):
+            return False
         hand = self.hands[p]
         if i == j or not (0 <= i < len(hand)) \
                 or not (0 <= j < len(hand)):
             return False
         card = hand[i]
+        if self._fused_this_turn(card):
+            return False
         if card.get("unusable") or \
                 (card.get("effects_v2") or {}).get("unusable"):
             return False
@@ -4662,6 +4683,9 @@ class SVHeadlessEnv:
         if not self._fusion_legal(p, i, j):
             return False
         card = self.hands[p][i]
+        # 線LN255：先標記再結算，hand_fusion 內巢狀 fuse/
+        # 再融合同卡同回合一併擋下。
+        self._mark_fused_this_turn(card)
         mat = self.hands[p].pop(j)
         if isinstance(card.get("fused_kinds"), list):
             card["fused_kinds"] = list(card["fused_kinds"])
@@ -11304,7 +11328,13 @@ class SVHeadlessEnv:
                     self.graveyard[_gside] = max(
                         0, self.graveyard[_gside] + val)
                 elif atype == "fuse":
-
+                    # 線LN255 Nai 定版：效果融合同受「只能
+                    # 自己回合＋一張卡一回合一次」限制；
+                    # 非自己回合/已融過者不消耗素材直接跳過。
+                    # 一次效果融多張素材屬同一次融合，照常。
+                    if p != getattr(self, "active", None) \
+                            or self._fused_this_turn(card):
+                        continue
                     # 線C7：融合素材不得為執行中卡片自身
                     # （hand_fusion 內 fuse 原可把自己融掉）
                     _ft = act.get("filter_type") or "follower"
@@ -11351,6 +11381,7 @@ class SVHeadlessEnv:
                     card["fused_cost_sum"] = int(
                         card.get("fused_cost_sum", 0)) + _fused_cost
                     if _fused:
+                        self._mark_fused_this_turn(card)
                         self._fire_board_triggers(
                             p, "fusion_performed", context_card=card)
                 elif atype == "trigger_fanfare":
@@ -11992,8 +12023,15 @@ class SVHeadlessEnv:
 
         elif action >= FUSION_ACTION_BASE:
             _rel = action - FUSION_ACTION_BASE
-            self._do_fusion(p, _rel // MAX_HAND,
-                            _rel % MAX_HAND)
+            if not self._do_fusion(p, _rel // MAX_HAND,
+                                   _rel % MAX_HAND):
+                # 線LN255：skip_validation 旁路亦拒絕
+                # 非自己回合/同卡同回合第二次融合。
+                self.last_illegal_action = (
+                    action, "融合不合法（非自己回合或同卡本回合已融合）")
+                self.illegal_count = getattr(
+                    self, "illegal_count", 0) + 1
+                return False
 
         elif ENGAGE_ACTION_BASE <= action < FUSION_ACTION_BASE:
             _j = action - ENGAGE_ACTION_BASE
