@@ -114,11 +114,13 @@ try:
     _QT_AVAILABLE = True
     _QT_ERROR = None
     try:  # Step44 進階元件；舊 stub/環境缺席時降級不影響功能
-        from PyQt6.QtWidgets import QFrame, QHeaderView, QProgressBar
+        from PyQt6.QtWidgets import (QFrame, QHeaderView,
+                                     QProgressBar, QSizePolicy)
         from PyQt6.QtCore import Qt
         from PyQt6.QtGui import QFont
     except Exception:
         QFrame = QHeaderView = QProgressBar = Qt = QFont = None
+        QSizePolicy = None
     try:  # Step49C worker 數下拉；缺席時退回文字輸入（獨立 try，
         # 不連帶 null 掉上方進階元件）
         from PyQt6.QtWidgets import QComboBox
@@ -169,6 +171,7 @@ except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     QTabWidget = QTableWidget = QTableWidgetItem = None  # type: ignore
     QTextEdit = QVBoxLayout = None  # type: ignore
     QFrame = QHeaderView = QProgressBar = Qt = QFont = None
+    QSizePolicy = None
     QComboBox = None
     QCheckBox = None
     QDialog = QSlider = None
@@ -561,6 +564,16 @@ SANDBOX_AGENTS_PER_CLASS_RANGE = (1, 100)  # Step69 上限 100/職業
 SANDBOX_COPIES_PER_DECK_OPTIONS = (1, 2, 5, 10, 15, 20, 25, 50)
 SANDBOX_COPIES_PER_DECK_DEFAULT = 10
 SANDBOX_AUTO_REFRESH_SEC = 5.0  # Step66 推演中自動刷新排行榜間隔
+# 線MG255 第6頁水平溢出根因：QScrollArea widgetResizable 只把
+# 內容縮到 viewport 與內容 minimumSizeHint 的較大者；水平捲軸
+# AlwaysOff 時，任一列 minimum 寬超過 viewport 就整頁被撐寬、
+# 右側裁切（Nai 2026-12-16 截圖：內容約1365 > viewport約1118）。
+# 預算：最小視窗960 - 外邊距36 - 分頁框14 - 捲軸12 - 內容
+# 邊距32 = 866；每列 minimum 估計須 <=840，寬列拆兩列、
+# 下拉 minimum 不隨最長項目膨脹（見 _cap_combo_min_width）。
+SANDBOX_ROW_MIN_WIDTH_BUDGET = 840
+SANDBOX_COMBO_MIN_CONTENTS_LENGTH = 16
+SANDBOX_MODEL_COMBO_MIN_CONTENTS_LENGTH = 24
 SANDBOX_CR_PIE_THRESHOLD = 1800
 # 線KS255：回放文字框自動適高。logBox 14px 微軟正黑體行高約
 # 21-22px，QSS padding 10+10+border 2；舊 maxHeight=110 只容
@@ -4962,6 +4975,11 @@ class ControlPanel(QWidget):
         box = QTextEdit()
         box.setReadOnly(True)
         box.setObjectName("logBox")
+        try:
+            # 線MG255：文字框 minimum 寬不反推整頁寬
+            box.setMinimumWidth(0)
+        except Exception:
+            pass
         box.setPlaceholderText(placeholder)
         try:
             # 線KS255：依框寬折行（不橫向溢出/不出橫滾輪）
@@ -5075,6 +5093,52 @@ class ControlPanel(QWidget):
             return scroll
         except Exception:
             return page
+
+    @staticmethod
+    def _cap_combo_min_width(widget, min_chars=None):
+        """線MG255：下拉 minimum 寬不隨最長項目膨脹。
+
+        QComboBox 預設 AdjustToContentsOnFirstShow，模型/
+        回放/牌組名一長，minimumSizeHint 就把整頁撐寬於
+        viewport（水平捲軸關閉下右側裁切）。改依
+        minimumContentsLength 計 minimum、寬度跟版面
+        Expanding 伸展；窄時文字 elide，完整文字靠
+        tooltip/下拉清單，不裁整頁。stub 退回原 widget。"""
+        if widget is None:
+            return widget
+        if min_chars is None:
+            min_chars = SANDBOX_COMBO_MIN_CONTENTS_LENGTH
+        try:
+            policy_cls = getattr(type(widget),
+                                 "SizeAdjustPolicy", None)
+            if policy_cls is None and QComboBox is not None:
+                policy_cls = QComboBox.SizeAdjustPolicy
+            if policy_cls is not None:
+                widget.setSizeAdjustPolicy(
+                    policy_cls.
+                    AdjustToMinimumContentsLengthWithIcon)
+            widget.setMinimumContentsLength(int(min_chars))
+            widget.setMinimumWidth(0)
+        except Exception:
+            pass
+        try:
+            if QSizePolicy is not None:
+                widget.setSizePolicy(
+                    QSizePolicy.Policy.Expanding,
+                    QSizePolicy.Policy.Fixed)
+        except Exception:
+            pass
+        return widget
+
+    @staticmethod
+    def _cap_edit_min_width(widget, min_width=64, max_width=180):
+        """線MG255：文字輸入 minimum 寬封頂（同上防撐寬）。"""
+        try:
+            widget.setMinimumWidth(int(min_width))
+            widget.setMaximumWidth(int(max_width))
+        except Exception:
+            pass
+        return widget
 
     def _install_page_wheel_forward(self, widget):
         """線MC255：內層元件滾輪轉交第6頁整頁捲動區。"""
@@ -7387,23 +7451,34 @@ class ControlPanel(QWidget):
             _saved_params["agents_per_class"])
         self.sandbox_agents_edit.setPlaceholderText("1-100")
         control_row.addWidget(_compact(self.sandbox_agents_edit, 80))
+        try:
+            control_row.addStretch(1)
+        except Exception:
+            pass
+        header_layout.addLayout(control_row)
+        # 線MG255：6 組 label+輸入一列 minimum 約1060，
+        # 接近/超過 viewport 撐寬整頁；拆兩列各 3 組
+        control_row2 = QHBoxLayout()
+        control_row2.setSpacing(8)
         workers_label = QLabel("同時打牌 worker 數")
         workers_label.setObjectName("hintLabel")
-        control_row.addWidget(workers_label)
+        control_row2.addWidget(workers_label)
         self.sandbox_workers_widget = self._workers_selector(
             _saved_params["workers"])
-        control_row.addWidget(
-            _compact(self.sandbox_workers_widget, 120))
+        control_row2.addWidget(_compact(
+            self._cap_combo_min_width(
+                self.sandbox_workers_widget), 120))
         policy_label = QLabel("推演策略")
         policy_label.setObjectName("hintLabel")
-        control_row.addWidget(policy_label)
+        control_row2.addWidget(policy_label)
         self.sandbox_policy_widget = \
             self._sandbox_policy_selector(_saved_params["policy"])
-        control_row.addWidget(
-            _compact(self.sandbox_policy_widget, 140))
+        control_row2.addWidget(_compact(
+            self._cap_combo_min_width(
+                self.sandbox_policy_widget), 140))
         mode_label = QLabel("訓練環境")
         mode_label.setObjectName("hintLabel")
-        control_row.addWidget(mode_label)
+        control_row2.addWidget(mode_label)
         self.sandbox_mode_widget = \
             self._sandbox_mode_selector(
                 _saved_params.get("sandbox_mode"))
@@ -7414,8 +7489,9 @@ class ControlPanel(QWidget):
                 "無變體/無淘汰、獨立狀態檔")
         except Exception:
             pass
-        control_row.addWidget(
-            _compact(self.sandbox_mode_widget, 220))
+        control_row2.addWidget(_compact(
+            self._cap_combo_min_width(
+                self.sandbox_mode_widget), 220))
         if hasattr(self.sandbox_mode_widget,
                    "currentIndexChanged"):
             try:
@@ -7424,10 +7500,10 @@ class ControlPanel(QWidget):
             except Exception:
                 pass
         try:
-            control_row.addStretch(1)
+            control_row2.addStretch(1)
         except Exception:
             pass
-        header_layout.addLayout(control_row)
+        header_layout.addLayout(control_row2)
         copies_row = QHBoxLayout()
         copies_row.setSpacing(8)
         copies_label = QLabel("每套副本數（主流專用）")
@@ -7436,8 +7512,9 @@ class ControlPanel(QWidget):
         self.sandbox_copies_widget = \
             self._sandbox_copies_selector(
                 _saved_params.get("copies_per_deck"))
-        copies_row.addWidget(
-            _compact(self.sandbox_copies_widget, 240))
+        copies_row.addWidget(_compact(
+            self._cap_combo_min_width(
+                self.sandbox_copies_widget), 240))
         copies_hint = QLabel(
             "14套拉齊：選10＝每套10副本共140名；"
             "一般模式改用上方每職業 AI 數量")
@@ -7446,12 +7523,13 @@ class ControlPanel(QWidget):
             copies_hint.setWordWrap(True)
         except Exception:
             pass
-        copies_row.addWidget(copies_hint)
         try:
             copies_row.addStretch(1)
         except Exception:
             pass
         header_layout.addLayout(copies_row)
+        # 線MG255：說明移整行折行，不與下拉搶寬貼右緣
+        header_layout.addWidget(copies_hint)
         _section("② 訓練模型")
         # Step127：沙盒選要訓練的模型參數（運行中不可切換）
         sandbox_model_row = QHBoxLayout()
@@ -7463,7 +7541,15 @@ class ControlPanel(QWidget):
         self.sandbox_model_combo = \
             _ModelComboBox() if QComboBox else None
         if self.sandbox_model_combo is not None:
-            sandbox_model_row.addWidget(self.sandbox_model_combo)
+            self._cap_combo_min_width(
+                self.sandbox_model_combo,
+                SANDBOX_MODEL_COMBO_MIN_CONTENTS_LENGTH)
+            try:
+                sandbox_model_row.addWidget(
+                    self.sandbox_model_combo, 1)
+            except TypeError:  # 舊 stub layout 不收 stretch
+                sandbox_model_row.addWidget(
+                    self.sandbox_model_combo)
             self._wire_model_combo(
                 self.sandbox_model_combo, "sandbox")
             if hasattr(self.sandbox_model_combo,
@@ -7476,8 +7562,14 @@ class ControlPanel(QWidget):
             "不再自動備份，關閉 UI 前才確認是否備份。"
             "點下拉清單每列可改名/刪除，底部可備份")
         self.sandbox_model_hint.setObjectName("hintLabel")
-        sandbox_model_row.addWidget(self.sandbox_model_hint)
+        try:
+            self.sandbox_model_hint.setWordWrap(True)
+        except Exception:
+            pass
         header_layout.addLayout(sandbox_model_row)
+        # 線MG255：hint 原與下拉同列被擠出右側截斷
+        # （截圖「訓練模型：003_20261…檔）」）；移整行折行
+        header_layout.addWidget(self.sandbox_model_hint)
         agents_hint = QLabel(
             "一般模式：每職業填20共140名、填100共700名，"
             "調大補新AI、調小保留高CR。主流專用只看每套"
@@ -7614,8 +7706,8 @@ class ControlPanel(QWidget):
                         self._on_leaderboard_view_changed())
             except Exception:
                 pass
-        leaderboard_row.addWidget(
-            self.sandbox_leaderboard_view_widget)
+        leaderboard_row.addWidget(self._cap_combo_min_width(
+            self.sandbox_leaderboard_view_widget))
         self.sandbox_refresh_btn = QPushButton("重新整理排行榜")
         self.sandbox_refresh_btn.clicked.connect(
             lambda checked=False: self.refresh_sandbox())
@@ -7661,6 +7753,18 @@ class ControlPanel(QWidget):
                 self.sandbox_table.setColumnWidth(col, width)
             except Exception:
                 pass
+        try:
+            # 線MG255：欄寬總和1020在窄視窗撐寬整頁；
+            # AI構築欄 Stretch 跟 viewport 伸縮，其餘欄
+            # 固定，表格 minimum 寬不反推整頁
+            self.sandbox_table.setMinimumWidth(0)
+            if QHeaderView is not None:
+                header_view = \
+                    self.sandbox_table.horizontalHeader()
+                header_view.setSectionResizeMode(
+                    2, QHeaderView.ResizeMode.Stretch)
+        except Exception:
+            pass
         # 線KU255：彙總列雙擊展開該套副本明細
         if hasattr(self.sandbox_table, "cellDoubleClicked"):
             try:
@@ -7682,6 +7786,14 @@ class ControlPanel(QWidget):
         try:
             self.sandbox_user_table.setMinimumHeight(
                 SANDBOX_USER_TABLE_MIN_HEIGHT)
+        except Exception:
+            pass
+        try:
+            self.sandbox_user_table.setMinimumWidth(0)
+            if QHeaderView is not None:
+                self.sandbox_user_table.horizontalHeader().\
+                    setSectionResizeMode(
+                        1, QHeaderView.ResizeMode.Stretch)
         except Exception:
             pass
         layout.addWidget(self.sandbox_user_table)
@@ -7722,6 +7834,10 @@ class ControlPanel(QWidget):
         try:
             self.sandbox_pie_text_box.setMinimumHeight(
                 SANDBOX_PIE_MIN_HEIGHT)
+        except Exception:
+            pass
+        try:
+            self.sandbox_pie_text_box.setMinimumWidth(0)
         except Exception:
             pass
         pie_row.addWidget(self.sandbox_pie_text_box)
@@ -7798,7 +7914,12 @@ class ControlPanel(QWidget):
             self.sandbox_deck_selector = QLineEdit()
             self.sandbox_deck_selector.setPlaceholderText(
                 "已匯入牌組名稱")
-        deck_match_row.addWidget(self.sandbox_deck_selector)
+        self._cap_combo_min_width(self.sandbox_deck_selector)
+        try:
+            deck_match_row.addWidget(
+                self.sandbox_deck_selector, 1)
+        except TypeError:
+            deck_match_row.addWidget(self.sandbox_deck_selector)
         self.sandbox_deck_refresh_btn = QPushButton("重新整理牌組")
         self.sandbox_deck_refresh_btn.clicked.connect(
             lambda checked=False:
@@ -7828,7 +7949,11 @@ class ControlPanel(QWidget):
         replay_row.addWidget(replay_label)
         self.sandbox_replay_selector = \
             self._sandbox_replay_selector_widget()
-        replay_row.addWidget(self.sandbox_replay_selector)
+        self._cap_combo_min_width(self.sandbox_replay_selector)
+        try:
+            replay_row.addWidget(self.sandbox_replay_selector, 1)
+        except TypeError:
+            replay_row.addWidget(self.sandbox_replay_selector)
         self.sandbox_replay_refresh_btn = QPushButton("重新整理回放")
         self.sandbox_replay_refresh_btn.clicked.connect(
             self.refresh_sandbox_replays)
@@ -7848,7 +7973,8 @@ class ControlPanel(QWidget):
                         label, data)
                 except Exception:
                     self.sandbox_replay_filter_outcome.addItem(label)
-            filter_row.addWidget(self.sandbox_replay_filter_outcome)
+            filter_row.addWidget(self._cap_combo_min_width(
+                self.sandbox_replay_filter_outcome, 8))
         else:
             self.sandbox_replay_filter_outcome = QLineEdit()
             self.sandbox_replay_filter_outcome.setPlaceholderText(
@@ -7857,17 +7983,21 @@ class ControlPanel(QWidget):
         self.sandbox_replay_filter_agent = QLineEdit()
         self.sandbox_replay_filter_agent.setPlaceholderText(
             "智能體／玩家名稱")
-        filter_row.addWidget(self.sandbox_replay_filter_agent)
+        filter_row.addWidget(self._cap_edit_min_width(
+            self.sandbox_replay_filter_agent, 64, 240))
         self.sandbox_replay_filter_min_turns = QLineEdit()
         self.sandbox_replay_filter_min_turns.setPlaceholderText("最少回合")
-        filter_row.addWidget(self.sandbox_replay_filter_min_turns)
+        filter_row.addWidget(self._cap_edit_min_width(
+            self.sandbox_replay_filter_min_turns, 64, 140))
         self.sandbox_replay_filter_max_turns = QLineEdit()
         self.sandbox_replay_filter_max_turns.setPlaceholderText("最多回合")
-        filter_row.addWidget(self.sandbox_replay_filter_max_turns)
+        filter_row.addWidget(self._cap_edit_min_width(
+            self.sandbox_replay_filter_max_turns, 64, 140))
         self.sandbox_replay_filter_date = QLineEdit()
         self.sandbox_replay_filter_date.setPlaceholderText(
             "日期 YYYY-MM-DD")
-        filter_row.addWidget(self.sandbox_replay_filter_date)
+        filter_row.addWidget(self._cap_edit_min_width(
+            self.sandbox_replay_filter_date, 64, 160))
         self.sandbox_replay_filter_btn = QPushButton("套用篩選")
         self.sandbox_replay_filter_btn.clicked.connect(
             self._on_apply_replay_filter)
@@ -7904,27 +8034,34 @@ class ControlPanel(QWidget):
         self.sandbox_replay_ffwd_btn.clicked.connect(
             lambda: self._on_sandbox_replay_step(10))
         step_row.addWidget(self.sandbox_replay_ffwd_btn)
+        layout.addLayout(step_row)
+        # 線MG255：回放控制原 12 個控件一列，minimum 寬
+        # 超過 viewport 是整頁被撐寬主因；拆導航/跳步播放
+        # 兩列，各 6 個控件，窄寬按鈕不被切出右側
+        step_row2 = QHBoxLayout()
         self.sandbox_replay_jump_input = QLineEdit()
         self.sandbox_replay_jump_input.setPlaceholderText("跳至第 N 步")
-        step_row.addWidget(self.sandbox_replay_jump_input)
+        step_row2.addWidget(self._cap_edit_min_width(
+            self.sandbox_replay_jump_input, 72, 140))
         self.sandbox_replay_jump_btn = QPushButton("跳至該步")
         self.sandbox_replay_jump_btn.clicked.connect(
             self._on_sandbox_replay_jump)
-        step_row.addWidget(self.sandbox_replay_jump_btn)
+        step_row2.addWidget(self.sandbox_replay_jump_btn)
         # Step76 自動播放（逐步動畫：高亮→血量變化→定格）
         self.sandbox_replay_play_btn = QPushButton("▶ 播放")
         self.sandbox_replay_play_btn.clicked.connect(
             lambda checked=False: self._toggle_replay_autoplay())
-        step_row.addWidget(self.sandbox_replay_play_btn)
+        step_row2.addWidget(self.sandbox_replay_play_btn)
         # Step119：倍速（內嵌與彈窗共用）+ 額外大彈窗
         self._replay_speed = 1.0
         self.sandbox_replay_speed_combo = \
             self._replay_speed_combo_widget()
-        step_row.addWidget(self.sandbox_replay_speed_combo)
+        step_row2.addWidget(self._cap_combo_min_width(
+            self.sandbox_replay_speed_combo, 8))
         self.sandbox_replay_popup_btn = QPushButton("彈窗播放")
         self.sandbox_replay_popup_btn.clicked.connect(
             lambda checked=False: self._open_replay_popup())
-        step_row.addWidget(self.sandbox_replay_popup_btn)
+        step_row2.addWidget(self.sandbox_replay_popup_btn)
         self._replay_popup = None
         self._replay_autoplay = False
         self._replay_anim_frame = None
@@ -7944,14 +8081,20 @@ class ControlPanel(QWidget):
                 "+/- 倍速）")
         except Exception:
             pass
-        step_row.addWidget(self.sandbox_replay_position_label)
-        layout.addLayout(step_row)
+        try:
+            step_row2.addWidget(
+                self.sandbox_replay_position_label, 1)
+        except TypeError:
+            step_row2.addWidget(
+                self.sandbox_replay_position_label)
+        layout.addLayout(step_row2)
         # Step114 D（P1-4 跳至指定回合／P1-3 單局匯出）
         turn_row = QHBoxLayout()
         self.sandbox_replay_jump_turn_input = QLineEdit()
         self.sandbox_replay_jump_turn_input.setPlaceholderText(
             "跳至第 N 回合")
-        turn_row.addWidget(self.sandbox_replay_jump_turn_input)
+        turn_row.addWidget(self._cap_edit_min_width(
+            self.sandbox_replay_jump_turn_input, 72, 160))
         self.sandbox_replay_jump_turn_btn = QPushButton("跳至該回合")
         self.sandbox_replay_jump_turn_btn.clicked.connect(
             self._on_sandbox_replay_jump_to_turn)
@@ -7972,6 +8115,10 @@ class ControlPanel(QWidget):
         # Step62 仿遊戲畫面戰場面板（主展示，重要訊息即可）
         self.sandbox_board_widget = QWidget()
         self.sandbox_board_widget.setObjectName("gameBoard")
+        try:
+            self.sandbox_board_widget.setMinimumWidth(0)
+        except Exception:
+            pass
         self._sandbox_board_layout = QVBoxLayout()
         self.sandbox_board_widget.setLayout(
             self._sandbox_board_layout)
@@ -9623,6 +9770,10 @@ class ControlPanel(QWidget):
         title.setObjectName("sectionLabel")
         row.addWidget(title)
         self.sandbox_meta_status = QLabel("")
+        try:
+            self.sandbox_meta_status.setWordWrap(True)
+        except Exception:
+            pass
         if QCheckBox is None or QMenu is None or QToolButton is None:
             row.addWidget(QLabel("（下拉選單不可用）"))
             row.addWidget(self.sandbox_meta_status)
@@ -9703,6 +9854,10 @@ class ControlPanel(QWidget):
         title.setObjectName("sectionLabel")
         row.addWidget(title)
         self.sandbox_import_status = QLabel("")
+        try:
+            self.sandbox_import_status.setWordWrap(True)
+        except Exception:
+            pass
         if QCheckBox is None or QMenu is None or QToolButton is None:
             row.addWidget(QLabel("（下拉選單不可用）"))
             layout.addLayout(row)
@@ -10973,6 +11128,11 @@ class ControlPanel(QWidget):
         finally:
             if hasattr(combo, "blockSignals"):
                 combo.blockSignals(False)
+        try:
+            # 線MG255：窄寬 elide 時完整模型名看 tooltip
+            combo.setToolTip(combo.currentText())
+        except Exception:
+            pass
         running = bool(
             getattr(self, "_sandbox_thread", None) is not None
             and self._sandbox_thread.is_alive())
