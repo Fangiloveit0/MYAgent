@@ -12451,7 +12451,7 @@ class SVHeadlessEnv:
                 _min(1.0, int(_get("fused_count", 0) or 0) / 5.0),
                 float(_has_fusion),
                 float(_has_enhance),
-                _min(1.0, _sb / 10.0),
+                _min(1.0, _sb / 20.0),  # 線LJ255：/20 區分恩愛10/20門檻（原/10於10飽和）
                 float(_has_act),
                 float(_is_countdown),
                 float(int(_get("class_id", -1) or -1) == 0),

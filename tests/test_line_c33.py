@@ -54,7 +54,7 @@ class TestC33(unittest.TestCase):
         self.assertAlmostEqual(float(row[17]), 3 / 5)
         self.assertEqual(float(row[18]), 1.0)
         self.assertEqual(float(row[19]), 0.0)
-        self.assertAlmostEqual(float(row[20]), 0.4)
+        self.assertAlmostEqual(float(row[20]), 0.2)  # 線LJ255 sb/20
         self.assertEqual(float(row[21]), 1.0)
         self.assertEqual(float(row[22]), 0.0)
         self.assertEqual(float(row[23]), 1.0)
