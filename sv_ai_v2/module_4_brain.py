@@ -3806,7 +3806,8 @@ class TacticalBrainV2:
                       simulations: int = None,
                       time_budget_ms: float = None,
                       opp_heal_estimate: float = 0.0,
-                      policy=None) -> dict:
+                      policy=None,
+                      opp_prior_cards=None) -> dict:
         """線LG255：蒙地卡羅推演預測怎麼贏（Alt+S/沙盒共用）。
 
         preset shallow/standard/deep 可選深度/次數/時間預算，
@@ -3836,7 +3837,8 @@ class TacticalBrainV2:
             depth_turns=cfg["depth_turns"],
             simulations=cfg["simulations"],
             time_budget_ms=cfg["time_budget_ms"],
-            opp_heal_estimate=opp_heal_estimate)
+            opp_heal_estimate=opp_heal_estimate,
+            opp_prior_cards=opp_prior_cards)
         result["preset"] = preset if preset in DEPTH_PRESETS \
             else "standard"
         self.last_win_plan = result
@@ -3848,6 +3850,7 @@ class TacticalBrainV2:
         dynamic_board_boxes=None, evaluator=None, sims: int = None,
         rollout_preset: str = None,
         opp_heal_estimate: float = 0.0,
+        opp_prior_cards=None,
     ) -> tuple:
         """規劃本回合動作序列；抽牌動作截斷、8 樹投票語意不變。
 
@@ -3879,6 +3882,33 @@ class TacticalBrainV2:
         use_sims = clamp_sims(sims) if sims is not None else clamp_sims(
             getattr(self, "sims", DEFAULT_SIMS))
         sim_env = live_env.clone()
+        # 線LM255：被斬機率標示。先驗未給時以 belief 後驗
+        # 前5構築加權混合（公開曝光推斷，不讀對手手牌）。
+        _opp_prior = opp_prior_cards
+        if _opp_prior is None:
+            try:
+                _posts = belief.get_posteriors() or []
+                _cards = getattr(
+                    getattr(self, "db", None), "cards", {}) or {}
+                _mix = []
+                for _arch, _prob in sorted(
+                        _posts, key=lambda x: -x[1])[:5]:
+                    _deck = [_cards[cid] for cid in
+                             (_arch.get("deck_ids") or [])
+                             if cid in _cards]
+                    if _deck and _prob > 0:
+                        _mix.append((_deck, float(_prob)))
+                _opp_prior = _mix or None
+            except Exception:
+                _opp_prior = None
+        try:
+            from opponent_model import (
+                opponent_lethal_probability, opp_lethal_label)
+            _lethal_before = opponent_lethal_probability(
+                live_env, 0, _opp_prior)
+        except Exception:
+            _lethal_before = None
+        self.last_opp_lethal = _lethal_before
         # 線F2：evaluator 跨規劃步重用（buffers 不每步重建）
         if evaluator is None:
             evaluator = make_torch_evaluator(self.model, self.device)
@@ -4177,7 +4207,8 @@ class TacticalBrainV2:
             try:
                 plan = self.plan_win_path(
                     live_env, preset=rollout_preset,
-                    opp_heal_estimate=opp_heal_estimate)
+                    opp_heal_estimate=opp_heal_estimate,
+                    opp_prior_cards=_opp_prior)
                 from win_planning import combine_win_probability
                 fused = combine_win_probability(
                     model_value=win_prob / 50.0 - 1.0,
@@ -4197,4 +4228,24 @@ class TacticalBrainV2:
                         else f"；{plan['path_summary']}")
             except Exception as exc:
                 self.last_win_plan = {"error": str(exc)}
+        # 線LM255：首步附被斬機率（規劃前 -> 規劃後）
+        if actions_ui and _lethal_before is not None:
+            try:
+                from opponent_model import (
+                    opponent_lethal_probability,
+                    opp_lethal_label)
+                _lethal_after = opponent_lethal_probability(
+                    sim_env, 0, _opp_prior)
+                self.last_opp_lethal = {
+                    "before": _lethal_before,
+                    "after": _lethal_after}
+                actions_ui[0]["opp_lethal_probability"] = (
+                    _lethal_before["probability"])
+                actions_ui[0]["opp_lethal_after"] = (
+                    _lethal_after["probability"])
+                actions_ui[0]["reason"] += (
+                    f"；{opp_lethal_label(_lethal_before)}"
+                    f"->規劃後{_lethal_after['probability']:.0%}")
+            except Exception:
+                pass
         return actions_ui, win_prob

@@ -343,6 +343,969 @@ def _hand_answers(env, player):
     return ans
 
 
+
+# --- 線LM255：被斬殺機率（Nai 2026-12-16 明示） ---
+# 對手下回合（或已輪到對手時本回合）斬殺我方的機率：
+# 公開場攻/策動/進化點為確定傷害；手牌直傷/疾馳/突進
+# 解守護/入場曲/進化分支以牌型先驗扣已公開見過張數，
+# 對未見池（手牌張數+牌庫張數，僅張數）做多元超幾何
+# 分布，逐手牌組成在 PP/場上格數/守護約束下求最大
+# 打臉傷害。永不讀對手手牌/牌庫身分。手牌回復未打出
+# 前不算防禦（對手先攻，回復來不及），守護以場上實體
+# 吸收計；打出回復/守護後血量/場面改變，機率自然下降。
+
+def _branches(card):
+    if not isinstance(card, dict):
+        return []
+    v2 = card.get("effects_v2")
+    if not isinstance(v2, dict):
+        return []
+    return [b for b in (v2.get("branches") or [])
+            if isinstance(b, dict)]
+
+
+def _branch_direct_buff(card, triggers, enhance=False):
+    """分支直傷/增益合計；choose 群組取最大，條件分支
+    （非 none/enhance）不臆測成立，動態 value 不計。"""
+    direct_groups, buff_groups = {}, {}
+    direct = buff = 0
+    for br in _branches(card):
+        if br.get("trigger") not in triggers:
+            continue
+        cond = str(br.get("condition_type") or "none")
+        if cond == "enhance":
+            if not enhance:
+                continue
+        elif cond != "none":
+            continue
+        d = b = 0
+        for a in br.get("actions") or []:
+            if not isinstance(a, dict) or a.get("value_source"):
+                continue
+            atype = str(a.get("action_type") or "")
+            tgt = str(a.get("target") or "")
+            value = max(0, int(_num(a.get("value"))))
+            if atype == "dmg_face" and tgt in (
+                    "opp_leader", "both_leaders",
+                    "lowest_hp_leaders", "enemy_leader", ""):
+                d += value
+            elif atype in ("buff_ally", "buff_all_ally",
+                           "buff_self", "buff"):
+                b += value
+        g = int(_num(br.get("choose_group")))
+        if g > 0:
+            direct_groups[g] = max(direct_groups.get(g, 0), d)
+            buff_groups[g] = max(buff_groups.get(g, 0), b)
+        else:
+            direct += d
+            buff += b
+    return (direct + sum(direct_groups.values()),
+            buff + sum(buff_groups.values()))
+
+
+def _card_damage_options(card):
+    """單卡下回合打臉選項（爆能變體/策動合併/進化分支）。"""
+    if not isinstance(card, dict) or card.get("unusable"):
+        return []
+    kw = _card_keywords(card)
+    ctype = str(card.get("type", ""))
+    is_follower = ctype in ("1", "follower", "從者")
+    is_amulet = ctype in ("2", "3", "amulet", "護符")
+    base_cost = max(0, int(_num(card.get("cost")))
+                    - int(_num(card.get("cost_reduction"))))
+    tiers = [base_cost]
+    for br in _branches(card):
+        if br.get("trigger") == "fanfare" and \
+                str(br.get("condition_type") or "") == "enhance":
+            tier = int(_num(br.get("condition_threshold")))
+            if tier > base_cost and tier not in tiers:
+                tiers.append(tier)
+    evo_d, evo_b = _branch_direct_buff(card, ("evolve",))
+    sevo_d, sevo_b = _branch_direct_buff(
+        card, ("super_evolve",))
+    # 超進化同時觸發進化分支（Step75 官方規則）
+    sevo_d += evo_d
+    sevo_b += evo_b
+    act_d, act_b = _branch_direct_buff(card, ("act",))
+    act_cost = 0
+    if act_d or act_b:
+        act_cost = max(
+            [int(_num(br.get("act_cost")))
+             for br in _branches(card)
+             if br.get("trigger") == "act"] or [0])
+    options = []
+    for cost in tiers:
+        enhance = cost > base_cost
+        direct, buff = _branch_direct_buff(
+            card, ("fanfare",), enhance=enhance)
+        if not _branches(card):
+            eff = card.get("effects") or {}
+            direct += max(0, int(_num(eff.get("dmg_face"))))
+            buff += max(0, int(_num(eff.get("buff_atk"))))
+        attack = None
+        if is_follower and ("storm" in kw or "rush" in kw):
+            attack = (max(0, int(_num(card.get("atk")))),
+                      "ignore_ward" in kw, "storm" in kw,
+                      "bane" in kw)
+        variants = [(cost, direct, buff)]
+        if (act_d or act_b) and (is_follower or is_amulet):
+            variants.append((cost + act_cost,
+                             direct + act_d, buff + act_b))
+        for vcost, vdirect, vbuff in variants:
+            if not (vdirect or vbuff or attack or evo_d
+                    or sevo_d or (is_follower
+                                  and _num(card.get("atk")) > 0)):
+                continue
+            options.append({
+                "cost": vcost, "direct": vdirect,
+                "buff": vbuff, "attack": attack,
+                "space": 1 if (is_follower or is_amulet) else 0,
+                "evo_direct": evo_d, "evo_buff": evo_b,
+                "sevo_direct": sevo_d, "sevo_buff": sevo_b,
+                "sevo_face": max(0, int(_num(
+                    (card.get("effects") or {}).get(
+                        "sevo_face")))),
+                "setup_atk": max(0, int(_num(card.get("atk"))))
+                if is_follower else 0,
+                "ignore_ward": "ignore_ward" in kw,
+                "bane": "bane" in kw,
+                "name": str(card.get("name") or "?")})
+    # 去重（同費用同效果變體）
+    seen, out = set(), []
+    for o in options:
+        sig = (o["cost"], o["direct"], o["buff"], o["attack"],
+               o["space"], o["evo_direct"], o["sevo_direct"])
+        if sig not in seen:
+            seen.add(sig)
+            out.append(o)
+    return out
+
+
+_DAMAGE_PROFILE_CACHE = {}
+
+
+def _damage_profile(deck_cards):
+    """先驗 -> [(name, copies, options)]，只留有打臉選項者。"""
+    if not isinstance(deck_cards, (list, tuple)):
+        return []
+    try:
+        sig = tuple(
+            (str(c.get("name") or c.get("id") or "?"),
+             _num(c.get("cost")), str(c.get("id") or ""))
+            if isinstance(c, dict) else ("?", 0.0, "")
+            for c in deck_cards)
+    except Exception:
+        sig = None
+    if sig is not None and sig in _DAMAGE_PROFILE_CACHE:
+        return _DAMAGE_PROFILE_CACHE[sig]
+    grouped = {}
+    for card in deck_cards:
+        if not isinstance(card, dict):
+            continue
+        name = str(card.get("name") or card.get("id") or "?")
+        entry = grouped.setdefault(
+            name, {"copies": 0, "options": None, "card": card})
+        entry["copies"] += 1
+    profile = []
+    for name, entry in grouped.items():
+        options = _card_damage_options(entry["card"])
+        if options:
+            profile.append({"name": name,
+                            "copies": entry["copies"],
+                            "options": options})
+    if sig is not None:
+        if len(_DAMAGE_PROFILE_CACHE) >= 64:
+            _DAMAGE_PROFILE_CACHE.clear()
+        _DAMAGE_PROFILE_CACHE[sig] = profile
+    return profile
+
+
+def _normalize_prior_mixture(opp_prior_cards):
+    """先驗正規化：單副 list[dict] 或 [(list[dict], 權重)]。"""
+    if not opp_prior_cards:
+        return []
+    if isinstance(opp_prior_cards, (list, tuple)) and \
+            opp_prior_cards and isinstance(
+                opp_prior_cards[0], (list, tuple)) and \
+            len(opp_prior_cards[0]) == 2 and isinstance(
+                opp_prior_cards[0][0], (list, tuple)):
+        out = []
+        for cards, weight in opp_prior_cards:
+            w = _num(weight)
+            if cards and w > 0:
+                out.append((list(cards), w))
+        total = sum(w for _c, w in out)
+        if total > 0:
+            return [(c, w / total) for c, w in out]
+        return []
+    if isinstance(opp_prior_cards, (list, tuple)):
+        return [(list(opp_prior_cards), 1.0)]
+    return []
+
+
+def _ward_hp_list(env, player):
+    out = []
+    for f in _seq(getattr(env, "boards", None), player)[:5]:
+        if getattr(f, "ward", False) \
+                and _num(getattr(f, "hp", 0)) > 0 and not (
+                    getattr(f, "cannot_be_attacked", False)
+                    or getattr(f, "intimidate", False)
+                    or getattr(f, "ambush", False)):
+            out.append(max(1, int(_num(getattr(f, "hp"), 1))))
+    return out
+
+
+def _face_after_wards(attacks, direct, wards):
+    """attacks=[(atk,ignore,can_face,bane)]；守護全解才計
+    非無視打臉，直傷可分配解守護。DP 精確（規模小）。"""
+    ignore_face = sum(a for a, ig, cf, _b in attacks
+                      if ig and cf)
+    if not wards:
+        return ignore_face + sum(
+            a for a, ig, cf, _b in attacks if not ig and cf) \
+            + direct
+    usable = tuple(sorted(
+        ((a, cf, b) for a, ig, cf, b in attacks if not ig),
+        reverse=True))
+    ward0 = tuple(sorted(wards, reverse=True))
+    from functools import lru_cache
+
+    @lru_cache(maxsize=None)
+    def solve(i, ward_state, direct_left):
+        if all(h <= 0 for h in ward_state):
+            return sum(a for a, cf, _b in usable[i:] if cf) \
+                + direct_left
+        if i >= len(usable):
+            need = sum(h for h in ward_state if h > 0)
+            return direct_left - need \
+                if direct_left >= need else -10 ** 9
+        a, cf, bane = usable[i]
+        best = -10 ** 9
+        sub = solve(i + 1, ward_state, direct_left)
+        if sub > -10 ** 8:
+            best = max(best, (a if cf else 0) + sub)
+        seen_h = set()
+        for j, h in enumerate(ward_state):
+            if h <= 0 or h in seen_h:
+                continue
+            seen_h.add(h)
+            nh = 0 if bane else h - a
+            new_state = tuple(sorted(
+                ward_state[:j] + (nh,) + ward_state[j + 1:],
+                reverse=True))
+            best = max(best, solve(i + 1, new_state,
+                                   direct_left))
+        for j, h in enumerate(ward_state):
+            if h > 0 and direct_left > 0:
+                spend = min(h, direct_left)
+                new_state = tuple(sorted(
+                    ward_state[:j] + (h - spend,)
+                    + ward_state[j + 1:], reverse=True))
+                best = max(best, solve(
+                    i, new_state, direct_left - spend))
+                break
+        return best
+
+    result = solve(0, ward0, int(direct))
+    if result <= -10 ** 8:
+        return ignore_face + direct
+    return ignore_face + result
+
+
+def _max_face_damage(public, chosen_options, pp, free_slots,
+                     wards, can_evo, can_sevo):
+    """公開攻擊/策動 + 選定手牌選項，PP/格數/進化一次
+    約束下最大打臉。chosen_options 每項含 group（同卡
+    變體互斥）與 evo_key。"""
+    engage = public["engage_options"]
+    all_opts = list(engage) + list(chosen_options)
+    _greedy_mode = len(all_opts) > 12
+    if len(all_opts) > 12:
+        # 貪婪選子集（PP/格數/同卡變體互斥），防子集枚舉
+        # 爆炸拖垮沙盒每決策 Φ 計算
+        def _eff(o):
+            dmg = o["direct"] + o["buff"] + (
+                o["attack"][0]
+                if o.get("attack") and o["attack"][2] else 0)
+            return dmg / (1.0 + o["cost"])
+        _chosen, _pp, _slots, _groups = [], pp, free_slots, set()
+        for o in sorted(all_opts, key=_eff, reverse=True):
+            if o["cost"] <= _pp and o.get("space", 0) <= _slots \
+                    and o.get("group") not in _groups:
+                _chosen.append(o)
+                _pp -= o["cost"]
+                _slots -= o.get("space", 0)
+                if o.get("group") is not None:
+                    _groups.add(o["group"])
+        all_opts = _chosen
+    best = 0
+    n = len(all_opts)
+    if _greedy_mode:
+        _subsets = [list(all_opts), []] + [
+            [o for j, o in enumerate(all_opts) if j != i]
+            for i in range(n)]
+    else:
+        _subsets = [[all_opts[i] for i in range(n)
+                     if bits >> i & 1]
+                    for bits in range(1 << n)]
+    for chosen in _subsets:
+        if sum(o["cost"] for o in chosen) > pp:
+            continue
+        if sum(o.get("space", 0) for o in chosen) > free_slots:
+            continue
+        groups = [o.get("group") for o in chosen
+                  if o.get("group") is not None]
+        if len(groups) != len(set(groups)):
+            continue
+        attacks = list(public["attacks"])  # (atk,ig,cf,bane,key)
+        direct = sum(o["direct"] for o in chosen)
+        buff = sum(o["buff"] for o in chosen)
+        evo_cands = dict(public["evo_candidates"])
+        for idx, o in enumerate(chosen):
+            if o.get("attack"):
+                key = o.get("evo_key", f"hand{idx}")
+                attacks.append(o["attack"] + (key,))
+                evo_cands[key] = o
+            elif o.get("evo_direct") or o.get("sevo_direct"):
+                evo_cands[o.get("evo_key", f"hand{idx}")] = o
+        # 進化指派：不用 / 進化某候選 / 超進化某候選
+        assignments = [(None, 0)]
+        if can_evo:
+            assignments += [(k, 2) for k in evo_cands]
+        if can_sevo:
+            assignments += [(k, 3) for k in evo_cands]
+        for evo_key, evo_atk in assignments:
+            atk_list = []
+            extra_direct = 0
+            extra_buff = buff
+            for a, ig, cf, bane, key in attacks:
+                add = evo_atk if key == evo_key else 0
+                atk_list.append((a + add, ig, cf, bane))
+            if evo_key is not None:
+                cand = evo_cands.get(evo_key) or {}
+                if isinstance(cand, dict):
+                    if evo_atk == 3:
+                        extra_direct += cand.get(
+                            "sevo_direct", 0) + cand.get(
+                            "sevo_face", 0)
+                        extra_buff += cand.get("sevo_buff", 0)
+                    else:
+                        extra_direct += cand.get(
+                            "evo_direct", 0)
+                        extra_buff += cand.get("evo_buff", 0)
+            if extra_buff and atk_list:
+                idx = max(range(len(atk_list)),
+                          key=lambda i: atk_list[i][0]
+                          if atk_list[i][2] else -1)
+                a, ig, cf, bane = atk_list[idx]
+                atk_list[idx] = (a + extra_buff, ig, cf, bane)
+                extra_buff = 0
+            dmg = _face_after_wards(
+                atk_list, direct + extra_direct
+                + (extra_buff if atk_list else 0), wards)
+            if dmg > best:
+                best = dmg
+    return best
+
+
+def _public_lethal_state(env, player, horizon=1):
+    """公開確定部分：場攻實例/策動選項/PP/手牌張數/進化。"""
+    opp = 1 - player
+    active = getattr(env, "active", player)
+    opp_turn_now = (active == opp)
+    turn = int(_num(getattr(env, "turn", 1), 1))
+    turn_next = turn if opp_turn_now else (
+        turn + 1 if opp == 0 else turn)
+    if opp_turn_now:
+        pp = int(_scalar(getattr(env, "cur_pp", None), opp))
+    else:
+        pp = min(10, int(_scalar(
+            getattr(env, "max_pp", None), opp)) + 1)
+        pp -= int(_scalar(
+            getattr(env, "pp_lock_next", None), opp))
+        pp = max(0, pp)
+    # 後攻額外 PP（兩段各一次，依對手回合序）
+    extra = getattr(env, "extra_pp_used", [False, False])
+    if opp == 1 and isinstance(extra, (list, tuple)) \
+            and len(extra) >= 2:
+        seg = 0 if turn_next <= 5 else 1
+        if not extra[seg]:
+            pp += 1
+    hand_count = _count(getattr(env, "hands", None), opp)
+    deck_count = _count(getattr(env, "decks", None), opp)
+    _draws = max(0, horizon - 1) if opp_turn_now else horizon
+    hand_next = min(9, hand_count + min(_draws, deck_count))
+    pp_max_single = pp
+    if horizon >= 2:
+        # 再下回合 PP：max 再+1（上限10），額外PP依該回合
+        # 段未用才計（與下回合同段已用不重複）
+        _max2 = min(10, int(_scalar(
+            getattr(env, "max_pp", None), opp))
+            + (1 if opp_turn_now else 2))
+        _pp2 = _max2
+        if opp == 1 and isinstance(extra, (list, tuple)) \
+                and len(extra) >= 2:
+            _seg2 = 0 if turn_next + 1 <= 5 else 1
+            _seg1 = 0 if turn_next <= 5 else 1
+            if not extra[_seg2] and _seg2 != _seg1:
+                _pp2 += 1
+        pp_max_single = max(pp, _pp2)
+        pp = pp + _pp2
+    attacks = []
+    evo_candidates = {}
+    board_atk = 0
+    for fi, f in enumerate(
+            _seq(getattr(env, "boards", None), opp)[:5]):
+        if _num(getattr(f, "hp", 0)) <= 0 or getattr(
+                f, "cannot_attack", False):
+            continue
+        atk = max(0, int(_num(getattr(f, "atk"))))
+        board_atk += atk
+        if opp_turn_now:
+            if not getattr(f, "can_attack", False):
+                continue
+            remaining = max(0, int(_num(
+                getattr(f, "attack_count", 1), 1))
+                - int(_num(getattr(f, "attacks_used", 0))))
+            can_face = bool(getattr(f, "can_face", False))
+        else:
+            remaining = max(1, int(_num(
+                getattr(f, "attack_count", 1), 1)))
+            can_face = True
+        key = f"board{fi}"
+        for _ in range(remaining):
+            attacks.append((atk, bool(getattr(
+                f, "ignore_ward", False)), can_face,
+                bool(getattr(f, "bane", False)), key))
+        if remaining > 0 and not getattr(f, "evolved", False) \
+                and not getattr(f, "cannot_evolve", False):
+            card = getattr(f, "card_data", None) or {}
+            evo_d, evo_b = _branch_direct_buff(card, ("evolve",))
+            sevo_d, sevo_b = _branch_direct_buff(
+                card, ("super_evolve",))
+            evo_candidates[key] = {
+                "evo_direct": evo_d, "evo_buff": evo_b,
+                "sevo_direct": sevo_d + evo_d,
+                "sevo_buff": sevo_b + evo_b,
+                "sevo_face": max(0, int(_num(
+                    getattr(f, "sevo_face", 0))))}
+    if horizon >= 2:
+        # 再下回合場上存活者再攻一次（守護吸收在 solver
+        # 只扣一次；換怪死亡者以謝幕期望另計）
+        attacks = attacks + list(attacks)
+    # 策動：場上從者/護符 act 直傷（公開實體）
+    engage_options = []
+    entities = []
+    for f in _seq(getattr(env, "boards", None), opp)[:5]:
+        if _num(getattr(f, "hp", 0)) > 0 and not getattr(
+                f, "silenced", False):
+            entities.append((getattr(f, "card_data", None) or {},
+                             bool(getattr(
+                                 f, "acted_this_turn", False))))
+    for e in _seq(getattr(env, "amulet_entities", None),
+                  opp)[:5]:
+        if isinstance(e, dict):
+            entities.append((e.get("card") or {},
+                             bool(e.get("acted_this_turn"))))
+    evidence = int(_scalar(
+        getattr(env, "evidence_count", None), opp))
+    for card, acted in entities:
+        if opp_turn_now and acted:
+            continue
+        direct, buff = _branch_direct_buff(card, ("act",))
+        if not direct and not buff:
+            continue
+        act_branches = [b for b in _branches(card)
+                        if b.get("trigger") == "act"]
+        cost = max([int(_num(b.get("act_cost")))
+                    for b in act_branches] or [0])
+        ev_cost = 0
+        for b in act_branches:
+            for a in b.get("actions") or []:
+                if isinstance(a, dict) and a.get(
+                        "action_type") == "gain_evidence":
+                    ev_cost += max(0, -int(_num(
+                        a.get("value"))))
+        if ev_cost > evidence:
+            continue
+        repeatable = any(b.get("act_repeatable")
+                         for b in act_branches)
+        uses = horizon
+        if repeatable and cost > 0:
+            uses = max(1, min(5 * horizon, pp // cost))
+        elif repeatable and cost == 0 and ev_cost == 0:
+            uses = 3 * horizon  # 0費可重複封頂防無界高估
+        for u in range(uses):
+            engage_options.append({
+                "cost": cost, "direct": direct, "buff": buff,
+                "attack": None, "space": 0,
+                "group": f"engage{id(card)}-{u}",
+                "name": str(card.get("name") or "策動")})
+    # 紋章/回合起訖/謝幕確定與期望傷害（線LM255 補充）
+    deterministic_direct = 0
+    expected_extra = 0.0
+    emblem_damage = 0
+    for emb in _seq(getattr(env, "emblems", None), opp)[:5]:
+        if not isinstance(emb, dict):
+            continue
+        d, _b = _branch_direct_buff(
+            emb, ("start_of_turn", "end_of_turn",
+                  "opp_end_of_turn"))
+        emblem_damage += d * horizon
+    deterministic_direct += emblem_damage
+    _ward_atk = max([int(_num(getattr(f, "atk", 0)))
+                     for f in _seq(
+                         getattr(env, "boards", None), player)
+                     if getattr(f, "ward", False)
+                     and _num(getattr(f, "hp", 0)) > 0]
+                    or [0])
+    lastwords_expected = 0.0
+    for f in _seq(getattr(env, "boards", None), opp)[:5]:
+        if _num(getattr(f, "hp", 0)) <= 0 or getattr(
+                f, "silenced", False):
+            continue
+        card = getattr(f, "card_data", None) or {}
+        d, _b = _branch_direct_buff(card, ("last_words",))
+        if d:
+            # 必須撞守護且會死：確定；否則期望0.3（被解/
+            # 換怪機率近似，明示非精確）
+            if _ward_atk >= _num(getattr(f, "hp", 0)) > 0 \
+                    and not getattr(f, "ignore_ward", False):
+                deterministic_direct += d
+            else:
+                lastwords_expected += 0.3 * d
+        for trig in ("start_of_turn", "end_of_turn"):
+            d2, _b2 = _branch_direct_buff(card, (trig,))
+            deterministic_direct += d2 * horizon
+    for e in _seq(getattr(env, "amulet_entities", None),
+                  opp)[:5]:
+        if not isinstance(e, dict):
+            continue
+        card = e.get("card") or {}
+        cd = e.get("countdown")
+        turns_alive = horizon if cd is None else max(
+            0, min(horizon, int(_num(cd, horizon))))
+        for trig in ("start_of_turn", "end_of_turn"):
+            d2, _b2 = _branch_direct_buff(card, (trig,))
+            deterministic_direct += d2 * turns_alive
+        if cd is not None and int(_num(cd)) <= horizon:
+            d3, _b3 = _branch_direct_buff(
+                card, ("last_words",))
+            deterministic_direct += d3
+    # 我方守護/從者謝幕回復：守護被打死時觸發，期望折減
+    heal_expected = 0.0
+    for f in _seq(getattr(env, "boards", None), player)[:5]:
+        if _num(getattr(f, "hp", 0)) <= 0:
+            continue
+        card = getattr(f, "card_data", None) or {}
+        heal = 0
+        for br in _branches(card):
+            if br.get("trigger") != "last_words":
+                continue
+            for a in br.get("actions") or []:
+                if isinstance(a, dict) and a.get(
+                        "action_type") == "heal":
+                    heal += max(0, int(_num(a.get("value"))))
+        if heal and getattr(f, "ward", False):
+            heal_expected += heal if board_atk >= _num(
+                getattr(f, "hp", 0)) else 0.3 * heal
+    expected_extra = lastwords_expected - heal_expected
+    occupied = len(_seq(getattr(env, "boards", None), opp)[:5]) \
+        + len(_seq(getattr(env, "amulet_entities", None),
+                   opp)[:5])
+    _evo_turn = turn_next + horizon - 1
+    can_evo = ((opp == 0 and _evo_turn >= 5)
+               or (opp == 1 and _evo_turn >= 4)) \
+        and _scalar(getattr(env, "ep", None), opp) > 0
+    can_sevo = ((opp == 0 and _evo_turn >= 7)
+                or (opp == 1 and _evo_turn >= 6)) \
+        and _scalar(getattr(env, "sep", None), opp) > 0
+    if opp_turn_now and getattr(
+            env, "evolved_this_turn", [False, False])[opp]:
+        can_evo = can_sevo = False
+    return {"attacks": attacks, "board_atk": board_atk,
+            "engage_options": engage_options,
+            "evo_candidates": evo_candidates,
+            "pp_next": pp, "hand_next": hand_next,
+            "hand_count": hand_count, "deck_count": deck_count,
+            "turn_next": turn_next, "opp_turn_now": opp_turn_now,
+            "free_slots": max(0, 5 - occupied),
+            "pp_max_single": pp_max_single,
+            "deterministic_direct": deterministic_direct,
+            "expected_extra": expected_extra,
+            "emblem_damage": emblem_damage,
+            "lastwords_expected": lastwords_expected,
+            "can_evo": bool(can_evo), "can_sevo": bool(can_sevo)}
+
+
+
+def _lethal_prob_dp_approx(relevant, public, guaranteed, my_hp,
+                           pool, filler, hand_next, base):
+    """相關牌型過多時的 DP 近似：標量狀態（已抽/額外傷害
+    封頂）序貫超幾何，PP/格數以總傷害上限封頂近似。
+    守護吸收已含在 guaranteed，手牌貢獻為上限近似。"""
+    from math import comb
+    needed = max(0, int(my_hp) - guaranteed)
+    cap = needed + 10
+    profiles = []
+    for e in relevant[:10]:
+        best = None
+        for o in e["options"]:
+            dmg = o["direct"] + o["buff"] + (
+                o["attack"][0] if o["attack"]
+                and o["attack"][2] else 0) + max(
+                    o["evo_direct"], o["sevo_direct"])
+            if best is None or dmg > best[0]:
+                best = (dmg, o["cost"], o["space"])
+        if best and best[0] > 0:
+            profiles.append((e["left"], best[0], best[1],
+                             best[2]))
+    # PP/格數總上限：貪婪 knap 最大額外傷害
+    _items = []
+    for left, dmg, cost, space in profiles:
+        _items.extend([(dmg, cost, space)] * min(left, hand_next))
+    _items.sort(key=lambda x: -(x[0] / (1.0 + x[1])))
+    _pp, _slots, _max_add = public["pp_next"], \
+        public["free_slots"], 0
+    for dmg, cost, space in _items:
+        if cost <= _pp and space <= _slots:
+            _pp -= cost; _slots -= space; _max_add += dmg
+    cap = min(cap, _max_add)
+    states = {(0, 0): 1.0}
+    remaining_pool = pool
+    for left, dmg, cost, space in profiles:
+        new_states = {}
+        for (used, add), prob in states.items():
+            slots = hand_next - used
+            if slots < 0 or remaining_pool < slots:
+                continue
+            denom = comb(remaining_pool, slots)
+            for cnt in range(min(left, slots) + 1):
+                rest = slots - cnt
+                if rest > remaining_pool - left:
+                    continue
+                p_cnt = comb(left, cnt) * comb(
+                    remaining_pool - left, rest) / denom
+                if p_cnt <= 0:
+                    continue
+                key = (used + cnt,
+                       min(cap, add + cnt * dmg))
+                new_states[key] = new_states.get(key, 0.0) \
+                    + prob * p_cnt
+        states = new_states
+        remaining_pool -= left
+        if not states:
+            break
+    prob_lethal = expected_add = 0.0
+    for (_u, add), prob in states.items():
+        expected_add += prob * add
+        if add >= needed:
+            prob_lethal += prob
+    base.update(probability=_clamp(prob_lethal, 0.0, 1.0),
+                expected_damage=float(guaranteed + expected_add),
+                truncated=True)
+    return base
+
+
+def _lethal_prob_single_prior(env, player, prior_cards, public,
+                              wards, my_hp, horizon=1):
+    """單一先驗構築的被斬機率（多元超幾何枚舉）。"""
+    opp = 1 - player
+    guaranteed = _max_face_damage(
+        public, [], public["pp_next"], public["free_slots"],
+        wards, public["can_evo"], public["can_sevo"]) \
+        + public.get("deterministic_direct", 0)
+    base = {"probability": 1.0 if guaranteed >= my_hp > 0
+            else 0.0,
+            "expected_damage": float(
+                guaranteed + public.get("expected_extra", 0.0)),
+            "guaranteed_damage": int(guaranteed),
+            "max_damage": int(guaranteed),
+            "prior_known": False, "sources": [],
+            "truncated": False}
+    profile = _damage_profile(prior_cards)
+    if not profile:
+        return base
+    seen = _seen_counts(env, opp)
+    relevant = []
+    for entry in profile:
+        left = entry["copies"] - seen.get(entry["name"], 0)
+        if left <= 0:
+            continue
+        affordable = []
+        for o in entry["options"]:
+            if o["cost"] > public.get(
+                    "pp_max_single", public["pp_next"]):
+                continue
+            o = dict(o)
+            if horizon >= 2 and o.get("setup_atk"):
+                # 本回合鋪場、再下回合攻擊（疾馳/突進/一般
+                # 從者皆可打臉）；已是疾馳者不重複計
+                if not o.get("attack"):
+                    o["attack"] = (o["setup_atk"],
+                                   o.get("ignore_ward", False),
+                                   True, o.get("bane", False))
+                elif not o["attack"][2]:
+                    o["attack"] = (o["attack"][0],
+                                   o["attack"][1], True,
+                                   o["attack"][3])
+            affordable.append(o)
+        if not affordable:
+            continue
+        potential = max(
+            o["direct"] + o["buff"] + (
+                o["attack"][0] if o["attack"]
+                and o["attack"][2] else 0)
+            + max(o["evo_direct"], o["sevo_direct"])
+            for o in affordable)
+        relevant.append({"name": entry["name"], "left": left,
+                         "options": affordable,
+                         "potential": potential})
+    if not relevant:
+        base["prior_known"] = True
+        return base
+    # 同效果 profile 合併張數，減少枚舉維度
+    _merged = {}
+    for e in relevant:
+        _sig = tuple(sorted(
+            (o["cost"], o["direct"], o["buff"], o["attack"],
+             o["space"], o["evo_direct"], o["sevo_direct"])
+            for o in e["options"]))
+        if _sig in _merged:
+            _merged[_sig]["left"] += e["left"]
+        else:
+            _merged[_sig] = dict(e)
+    relevant = list(_merged.values())
+    relevant.sort(key=lambda e: -e["potential"])
+    truncated = len(relevant) > 12
+    relevant = relevant[:12]
+    hand_next = public["hand_next"]
+    unseen = public["hand_count"] + public["deck_count"]
+    rel_total = sum(e["left"] for e in relevant)
+    pool = max(unseen, rel_total, hand_next)
+    filler = max(0, pool - rel_total)
+    # 最大傷害：相關牌全上手（至手牌上限）子集求解
+    expanded = []
+    for ei, e in enumerate(relevant):
+        for copy_i in range(min(e["left"], hand_next)):
+            for o in e["options"]:
+                expanded.append(dict(
+                    o, group=f"r{ei}c{copy_i}",
+                    evo_key=f"r{ei}c{copy_i}"))
+    max_damage = _max_face_damage(
+        public, expanded, public["pp_next"],
+        public["free_slots"], wards,
+        public["can_evo"], public["can_sevo"]) \
+        + public.get("deterministic_direct", 0)
+    base.update(prior_known=True, max_damage=int(max_damage),
+                truncated=truncated)
+    if guaranteed >= my_hp > 0:
+        base["probability"] = 1.0
+        return base
+    if max_damage < my_hp and hand_next <= 0:
+        return base
+    # 枚舉規模閘門：相關牌型多/手牌大時改 DP 近似，
+    # 防沙盒每決策兩次 Φ 計算被枚舉拖垮（實測12型手9
+    # 精確枚舉 >6s/次不可接受）。
+    _vectors = 1
+    for e in relevant:
+        _vectors *= min(e["left"], hand_next) + 1
+        if _vectors > 4000:
+            break
+    if _vectors > 4000:
+        return _lethal_prob_dp_approx(
+            relevant, public, guaranteed, my_hp, pool, filler,
+            hand_next, base)
+    # 多元超幾何枚舉相關牌張數向量
+    from math import comb
+    denom = comb(pool, hand_next) if pool >= hand_next else 1
+    prob = expected = 0.0
+    counts = [0] * len(relevant)
+
+    def _recurse(idx, used, weight_num):
+        nonlocal prob, expected
+        if idx == len(relevant):
+            filler_drawn = hand_next - used
+            if filler_drawn < 0 or filler_drawn > filler:
+                return
+            p = weight_num * comb(filler, filler_drawn) / denom
+            if p <= 0:
+                return
+            chosen = []
+            for ei, cnt in enumerate(counts):
+                for copy_i in range(cnt):
+                    for o in relevant[ei]["options"]:
+                        chosen.append(dict(
+                            o, group=f"r{ei}c{copy_i}",
+                            evo_key=f"r{ei}c{copy_i}"))
+            dmg = _max_face_damage(
+                public, chosen, public["pp_next"],
+                public["free_slots"], wards,
+                public["can_evo"], public["can_sevo"]) \
+                + public.get("deterministic_direct", 0)
+            expected += p * dmg
+            if dmg >= my_hp:
+                prob += p
+            return
+        e = relevant[idx]
+        for cnt in range(min(e["left"],
+                             hand_next - used) + 1):
+            counts[idx] = cnt
+            _recurse(idx + 1, used + cnt,
+                     weight_num * comb(e["left"], cnt))
+        counts[idx] = 0
+
+    if hand_next > 0:
+        _recurse(0, 0, 1)
+    else:
+        expected = float(guaranteed)
+    sources = []
+    for e in relevant:
+        p_any = _prob_in_hand(e["left"], pool, hand_next)
+        if p_any > 0:
+            sources.append({"name": e["name"],
+                            "prob_in_hand": round(p_any, 4),
+                            "potential": e["potential"]})
+    base.update(probability=_clamp(prob, 0.0, 1.0),
+                expected_damage=float(
+                    expected + public.get("expected_extra", 0.0)),
+                sources=sources[:5])
+    return base
+
+
+def opponent_lethal_probability(env, player,
+                                opp_prior_cards=None) -> dict:
+    """自己被對手斬殺的機率與傷害分布（公開資訊+先驗）。
+
+    probability/expected_damage：對手下回合（已輪到對手
+    時為本回合）；probability_two_turns/
+    expected_damage_two_turns：累計至對手再下回合，含
+    兩次抽牌、場攻/策動/紋章/回合起訖各兩回合、鋪場
+    從者再下回合攻擊、進化增傷只計一次、謝幕期望。
+    opp_prior_cards：單副構築或 belief 後驗混合
+    [(構築, 權重)]。先驗未知只計公開確定傷害（下界）。
+    永不讀對手手牌/牌庫身分，僅張數。
+    """
+    empty = {"probability": 0.0, "expected_damage": 0.0,
+             "guaranteed_damage": 0, "max_damage": 0,
+             "probability_two_turns": 0.0,
+             "expected_damage_two_turns": 0.0,
+             "guaranteed_damage_two_turns": 0,
+             "max_damage_two_turns": 0,
+             "prior_known": False, "pp_next": 0,
+             "hand_next": 0, "board_atk": 0, "ward_hp": [],
+             "sources": [], "truncated": False,
+             "opp_turn_now": False, "emblem_damage": 0,
+             "lastwords_expected": 0.0}
+    if env is None or not _valid_side(player):
+        return empty
+    my_hp = _scalar(getattr(env, "hp", None), player, 20.0)
+    if getattr(env, "done", False):
+        winner = getattr(env, "winner", None)
+        empty["probability"] = 1.0 if winner == 1 - player \
+            else 0.0
+        empty["probability_two_turns"] = empty["probability"]
+        return empty
+    if my_hp <= 0:
+        empty["probability"] = 1.0
+        empty["probability_two_turns"] = 1.0
+        return empty
+    wards = _ward_hp_list(env, player)
+    mixture = _normalize_prior_mixture(opp_prior_cards)
+
+    def _for_horizon(horizon):
+        public = _public_lethal_state(env, player,
+                                      horizon=horizon)
+        if not mixture:
+            result = _lethal_prob_single_prior(
+                env, player, None, public, wards, my_hp,
+                horizon=horizon)
+        else:
+            prob = expected = 0.0
+            guaranteed = max_damage = 0
+            prior_known = truncated = False
+            sources = []
+            for cards, weight in mixture:
+                r = _lethal_prob_single_prior(
+                    env, player, cards, public, wards, my_hp,
+                    horizon=horizon)
+                prob += weight * r["probability"]
+                expected += weight * r["expected_damage"]
+                guaranteed = max(guaranteed,
+                                 r["guaranteed_damage"])
+                max_damage = max(max_damage, r["max_damage"])
+                prior_known = prior_known or r["prior_known"]
+                truncated = truncated or r["truncated"]
+                sources.extend(r["sources"])
+            result = {"probability": _clamp(prob, 0.0, 1.0),
+                      "expected_damage": float(expected),
+                      "guaranteed_damage": int(guaranteed),
+                      "max_damage": int(max_damage),
+                      "prior_known": prior_known,
+                      "sources": sources[:5],
+                      "truncated": truncated}
+        return result, public
+
+    result, public = _for_horizon(1)
+    result2, public2 = _for_horizon(2)
+    result.update(
+        probability_two_turns=max(
+            result["probability"], result2["probability"]),
+        expected_damage_two_turns=max(
+            result["expected_damage"],
+            result2["expected_damage"]),
+        guaranteed_damage_two_turns=
+            result2["guaranteed_damage"],
+        max_damage_two_turns=result2["max_damage"],
+        pp_next=public["pp_next"],
+        pp_two_turns=public2["pp_next"],
+        hand_next=public["hand_next"],
+        hand_two_turns=public2["hand_next"],
+        board_atk=public["board_atk"],
+        ward_hp=wards,
+        opp_turn_now=public["opp_turn_now"],
+        emblem_damage=public.get("emblem_damage", 0),
+        lastwords_expected=round(
+            public.get("lastwords_expected", 0.0), 3),
+        my_hp=my_hp)
+    return result
+
+
+def defense_bonus(prob_before, prob_after,
+                  cap=OPP_MODEL_BONUS_CAP) -> float:
+    """防守獎勵：降低被斬機率得正、送斬窗口得負（夾 cap）。"""
+    if isinstance(prob_before, bool) \
+            or isinstance(prob_after, bool):
+        return 0.0
+    before = _num(prob_before, None) if isinstance(
+        prob_before, Real) else None
+    after = _num(prob_after, None) if isinstance(
+        prob_after, Real) else None
+    if before is None or after is None:
+        return 0.0
+    return cap * _clamp(before - after, -1.0, 1.0)
+
+
+def opp_lethal_label(result) -> str:
+    """Alt+S/推演標示：被斬機率與依據（先驗未知明示下界）。"""
+    if not isinstance(result, dict):
+        return "被斬機率未知"
+    prob = _clamp(_num(result.get("probability")), 0.0, 1.0)
+    label = (f"被斬機率{prob:.0%}（公開場攻"
+             f"{int(_num(result.get('board_atk')))}"
+             f"+手牌期望{float(_num(result.get('expected_damage'))):.1f}傷"
+             f"，對手PP{int(_num(result.get('pp_next')))}")
+    if result.get("ward_hp"):
+        label += f"，守護{result['ward_hp']}"
+    if result.get("probability_two_turns") is not None:
+        label += (f"，兩回合累計"
+                  f"{float(_num(result.get('probability_two_turns'))):.0%}"
+                  f"/期望{float(_num(result.get('expected_damage_two_turns'))):.1f}傷")
+    label += "）" if result.get("prior_known") \
+        else "，牌型先驗未知僅公開下界）"
+    return label
+
+
 def threat_assessment(env, player, opp_prior_cards=None) -> dict:
     """對手威脅評估分解（公開資訊+牌型先驗，見模組 docstring）。
 
@@ -353,7 +1316,14 @@ def threat_assessment(env, player, opp_prior_cards=None) -> dict:
              "removal_prob": 0.0, "heal_expected": 0.0,
              "face_expected": 0.0, "lethal_risk": 0.0,
              "pressure": 0.0, "answer_score": 0.0,
-             "aoe_risk": 0.0, "removal_risk": 0.0}
+             "aoe_risk": 0.0, "removal_risk": 0.0,
+             "opp_lethal_probability": 0.0,
+             "expected_opp_damage": 0.0,
+             "guaranteed_opp_damage": 0,
+             "max_opp_damage": 0,
+             "missed_defense_risk": 0.0, "opp_next_pp": 0,
+             "opp_lethal_probability_two_turns": 0.0,
+             "expected_opp_damage_two_turns": 0.0}
     if env is None or not _valid_side(player):
         return empty
     opp = 1 - player
@@ -361,14 +1331,22 @@ def threat_assessment(env, player, opp_prior_cards=None) -> dict:
     op = _board_stats(env, opp)
     my_hp = max(0.0, _scalar(getattr(env, "hp", None), player, 20.0))
     opp_hp = max(1.0, _scalar(getattr(env, "hp", None), opp, 20.0))
-    opp_next_pp = min(10.0, _scalar(
-        getattr(env, "max_pp", None), opp) + 1.0)
+    # 線LM255：被斬機率（公開場攻/策動/進化+先驗手牌
+    # 超幾何）；opp_next_pp 以其時序計算為準（已輪到對手
+    # 時為 cur_pp+額外PP，未輪到為 max+1+額外PP）。
+    lethal = opponent_lethal_probability(
+        env, player, opp_prior_cards)
+    opp_next_pp = float(lethal["pp_next"])
     opp_ep = _scalar(getattr(env, "ep", None), opp) \
         + _scalar(getattr(env, "sep", None), opp)
     answers = _hand_answers(env, player)
 
-    profile = threat_profile(opp_prior_cards)
-    prior_known = any(profile[k] for k in profile)
+    _mixture = _normalize_prior_mixture(opp_prior_cards)
+    _top_prior = max(_mixture, key=lambda x: x[1])[0] \
+        if _mixture else None
+    profile = threat_profile(_top_prior)
+    prior_known = any(profile[k] for k in profile) \
+        or lethal["prior_known"]
     seen = _seen_counts(env, opp) if prior_known else Counter()
     opp_hand_n = _count(getattr(env, "hands", None), opp)
     unseen = opp_hand_n + _count(getattr(env, "decks", None), opp)
@@ -402,15 +1380,50 @@ def threat_assessment(env, player, opp_prior_cards=None) -> dict:
         pressure += 0.15 * pressure_raw  # 逼交進化點
     pressure = _clamp(pressure, 0.0, 1.0)
 
-    # 斬殺窗口：對手下回合預估打臉 vs 我方血量+守護+回復
-    opp_face = op["atk"] + face_expected \
-        + (2.0 if opp_ep > 0 and op["count"] > 0 else 0.0)
-    mitigation = answers["heal"] + 3.0 * my["wards"]
+    # 斬殺窗口（線LM255）：真機率為主、期望傷害邊際為輔
+    # ——場攻16>=血10機率飽和1時，解一隻/鋪守護/回復使
+    # 期望傷害下降仍得獎勵，不因飽和無梯度。守護吸收已
+    # 計入機率；手牌回復未打出不算防禦（對手先攻）。
+    lethal_prob = lethal["probability"]
     lethal_risk = _clamp(
-        (opp_face - mitigation) / max(1.0, my_hp), 0.0, 1.0) \
-        if my_hp > 0 else 1.0
-    # 血量健康時斬殺風險非線性壓低（只在逼近斬殺線才痛）
-    lethal_risk = lethal_risk ** 2
+        0.5 * lethal_prob + 0.5 * _clamp(
+            lethal["expected_damage"] / max(1.0, my_hp),
+            0.0, 2.0) / 2.0, 0.0, 1.0) if my_hp > 0 else 1.0
+    # 送斬窗口懲罰：已輪到對手、我方尚有剩餘PP且手牌有
+    # 可打防守牌（解場/清場/回復/守護）或場上有未用攻擊
+    # 者可換怪，卻結束回合留場攻>=血量/高被斬機率。
+    missed_defense = 0.0
+    if getattr(env, "active", player) == opp \
+            and not getattr(env, "done", False) \
+            and (lethal_prob >= 0.5
+                 or lethal["board_atk"] >= my_hp > 0):
+        leftover_pp = _scalar(
+            getattr(env, "cur_pp", None), player)
+        if leftover_pp > 0:
+            defense_available = False
+            for card in _seq(getattr(env, "hands", None),
+                             player):
+                if not isinstance(card, dict):
+                    continue
+                cost = max(0.0, _num(card.get("cost"))
+                           - _num(card.get("cost_reduction")))
+                if cost > leftover_pp:
+                    continue
+                cls = classify_card(card)
+                if cls["removal"] > 0 or cls["aoe"] > 0 \
+                        or cls["heal"] > 0 or cls["ward"] > 0:
+                    defense_available = True
+                    break
+            if not defense_available and op["count"] > 0:
+                defense_available = any(
+                    getattr(f, "can_attack", False)
+                    and _num(getattr(f, "atk", 0)) > 0
+                    and _num(getattr(f, "hp", 0)) > 0
+                    for f in _seq(
+                        getattr(env, "boards", None), player))
+            if defense_available:
+                missed_defense = lethal_prob * min(
+                    1.0, leftover_pp / 2.0)
 
     # 保留解牌：對手場面威脅/先驗大威脅到點時有答案加分
     opp_threat = _clamp(op["atk"] / max(1.0, my_hp), 0.0, 1.0)
@@ -422,6 +1435,9 @@ def threat_assessment(env, player, opp_prior_cards=None) -> dict:
     have_answer = 1.0 if (answers["removal"] > 0
                           or answers["aoe"] > 0) else 0.0
     answer_score = need * (have_answer - 0.5) * 2.0  # 有+need/無-need
+    # 線LM255：被斬機率高時答案必須現在用掉，保留加分
+    # 依機率折減，否則解場後失去保留分反而被懲罰。
+    answer_score *= (1.0 - lethal_prob)
 
     heal_discount = _clamp(heal_expected / 10.0, 0.0, 1.0) \
         * pressure_raw
@@ -431,6 +1447,7 @@ def threat_assessment(env, player, opp_prior_cards=None) -> dict:
            - _W_AOE_RISK * aoe_risk
            - _W_REMOVAL_RISK * removal_risk
            - _W_LETHAL_RISK * lethal_risk
+           - 0.20 * missed_defense
            - _W_HEAL_DISCOUNT * heal_discount)
     return {"phi": _clamp(phi), "prior_known": prior_known,
             "aoe_prob": round(aoe_prob, 4),
@@ -442,6 +1459,18 @@ def threat_assessment(env, player, opp_prior_cards=None) -> dict:
             "answer_score": round(answer_score, 4),
             "aoe_risk": round(aoe_risk, 4),
             "removal_risk": round(removal_risk, 4),
+            "opp_lethal_probability": round(lethal_prob, 4),
+            "expected_opp_damage": round(
+                lethal["expected_damage"], 3),
+            "guaranteed_opp_damage":
+                lethal["guaranteed_damage"],
+            "max_opp_damage": lethal["max_damage"],
+            "missed_defense_risk": round(missed_defense, 4),
+            "opp_lethal_probability_two_turns": round(
+                lethal.get("probability_two_turns", 0.0), 4),
+            "expected_opp_damage_two_turns": round(
+                lethal.get("expected_damage_two_turns", 0.0), 3),
+            "opp_lethal": lethal,
             "opp_next_pp": opp_next_pp}
 
 
