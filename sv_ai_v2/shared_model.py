@@ -1208,7 +1208,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                              search_distill_trees=SEARCH_DISTILL_TREES,
                              opponent_evaluators=None,
                              osfp_rate=OSFP_HISTORICAL_RATE,
-                             should_stop=None) -> dict:
+                             should_stop=None,
+                             progress_callback=None) -> dict:
     """多局 lockstep 批次推論打完 matches（順序對齊回傳）。
 
     matches: [{deck_ids_a, deck_ids_b, a_is_first, seed,
@@ -1233,6 +1234,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
     128 局打完才看停止旗標，按停止長時間無效）；停止時
     未完成局 results 留 None 不計、已完成局與其樣本照回，
     回傳另含 stopped/completed_games/abandoned_games。
+    線LZ255：progress_callback 批次內即時回報（完成局數/
+    進行中/決策數，節流約2秒或每8局），原只在整批256局
+    打完才回 ladder，UI 長時間顯示0局/速度0（Nai截圖）。
+    回報拋錯不中斷對局。
     """
     matches = list(matches or [])
     # 線C15：壞 batch_size/max_steps（NaN/Inf/字串/None）
@@ -1310,6 +1315,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
         rate=osfp_rate if collect_training else 0.0)
     active = []  # {index, env, a_player, steps, traj, replay}
     next_index = 0
+    _completed_n = [0]
+    _progress_last = [0.0, -1]  # [time, completed]
     _stopped = [False]
 
     def _stop_requested():
@@ -1340,6 +1347,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     _opp_evals[_pool_idx]
                     if _pool_idx >= 0 else None),
                 "steps": 0, "traj": [], "replay": None,
+                "phi_cache": None,
                 "rng": random.Random(int(match["seed"]) ^ 0x5EED),
                 # 線C15：NaN/Inf/負 sample_weight 原入
                 # sample_weights 污染加權抽樣，改回退 1.0。
@@ -1405,6 +1413,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                else replay["initial"])
         metrics["end_turns"].append(int(getattr(env,"turn",0) or 0))
         results[game["index"]] = (outcome, replay)
+        _completed_n[0] += 1
         # 模型A2：步數上限截斷局（env.done=False）無勝負，
         # 樣本不入訓練（原以和局 target 污染 value）。
         # 線KG255：真和局（env.done 且 winner=-1，回合上限
@@ -1737,7 +1746,16 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 _prior = game.get(
                     "prior_b" if actor == game["a_player"]
                     else "prior_a")
-                _threat = threat_assessment(env, actor, _prior)
+                # 線LZ255 Φ快取：同方連續決策時，上一動作
+                # 後的 threat 即本決策前的 threat（狀態未變，
+                # 逐值等價），免每決策算兩次（原佔批次97%）。
+                _pc = game.get("phi_cache")
+                if _pc is not None and _pc[0] == actor \
+                        and _pc[1] == game["steps"]:
+                    _threat = _pc[2]
+                else:
+                    _threat = threat_assessment(
+                        env, actor, _prior)
                 _phi_before = _threat["phi"]
                 metrics["opp_lethal_prob_sum"] += _threat[
                     "opp_lethal_probability"]
@@ -1820,11 +1838,14 @@ def play_model_games_batched(matches, cards, db, evaluator,
             if collect_training and game["traj"] \
                     and len(game["traj"][-1]) > 9:
                 from opponent_model import (strategic_bonus,
-                                            strategic_potential)
+                                            threat_assessment)
                 _last = game["traj"][-1]
+                _threat_after = threat_assessment(
+                    env, actor, _last[9])
+                game["phi_cache"] = (
+                    actor, game["steps"] + 1, _threat_after)
                 _bonus = strategic_bonus(
-                    _last[8],
-                    strategic_potential(env, actor, _last[9]))
+                    _last[8], _threat_after["phi"])
                 # 線LQ255 修 traj 欄位聯集遺失：原 _last[11:]
                 # 把 index10 fusion_adjust 丟掉，finish_game
                 # 讀 _t[11] 恆 0，融合獎懲從未入 target。
@@ -1838,8 +1859,33 @@ def play_model_games_batched(matches, cards, db, evaluator,
             else:
                 survivors.append(game)
         active = survivors
+        if progress_callback is not None:
+            _now = time.time()
+            if (_completed_n[0] != _progress_last[1]
+                    and (_completed_n[0] % 8 == 0
+                         or _now - _progress_last[0] >= 2.0)) \
+                    or _now - _progress_last[0] >= 5.0:
+                _progress_last[0] = _now
+                _progress_last[1] = _completed_n[0]
+                try:
+                    progress_callback({
+                        "completed_games": _completed_n[0],
+                        "total_games": len(matches),
+                        "active_games": len(active),
+                        "decisions": metrics["decisions"]})
+                except Exception:
+                    pass
         if _stopped[0]:
             break
+    if progress_callback is not None:
+        try:
+            progress_callback({
+                "completed_games": _completed_n[0],
+                "total_games": len(matches),
+                "active_games": len(active),
+                "decisions": metrics["decisions"]})
+        except Exception:
+            pass
     avg = (stats["states_evaluated"] / stats["evaluator_calls"]
            if stats["evaluator_calls"] else 0.0)
     mon = {"entropy": round(metrics["entropy_sum"]/metrics["entropy_n"],4) if metrics["entropy_n"] else None,
