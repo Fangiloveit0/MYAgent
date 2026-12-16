@@ -3887,7 +3887,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
     # Step78：共用模型整夜只載入一次；每輪比對權重指紋，
     # 訓練更新權重後自動重載（CR 同步壓縮由訓練端負責）。
     # Step127：沙盒選定訓練模型（未指定讀持久化選擇）；
-    # 選中備份檔時訓練前先自動時間備份防覆蓋。
+    # Step318：不再訓練前自動備份，關閉 UI 前才確認。
     from model_registry import (load_sandbox_selected_model,
                                 prepare_sandbox_training_weights)
     weights_path = weights_path or \

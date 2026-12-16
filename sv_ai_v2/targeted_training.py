@@ -427,7 +427,7 @@ def run_targeted_training(main_deck_ids, main_name=None, db=None,
             result["error"] = "使用者停止訓練"
             return result
 
-        # Step127：回饋訓練寫回沙盒選定模型；選中備份先備份
+        # 回饋訓練寫回沙盒選定模型；Step318 不再自動備份
         try:
             from model_registry import (
                 load_sandbox_selected_model,

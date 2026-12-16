@@ -5665,7 +5665,79 @@ class ControlPanel(QWidget):
         except Exception:
             return False
 
+    def _confirm_backup_on_close(self):
+        """關閉 UI 前確認是否備份目前選定模型（Step318）。
+
+        回 True=可關閉（已備份或選不備份）、False=取消關閉
+        （含備份失敗，留在 UI 讓使用者處理）。無模型/無
+        對話框環境直接放行，不擋關閉。
+        """
+        if getattr(self, "_close_backup_confirmed", False):
+            return True
+        try:
+            from model_registry import (
+                backup_model_file, current_weights_path)
+            src = None
+            getter = getattr(
+                self, "_selected_sandbox_weights", None)
+            if getter is not None:
+                src = getter()
+            src = src or current_weights_path(self.base_dir)
+            if not (src and os.path.isfile(src)
+                    and os.path.getsize(src) > 0):
+                return True
+        except Exception:
+            return True
+        if QMessageBox is None:
+            return True
+        try:
+            box = QMessageBox(self)
+            box.setWindowTitle("關閉前備份模型")
+            box.setText(
+                "是否備份目前模型？\n"
+                f"模型：{os.path.basename(src)}\n"
+                "備份只在你確認時複製一份，不再自動累積。")
+            backup_btn = box.addButton(
+                "備份並關閉",
+                QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(
+                "不備份關閉",
+                QMessageBox.ButtonRole.RejectRole)
+            cancel_btn = box.addButton(
+                "取消", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(cancel_btn)
+            box.exec()
+            clicked = box.clickedButton()
+        except Exception:
+            return True
+        if clicked is cancel_btn:
+            return False
+        if clicked is backup_btn:
+            try:
+                dst = backup_model_file(
+                    src, base_dir=self.base_dir)
+            except Exception:
+                dst = None
+            if not dst:
+                try:
+                    QMessageBox.warning(
+                        self, "備份失敗",
+                        "模型備份失敗，已取消關閉。")
+                except Exception:
+                    pass
+                return False
+        self._close_backup_confirmed = True
+        return True
+
     def closeEvent(self, event=None):
+        # Step318：關閉前先確認是否備份；取消則不關閉。
+        if not self._confirm_backup_on_close():
+            if event is not None:
+                try:
+                    event.ignore()
+                except Exception:
+                    pass
+            return
         # 線AV254：關閉時保存沙盒參數，下次開啟還原
         # （啟動/重設時亦保存，異常關閉不遺失已用設定）。
         try:
@@ -7401,7 +7473,7 @@ class ControlPanel(QWidget):
                     self._on_sandbox_model_changed())
         self.sandbox_model_hint = QLabel(
             "選定後推演/回饋訓練用此權重，更新寫回此檔；"
-            "選備份檔訓練前自動備份。"
+            "不再自動備份，關閉 UI 前才確認是否備份。"
             "點下拉清單每列可改名/刪除，底部可備份")
         self.sandbox_model_hint.setObjectName("hintLabel")
         sandbox_model_row.addWidget(self.sandbox_model_hint)
