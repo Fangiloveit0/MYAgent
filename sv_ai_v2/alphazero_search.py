@@ -19,6 +19,25 @@ visit 分布、self-play 再把 visit 分布蒸餾回 policy。
   同值回傳，不取負（同 module_4_brain 線B32）。
 - 合法遮罩由呼叫端後處理（idle 空過/浪費融合等
   本專案 masking 在搜尋分布上再套一次）。
+
+線LU255 DAG transposition 評估結論（量測見 STATUS
+Step305）：不做全狀態 DAG。全狀態 key 須涵蓋 env
+全部 __slots__（手牌/牌庫序/場上實體/紋章信仰/計數/
+墓地池/rng 未來等），通用 freeze 每節點約 1.2-2.4ms
+（synthetic 中盤實測），比 encode 約 0.19ms 貴一個
+數量級；且生產設定（24 sims x 2 樹）全狀態轉置命中
+0/48、512 sims 亦僅 2/1024——key 含 rng（不含則
+決定化隨機未來不同、共用節點不健全）與場上順序時
+不同路徑幾乎永不全等，成本遠高於收益。改做等價的
+安全版：evaluator 結果快取，key = encode_structured_
+state 輸出的精確 bytes。evaluator 是編碼狀態的純函式
+（make_torch_evaluator 只吃編碼 tuple），同 key 必同
+logits/value，快取逐值等價；不同路徑/不同決定化樹
+到達「編碼相同」狀態（實測約 25% 葉展開，含跨樹根
+節點恆重複）的重複 NN 前向直接省下。合法遮罩與
+Dirichlet 根噪聲仍逐節點照常計算/抽取，搜尋語意與
+rng 消耗逐值不變。快取僅存活於單次 search_policy
+呼叫（權重可能在呼叫間更新，不跨呼叫共用）。
 """
 import math
 import random
@@ -33,6 +52,11 @@ DIRICHLET_ALPHA = 0.3
 DIRICHLET_EPSILON = 0.25
 MAX_SIMS = 512
 MAX_TREES = 16
+# 線LU255 evaluator 快取容量上限（條目）：生產設定
+# 24x2=48 葉遠低於此；上限防 MAX_SIMS x MAX_TREES
+# 極端設定下 key+logits 約 4KB/條無界成長。達上限後
+# 仍查表、只停新增（命中率下降不影響正確性）。
+EVAL_CACHE_MAX = 4096
 
 # 線LT255 likelihood-weighted determinization（Bridge
 # NooK 式似然加權決定化）：未見池切手牌/牌庫不再均勻，
@@ -281,7 +305,30 @@ def _backprop(path, leaf_val, leaf_player, symmetric=False):
             or mover == leaf_player else -leaf_val
 
 
-def _run_tree(root_env, db, evaluator, sims, rng):
+def encoded_state_key(state):
+    """編碼狀態的精確快取 key（線LU255）。
+
+    key = 每個陣列的 (shape, dtype, bytes) 逐位元組；
+    同 key <=> evaluator 輸入逐位元相同。encode 忽略
+    的欄位（對手手牌身分/牌庫序/rng/墓地身分等）不入
+    key 是刻意的：evaluator 只看編碼，這些欄位不同但
+    編碼相同時 logits/value 本就相同。-0.0/NaN payload
+    等位元差異只造成 miss，不造成誤命中。state 非陣列
+    序列時回 None（不快取、走原路徑）。
+    """
+    try:
+        parts = []
+        for part in state:
+            arr = np.asarray(part)
+            parts.append((arr.shape, arr.dtype.str,
+                          np.ascontiguousarray(arr).tobytes()))
+        return tuple(parts)
+    except (TypeError, ValueError):
+        return None
+
+
+def _run_tree(root_env, db, evaluator, sims, rng,
+              eval_cache=None, cache_stats=None):
     root = _Node(1.0)
     sims_done = 0
     for _ in range(sims):
@@ -326,18 +373,43 @@ def _run_tree(root_env, db, evaluator, sims, rng):
                 sims_done += 1
                 continue
             state = sim.encode_structured_state(db)
-            logits, values = evaluator([state])
-            logits = np.asarray(logits, dtype=np.float64)
-            values = np.asarray(values, dtype=np.float64).reshape(-1)
-            if logits.ndim != 2 or logits.shape[0] < 1 \
-                    or values.shape[0] < 1:
-                raise ValueError("evaluator 回傳形狀錯誤")
-            value = float(values[0])
-            if not math.isfinite(value):
-                value = 0.0
-            value = max(-1.0, min(1.0, value))
+            # 線LU255：evaluator 快取。命中只省前向，
+            # 合法遮罩/Dirichlet 噪聲/backprop 照常，
+            # pi/value 與無快取逐值相同（evaluator 須為
+            # 編碼狀態純函式，make_torch_evaluator 即是）。
+            cache_key = encoded_state_key(state) \
+                if eval_cache is not None else None
+            hit = eval_cache.get(cache_key) \
+                if cache_key is not None else None
+            if hit is not None:
+                logits_row, value = hit
+                if cache_stats is not None:
+                    cache_stats["hits"] += 1
+            else:
+                logits, values = evaluator([state])
+                logits = np.asarray(logits, dtype=np.float64)
+                values = np.asarray(
+                    values, dtype=np.float64).reshape(-1)
+                if logits.ndim != 2 or logits.shape[0] < 1 \
+                        or values.shape[0] < 1:
+                    raise ValueError("evaluator 回傳形狀錯誤")
+                value = float(values[0])
+                if not math.isfinite(value):
+                    value = 0.0
+                value = max(-1.0, min(1.0, value))
+                logits_row = logits[0]
+                if cache_key is not None:
+                    if cache_stats is not None:
+                        cache_stats["misses"] += 1
+                    if len(eval_cache) < EVAL_CACHE_MAX:
+                        # copy：evaluator 可能重用輸出緩衝
+                        # （make_torch_evaluator buffers），
+                        # 存參照會被下一次前向覆寫。
+                        eval_cache[cache_key] = (
+                            np.array(logits_row, copy=True),
+                            value)
             priors = _softmax_priors(
-                logits[0], legal, rng=rng, root=node is root)
+                logits_row, legal, rng=rng, root=node is root)
             for act, prior in zip(legal, priors):
                 node.children[act] = _Node(prior)
             _backprop(path, value, sim.active)
@@ -347,12 +419,17 @@ def _run_tree(root_env, db, evaluator, sims, rng):
 
 def search_policy(env, db, evaluator, prior_cards=None,
                   sims=24, trees=2, rng=None,
-                  action_size=246, deadline=None):
+                  action_size=246, deadline=None,
+                  eval_cache=True):
     """決定化 PUCT 搜尋，回 (pi, value, info)。
 
     pi 為跨樹 visit 分布（float32，總和 1；無 visit 時
     回根先驗聚合）。value 為 root 行動方視角 visit 加權
     Q。info 明示實際 sims/trees/耗時/逾時，不假裝搜滿。
+    eval_cache=True（預設，線LU255）跨樹共用 evaluator
+    結果快取（key=編碼狀態精確 bytes，見模組 docstring）；
+    evaluator 須為編碼狀態純函式。info 含 eval_cache_
+    hits/misses 明示實際命中，不假裝省下。
     """
     started = time.perf_counter()
     try:
@@ -375,13 +452,19 @@ def search_policy(env, db, evaluator, prior_cards=None,
     sims_done = 0
     trees_done = 0
     deadline_hit = False
+    # 線LU255：快取跨樹共用（跨樹根編碼恆相同、深層
+    # 編碼重複亦跨樹），僅存活本次呼叫。
+    shared_cache = {} if eval_cache else None
+    cache_stats = {"hits": 0, "misses": 0}
     for _ in range(trees):
         if deadline is not None and trees_done >= 1 \
                 and time.perf_counter() >= deadline:
             deadline_hit = True
             break
         det_env = _determinize(env, actor, prior_cards, rng)
-        root, done = _run_tree(det_env, db, evaluator, sims, np_rng)
+        root, done = _run_tree(
+            det_env, db, evaluator, sims, np_rng,
+            eval_cache=shared_cache, cache_stats=cache_stats)
         sims_done += done
         trees_done += 1
         for act, child in root.children.items():
@@ -400,6 +483,8 @@ def search_policy(env, db, evaluator, prior_cards=None,
     info = {"sims_done": sims_done, "trees_done": trees_done,
             "sims_planned": sims * trees,
             "deadline_hit": deadline_hit,
+            "eval_cache_hits": cache_stats["hits"],
+            "eval_cache_misses": cache_stats["misses"],
             "elapsed_ms": round(
                 (time.perf_counter() - started) * 1000.0, 2)}
     return pi, float(value), info
