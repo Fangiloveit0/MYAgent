@@ -1916,14 +1916,6 @@ def _extract_actions(segment: str, token_stat_map=None):
     _KF = (r"(?:(?:具有|擁有)【?(?:" + _KW_ALT + r")】?的"
            r"|【?(?:" + _KW_ALT + r")】?)?")
 
-    def _kw_filter_kwargs(text):
-        m = re.search(r"(?:具有|擁有)【?(" + _KW_ALT + r")】?的"
-                      r"|【?(" + _KW_ALT + r")】?從者", text)
-        if not m:
-            return {}
-        return {"filter_keyword":
-                _KEYWORD_ZH[m.group(1) or m.group(2)]}
-
     # --- 變量數值（先處理，避免常數句式誤吃 X）---
     # 線AU254（X 偏移）+BF255（Y 雙變量）+BT255（除法）聯集：
     # X/Y 定義皆可帶倍率/偏移/除法，執行值

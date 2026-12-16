@@ -524,10 +524,6 @@ class TacticalOverlay(QWidget):
         self.tracker_visible = not self.tracker_visible
         self.update()
 
-    def set_tracker_visible(self, visible: bool):
-        self.tracker_visible = bool(visible)
-        self.update()
-
     # --- Step 17 換牌建議（僅由 Qt 主執行緒經 signal 呼叫）---
     def update_mulligan(self, advice: dict | None):
         self.mulligan_advice = advice or None
