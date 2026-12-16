@@ -3932,6 +3932,134 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
 
 
 # ------------------------------------------------------------------
+# 線LY255（Step309）：只清 CR（保留模型/buffer/名單/牌組）
+# ------------------------------------------------------------------
+
+# 個人戰績欄位（_new_agent/apply_result 實際欄位，逐一歸零）
+CR_RESET_RECORD_KEYS = ("games", "wins", "losses", "draws",
+                        "first_games", "first_wins")
+
+
+def reset_cr_only(base_dir=None, sandbox_mode=None,
+                  now=None) -> dict:
+    """只清指定模式的 CR 與個人戰績，其餘一律不動。
+
+    背景：Nai 選「清 CR 分數，模型保留」時，舊「重設AI
+    牌組+清變體」（reset_all_agent_decks）會連沙盒訓練
+    buffer、回放、全部變體與兩模式狀態一起刪，超出授權；
+    本函式是真正的只清 CR。
+
+    只改指定模式狀態檔（general=STATE_REL、
+    meta_only=META_ONLY_STATE_REL）：全體 agent CR 回
+    INITIAL_CR（1500），games/wins/losses/draws/
+    first_games/first_wins 與 vs_class 對職業戰績歸零
+    （淘汰保護 min_games 重新起算、新配對下重新定位），
+    eliminated 淘汰紀錄清空（舊淘汰構築可再回名單）。
+    保留 agents 名單/牌組/副本/baselines、agents_per_class、
+    next_agent_seq、shared_model 指紋、created_round/
+    generation，以及 round/total_games/history：累計輪數
+    與局數是模型實際訓練量（清掉會誤導排行榜累計與速度
+    推算），且程式無任何邏輯依賴 total_games 等於現役
+    個人局數總和（淘汰/填補後本就不等），保留不影響
+    配對/淘汰判定。絕不動模型檔、訓練 buffer、回放、
+    變體與另一模式狀態檔。
+
+    狀態檔不存在明示無需重置、不建立新檔；損壞（load
+    失敗）明示未動、不覆寫。寫入前先複製備份舊狀態為
+    <狀態檔>.bak-cr-<時間戳>（不用 archive_state 的搬移
+    封存：複製保留原檔至原子寫入成功，備份或寫入失敗
+    原檔原封不動、不半清；備份失敗中止不寫）。寫入沿用
+    save_state 的 tmp+os.replace 原子寫入，存後重讀驗證
+    （名單數/全體 CR/戰績/淘汰清空/累計保留），驗證
+    失敗以備份還原原檔。呼叫端須先停沙盒（UI 已擋）。
+    回 {ok, reset, agents, backup, sandbox_mode, message}。
+    """
+    import shutil as _shutil
+    mode = parse_sandbox_mode(sandbox_mode)
+    label = sandbox_mode_label(mode)
+    path = state_path(base_dir, mode)
+    if not os.path.exists(path):
+        return {"ok": True, "reset": False, "agents": 0,
+                "backup": None, "sandbox_mode": mode,
+                "message": (f"尚無{label}沙盒狀態，無需清 CR"
+                            "（未建立新狀態檔，模型/buffer "
+                            "未動）")}
+    state = load_state(base_dir, mode)
+    if state is None:
+        return {"ok": False, "reset": False, "agents": 0,
+                "backup": None, "sandbox_mode": mode,
+                "message": (f"{label}沙盒狀態檔損壞或無法讀取，"
+                            "未清 CR、原檔未動；請先用「重置"
+                            "沙盒」封存後重建，或檢查狀態檔："
+                            f"{path}")}
+    stamp = time.strftime("%Y%m%d%H%M%S", time.localtime(now))
+    backup = f"{path}.bak-cr-{stamp}"
+    suffix = 2
+    while os.path.exists(backup):
+        backup = f"{path}.bak-cr-{stamp}-{suffix}"
+        suffix += 1
+    try:
+        _shutil.copy2(path, backup)
+    except OSError as exc:
+        return {"ok": False, "reset": False, "agents": 0,
+                "backup": None, "sandbox_mode": mode,
+                "message": (f"清 CR 前備份舊狀態失敗，已中止"
+                            f"未寫入、原狀態未動：{exc}")}
+    agents = [a for a in state.get("agents") or []
+              if isinstance(a, dict)]
+    keep_round = _safe_int(state.get("round"))
+    keep_total = _safe_int(state.get("total_games"))
+    for agent in agents:
+        agent["cr"] = INITIAL_CR
+        for key in CR_RESET_RECORD_KEYS:
+            agent[key] = 0
+        agent["vs_class"] = {}
+        agent["status"] = "active"
+    state["eliminated"] = []
+    try:
+        save_state(state, base_dir, mode)
+        check = load_state(base_dir, mode)
+        checked = [a for a in (check or {}).get("agents") or []
+                   if isinstance(a, dict)]
+        if check is None or len(checked) != len(agents) \
+                or check.get("eliminated") \
+                or _safe_int(check.get("round")) != keep_round \
+                or _safe_int(check.get("total_games")) \
+                != keep_total or any(
+                    _safe_float(a.get("cr"), -1.0) != INITIAL_CR
+                    or any(_safe_int(a.get(key)) != 0
+                           for key in CR_RESET_RECORD_KEYS)
+                    or a.get("vs_class")
+                    for a in checked):
+            raise RuntimeError("清 CR 後重讀驗證未通過")
+    except Exception as exc:
+        # 不半清：清掉殘留 tmp 並以備份還原原檔
+        try:
+            os.remove(path + ".tmp")
+        except OSError:
+            pass
+        try:
+            _shutil.copy2(backup, path)
+            restored = "已以備份還原原狀態"
+        except OSError as restore_exc:
+            restored = (f"還原失敗（{restore_exc}），舊狀態"
+                        f"備份保留於 {backup}")
+        return {"ok": False, "reset": False,
+                "agents": len(agents), "backup": backup,
+                "sandbox_mode": mode,
+                "message": (f"清 CR 寫入失敗，未半清，{restored}"
+                            f"：{exc}")}
+    return {"ok": True, "reset": True, "agents": len(agents),
+            "backup": backup, "sandbox_mode": mode,
+            "message": (f"已只清{label} CR：{len(agents)} 名 AI "
+                        "CR 全回 1500、個人戰績與淘汰紀錄歸零，"
+                        f"累計第 {keep_round} 輪/{keep_total} 局保留；"
+                        "模型、訓練 buffer、牌組名單/副本、變體、"
+                        "回放與另一模式狀態皆未動。"
+                        f"舊狀態備份：{backup}")}
+
+
+# ------------------------------------------------------------------
 # Step118：重設所有 AI 的牌 + 清空變體（保留主流/匯入/模型備份）
 # ------------------------------------------------------------------
 
