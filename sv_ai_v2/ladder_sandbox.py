@@ -1871,7 +1871,8 @@ def run_round(state, db, meta_pool=None,
               training_samples_per_round=8192,
               shared_model_info=None,
               weights_path=None, sandbox_mode=None,
-              weak_deck_config=None) -> dict:
+              weak_deck_config=None,
+              progress_callback=None) -> dict:
     """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
 
     線KQ255：sandbox_mode=meta_only 只有主流代表對打，
@@ -2181,12 +2182,32 @@ def run_round(state, db, meta_pool=None,
                             else [agent_b["name"],
                                   agent_a["name"]])})
                     record_flags.append(bool(match["featured"]))
+                _block_offset = index
+                def _batch_progress(info, _off=_block_offset):
+                    # 線LZ255：批次內即時進度彙總至本輪
+                    if progress_callback is None:
+                        return
+                    try:
+                        progress_callback({
+                            "phase": "in_progress",
+                            "round": round_no,
+                            "round_games_done": _off + int(
+                                info.get("completed_games")
+                                or 0),
+                            "round_games_total": len(schedule),
+                            "active_games": int(
+                                info.get("active_games") or 0),
+                            "decisions": int(
+                                info.get("decisions") or 0)})
+                    except Exception:
+                        pass
                 played_batch = play_model_games_batched(
                     matches, getattr(db, "cards", db), db,
                     model_evaluator, batch_size=model_batch,
                     collect_training=bool(collect_training),
                     record_flags=record_flags, base_dir=base_dir,
                     opponent_evaluators=osfp_evaluators,
+                    progress_callback=_batch_progress,
                     # 線LW255：批次內逐決策看停止旗標，
                     # 不再整批 128 局打完才停
                     should_stop=should_stop)
@@ -3634,6 +3655,29 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         if log_callback is not None:
             log_callback(str(message))
 
+    def report_in_progress(info):
+        # 線LZ255：輪內即時進度推播 UI（原只逐輪回報，
+        # 首批256局打完前 UI 恆顯示0局/速度0）
+        if progress_callback is None:
+            return
+        try:
+            progress_callback({
+                "phase": "in_progress",
+                "round": int(info.get("round") or 0),
+                "round_games_done": int(
+                    info.get("round_games_done") or 0),
+                "round_games_total": int(
+                    info.get("round_games_total") or 0),
+                "active_games": int(
+                    info.get("active_games") or 0),
+                "decisions": int(info.get("decisions") or 0),
+                "total_games": int(
+                    state.get("total_games") or 0),
+                "elapsed_hours": round(
+                    max(0.0, clock() - start) / 3600.0, 4)})
+        except Exception:
+            pass
+
     def report_round_progress(summary):
         """Step114 C：逐輪回報（純回報，不動對局邏輯）。
 
@@ -3839,7 +3883,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 shared_model_info=shared_info,
                 weights_path=weights_path,
                 sandbox_mode=sandbox_mode,
-                weak_deck_config=weak_deck_config)
+                weak_deck_config=weak_deck_config,
+                progress_callback=report_in_progress)
         except Exception as e:
             summary = {"ok": False,
                        "error": f"{type(e).__name__}: {e}",

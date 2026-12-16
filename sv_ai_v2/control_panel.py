@@ -9506,6 +9506,23 @@ class ControlPanel(QWidget):
         不崩潰，仍照常刷新（以狀態檔為準）。
         """
         info = info or {}
+        # 線LZ255：輪內即時進度（狀態檔尚未更新，不刷新
+        # 排行榜，只更新速度列顯示本輪已完成/進行中局數，
+        # 原首批打完前恆顯示0局/速度0看似沒在跑）
+        if info.get("phase") == "in_progress":
+            try:
+                label = getattr(
+                    self, "sandbox_speed_label", None)
+                if label is not None:
+                    label.setText(
+                        f"推演中：第 {info.get('round', 0)} 輪 "
+                        f"已完成 {info.get('round_games_done', 0)}"
+                        f"/{info.get('round_games_total', 0)} 局"
+                        f"（進行中 {info.get('active_games', 0)} 局，"
+                        f"決策 {info.get('decisions', 0)}）")
+            except Exception:
+                pass
+            return info
         try:
             self.refresh_sandbox(sync_agents_input=False,
                                  include_replays=False)

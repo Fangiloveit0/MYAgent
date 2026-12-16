@@ -1430,14 +1430,18 @@ def _lethal_prob_single_prior(env, player, prior_cards, public,
     if max_damage < my_hp and hand_next <= 0:
         return base
     # 枚舉規模閘門：相關牌型多/手牌大時改 DP 近似，
-    # 防沙盒每決策兩次 Φ 計算被枚舉拖垮（實測12型手9
-    # 精確枚舉 >6s/次不可接受）。
+    # 防沙盒每決策兩次 Φ 計算被枚舉拖垮。線LZ255：
+    # 原閘門 4000 向量×曲線6回合×每決策2次，synthetic
+    # 實測 threat 平均48ms、佔批次97%、約3.5秒/局，
+    # 420局/輪首批256局十餘分鐘無進度（Nai截圖0局）。
+    # 閘門降至128向量（小規模仍精確枚舉，大規模走既有
+    # DP標量近似，truncated明示），吞吐優先。
     _vectors = 1
     for e in relevant:
         _vectors *= min(e["left"], hand_next) + 1
-        if _vectors > 4000:
+        if _vectors > 128:
             break
-    if _vectors > 4000:
+    if _vectors > 128:
         return _lethal_prob_dp_approx(
             relevant, public, guaranteed, my_hp, pool, filler,
             hand_next, base)
