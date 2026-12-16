@@ -610,3 +610,6 @@ live 後攻接線修復（Nai 2026-12-17 核准推送，第一層正確性複查
 
 ## Step330
 第二波 wave2a 弱套搜尋抽樣（Nai 2026-12-17 核准推送）：Step328 整晚 A/B 未突破（對啟發式32.5%、後攻27%），AWR argmax 錨使非 argmax 留牌/payoff 發現通道在搜尋蒸餾。沿用既有 weak_a/weak_b 判定（curriculum 指定護符/增幅，或勝率<40%且>=30局），弱套狀態搜尋蒸餾抽樣 2%->6%（3x），強套解預算中性降低（弱預算份額上限85%、強套下限基礎率25%），總上限256不變、期望搜尋成本約不變（實際看 search_distill_ms）。監控新增 weak/strong queries/applied/ms、逐 slug 搜尋標籤數、weak_share_est 與實際率。test_wave2a_weak_search_sampling 4項OK。契約246/32/24與buffer schema2未動、buffer不需隔離；效果待判讀逐套搜尋標籤數與弱套近期勝率，未宣稱變強。wave2b value混root未含本批，待分段核准。
+
+## Step331
+沙盒提早停止修復（Nai 2026-12-17 核准推送）：Nai 回報沙盒未跑滿8小時即停（整晚buffer+31932但訓練步數僅+128，疑似未跑滿）。查證時長邏輯正確，四缺口可致沒跑滿：牆鐘 time.time 睡眠期間照走、醒來即達deadline；沙盒 daemon thread 關UI即被殺無停止log；單輪確定性錯誤無限重試到deadline且只log錯誤類型無traceback；deadline只在輪間檢查。修：預設 monotonic 時鐘、deadline輪內生效（半輪保存、stop_kind區分使用者/時長）、連續失敗20次上限明示停止、traceback落 data/ladder_sandbox_log.txt、結束log補已運行/累計局數/失敗重試次數、closeEvent沙盒執行中警告確認。test_sandbox_early_stop 4項OK。契約246/32/24未動、buffer不需隔離；真根因待log尾巴定案（睡眠/關UI/重試燒夜），Qt對話框待實機。

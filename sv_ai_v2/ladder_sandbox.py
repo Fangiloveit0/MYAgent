@@ -71,6 +71,7 @@ import json
 import os
 import random
 import time
+import traceback
 from collections import Counter
 
 try:
@@ -176,6 +177,10 @@ def default_max_eliminations(agents_per_class) -> int:
                -(-max(1, n) // 10))
 DEFAULT_GAMES_PER_AGENT_PER_ROUND = 6
 DEFAULT_HOURS = 8.0
+# 提早停止診斷（2026-12-17）：單輪連續失敗上限。原無限
+# 重試到 deadline，確定性錯誤會整夜燒掉且看似停住；
+# 連續 20 次（退避合計約 15 分鐘）仍失敗即明示停止。
+MAX_CONSECUTIVE_ROUND_ERRORS = 20
 ELIMINATED_ARCHIVE_LIMIT = 300
 HISTORY_LIMIT = 100
 _REFILL_ATTEMPTS = 60
@@ -3670,7 +3675,10 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
     種子或計分，回報本身拋錯也不中斷沙盒。失敗重試的輪次
     不算完成、不回報（UI 輪詢仍為備援）。
     """
-    clock = clock or time.time
+    # 提早停止診斷：預設 monotonic，牆鐘校時/睡眠喚醒
+    # 的牆鐘跳變不吃掉時長上限（原 time.time，PC 睡眠
+    # 期間牆鐘照走，醒來即達 deadline 提早結束）。
+    clock = clock or time.monotonic
     # 線KQ255：模式決定狀態檔與名單規則，log/result 明示
     sandbox_mode = parse_sandbox_mode(sandbox_mode)
     result = {"ok": False, "stop_reason": None, "rounds_run": 0,
@@ -3875,7 +3883,19 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
     start = clock()
     deadline = (start + hours_value * 3600.0
                 if hours_value and hours_value > 0 else None)
-    log(f"[天梯沙盒] 啟動推演（模式："
+    # 提早停止診斷：deadline 輪內生效（原只在輪間檢查，
+    # 一輪可達約 1 小時，停止時機不可預測）；與使用者
+    # 停止合併傳入 run_round，stop_kind 區分原因。
+    _stop_kind = {"kind": None}
+    def _combined_should_stop():
+        if should_stop is not None and should_stop():
+            _stop_kind["kind"] = "user"
+            return True
+        if deadline is not None and clock() >= deadline:
+            _stop_kind["kind"] = "deadline"
+            return True
+        return False
+    log(f"[天梯沙盒] 啟動推演（{time.strftime('%Y-%m-%d %H:%M:%S')}，模式："
         f"{sandbox_mode_label(sandbox_mode)}）："
         + (f"上限 {hours_value} 小時" if deadline else "依輪數")
         + (f"/{max_rounds} 輪" if max_rounds else "")
@@ -3932,11 +3952,11 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 and result["rounds_run"] >= max_rounds:
             result["stop_reason"] = f"達到最大輪數 {max_rounds}"
             break
-        if should_stop is not None and should_stop():
-            result["stop_reason"] = "使用者停止"
-            break
-        if deadline is not None and clock() >= deadline:
-            result["stop_reason"] = f"達到時長上限 {hours_value} 小時"
+        if _combined_should_stop():
+            result["stop_reason"] = (
+                f"達到時長上限 {hours_value} 小時"
+                if _stop_kind["kind"] == "deadline"
+                else "使用者停止")
             break
         # Step67：單輪例外/配對失敗不停止整夜推演。先快照，
         # 失敗還原（避免半輪 CR/局數重複計算）後退避重試，
@@ -3967,7 +3987,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 max_eliminations_per_class=max_eliminations_per_class,
                 rng=rng, play_fn=play_fn, policy=policy,
                 evaluator=evaluator, log_callback=log,
-                should_stop=should_stop, base_dir=base_dir,
+                should_stop=_combined_should_stop,
+                base_dir=base_dir,
                 record_replays=record_replays, workers=workers,
                 policy_mode=policy_mode,
                 model_batch_size=model_batch_size,
@@ -3984,11 +4005,26 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             summary = {"ok": False,
                        "error": f"{type(e).__name__}: {e}",
                        "guidance": "已自動重試"}
+            # 提早停止診斷：traceback 落 log 檔（原只留
+            # type+訊息，整夜失敗無從查根因）；UI 不洗版。
+            try:
+                _append_log(base_dir,
+                            "[天梯沙盒] 輪次失敗 traceback:\n"
+                            + traceback.format_exc())
+            except Exception:
+                pass
         if not summary.get("ok"):
             state.clear(); state.update(state_snapshot)
             result["state"] = state
             consecutive_errors += 1
             result["errors_recovered"] += 1
+            if consecutive_errors >= MAX_CONSECUTIVE_ROUND_ERRORS:
+                result["stop_reason"] = (
+                    f"連續失敗 {consecutive_errors} 次停止"
+                    f"（最後錯誤：{summary.get('error')}；"
+                    "traceback 見 data/ladder_sandbox_log.txt）")
+                log(f"[天梯沙盒] {result['stop_reason']}")
+                break
             delay = min(60.0, 5.0 * (2 ** min(consecutive_errors - 1, 4)))
             log(f"[天梯沙盒] 第 {int(state.get('round') or 0) + 1} 輪"
                 f"失敗（{summary.get('error')}），狀態已還原，"
@@ -3997,9 +4033,7 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
             # 可中斷退避：使用者停止/到時長上限立即結束等待
             waited = 0.0
             while waited < delay:
-                if should_stop is not None and should_stop():
-                    break
-                if deadline is not None and clock() >= deadline:
+                if _combined_should_stop():
                     break
                 step = min(1.0, delay - waited)
                 (sleeper or time.sleep)(step)
@@ -4049,7 +4083,10 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         # 報的數字與存檔一致；半輪停止也報，stopped=True）。
         report_round_progress(summary)
         if summary.get("stopped"):
-            result["stop_reason"] = "使用者停止（半輪已保存）"
+            result["stop_reason"] = (
+                f"達到時長上限 {hours_value} 小時（半輪已保存）"
+                if _stop_kind["kind"] == "deadline"
+                else "使用者停止（半輪已保存）")
             break
     if result["stop_reason"] is None:
         result["stop_reason"] = "完成"
@@ -4065,7 +4102,11 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
         else agents_per_class)
     result["ok"] = result["error"] is None and bool(state["agents"])
     log(f"[天梯沙盒] 結束：{result['stop_reason']}，"
+        f"已運行 {result['elapsed_hours']} 小時"
+        f"（上限 {hours_value} 小時），"
         f"本段 {result['rounds_run']} 輪/{result['games_run']} 局，"
+        f"累計 {state.get('total_games')} 局，"
+        f"失敗重試 {result['errors_recovered']} 次，"
         f"淘汰 {result['eliminated_total']} 名、"
         f"填補 {result['refilled_total']} 名")
     return result

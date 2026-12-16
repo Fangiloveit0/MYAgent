@@ -5808,6 +5808,26 @@ class ControlPanel(QWidget):
         return True
 
     def closeEvent(self, event=None):
+        # 提早停止診斷（2026-12-17）：沙盒是 daemon
+        # thread，關 UI 即被殺且無停止 log；執行中關閉
+        # 先明示確認，避免誤以為睡眠運行會續跑。
+        try:
+            _sb_running = self._sandbox_running()
+        except Exception:
+            _sb_running = False
+        if _sb_running:
+            try:
+                _ans = QMessageBox.question(
+                    self, "沙盒執行中",
+                    "天梯沙盒正在運行，關閉視窗將立即停止"
+                    "沙盒（進度已保存，可重新啟動續跑）。"
+                    "確定要關閉嗎？")
+                if _ans != QMessageBox.StandardButton.Yes:
+                    if event is not None:
+                        event.ignore()
+                    return
+            except Exception:
+                pass
         # Step318：關閉前先確認是否備份；取消則不關閉。
         if not self._confirm_backup_on_close():
             if event is not None:
@@ -10270,6 +10290,16 @@ class ControlPanel(QWidget):
             except Exception as e:
                 # Step67：背景執行緒例外不可靜默死亡，必須回報
                 # UI 顯示停止原因並恢復按鈕
+                # 提早停止診斷：traceback 落 log 檔供查根因。
+                try:
+                    import traceback as _tb
+                    from ladder_sandbox import _append_log
+                    _append_log(
+                        self.base_dir,
+                        "[天梯沙盒] 背景執行緒例外 traceback:\n"
+                        + _tb.format_exc())
+                except Exception:
+                    pass
                 outcome = {
                     "ok": False,
                     "stop_reason": f"未預期錯誤停止：{type(e).__name__}: {e}",
