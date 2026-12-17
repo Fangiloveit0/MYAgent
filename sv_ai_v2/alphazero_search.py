@@ -13,8 +13,11 @@ visit 分布、self-play 再把 visit 分布蒸餾回 policy。
 與 AlphaZero 的差異（不完美資訊/隨機遊戲必須）：
 - 完美資訊假設不成立：對手手牌未知，改決定化抽樣
   （ISMCTS 慣例），抽樣池 = 先驗構築扣公開已見卡。
-- 抽牌/隨機效果在 clone 的 rng 下決定化，同樹分支
-  結果一致；跨樹不同抽樣平均掉運氣。
+- 抽牌/隨機效果 chance 重播種（比照 Step333 module_4
+  _DeterminizedTree）：determinize 時洗自己剩餘牌庫
+  （組成公開、順序未知，不偷看抽牌），每 sim 對
+  sim.rng 重播種，隨機結果向期望回歸而非固定單一
+  outcome；跨樹不同抽樣平均掉運氣。
 - 和局雙方 -1（Nai 定版，非零和），終局值對所有節點
   同值回傳，不取負（同 module_4_brain 線B32）。
 - 合法遮罩由呼叫端後處理（idle 空過/浪費融合等
@@ -251,14 +254,31 @@ def _determinize(env, actor, prior_cards, rng):
     pool = fill_hidden_pool(pool, need, env, actor)
     sim.hands[opp] = pool[:h_len]
     sim.decks[opp] = pool[h_len:]
+    # chance 修復（Step333 同形、原只修 module_4 樹，
+    # 沙盒搜尋蒸餾老師走本模組未修）：自己剩餘牌庫
+    # 組成公開但順序未知，洗牌後老師不偷看抽牌序；
+    # 每棵樹一世界。看頂/排列已公開牌庫頂時洗牌抹掉
+    # 該資訊，屬已知近似（同 Step333 註記）。
+    own_deck = sim.decks[int(actor)]
+    shuffle = getattr(rng, "shuffle", None)
+    if callable(shuffle):
+        shuffle(own_deck)
+    else:
+        random.shuffle(own_deck)
     return sim
 
 
 class _Node:
-    __slots__ = ("prior", "visits", "value_sum", "children")
+    __slots__ = ("prior", "clean_prior", "visits",
+                 "value_sum", "children")
 
-    def __init__(self, prior=1.0):
+    def __init__(self, prior=1.0, clean_prior=None):
         self.prior = float(prior)
+        # Dirichlet 噪聲只管 PUCT 探索；completed-Q 目標
+        # pi'=softmax(log prior+sigma(Q)) 依 Danihelka et al.
+        # 用乾淨 prior，噪聲不進蒸餾標籤。
+        self.clean_prior = float(
+            prior if clean_prior is None else clean_prior)
         self.visits = 0
         self.value_sum = 0.0
         self.children = {}
@@ -291,6 +311,11 @@ def _softmax_priors(logits, legal, rng=None, root=False):
             pass
     total = sum(probs)
     return [p / total for p in probs] if total > 0 else probs
+
+
+def _clean_priors(logits, legal):
+    """無 Dirichlet 噪聲的 root prior（completed-Q 目標用）。"""
+    return _softmax_priors(logits, legal, rng=None, root=False)
 
 
 def _terminal_value(env):
@@ -334,8 +359,28 @@ def _run_tree(root_env, db, evaluator, sims, rng,
               eval_cache=None, cache_stats=None):
     root = _Node(1.0)
     sims_done = 0
+    # Gumbel v_mix 用網路 root value（Danihelka App. D），
+    # 不用 visit 加權 Q（PUCT 集中高 Q、系統性樂觀，
+    # 會灌高未訪問動作 completed Q、稀釋好手標籤）。
+    root_network_value = None
+    # chance 專用種子流：與 Dirichlet rng 分離衍生，
+    # 每 sim 重播種 sim.rng（Step333 同形）。舊版每 sim
+    # clone 同一 rng 狀態，隨機效果/抽牌全樹同一序列，
+    # selection 挑 max(trueQ+chance 噪聲) 且重訪不回歸。
+    _chance = random.Random()
+    _seed_src = getattr(rng, "integers", None)
+    if callable(_seed_src):
+        _chance.seed(int(_seed_src(0, 1 << 63)))
+    elif callable(getattr(rng, "getrandbits", None)):
+        _chance.seed(int(rng.getrandbits(63)))
+    elif callable(getattr(rng, "randrange", None)):
+        _chance.seed(int(rng.randrange(1 << 63)))
     for _ in range(sims):
         sim = root_env.clone()
+        try:
+            sim.rng.seed(_chance.getrandbits(63))
+        except Exception:
+            pass
         node = root
         path = [(node, sim.active)]
         while node.children and not sim.done:
@@ -414,13 +459,17 @@ def _run_tree(root_env, db, evaluator, sims, rng,
                         eval_cache[cache_key] = (
                             np.array(logits_row, copy=True),
                             value)
+            if node is root and root_network_value is None:
+                root_network_value = value
             priors = _softmax_priors(
                 logits_row, legal, rng=rng, root=node is root)
-            for act, prior in zip(legal, priors):
-                node.children[act] = _Node(prior)
+            clean = (_clean_priors(logits_row, legal)
+                     if node is root else priors)
+            for act, prior, cp in zip(legal, priors, clean):
+                node.children[act] = _Node(prior, cp)
             _backprop(path, value, sim.active)
             sims_done += 1
-    return root, sims_done
+    return root, sims_done, root_network_value
 
 
 def _gumbel_float(value):
@@ -535,7 +584,7 @@ def search_policy(env, db, evaluator, prior_cards=None,
             deadline_hit = True
             break
         det_env = _determinize(env, actor, prior_cards, rng)
-        root, done = _run_tree(
+        root, done, root_network_value = _run_tree(
             det_env, db, evaluator, sims, np_rng,
             eval_cache=shared_cache, cache_stats=cache_stats)
         sims_done += done
@@ -543,7 +592,7 @@ def search_policy(env, db, evaluator, prior_cards=None,
         for act, child in root.children.items():
             if 0 <= act < len(visits):
                 visits[act] += child.visits
-                priors[act] += child.prior
+                priors[act] += child.clean_prior
                 if child.visits:
                     value_sum += child.value_sum
                     value_weight += child.visits
@@ -555,10 +604,12 @@ def search_policy(env, db, evaluator, prior_cards=None,
                 _acts = [a for a in root.children
                          if 0 <= a < len(gumbel_pi)]
                 _probs = gumbel_improved_policy(
-                    [root.children[a].prior for a in _acts],
+                    [root.children[a].clean_prior for a in _acts],
                     [root.children[a].visits for a in _acts],
                     [root.children[a].q for a in _acts],
-                    root_value=root.q)
+                    root_value=(root.q
+                                if root_network_value is None
+                                else root_network_value))
                 if _probs.size == len(_acts):
                     for _a, _p in zip(_acts, _probs):
                         gumbel_pi[_a] += float(_p)

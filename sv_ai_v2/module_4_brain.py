@@ -371,10 +371,16 @@ def _set_model_mode(model, training: bool):
 
 
 class MCTSNode:
-    __slots__ = ("prior", "visits", "value_sum", "children")
+    __slots__ = ("prior", "clean_prior", "visits",
+                 "value_sum", "children")
 
-    def __init__(self, prior: float = 1.0):
+    def __init__(self, prior: float = 1.0,
+                 clean_prior: float = None):
         self.prior, self.visits, self.value_sum, self.children = prior, 0, 0.0, {}
+        # Dirichlet 噪聲只管 PUCT 探索；completed-Q 目標
+        # 用乾淨 prior（Danihelka et al.），噪聲不進標籤。
+        self.clean_prior = prior if clean_prior is None \
+            else clean_prior
 
     @property
     def q(self) -> float:
@@ -1092,6 +1098,7 @@ class _DeterminizedTree:
                     probs = [e / total for e in exps]
                 else:
                     probs = [1.0 / len(vals)] * len(vals)
+            clean_probs = list(probs)
             if node is self.root:
                 # Step41A：僅根節點展開時混 Dirichlet 噪聲
                 # （訓練專用，預設 alpha=epsilon=0 時
@@ -1109,8 +1116,15 @@ class _DeterminizedTree:
                 probs = [1.0 / len(legal)] * len(legal)
             else:
                 probs = [p / total for p in probs]
-            for a, prob in zip(legal, probs):
-                node.children[int(a)] = MCTSNode(float(prob))
+            clean_probs = [
+                p if math.isfinite(p) and p > 0.0 else 0.0
+                for p in clean_probs]
+            _ct = sum(clean_probs)
+            clean_probs = ([p / _ct for p in clean_probs]
+                           if _ct > 0 else list(probs))
+            for a, prob, cp in zip(legal, probs, clean_probs):
+                node.children[int(a)] = MCTSNode(
+                    float(prob), float(cp))
             self.nodes_created += len(legal)
         if self.sims_done == 0:
             self.root_val = value
@@ -1147,8 +1161,8 @@ class _DeterminizedTree:
             # pi 原全零（argmax 可能選非法動作、訓練目標
             # 無效）；回退根先驗分布。
             for a, c in self.root.children.items():
-                pi[a] = max(0.0, c.prior) \
-                    if math.isfinite(c.prior) else 0.0
+                pi[a] = max(0.0, c.clean_prior) \
+                    if math.isfinite(c.clean_prior) else 0.0
             if pi.sum() <= 0:
                 for a in self.root.children:
                     pi[a] = 1.0
@@ -1161,12 +1175,15 @@ class _DeterminizedTree:
                 # Gumbel completed-Q 目標（預設關）：未訪問
                 # 合法動作不再恆 0、低 sims 目標粒度不再
                 # 受 1/N 限制；root_val 與 visits/Q 語意不變。
+                # v_mix 用網路 root value（self.root_val），
+                # 不用 visit 加權值（系統性樂觀灌高未訪問）。
                 acts = list(self.root.children)
                 probs = gumbel_improved_policy(
-                    [self.root.children[a].prior for a in acts],
+                    [self.root.children[a].clean_prior
+                     for a in acts],
                     [self.root.children[a].visits for a in acts],
                     [self.root.children[a].q for a in acts],
-                    root_value=root_val)
+                    root_value=self.root_val)
                 if probs.size == len(acts) and probs.sum() > 0:
                     pi = np.zeros(ACTION_SIZE, dtype=np.float32)
                     for a, pr in zip(acts, probs):
