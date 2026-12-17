@@ -619,3 +619,6 @@ live 後攻接線修復（Nai 2026-12-17 核准推送，第一層正確性複查
 
 ## Step333
 chance 修復（Nai 2026-12-17 核准推送，不等 Step332 判讀點）：搜尋每 sim 對 chance RNG 重播種＋自己牌庫在 determinized 世界洗牌。舊版 base_sim.rng 永不推進、每 sim clone 同一 chance 序列，且自己牌庫保留 env 真實序，老師標籤偷看抽牌/隨機結果。修法：_derive_chance_rng 衍生獨立種子流（與對手 pool 重排/likelihood weighting/Dirichlet 分離），樹建立時洗自己剩餘牌庫（組成不變、手牌不動），request_leaf 每 sim seed() 重播種。契約246/32/24未動、零新參數、BUFFER_SCHEMA未動；屬標籤語意改版，啟用須隔離舊buffer。test_chance_reseed 8項OK。已知近似：看頂/排列牌庫效果的已知順序會被洗掉。真模型/吞吐待實機，未宣稱變強。
+
+## Step334
+wave2b value 混 root（Nai 2026-12-17 核准推送，隔離 buffer 啟動）：搜尋蒸餾樣本的 root search value 以 alpha=0.25 混入 value target（target=0.75·outcome+0.25·root），其餘樣本維持 outcome-only，降 outcome 標籤方差（MuZero bootstrap 形狀）。mix_value_target 純函式：root 缺失/壞值回 outcome、root 夾[-1,1]、alpha 夾[0,0.5] 保 target 正負號不翻轉。root value 以 traj index 對照存 game root_values，不動 traj tuple 欄位；監控新增 value_mix_applied/root_abs_avg/shift_avg。契約246/32/24未動、零新參數、BUFFER_SCHEMA未動、舊 buffer 格式可續用；屬 target 語意改版，啟用須隔離舊 buffer 乾淨 A/B。誠實限制：受影響樣本僅搜尋抽樣量級（約2-6%）、全域有效劑量約0.5-1.5%，A/B 無感不能推論 bootstrap 無效；root value 來自決定化樹有 determinization 偏差。test_wave2b_value_mix_root 5項OK。真模型/吞吐待實機，未宣稱變強。
