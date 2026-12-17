@@ -35,7 +35,7 @@ def _make_base(tmp):
 
 
 class TestParallelArms(unittest.TestCase):
-    def test_create_arm_b_isolated_and_no_buffer(self):
+    def test_create_arm_b_isolated_true_clone(self):
         from parallel_arms import create_arm_b, load_manifest
         with tempfile.TemporaryDirectory() as tmp:
             _make_base(tmp)
@@ -47,14 +47,15 @@ class TestParallelArms(unittest.TestCase):
                 os.path.join(b, "model_backups", "014_test.pt")))
             self.assertTrue(os.path.isfile(
                 os.path.join(b, "ladder_sandbox_meta_only.json")))
-            # buffer 不複製，B 臂從空
-            self.assertFalse(os.path.exists(
-                os.path.join(b, "sandbox_training_buffer.npz")))
-            # 步數歸零、起點記錄
+            # buffer 複製同起點（真克隆，只差旋鈕）
+            with open(os.path.join(
+                    b, "sandbox_training_buffer.npz"), "rb") as f:
+                self.assertEqual(f.read(), b"buffer-a")
+            # 步數保留不歸零（退火時鐘同起點）、起點記錄
             with open(os.path.join(
                     b, "sandbox_train_state.json"),
                     encoding="utf-8") as f:
-                self.assertEqual(json.load(f)["total_steps"], 0)
+                self.assertEqual(json.load(f)["total_steps"], 57360)
             manifest = load_manifest(tmp)
             self.assertEqual(manifest["a_start_steps"], 57360)
             self.assertEqual(manifest["env"], {"SV_DROPOUT": "0"})

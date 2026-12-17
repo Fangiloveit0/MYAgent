@@ -2,8 +2,10 @@
 """平行雙臂訓練（Nai 2026-12-17 核准做進 UI）。
 
 A 臂＝現行 data/，B 臂＝data_arm_b/ 子程序（SV_DATA_DIR
-隔離＋旋鈕環境變數）。同起點模型/狀態、buffer 各自從空
-開始，單變量 A/B 同時跑，判讀以訓練步數對齊。
+隔離＋旋鈕環境變數）。B 臂為 A 臂真克隆：同起點模型/
+狀態/buffer，total_steps 不歸零——guard/探索率/教師糾正/
+蒸餾率/entropy/shaping 全以 total_steps 退火，歸零等於
+同時改第二個變量。單變量 A/B，判讀以同段步數對齊。
 
 安全紅線：建立 B 臂只複製不刪不覆寫 A 臂；B 臂目錄已
 存在明示拒絕覆蓋；停止 B 臂只停子程序。
@@ -36,8 +38,8 @@ KNOB_OPTIONS = (
     ("none", "無改動（同設定對照，量噪音）", {}),
 )
 
-# 建立 B 臂時自 A 臂複製的檔案（同起點）；buffer 不複製
-# （兩臂各自從空累積，標籤語意一致才可比）。
+# 建立 B 臂時自 A 臂複製的檔案（同起點真克隆，含 buffer：
+# A 臂 buffer 非空、B 從空會使早期訓練分布不對稱）。
 _COPY_FILES = (
     "ladder_sandbox.json",
     "ladder_sandbox_meta_only.json",
@@ -47,6 +49,7 @@ _COPY_FILES = (
     "sandbox_weak_deck_weight.json",
     "meta_archetypes.json",
     "cards.json",
+    "sandbox_training_buffer.npz",
 )
 _COPY_DIRS = ("decks", "osfp_pool")
 _COPY_JSON = ("osfp_pool.json",)
@@ -150,8 +153,10 @@ def create_arm_b(base_dir=None, knob_key="dropout0",
             shutil.copytree(src, os.path.join(dst_dir, name),
                             dirs_exist_ok=True)
             copied.append(name + "/")
-    # train_state：步數歸零重新計（兩臂步數對齊判讀），
-    # 其餘欄位保留（guard 退火等以步數計，歸零即同起點）。
+    # train_state：原樣複製含 total_steps。步數是退火時鐘
+    # （guard/探索/教師/entropy/shaping），歸零會讓 B 臂
+    # 回到熱身期設定、與 A 臂成熟期設定混雜，旋鈕效應
+    # 無法歸因；同段步數判讀扣 manifest a_start_steps。
     train_state = {}
     try:
         with open(os.path.join(src_dir, "sandbox_train_state.json"),
@@ -162,11 +167,10 @@ def create_arm_b(base_dir=None, knob_key="dropout0",
     except (OSError, ValueError):
         pass
     start_steps = train_state.get("total_steps")
-    train_state["total_steps"] = 0
     with open(os.path.join(dst_dir, "sandbox_train_state.json"),
               "w", encoding="utf-8") as f:
         json.dump(train_state, f, ensure_ascii=False)
-    copied.append("sandbox_train_state.json（步數歸零）")
+    copied.append("sandbox_train_state.json（步數保留）")
     manifest = {
         "knob_key": knob["key"],
         "knob_label": knob["label"],
@@ -258,13 +262,14 @@ def format_arm_status(a_status, b_status, manifest=None) -> str:
              f"B 臂（{knob}）：{_fmt(b_status)}"]
     a_steps = (a_status or {}).get("total_steps")
     b_steps = (b_status or {}).get("total_steps")
-    # A 臂步數含建立前累計，扣 manifest 起點才是同段步數
+    # 兩臂步數皆含建立前累計，扣 manifest 起點才是同段步數
     start = (manifest or {}).get("a_start_steps")
     if isinstance(a_steps, (int, float)) \
             and isinstance(start, (int, float)):
+        b_delta = (int(b_steps - start)
+                   if isinstance(b_steps, (int, float)) else "—")
         lines.append(
-            f"同段步數：A {int(a_steps - start)}／"
-            f"B {int(b_steps) if isinstance(b_steps, (int, float)) else '—'}"
+            f"同段步數：A {int(a_steps - start)}／B {b_delta}"
             "（判讀以步數對齊，不以牆鐘）")
     for tag, s in (("A", a_status), ("B", b_status)):
         if s and s.get("weak_labels"):
