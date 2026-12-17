@@ -7718,7 +7718,7 @@ class ControlPanel(QWidget):
                     self.arm_knob_combo.addItem(_label, _key)
             except Exception:
                 self.arm_knob_combo.addItem(
-                    "replay ratio 1 → 2", "replay2")
+                    "AWR beta 0.5 → 1.0", "awr_beta_1")
             arm_row.addWidget(_compact(
                 self._cap_combo_min_width(self.arm_knob_combo),
                 320))
@@ -10442,7 +10442,7 @@ class ControlPanel(QWidget):
             data = combo.currentData()
             if data:
                 return str(data)
-        return "replay2"
+        return "awr_beta_1"
 
     def _refresh_arm_snapshot_combo(self):
         combo = getattr(self, "arm_snapshot_combo", None)

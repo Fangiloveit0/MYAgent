@@ -26,14 +26,14 @@ ARM_B_DIRNAME = "data_arm_b"
 MANIFEST_NAME = "parallel_arm.json"
 
 # 改動項目下拉：(key, 顯示名, 環境變數 dict)
-# A 臂維持預設（dropout 0/replay 1.0/beta 0.5，Step337）。
-# replay2 判讀以累計樣本對齊，不可用步數（同步數只吃
-# 半數樣本、退火快一倍）。
+# A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
+# beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
-    ("replay2", "replay ratio 1 → 2", {"SV_REPLAY_RATIO": "2"}),
     ("awr_beta_1", "AWR beta 0.5 → 1.0", {"SV_AWR_BETA": "1.0"}),
     ("awr_beta_025", "AWR beta 0.5 → 0.25",
      {"SV_AWR_BETA": "0.25"}),
+    ("replay1", "replay ratio 2 → 1（回退對照）",
+     {"SV_REPLAY_RATIO": "1"}),
     ("dropout01", "dropout 0 → 0.10（回退對照）",
      {"SV_DROPOUT": "0.10"}),
     ("none", "無改動（同設定對照，量噪音）", {}),
@@ -85,7 +85,7 @@ def load_manifest(base_dir=None):
         return None
 
 
-def create_arm_b(base_dir=None, knob_key="replay2",
+def create_arm_b(base_dir=None, knob_key="awr_beta_1",
                  weights_path=None, now=None) -> dict:
     """建立 B 臂：複製選定模型與沙盒狀態，buffer 從空。
 

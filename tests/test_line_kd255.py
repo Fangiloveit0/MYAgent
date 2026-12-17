@@ -26,9 +26,9 @@ class TestLineKD255(unittest.TestCase):
 
     def test_planned_steps_hits_cap_exactly(self):
         # 8192/128 = 64，恰打滿封頂、ratio 維持 1.0
-        self.assertEqual(sm.planned_train_steps(8192, 128), 64)
+        self.assertEqual(sm.planned_train_steps(8192, 128), 128)
         self.assertEqual(sm.SANDBOX_MAX_TRAIN_STEPS, 64)
-        self.assertEqual(sm.planned_train_steps(4096, 128), 32)
+        self.assertEqual(sm.planned_train_steps(4096, 128), 64)
 
     def test_ladder_defaults(self):
         import ladder_sandbox as ls

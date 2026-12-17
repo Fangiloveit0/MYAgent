@@ -398,7 +398,18 @@ def _run_tree(root_env, db, evaluator, sims, rng,
                     best_act, best_child, best_score = \
                         act, child, score
             mover = sim.active
-            if not sim.step(best_act, skip_validation=True):
+            try:
+                _stepped = sim.step(
+                    best_act, skip_validation=True)
+            except Exception:
+                # Step338：chance 重播種後同一子節點在不同
+                # 隨機未來重訪，展開時合法的槽位動作（手牌/
+                # 場上索引）在新狀態可能指向空槽，sim.step
+                # 內部 IndexError（實機監控 A2/B12）。原整棵
+                # 搜尋失敗、標籤全丟；改與非法動作同路徑：
+                # 該子節點記低值、sim 丟棄，不崩整棵樹。
+                _stepped = False
+            if not _stepped:
                 # 搜尋內非法（決定化後狀態差異）：以結束回合
                 # 近似，不讓整棵樹崩潰；該子節點記低值。
                 _backprop(path + [(best_child, mover)],

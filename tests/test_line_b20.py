@@ -20,8 +20,8 @@ class TestB20(unittest.TestCase):
         self.assertEqual(sm.entropy_coef(float("nan")),0.015)
         self.assertAlmostEqual(sm.entropy_coef(10000),0.005)
     def test_planned_batch_inf(self):
-        self.assertEqual(sm.planned_train_steps(512,float("inf")),4)
-        self.assertEqual(sm.planned_train_steps(512,float("nan")),4)
+        self.assertEqual(sm.planned_train_steps(512,float("inf")),8)
+        self.assertEqual(sm.planned_train_steps(512,float("nan")),8)
     def test_awr_bad_beta_wmax(self):
         for kw in ({"beta":float("nan")},{"beta":-1},{"beta":"x"},
                    {"w_max":float("nan")},{"w_max":-5},{"w_max":0}):

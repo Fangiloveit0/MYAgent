@@ -67,9 +67,9 @@ class TestF26(unittest.TestCase):
 
     def test_planned_steps_bool_batch(self):
         # 原 batch=True -> 1 -> steps 封頂 64 重播舊 buffer
-        self.assertEqual(sm.planned_train_steps(512, True), 4)
+        self.assertEqual(sm.planned_train_steps(512, True), 8)
         self.assertEqual(sm.planned_train_steps(True, 128), 0)
-        self.assertEqual(sm.planned_train_steps(512, 128), 4)
+        self.assertEqual(sm.planned_train_steps(512, 128), 8)
 
     def test_awr_bad_advantages_uniform(self):
         for bad in (["a", "b"], "abc", [True, False]):
@@ -103,7 +103,7 @@ class TestF26(unittest.TestCase):
             self.assertEqual(len(idx), 2, v)
 
     def test_anti_overfit_bool_and_bad(self):
-        self.assertEqual(clamp_dropout(True), 0.10)
+        self.assertEqual(clamp_dropout(True), 0.0)
         self.assertEqual(clamp_weight_decay(True), 1e-4)
         self.assertEqual(clamp_dropout(0.2), 0.2)
         self.assertEqual(validation_interval(400, True), 50)

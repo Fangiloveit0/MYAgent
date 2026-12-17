@@ -10,13 +10,13 @@ from shared_model import planned_train_steps  # noqa
 
 class TestE11(unittest.TestCase):
     def test_planned_steps_sanitize(self):
-        self.assertEqual(planned_train_steps(512,128),4)
-        self.assertEqual(planned_train_steps(4096,128),32)
+        self.assertEqual(planned_train_steps(512,128),8)
+        self.assertEqual(planned_train_steps(4096,128),64)
         self.assertEqual(planned_train_steps(float("nan"),128),0)
         self.assertEqual(planned_train_steps("x",128),0)
         # batch<=0/NaN 回退128，不暴增重播
-        self.assertEqual(planned_train_steps(512,0),4)
-        self.assertEqual(planned_train_steps(512,float("nan")),4)
+        self.assertEqual(planned_train_steps(512,0),8)
+        self.assertEqual(planned_train_steps(512,float("nan")),8)
     def test_batch_sampling_source(self):
         src=open(os.path.join(os.path.dirname(__file__),"..",
             "sv_ai_v2","shared_model.py"),encoding="utf-8").read()
