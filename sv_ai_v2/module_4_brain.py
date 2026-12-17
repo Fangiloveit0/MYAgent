@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from config import (ACTION_SIZE, ITEM_DIM, GLOBAL_DIM,
                     MODEL_WEIGHTS_PATH, board_slot_boxes)
 from module_1_database import CardDatabase, deck_copy_cap, is_deck_card
-from module_2_simulator import SVHeadlessEnv
+from module_2_simulator import FastRNG, SVHeadlessEnv
 from module_3_belief_tracker import OpponentBeliefTracker
 from anti_overfit import (DEFAULT_DROPOUT_RATE,
                           DEFAULT_EARLY_STOP_MIN_DELTA,
@@ -824,6 +824,28 @@ def make_torch_evaluator(model, device):
     return lambda states: evaluate_states_batch(forward, states, buffers)
 
 
+def _derive_chance_rng(rng) -> FastRNG:
+    """chance 專用種子流（與 determinization/Dirichlet 分離）。
+
+    傳入 rng 時只抽一顆 64-bit 種子衍生獨立流，之後 chance
+    消耗不擾動呼叫端 rng 的後續序列（僅種子抽取本身推進
+    一步）；未傳入（live）以系統熵播種。
+    """
+    getrandbits = getattr(rng, "getrandbits", None)
+    if callable(getrandbits):
+        try:
+            return FastRNG(int(getrandbits(64)))
+        except Exception:
+            pass
+    rand = getattr(rng, "random", None)
+    if callable(rand):
+        try:
+            return FastRNG(int(float(rand()) * (1 << 64)))
+        except Exception:
+            pass
+    return FastRNG(random.getrandbits(64))
+
+
 class _DeterminizedTree:
     """單一決定化平行宇宙的 MCTS，拆成 request/apply 兩段。
 
@@ -912,6 +934,17 @@ class _DeterminizedTree:
                 pool = pool + original[len(pool):need]
         self.base_sim.hands[opp] = pool[:h_len]
         self.base_sim.decks[opp] = pool[h_len:]
+        # chance 修復：自己牌庫在 determinized 世界洗牌。
+        # 剩餘牌庫組成是公開資訊（自己構築減已見），但順序
+        # 未知；舊版保留 env 真實序，老師等於偷看自己抽牌，
+        # 標籤有 chance 樂觀偏差。只洗未公開的剩餘牌庫，
+        # 手牌/已打出不動；每棵樹一世界（樹內固定、樹間
+        # 不同），與對手 pool 重排/likelihood weighting 分離。
+        # 註：若有效果已公開牌庫頂順序（看頂/排列），此洗牌
+        # 會抹掉該資訊，屬已知近似（見設計文件）。
+        self._chance_rng = _derive_chance_rng(self._rng)
+        self._chance_rng.shuffle(
+            self.base_sim.decks[self.base_sim.active])
         self.root = MCTSNode(1.0)
         self.root_val = 0.0
         self.sims_done = 0
@@ -929,6 +962,16 @@ class _DeterminizedTree:
         """回傳待評估的葉狀態 tuple；全部 sim 完成回 None。"""
         while self._pending is None and self.sims_done < self.sims:
             sim = self.base_sim.clone()
+            # chance 修復：每 sim 對 chance RNG 重播種。舊版
+            # base_sim.rng 永不推進、每 sim clone 同一狀態，
+            # 隨機效果/抽牌在所有 sim 走同一序列，老師標籤
+            # 把單一 chance 結果當確定事實。seed() 經
+            # SplitMix 攪拌，相鄰種子序列不相關；chance 流
+            # 與 determinization/Dirichlet 分離，不破壞
+            # likelihood weighting。啟用屬標籤語意改版，
+            # 須隔離舊 buffer。
+            sim.rng.seed(self._chance_rng.getstate())
+            self._chance_rng.random()
             node = self.root
             path = [(node, sim.active)]
             while node.children and not sim.done:
