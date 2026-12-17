@@ -40,7 +40,7 @@ class TestParallelArms(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             _make_base(tmp)
             result = create_arm_b(base_dir=tmp,
-                                  knob_key="replay2")
+                                  knob_key="awr_beta_1")
             self.assertTrue(result["ok"], result)
             b = os.path.join(tmp, "data_arm_b")
             self.assertTrue(os.path.isfile(
@@ -58,7 +58,7 @@ class TestParallelArms(unittest.TestCase):
                 self.assertEqual(json.load(f)["total_steps"], 57360)
             manifest = load_manifest(tmp)
             self.assertEqual(manifest["a_start_steps"], 57360)
-            self.assertEqual(manifest["env"], {"SV_REPLAY_RATIO": "2"})
+            self.assertEqual(manifest["env"], {"SV_AWR_BETA": "1.0"})
             # A 臂未被動
             with open(os.path.join(
                     tmp, "data", "sandbox_train_state.json"),
@@ -71,7 +71,7 @@ class TestParallelArms(unittest.TestCase):
             _make_base(tmp)
             self.assertTrue(create_arm_b(base_dir=tmp)["ok"])
             again = create_arm_b(base_dir=tmp,
-                                 knob_key="replay2")
+                                 knob_key="awr_beta_1")
             self.assertFalse(again["ok"])
             self.assertIn("不覆蓋", again["message"])
 
@@ -91,14 +91,14 @@ class TestParallelArms(unittest.TestCase):
         from parallel_arms import build_arm_b_command, create_arm_b
         with tempfile.TemporaryDirectory() as tmp:
             _make_base(tmp)
-            create_arm_b(base_dir=tmp, knob_key="replay2")
+            create_arm_b(base_dir=tmp, knob_key="awr_beta_1")
             cmd, env = build_arm_b_command(
                 base_dir=tmp, sandbox_mode="meta_only",
                 copies_per_deck=50, workers=4)
             self.assertEqual(env["SV_DATA_DIR"],
                              os.path.join(tmp, "data_arm_b"))
             self.assertEqual(env["SV_ARM"], "arm_b")
-            self.assertEqual(env["SV_REPLAY_RATIO"], "2")
+            self.assertEqual(env["SV_AWR_BETA"], "1.0")
             self.assertEqual(env["SV_AI_NO_AUTO_UPDATE"], "1")
             self.assertIn("--sandbox-mode", cmd)
             self.assertIn("meta_only", cmd)
@@ -117,7 +117,7 @@ class TestParallelArms(unittest.TestCase):
                 arm_status(arm_b_dir(tmp)),
                 load_manifest(tmp))
             self.assertIn("A 臂（對照）", text)
-            self.assertIn("replay", text)
+            self.assertIn("beta", text)
             self.assertIn("同段步數：A 0／B 0", text)
 
     def test_compare_eval_format(self):
@@ -209,7 +209,7 @@ class TestCompareEvalResultPersistence(unittest.TestCase):
             self.assertIn("A 臂：快照 50.0%", loaded)
 
     def test_dropout_default_zero_and_knob_replay_first(self):
-        # Step337：dropout 預設 0 併主線，旋鈕首選 replay2
+        # Step338：replay2 併主線，旋鈕首選 AWR beta 1.0
         import subprocess
         code = ("import anti_overfit as ao;"
                 "print(ao.DEFAULT_DROPOUT_RATE)")
@@ -223,4 +223,4 @@ class TestCompareEvalResultPersistence(unittest.TestCase):
             capture_output=True, text=True, timeout=60)
         self.assertEqual(out.stdout.strip(), "0.0", out.stderr)
         from parallel_arms import KNOB_OPTIONS
-        self.assertEqual(KNOB_OPTIONS[0][0], "replay2")
+        self.assertEqual(KNOB_OPTIONS[0][0], "awr_beta_1")

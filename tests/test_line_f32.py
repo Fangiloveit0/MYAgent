@@ -69,7 +69,7 @@ class TestF32(unittest.TestCase):
 
     def test_planned_and_schedules_strict(self):
         # 原 batch=np.bool_ 變 1 使 steps 封頂 64 重播
-        self.assertEqual(sm.planned_train_steps(512, NB), 4)
+        self.assertEqual(sm.planned_train_steps(512, NB), 8)
         self.assertEqual(sm.planned_train_steps("512", 128), 0)
         self.assertEqual(sm.guard_strength("5000"), 1.0)
         self.assertEqual(sm.guard_strength(5000), 0.71875)  # 線KY255下限退火
@@ -94,9 +94,9 @@ class TestF32(unittest.TestCase):
         self.assertEqual(sm.weighted_sample_indices([1, 1], NB), [])
 
     def test_anti_overfit_strict_and_caps(self):
-        self.assertEqual(ao.clamp_dropout(NB), 0.10)
+        self.assertEqual(ao.clamp_dropout(NB), 0.0)
         self.assertEqual(ao.clamp_weight_decay(NB), 1e-4)
-        self.assertEqual(ao.clamp_dropout("0.2"), 0.10)
+        self.assertEqual(ao.clamp_dropout("0.2"), 0.0)
         self.assertEqual(
             ao.validation_interval(1000, val_every=1e308), 10 ** 9)
         self.assertEqual(

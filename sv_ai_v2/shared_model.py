@@ -120,8 +120,12 @@ def _env_float(name, default, lo, hi):
     return min(hi, max(lo, value))
 
 
-# 平行雙臂旋鈕：SV_REPLAY_RATIO（1→2 A/B）、SV_AWR_BETA。
-SANDBOX_REPLAY_RATIO = _env_float("SV_REPLAY_RATIO", 1.0, 0.25, 8.0)
+# 平行雙臂旋鈕：SV_REPLAY_RATIO、SV_AWR_BETA。
+# Step338：replay2 雙臂判讀 inconclusive（同段 A1088/B2176
+# 累計樣本對齊，啟發式 B-A +1.5pp、快照 -0.5pp）無傷害，
+# 比照 dropout0 低風險併主線，預設 ratio 1→2；
+# SV_REPLAY_RATIO=1 可回退對照。下一臂 AWR beta 1.0。
+SANDBOX_REPLAY_RATIO = _env_float("SV_REPLAY_RATIO", 2.0, 0.25, 8.0)
 SANDBOX_MAX_TRAIN_STEPS = 64
 GUARD_FULL_STEPS = 2000   # 空過遮罩/pi封頂全額熱身步數
 GUARD_OFF_STEPS = 10000   # 退火至下限步數

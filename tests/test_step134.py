@@ -11,8 +11,8 @@ import shared_model as sm, reward_system as rs
 class T(unittest.TestCase):
     def test_lr_threshold_replay(self):
         self.assertEqual(sm.SANDBOX_LR,3e-4)
-        self.assertEqual(sm.planned_train_steps(512),4)
-        self.assertEqual(sm.planned_train_steps(100000),sm.SANDBOX_MAX_TRAIN_STEPS)
+        self.assertEqual(sm.planned_train_steps(512),8)
+        self.assertEqual(sm.planned_train_steps(100000),sm.SANDBOX_MAX_TRAIN_STEPS*2)
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d,"data"))
             samples=[((np.zeros(32),np.zeros((9,24)),np.zeros((5,24)),np.zeros((5,24))),np.eye(160)[0],0.0) for _ in range(10)]
