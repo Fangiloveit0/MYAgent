@@ -616,3 +616,6 @@ live 後攻接線修復（Nai 2026-12-17 核准推送，第一層正確性複查
 
 ## Step332
 效果類別語意特徵＋搜尋蒸餾監控補印（Nai 2026-12-17 核准推送）：wave2a 跑一段後 200 局評估對啟發式32.0%、後攻26%，與基準32.5%/27%無異，弱套加抽標籤未兌現，分支觸發輸入身分。效果類別：新檔 effect_features.py 純函式，hand 通道9-15改全分支類別量級（牌差/打臉/解場/回復/資源/增益/召喚，跨分支max、分支內sum），通道15由sevo_face改召喚量級、超進化打臉併入通道10，無branches卡退回legacy；14語意位（conditional/spellboost/fusion/enhance/last_words/evolve_effect/strike/turn_trigger/summon/emblem/cost_change/resource/hand_engine/watch）每通道打包2位步距1/32；board從者列閒置18/19同批放同一組位各半、沉默歸零；爆能旗標舊trigger=enhance恆零改認condition_type=enhance，vec18融合擴素材payoff觸發，vec21加amulet_act；g_vec軟飽和（turn/combo/土印/墓地_soft_tail，<=scale與舊線性逐字相同、尾巴壓至上限1.25）；兩處快取指紋補branches。量化（474張覆寫卡）：全零78.9%->2.7%、簽名67->411種、最大組246->6張。監控補印：搜尋蒸餾段必印失敗/空分布/by_slug前4名與弱佔比/弱強率，blend改序防半套用，cap256為每block口徑註明。test_effect_category_features 8項、test_wave2a_weak_search_sampling 擴充監控測試OK。契約246/32/24未動、零新參數、權重形狀相容續訓；效果類別屬輸入語意改版，啟用須停沙盒pull後隔離舊buffer（監控補印本身不用隔離）。沙盒吞吐與真模型續訓待實機，未宣稱變強。
+
+## Step333
+chance 修復（Nai 2026-12-17 核准推送，不等 Step332 判讀點）：搜尋每 sim 對 chance RNG 重播種＋自己牌庫在 determinized 世界洗牌。舊版 base_sim.rng 永不推進、每 sim clone 同一 chance 序列，且自己牌庫保留 env 真實序，老師標籤偷看抽牌/隨機結果。修法：_derive_chance_rng 衍生獨立種子流（與對手 pool 重排/likelihood weighting/Dirichlet 分離），樹建立時洗自己剩餘牌庫（組成不變、手牌不動），request_leaf 每 sim seed() 重播種。契約246/32/24未動、零新參數、BUFFER_SCHEMA未動；屬標籤語意改版，啟用須隔離舊buffer。test_chance_reseed 8項OK。已知近似：看頂/排列牌庫效果的已知順序會被洗掉。真模型/吞吐待實機，未宣稱變強。
