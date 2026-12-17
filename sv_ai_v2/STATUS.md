@@ -635,3 +635,6 @@ wave2b value 混 root（Nai 2026-12-17 核准推送，隔離 buffer 啟動）：
 
 ## Step338
 replay2 併主線＋AWR beta 臂＋搜尋蒸餾 IndexError 修復（Nai 2026-12-18 核准，啟用隔離兩臂 buffer）：replay2 雙臂整晚判讀（同段 A1088/B2176 累計樣本對齊）A 啟發式 32.0%（先攻41%/後攻23%）快照 49.0%，B 33.5%（40%/27%）快照 48.5%，B-A +1.5pp/-0.5pp inconclusive 無傷害，比照 dropout0 低風險併主線，SANDBOX_REPLAY_RATIO 預設 1→2（SV_REPLAY_RATIO=1 回退，planned 步數與封頂同比例 64→128）。旋鈕首選改 AWR beta 0.5→1.0（beta 0.5 awr_ess 約 0.29-0.52 太陡），replay 改回退對照 2→1；beta 臂兩臂同 ratio，判讀同段步數對齊。IndexError 修復：chance 重播種（Step337）後子節點在不同隨機未來重訪，展開時合法槽位動作指向空槽使 sim.step 內部 IndexError（實機監控 A2/B12），原整棵搜尋失敗標籤全丟；alphazero_search _run_tree 改 catch step 例外與非法動作同路徑記 -0.5 低值不崩樹。契約 246/32/24 未動、零新參數。Qt/實機待確認，未宣稱變強。
+
+## Step339
+平行樹 IndexError 修復（Nai 2026-12-18 核准推送）：Step338 只修 alphazero_search 蒸餾老師，live 搜尋 module_4_brain._DeterminizedTree.request_leaf 同形未修——chance 重播種後子節點在不同隨機未來重訪，展開時合法槽位動作指向空槽，sim.step IndexError 或回 False 原崩整棵樹。改 catch 例外與非法動作同路徑記 -0.5 低值、丟棄該 sim、sims_done 照計，不崩樹。契約 246/32/24 未動、零新參數、buffer 不需隔離（live 路徑）。test_step339_parallel_tree 1 項＋chance_reseed 8 項 OK。未宣稱變強。

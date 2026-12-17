@@ -980,6 +980,7 @@ class _DeterminizedTree:
             self._chance_rng.random()
             node = self.root
             path = [(node, sim.active)]
+            _illegal = False
             while node.children and not sim.done:
                 # Step 17：手寫選擇迴圈取代 max+lambda（熱路徑
                 # 每 sim 每層呼叫），UCB 公式與 tie-breaking
@@ -1012,9 +1013,27 @@ class _DeterminizedTree:
                 # （對手領先）被誤判最佳，pi 教模型落後就跳過回合
                 # （訓練評估新 vs 隨機 0勝30敗根因）。
                 mover = sim.active
-                sim.step(act, skip_validation=True)  # 動作源自 legal mask
+                try:
+                    _stepped = sim.step(
+                        act, skip_validation=True)
+                except Exception:
+                    # Step338 平行路徑：chance 重播種後子
+                    # 節點在不同隨機未來重訪，展開時合法的
+                    # 槽位動作可能指向空槽，sim.step 內部
+                    # IndexError（alphazero_search 已修，
+                    # 本樹同形未修）。與非法動作同路徑：
+                    # 該子節點記低值、sim 丟棄，不崩整棵樹。
+                    _stepped = False
+                if _stepped is False:
+                    self._backprop(
+                        path + [(child, mover)], -0.5, mover)
+                    self.sims_done += 1
+                    _illegal = True
+                    break
                 node = child
                 path.append((node, mover))
+            if _illegal:
+                continue
             if sim.done:
                 # Step55：終局值零和對稱，勝+1/敗-1/和0
                 leaf_val = outcome_reward(sim.winner, sim.active)
