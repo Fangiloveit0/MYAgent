@@ -622,3 +622,6 @@ chance 修復（Nai 2026-12-17 核准推送，不等 Step332 判讀點）：搜�
 
 ## Step334
 wave2b value 混 root（Nai 2026-12-17 核准推送，隔離 buffer 啟動）：搜尋蒸餾樣本的 root search value 以 alpha=0.25 混入 value target（target=0.75·outcome+0.25·root），其餘樣本維持 outcome-only，降 outcome 標籤方差（MuZero bootstrap 形狀）。mix_value_target 純函式：root 缺失/壞值回 outcome、root 夾[-1,1]、alpha 夾[0,0.5] 保 target 正負號不翻轉。root value 以 traj index 對照存 game root_values，不動 traj tuple 欄位；監控新增 value_mix_applied/root_abs_avg/shift_avg。契約246/32/24未動、零新參數、BUFFER_SCHEMA未動、舊 buffer 格式可續用；屬 target 語意改版，啟用須隔離舊 buffer 乾淨 A/B。誠實限制：受影響樣本僅搜尋抽樣量級（約2-6%）、全域有效劑量約0.5-1.5%，A/B 無感不能推論 bootstrap 無效；root value 來自決定化樹有 determinization 偏差。test_wave2b_value_mix_root 5項OK。真模型/吞吐待實機，未宣稱變強。
+
+## Step335（本地 patch，待 Nai 核准推送）
+平行雙臂訓練做進 UI（Nai 2026-12-17 核准）：第6頁③-1雙臂區，改動下拉（dropout0/replay2/AWR beta/打包/無改動對照）、一鍵建立B臂（複製選定模型與沙盒狀態至data_arm_b/、buffer從空、步數歸零、已存在拒覆蓋、A臂只讀）、B臂子程序啟動/停止（main.py --mode sandbox帶SV_DATA_DIR/SV_ARM/旋鈕環境變數，不走自動pull）、雙臂步數/buffer/弱標籤並排（步數對齊）、一鍵對照評估（兩臂各對同一快照200局並排總勝率/先後攻/CI）。底層：config SV_DATA_DIR隔離（data_rel絕對路徑join，既有呼叫端不改）、cards/meta唯讀退回A臂、QSettings依SV_ARM區分、旋鈕SV_DROPOUT/SV_REPLAY_RATIO（步數封頂同比例放大）/SV_AWR_BETA環境變數化預設不變、CLI新增--sandbox-mode/--sandbox-copies/--sandbox-weights。契約246/32/24未動、零新參數。test_parallel_arms 7項OK。Qt渲染/雙臂實機吞吐待實機，未宣稱變強。

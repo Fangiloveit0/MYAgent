@@ -14,15 +14,17 @@ import time
 
 try:
     from config import BASE_DIR as _CONFIG_BASE_DIR
+    from config import data_rel as _data_rel
 except Exception:
     _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    def _data_rel(*parts):
+        return os.path.join("data", *parts)
 
 from io_utils import copy_file_unique
 
-CURRENT_REL = os.path.join("data", "sv_eval_model_v2.pt")
-BACKUP_DIR_REL = os.path.join("data", "model_backups")
-SANDBOX_SELECTED_REL = os.path.join(
-    "data", "sandbox_selected_model.json")
+CURRENT_REL = _data_rel("sv_eval_model_v2.pt")
+BACKUP_DIR_REL = _data_rel("model_backups")
+SANDBOX_SELECTED_REL = _data_rel("sandbox_selected_model.json")
 
 
 def _base(base_dir=None):
@@ -236,10 +238,10 @@ def list_model_options(base_dir=None):
     if st is not None and os.path.isfile(cur) and st.st_size > 0:
         options.append(_option(cur, True, st))
     patterns = [os.path.join(backup_dir(base), "*.pt"),
-                os.path.join(base, "data",
-                             "sv_eval_model_v2.bak-*.pt"),
-                os.path.join(base, "data",
-                             "sv_eval_model_v2.pt.bak-*")]
+                os.path.join(base, _data_rel(
+                    "sv_eval_model_v2.bak-*.pt")),
+                os.path.join(base, _data_rel(
+                    "sv_eval_model_v2.pt.bak-*"))]
     backups = []
     for pat in patterns:
         for path in glob.glob(pat):
@@ -294,7 +296,7 @@ def is_deletable_backup(path, base_dir=None):
     try:
         root = os.path.realpath(backup_dir(base_dir))
         data_root = os.path.realpath(
-            os.path.join(_base(base_dir), "data"))
+            os.path.join(_base(base_dir), _data_rel()))
         target = os.path.realpath(path)
     except Exception:
         return False

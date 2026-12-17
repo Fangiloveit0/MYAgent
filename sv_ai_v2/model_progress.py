@@ -35,14 +35,17 @@ import time
 
 try:
     from config import BASE_DIR as _CONFIG_BASE_DIR
+    from config import data_rel as _data_rel
 except Exception:
     _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    def _data_rel(*parts):
+        return os.path.join("data", *parts)
 
 BENCH_SEED = 20261215
 DEFAULT_GAMES = 200
 GAME_OPTIONS = (50, 100, 200, 400)
 MAX_BENCH_STEPS = 1000
-HISTORY_REL = os.path.join("data", "model_progress_history.jsonl")
+HISTORY_REL = _data_rel("model_progress_history.jsonl")
 HISTORY_MAX_LINES = 1000
 END_TURN = 158
 OPPONENT_LABELS = {
@@ -336,10 +339,10 @@ def collect_context(base_dir=None, weights_path=None):
         train_state = load_train_state(base)
     except Exception:
         model_path = weights_path or os.path.join(
-            base, "data", "sv_eval_model_v2.pt")
+            base, _data_rel("sv_eval_model_v2.pt"))
         fingerprint = None
         buf_path = os.path.join(
-            base, "data", "sandbox_training_buffer.npz")
+            base, _data_rel("sandbox_training_buffer.npz"))
         buffer_samples = buffer_cumulative = None
         train_state = {}
     model = _file_info(model_path)

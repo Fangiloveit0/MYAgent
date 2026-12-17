@@ -23,7 +23,32 @@ def base_dir() -> str:
 
 
 BASE_DIR = base_dir()
-DATA_DIR = os.path.join(BASE_DIR, "data")
+# 平行雙臂：SV_DATA_DIR 指定本臂 data 目錄（B 臂子程序），
+# 未設＝原 data/ 向後相容。SV_ARM 為臂別標籤（QSettings 隔離）。
+ARM_NAME = (os.environ.get("SV_ARM") or "").strip()
+_env_data = (os.environ.get("SV_DATA_DIR") or "").strip()
+DATA_DIR = (os.path.abspath(_env_data) if _env_data
+            else os.path.join(BASE_DIR, "data"))
+DEFAULT_DATA_DIR = os.path.join(BASE_DIR, "data")
+
+
+def data_rel(*parts) -> str:
+    """data 內檔案的相對路徑常數；SV_DATA_DIR 設定時回絕對
+    路徑，os.path.join(base, 絕對路徑) 自動以絕對路徑為準，
+    既有 join(base, *_REL) 呼叫端不需改即完成臂隔離。"""
+    if _env_data:
+        return os.path.join(DATA_DIR, *parts)
+    return os.path.join("data", *parts)
+
+
+def _shared_data_path(name) -> str:
+    """唯讀共用檔（cards/meta）：B 臂目錄有副本用副本，
+    沒有退回 A 臂 data/，避免 B 臂因缺卡庫起不來。"""
+    candidate = os.path.join(DATA_DIR, name)
+    if os.path.exists(candidate) or DATA_DIR == DEFAULT_DATA_DIR:
+        return candidate
+    fallback = os.path.join(DEFAULT_DATA_DIR, name)
+    return fallback if os.path.exists(fallback) else candidate
 DECKS_DIR = os.path.join(DATA_DIR, "decks")
 # Step 31：import 時建立 data 目錄失敗（exe 放在唯讀位置等）
 # 不可讓整個程式崩潰；startup_check.ensure_data_dirs 會在
@@ -57,8 +82,8 @@ def resource_path(*parts, base=None, meipass=None,
             return bundled
     return candidate
 
-CARDS_DB_PATH = os.path.join(DATA_DIR, "cards.json")
-META_ARCHETYPES_PATH = os.path.join(DATA_DIR, "meta_archetypes.json")
+CARDS_DB_PATH = _shared_data_path("cards.json")
+META_ARCHETYPES_PATH = _shared_data_path("meta_archetypes.json")
 MODEL_WEIGHTS_PATH = os.path.join(DATA_DIR, "sv_eval_model_v2.pt")
 
 # 神經網路與模擬器全局維度契約

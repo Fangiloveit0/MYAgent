@@ -182,6 +182,14 @@ except Exception as _e:  # 無 PyQt6 時後端仍可 import / 單測
     QInputDialog = None
 
 
+def _settings_app_name() -> str:
+    """QSettings 應用名依臂別區分（平行雙臂參數不互蓋）。
+
+    A 臂（無 SV_ARM）維持 control_panel 向後相容；
+    B 臂子程序 SV_ARM=arm_b 用 control_panel_arm_b。"""
+    arm = (os.environ.get("SV_ARM") or "").strip()
+    return f"control_panel_{arm}" if arm else "control_panel"
+
 def sandbox_table_height(row_count, max_visible_rows,
                          min_height=None):
     """線MC255：表格適高（表頭+可見列），封頂不無限長。
@@ -4502,7 +4510,7 @@ class ReplayPlayerDialog(QDialog if QDialog is not None else object):
         if QSettings is None:
             return None
         try:
-            return QSettings("sv_ai_v2", "control_panel")
+            return QSettings("sv_ai_v2", _settings_app_name())
         except Exception:
             return None
 
@@ -5673,7 +5681,7 @@ class ControlPanel(QWidget):
         if QSettings is None:
             return None
         try:
-            return QSettings("sv_ai_v2", "control_panel")
+            return QSettings("sv_ai_v2", _settings_app_name())
         except Exception:
             return None
 
@@ -7685,6 +7693,85 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         header_layout.addLayout(danger_row)
+        _section("③-1 平行雙臂（A 對照／B 改動，同起點同時跑）")
+        arm_hint = QLabel(
+            "B 臂以子程序跑在 data_arm_b/（buffer 從空、"
+            "步數歸零），A 臂照常啟動；兩臂 worker 各設一半"
+            "避免超額訂閱。判讀以步數對齊，不以牆鐘。")
+        arm_hint.setObjectName("hintLabel")
+        try:
+            arm_hint.setWordWrap(True)
+        except Exception:
+            pass
+        header_layout.addWidget(arm_hint)
+        arm_row = QHBoxLayout()
+        arm_row.setSpacing(8)
+        arm_label = QLabel("B 臂改動")
+        arm_label.setObjectName("hintLabel")
+        arm_row.addWidget(arm_label)
+        self.arm_knob_combo = QComboBox() if QComboBox else None
+        if self.arm_knob_combo is not None:
+            try:
+                from parallel_arms import KNOB_OPTIONS
+                for _key, _label, _env in KNOB_OPTIONS:
+                    self.arm_knob_combo.addItem(_label, _key)
+            except Exception:
+                self.arm_knob_combo.addItem("dropout 0.10 → 0",
+                                            "dropout0")
+            arm_row.addWidget(_compact(
+                self._cap_combo_min_width(self.arm_knob_combo),
+                320))
+        self.arm_create_btn = QPushButton("一鍵建立 B 臂")
+        self.arm_create_btn.clicked.connect(
+            lambda checked=False: self._on_create_arm_b())
+        arm_row.addWidget(self.arm_create_btn)
+        self.arm_start_btn = QPushButton("啟動 B 臂")
+        self.arm_start_btn.clicked.connect(
+            lambda checked=False: self._on_start_arm_b())
+        arm_row.addWidget(self.arm_start_btn)
+        self.arm_stop_btn = QPushButton("停止 B 臂")
+        self.arm_stop_btn.clicked.connect(
+            lambda checked=False: self._on_stop_arm_b())
+        self.arm_stop_btn.setEnabled(False)
+        arm_row.addWidget(self.arm_stop_btn)
+        try:
+            arm_row.addStretch(1)
+        except Exception:
+            pass
+        header_layout.addLayout(arm_row)
+        arm_row2 = QHBoxLayout()
+        arm_row2.setSpacing(8)
+        snap_label = QLabel("對照評估快照")
+        snap_label.setObjectName("hintLabel")
+        arm_row2.addWidget(snap_label)
+        self.arm_snapshot_combo = QComboBox() if QComboBox else None
+        if self.arm_snapshot_combo is not None:
+            arm_row2.addWidget(_compact(
+                self._cap_combo_min_width(
+                    self.arm_snapshot_combo), 320))
+            self._refresh_arm_snapshot_combo()
+        self.arm_eval_btn = QPushButton(
+            "一鍵對照評估（兩臂各 200 局）")
+        self.arm_eval_btn.clicked.connect(
+            lambda checked=False: self._on_arm_compare_eval())
+        arm_row2.addWidget(self.arm_eval_btn)
+        self.arm_refresh_btn = QPushButton("刷新雙臂狀態")
+        self.arm_refresh_btn.clicked.connect(
+            lambda checked=False: self._refresh_arm_status())
+        arm_row2.addWidget(self.arm_refresh_btn)
+        try:
+            arm_row2.addStretch(1)
+        except Exception:
+            pass
+        header_layout.addLayout(arm_row2)
+        self.arm_status_label = QLabel("B 臂尚無（先一鍵建立）")
+        self.arm_status_label.setObjectName("hintLabel")
+        try:
+            self.arm_status_label.setWordWrap(True)
+        except Exception:
+            pass
+        header_layout.addWidget(self.arm_status_label)
+        self._arm_b_proc = None
         _section("④ 進度")
         self.sandbox_summary_label = QLabel("尚無天梯沙盒紀錄")
         self.sandbox_summary_label.setObjectName("hintLabel")
@@ -10327,6 +10414,178 @@ class ControlPanel(QWidget):
             "（未完成局不計，半輪不淘汰，進度保存可續跑）…")
         self.sandbox_stop_btn.setEnabled(False)
 
+    # -- 平行雙臂（③-1）--------------------------------------
+    def _arm_knob_key(self):
+        combo = getattr(self, "arm_knob_combo", None)
+        if combo is not None and callable(
+                getattr(combo, "currentData", None)):
+            data = combo.currentData()
+            if data:
+                return str(data)
+        return "dropout0"
+
+    def _refresh_arm_snapshot_combo(self):
+        combo = getattr(self, "arm_snapshot_combo", None)
+        if combo is None:
+            return
+        try:
+            combo.clear()
+            from model_progress import list_model_choices
+            choices = list_model_choices(self.base_dir)
+            default_idx = 0
+            for i, choice in enumerate(choices):
+                combo.addItem(choice.get("label") or choice["path"],
+                              choice["path"])
+                if "006" in os.path.basename(choice["path"]):
+                    default_idx = i
+            if choices:
+                combo.setCurrentIndex(default_idx)
+        except Exception:
+            pass
+
+    def _refresh_arm_status(self):
+        label = getattr(self, "arm_status_label", None)
+        if label is None:
+            return
+        try:
+            from parallel_arms import (arm_a_dir, arm_b_dir,
+                                       arm_status, format_arm_status,
+                                       load_manifest)
+            text = format_arm_status(
+                arm_status(arm_a_dir(self.base_dir)),
+                arm_status(arm_b_dir(self.base_dir)),
+                load_manifest(self.base_dir))
+            proc = getattr(self, "_arm_b_proc", None)
+            if proc is not None and proc.poll() is None:
+                text += f"\nB 臂子程序執行中（pid {proc.pid}）"
+            label.setText(text)
+        except Exception as e:
+            label.setText(f"雙臂狀態讀取失敗：{e}")
+
+    def _on_create_arm_b(self):
+        try:
+            from parallel_arms import create_arm_b
+            weights = None
+            getter = getattr(self, "_selected_sandbox_weights", None)
+            if callable(getter):
+                weights = getter()
+            result = create_arm_b(
+                base_dir=self.base_dir,
+                knob_key=self._arm_knob_key(),
+                weights_path=weights)
+            self.sandbox_log_box.append(result["message"])
+        except Exception as e:
+            self.sandbox_log_box.append(f"建立 B 臂失敗：{e}")
+        self._refresh_arm_status()
+        self._refresh_arm_snapshot_combo()
+
+    def _on_start_arm_b(self):
+        proc = getattr(self, "_arm_b_proc", None)
+        if proc is not None and proc.poll() is None:
+            self.sandbox_log_box.append("B 臂已在執行中")
+            return
+        try:
+            from parallel_arms import (arm_b_dir,
+                                       build_arm_b_command,
+                                       load_manifest)
+            if load_manifest(self.base_dir) is None:
+                self.sandbox_log_box.append(
+                    "B 臂尚未建立，先按「一鍵建立 B 臂」")
+                return
+            hours = float(
+                self.sandbox_hours_edit.text().strip() or "8")
+            games = int(
+                self.sandbox_games_edit.text().strip() or "6")
+            agents = int(
+                self.sandbox_agents_edit.text().strip() or "10")
+            cmd, env = build_arm_b_command(
+                base_dir=self.base_dir, hours=hours, games=games,
+                agents=agents,
+                workers=self._selected_sandbox_workers(),
+                policy=self._selected_sandbox_policy(),
+                sandbox_mode=self._selected_sandbox_mode(),
+                copies_per_deck=self._selected_copies_per_deck())
+            log_path = os.path.join(
+                arm_b_dir(self.base_dir), "arm_b_stdout.log")
+            log_file = open(log_path, "a", encoding="utf-8")
+            self._arm_b_proc = subprocess.Popen(
+                cmd, cwd=self.base_dir, env=env,
+                stdout=log_file, stderr=subprocess.STDOUT)
+            self._arm_b_log_file = log_file
+            self.arm_stop_btn.setEnabled(True)
+            self.sandbox_log_box.append(
+                f"B 臂已啟動（pid {self._arm_b_proc.pid}），"
+                "log 見 data_arm_b/arm_b_stdout.log；"
+                "A 臂照常按啟動，worker 兩臂各設一半")
+        except Exception as e:
+            self.sandbox_log_box.append(f"啟動 B 臂失敗：{e}")
+        self._refresh_arm_status()
+
+    def _on_stop_arm_b(self):
+        proc = getattr(self, "_arm_b_proc", None)
+        if proc is None or proc.poll() is not None:
+            self.sandbox_log_box.append("B 臂未執行，無需停止")
+            return
+        proc.terminate()
+        self.arm_stop_btn.setEnabled(False)
+        self.sandbox_log_box.append(
+            "已要求停止 B 臂子程序（A 臂不受影響）")
+
+    def _on_arm_compare_eval(self):
+        if (getattr(self, "_arm_eval_thread", None) is not None
+                and self._arm_eval_thread.is_alive()):
+            self.sandbox_log_box.append("對照評估進行中")
+            return
+        snapshot = None
+        combo = getattr(self, "arm_snapshot_combo", None)
+        if combo is not None and callable(
+                getattr(combo, "currentData", None)):
+            snapshot = combo.currentData()
+        self.arm_eval_btn.setEnabled(False)
+        self.sandbox_log_box.append(
+            "平行雙臂對照評估中：兩臂各對同一快照 200 局…")
+
+        def work():
+            try:
+                from model_progress import run_model_progress
+                from parallel_arms import (arm_a_dir, arm_b_dir,
+                                           arm_status,
+                                           format_compare_eval,
+                                           load_manifest)
+                manifest = load_manifest(self.base_dir)
+                a_weights = None
+                getter = getattr(
+                    self, "_selected_sandbox_weights", None)
+                if callable(getter):
+                    a_weights = getter()
+                b_dir = arm_b_dir(self.base_dir)
+                b_name = (manifest or {}).get("model_name")
+                b_weights = os.path.join(
+                    b_dir, "model_backups", b_name) if b_name \
+                    else os.path.join(b_dir, "sv_eval_model_v2.pt")
+                a_rec = run_model_progress(
+                    base_dir=self.base_dir, games=200,
+                    model_path=a_weights,
+                    snapshot_path=snapshot, save=False)
+                b_rec = run_model_progress(
+                    base_dir=self.base_dir, games=200,
+                    model_path=b_weights,
+                    snapshot_path=snapshot, save=False)
+                for rec, data_dir in (
+                        (a_rec, arm_a_dir(self.base_dir)),
+                        (b_rec, b_dir)):
+                    if isinstance(rec, dict):
+                        rec["train_total_steps"] = arm_status(
+                            data_dir).get("total_steps")
+                text = format_compare_eval(a_rec, b_rec, manifest)
+            except Exception as e:
+                text = f"對照評估失敗：{type(e).__name__}: {e}"
+            self._msg_queue.put(("parallel_eval_done", text))
+
+        self._arm_eval_thread = threading.Thread(
+            target=work, daemon=True, name="parallel-arm-eval")
+        self._arm_eval_thread.start()
+
     def _on_reset_sandbox_params(self):
         """Step116：沙盒參數重設（先備份、再重設）。
 
@@ -11499,6 +11758,11 @@ class ControlPanel(QWidget):
                         f"評估進行中：vs {label}，"
                         f"{done}/{total} 局"
                         f"（{done * 100 // total}%）…")
+            elif kind == "parallel_eval_done":
+                self.sandbox_log_box.append(str(payload))
+                if getattr(self, "arm_eval_btn", None) is not None:
+                    self.arm_eval_btn.setEnabled(True)
+                self._refresh_arm_status()
             elif kind == "model_progress_done":
                 self._apply_model_progress_result(payload)
                 self.model_progress_btn.setEnabled(True)
