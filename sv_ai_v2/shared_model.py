@@ -220,6 +220,67 @@ def search_distill_rates(base_rate, weak_share):
     strong = min(base, weak, max(
         SEARCH_DISTILL_STRONG_FLOOR_FRAC * base, strong))
     return weak, strong
+
+
+def format_search_distill_monitor(metrics):
+    """監控 log 搜尋蒸餾段（純函式）。
+
+    注意口徑：metrics 為單一 block（model_batch*2 局），
+    賽程依 CR 降序配對，第一個 block 幾乎全是高 CR
+    強套，弱佔比遠低於全輪（如弱 AI 佔 14% 時第一
+    block 弱佔比僅約 2%），弱查詢佔比低是排序假象、
+    非傾斜失效；判讀須看弱佔比/rates 與後續 block，
+    或整輪彙總。故本段必印 weak_share_est 與弱/強率，
+    by_slug 印前 4 名（標籤數降序）。
+    """
+    m = metrics if isinstance(metrics, dict) else {}
+    by_slug = m.get("search_distill_by_slug")
+    if not isinstance(by_slug, dict):
+        by_slug = {}
+    top = sorted(
+        ((str(k), int(v)) for k, v in by_slug.items()
+         if isinstance(v, (int, float)) and v > 0),
+        key=lambda kv: (-kv[1], kv[0]))[:4]
+    top_s = ",".join(f"{k}:{v}" for k, v in top) or "無"
+    by_type = m.get("search_distill_failed_by_type")
+    if not isinstance(by_type, dict):
+        by_type = {}
+    type_s = ",".join(
+        f"{k}:{int(v)}" for k, v in sorted(
+            by_type.items(), key=lambda kv: (-kv[1], kv[0]))
+        if isinstance(v, (int, float)) and v > 0)
+    fail_s = f"失敗{m.get('search_distill_failed') or 0}"
+    if type_s:
+        fail_s += f"({type_s})"
+    fail_s += f"空分布{m.get('search_distill_empty_pi') or 0}"
+    return (
+        f"搜尋蒸餾={m.get('search_distill_applied')}/"
+        f"{m.get('search_distill_queries')}"
+        f"(改招{m.get('search_distill_changed')},"
+        f"弱{m.get('search_distill_weak_applied')}/"
+        f"{m.get('search_distill_weak_queries')}"
+        f"強{m.get('search_distill_strong_applied')}/"
+        f"{m.get('search_distill_strong_queries')},"
+        f"{m.get('search_distill_ms')}ms,"
+        f"本批弱佔比={m.get('search_distill_weak_share_est')}"
+        f"弱率={m.get('search_distill_weak_rate')}"
+        f"強率={m.get('search_distill_strong_rate')},"
+        f"標籤前4={top_s},{fail_s})")
+
+
+def record_search_distill_failure(metrics, exc):
+    """搜尋蒸餾失敗計數（純函式）：總數 + 例外類型分類。
+
+    失敗不吞錯到無痕：log 必印失敗數與類型，否則
+    queries-applied 的差無法歸因（2026-12-17 誤讀事件）。
+    """
+    metrics["search_distill_failed"] = int(
+        metrics.get("search_distill_failed") or 0) + 1
+    by_type = metrics.setdefault(
+        "search_distill_failed_by_type", {})
+    name = type(exc).__name__ if exc is not None else "Unknown"
+    by_type[name] = int(by_type.get(name) or 0) + 1
+    return metrics
 # 線LQ255 ByteRL OSFP（Xi et al. CoG2023 Hearthstone）：
 # 純 self-play 最新模型互打易策略循環/被針對性剋制
 # （Haluska & Schmid ALA2024 實證 ByteRL 可被 best
@@ -1621,6 +1682,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "search_distill_strong_applied":0,
                "search_distill_strong_ms":0.0,
                "search_distill_by_slug":{},
+               "search_distill_empty_pi":0,
+               "search_distill_failed_by_type":{},
                "fusion_actions":0,"wasteful_fusions_masked":0,"wasteful_evolutions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
                "evolution_actions":0,"evolution_wasteful":0,
@@ -2026,12 +2089,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                 weights=_masked_spi)[0])
                             if game["steps"] < 30 else
                             int(np.argmax(_masked_spi)))
+                        _blended_pi = blend_search_pi(
+                            pi, _masked_spi, mask,
+                            mix=SEARCH_DISTILL_MIX)
                         if _new_action != action:
                             metrics["search_distill_changed"] += 1
                         action = _new_action
-                        pi = blend_search_pi(
-                            pi, _masked_spi, mask,
-                            mix=SEARCH_DISTILL_MIX)
+                        pi = _blended_pi
                         _search_applied = True
                         metrics["search_distill_applied"] += 1
                         metrics["search_distill_sims"] += int(
@@ -2051,8 +2115,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                 "search_distill_by_slug", {})
                             _by_slug[_slug] = int(
                                 _by_slug.get(_slug, 0)) + 1
-                except Exception:
-                    metrics["search_distill_failed"] += 1
+                    else:
+                        # 搜尋分布經合法/idle 遮罩後無質量：
+                        # 未套用且非例外，獨立計數不與失敗混
+                        metrics["search_distill_empty_pi"] += 1
+                except Exception as _sd_exc:
+                    record_search_distill_failure(
+                        metrics, _sd_exc)
             # 線LI255 DAgger：模型自己到達的空過狀態查
             # heuristic教師（beta退火），教師非空過才糾正
             # 執行動作與樣本act、pi混教師一熱；回放局不糾正
@@ -2384,6 +2453,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "search_distill_strong_ms": round(metrics.get("search_distill_strong_ms",0.0),1),
            "search_distill_by_slug": dict(sorted(
                (metrics.get("search_distill_by_slug") or {}).items())),
+           "search_distill_empty_pi": metrics.get("search_distill_empty_pi",0),
+           "search_distill_failed_by_type": dict(sorted(
+               (metrics.get("search_distill_failed_by_type") or {}).items())),
            "search_distill_weak_share_est": round(_weak_share_est,4),
            "search_distill_weak_rate": round(_sd_weak_rate,4),
            "search_distill_strong_rate": round(_sd_strong_rate,4),
