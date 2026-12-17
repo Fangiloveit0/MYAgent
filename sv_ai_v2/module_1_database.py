@@ -14,6 +14,7 @@ from PIL import Image
 import imagehash
 from config import CARDS_DB_PATH, DATA_DIR, META_ARCHETYPES_PATH, ITEM_DIM
 from io_utils import atomic_write_json, read_json_with_backup
+from effect_features import hand_category_channels
 
 KEYWORD_MAP = {
     "疾馳": "storm",
@@ -2343,7 +2344,11 @@ class CardDatabase:
             cache_key = (str(cid), card.get("cost", 0),
                          card.get("atk", 0), card.get("hp", 0),
                          card.get("type"), tuple(sorted(kw)), flags,
-                         tuple(sorted((card.get("effects") or {}).items())))
+                         tuple(sorted((card.get("effects") or {}).items())),
+                         # Step331：類別特徵讀 branches，入快取鍵
+                         hash(repr(v2.get("branches"))),
+                         bool(v2.get("is_emblem")),
+                         bool(v2.get("fusion_target")))
             cache = getattr(self, "_feature_cache", None)
             if cache is None:
                 cache = self._feature_cache = {}
@@ -2362,18 +2367,15 @@ class CardDatabase:
         vec[6] = 1.0 if "ward" in kw else 0.0
         vec[7] = 1.0 if "bane" in kw else 0.0
         vec[8] = 1.0 if "drain" in kw else 0.0
-        vec[9] = eff.get("draw", 0) / 3.0
-        vec[10] = eff.get("dmg_face", 0) / 8.0
-        vec[11] = eff.get("dmg_follower", 0) / 8.0
-        vec[12] = eff.get("heal", 0) / 8.0
-        vec[13] = (4 * bool(eff.get("ramp", 0))
-                   + 2 * ("ambush" in kw)
-                   + ("intimidate" in kw)) / 7.0
         flag_code = (8 * flags[0] + 4 * flags[1]
                      + 2 * flags[2] + flags[3])
-        vec[14] = ((eff.get("buff_atk", 0) + eff.get("buff_hp", 0)) / 8.0
-                   + flag_code / 128.0)
-        vec[15] = eff.get("sevo_face", 0) / 5.0
+        # Step331 效果類別語意特徵：通道 9-15 由全分支
+        # 類別量級+14 語意位偏移組成（effect_features），
+        # 取代只計無條件入場曲的 legacy 摘要（76% 牌效
+        # 不可見）。無 branches 卡退回 legacy 量級。
+        vec[9:16] = hand_category_channels(
+            card, eff, "ambush" in kw, "intimidate" in kw,
+            flag_code)
         if cache_key is not None:
             if len(cache) >= 8192:
                 cache.clear()

@@ -12,6 +12,8 @@ from effect_overrides import (apply_override,
                               find_override_by_name,
                               load_overrides)
 from mulligan import mulligan_replace_indices
+from effect_features import (board_category_channels,
+                             has_enhance, has_fusion)
 
 # Step111E/KI255：回合上限（訓練用人工上限，非官方規則——
 # 官方無回合數上限，牌庫抽乾判負）。原 40 回合使回血/洗回
@@ -1627,6 +1629,11 @@ class Follower:
             silenced = getattr(self, "silenced", False)
             entered = getattr(self, "entered_this_turn", False)
         _cost = int((self.card_data or {}).get("cost", 0) or 0)
+        # Step331：board 從者列閒置通道 18/19 放效果類別
+        # 語意位（與 hand 同一組 14 位各半）；沉默時效果
+        # 已失去，歸零。16/17 為斬殺比/距離（encode 覆寫）。
+        _cat18, _cat19 = ((0.0, 0.0) if silenced else
+                          board_category_channels(self.card_data))
         _atk, _hp = self.atk, self.hp
         _sevo = self.sevo_face
         vec[:] = (
@@ -1656,7 +1663,7 @@ class Follower:
             ((0 if _sevo < 0 else 5 if _sevo > 5 else _sevo)
              if type(_sevo) is int
              else min(5, max(0, _sevo))) / 5.0,
-            0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, _cat18, _cat19,
             float(acted),
             float(light_rune),
             float(silenced),
@@ -1715,6 +1722,18 @@ _KNOWN_METRICS = frozenset({
     "last_discarded_spell_count", "last_banished_deck_count",
     "hand_top3_original_cost_diff",  # 線JS2b
 })
+
+
+def _soft_tail(value, scale):
+    """Step331 縮放尾巴軟飽和：value<=scale 時與舊線性
+    除法逐字相同（正常分布不變），超過後以指數尾巴
+    壓縮至 scale 處 1.0、上限 1.25，保留尾巴區分度
+    又不讓 turn=60 衝到 4.0 主導輸入。"""
+    x = float(value or 0)
+    if x <= scale:
+        return x / scale
+    import math as _math
+    return 1.0 + 0.25 * (1.0 - _math.exp(-(x - scale) / scale))
 
 
 def _amulet_identity_features(card) -> tuple:
@@ -12449,7 +12468,7 @@ class SVHeadlessEnv:
         # 比值夾在 [0,1] 避免 value 飽和至 -1（勝率顯示 0.0%）；
         # 一般對局數值不變，GLOBAL_DIM=18 契約不變。
         g_vec = np.array([
-            self.turn / 15.0,
+            _soft_tail(self.turn, 15.0),
             min(1.0, max(0.0, self.hp[p] / 20.0)),
             min(1.0, max(0.0, self.hp[opp] / 20.0)),
             self.cur_pp[p] / 10.0,
@@ -12461,10 +12480,10 @@ class SVHeadlessEnv:
             min(1.0, len(self.decks[p]) / 40.0),
             min(1.0, len(self.decks[opp]) / 40.0),
             float(p == 1 - (getattr(self, "first_player", 0) or 0)),
-            self.combo_count[p] / 10.0,
-            self.earth_sigils[p] / 5.0,
-            self.graveyard[p] / 30.0,
-            self.graveyard[opp] / 30.0,
+            _soft_tail(self.combo_count[p], 10.0),
+            _soft_tail(self.earth_sigils[p], 5.0),
+            _soft_tail(self.graveyard[p], 30.0),
+            _soft_tail(self.graveyard[opp], 30.0),
             float(self.has_super_evolved[p]),
             float(self.has_super_evolved[opp]),
             min(1.0, self.evidence_count[p] / 10.0),
@@ -12479,8 +12498,8 @@ class SVHeadlessEnv:
             min(1.0, len(self.amulet_entities[opp]) / 5.0),
             min(1.0, len(self.emblems[p]) / 5.0),
             min(1.0, len(self.emblems[opp]) / 5.0),
-            min(1.0, self.earth_sigils[opp] / 5.0),
-            min(1.0, self.combo_count[opp] / 10.0),
+            _soft_tail(self.earth_sigils[opp], 5.0),
+            _soft_tail(self.combo_count[opp], 10.0),
         ], dtype=np.float32)
 
         hand_mat = np.zeros((MAX_HAND, ITEM_DIM), dtype=np.float32)
@@ -12514,6 +12533,11 @@ class SVHeadlessEnv:
                 # Step36：不 sorted——順序不同只會 cache miss
                 # 重算，不會 stale；省每葉排序成本。
                 tuple((_get("effects") or {}).items()),
+                # Step331：類別特徵讀 branches/is_emblem/
+                # fusion_target，指紋須涵蓋，防 stale 向量。
+                hash(repr(_v2get("branches"))),
+                bool(_v2get("is_emblem")),
+                bool(_v2get("fusion_target")),
                 tuple(_v2get("keywords") or ()),
                 # 線C33：四旗標展開（原 genexpr 逐名查表，
                 # 預設值求值順序與原版相同）。
@@ -12550,17 +12574,16 @@ class SVHeadlessEnv:
             # 線C33：fusion/enhance/act 三旗標單次掃描
             # （原三次 any 全掃；三者齊備即早停，
             # 結果與原版相同）。
-            _has_fusion = _has_enhance = _has_act = False
-            for _b in (_v2get("branches") or []):
-                _trig = _b.get("trigger")
-                if _trig == "fusion":
-                    _has_fusion = True
-                elif _trig == "enhance":
-                    _has_enhance = True
-                elif _trig == "act":
-                    _has_act = True
-                if _has_fusion and _has_enhance and _has_act:
-                    break
+            # Step331：爆能是 condition_type=enhance 而非
+            # trigger（compile 產出、覆寫集 trigger=enhance
+            # 為 0 張，舊旗標恆零）；融合含素材 payoff
+            # 觸發與 fusion_target，不只 trigger=fusion。
+            _has_fusion = has_fusion(c)
+            _has_enhance = has_enhance(c)
+            _has_act = any(
+                _b.get("trigger") in ("act", "amulet_act")
+                for _b in (_v2get("branches") or [])
+                if isinstance(_b, dict))
             try:
                 _sb = max(0, int(_get("spellboost_count", 0) or 0))
             except (TypeError, ValueError):
