@@ -625,3 +625,6 @@ wave2b value 混 root（Nai 2026-12-17 核准推送，隔離 buffer 啟動）：
 
 ## Step335（本地 patch，待 Nai 核准推送）
 平行雙臂訓練做進 UI（Nai 2026-12-17 核准）：第6頁③-1雙臂區，改動下拉（dropout0/replay2/AWR beta/打包/無改動對照）、一鍵建立B臂（複製選定模型與沙盒狀態至data_arm_b/、buffer從空、步數歸零、已存在拒覆蓋、A臂只讀）、B臂子程序啟動/停止（main.py --mode sandbox帶SV_DATA_DIR/SV_ARM/旋鈕環境變數，不走自動pull）、雙臂步數/buffer/弱標籤並排（步數對齊）、一鍵對照評估（兩臂各對同一快照200局並排總勝率/先後攻/CI）。底層：config SV_DATA_DIR隔離（data_rel絕對路徑join，既有呼叫端不改）、cards/meta唯讀退回A臂、QSettings依SV_ARM區分、旋鈕SV_DROPOUT/SV_REPLAY_RATIO（步數封頂同比例放大）/SV_AWR_BETA環境變數化預設不變、CLI新增--sandbox-mode/--sandbox-copies/--sandbox-weights。契約246/32/24未動、零新參數。test_parallel_arms 7項OK。Qt渲染/雙臂實機吞吐待實機，未宣稱變強。
+
+## Step336
+雙臂退火混雜修復（Nai 2026-12-17 核准推送，停 B 臂重建真克隆）：Step335 建立 B 臂時 total_steps 歸零＋buffer 從空，使 guard/探索率/教師糾正/蒸餾率/entropy/shaping 全回熱身期設定，與 A 臂成熟期混雜、非單變量 A/B。修法：B 臂真克隆——train_state 原樣複製含 total_steps（退火時鐘同起點）、buffer 一併複製同起點，兩臂只差旋鈕；同段步數判讀兩臂皆扣 manifest a_start_steps。舊 data_arm_b 須刪除重建，該段資料混雜作廢。契約246/32/24未動、零新參數。test_parallel_arms 7項OK。Qt/實機吞吐待實機，未宣稱變強。
