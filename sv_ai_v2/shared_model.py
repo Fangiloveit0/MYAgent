@@ -50,13 +50,16 @@ import numpy as np
 try:
     from config import BASE_DIR as _CONFIG_BASE_DIR
     from config import ACTION_SIZE as _ACTION_SIZE
+    from config import data_rel as _data_rel
 except Exception:
     _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
     _ACTION_SIZE = 246
+    def _data_rel(*parts):
+        return os.path.join("data", *parts)
 
 POLICY_MODES = ("model", "heuristic")
 DEFAULT_POLICY_MODE = "model"
-BUFFER_REL = os.path.join("data", "sandbox_training_buffer.npz")
+BUFFER_REL = _data_rel("sandbox_training_buffer.npz")
 BUFFER_SCHEMA = 2  # Step215
 # 上限樣本數：float16 存 (32+216+120+120+246) 維約 1.5KB/樣本，
 # 65536 約 92MiB，整夜運行不會無界累積（Step62 原則；
@@ -104,7 +107,21 @@ def sanitize_lr(lr, default=SANDBOX_LR) -> float:
         return _d
     return min(value, MAX_LR)
 SANDBOX_MIN_NEW_SAMPLES = 512  # buffer累積門檻，達標才訓練
-SANDBOX_REPLAY_RATIO = 1.0  # 每筆新樣本約被看1次
+def _env_float(name, default, lo, hi):
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    if value != value or value in (float("inf"), float("-inf")):
+        return default
+    return min(hi, max(lo, value))
+
+
+# 平行雙臂旋鈕：SV_REPLAY_RATIO（1→2 A/B）、SV_AWR_BETA。
+SANDBOX_REPLAY_RATIO = _env_float("SV_REPLAY_RATIO", 1.0, 0.25, 8.0)
 SANDBOX_MAX_TRAIN_STEPS = 64
 GUARD_FULL_STEPS = 2000   # 空過遮罩/pi封頂全額熱身步數
 GUARD_OFF_STEPS = 10000   # 退火至下限步數
@@ -369,7 +386,7 @@ def osfp_pool_paths(base_dir=None):
     import glob as _glob
     base = base_dir or os.path.dirname(os.path.abspath(__file__))
     paths = sorted(_glob.glob(os.path.join(
-        base, "data", "osfp_pool", "*.pt")))
+        base, _data_rel("osfp_pool", "*.pt"))))
     return [p for p in paths if os.path.isfile(p)
             and os.path.getsize(p) > 0]
 
@@ -389,7 +406,7 @@ def osfp_maybe_snapshot(base_dir=None, weights_path=None,
     if not os.path.isfile(src):
         info["error"] = "尚無權重可快照"
         return info
-    meta_path = os.path.join(base, "data", "osfp_pool.json")
+    meta_path = os.path.join(base, _data_rel("osfp_pool.json"))
     meta = {}
     try:
         with open(meta_path, encoding="utf-8") as f:
@@ -406,7 +423,7 @@ def osfp_maybe_snapshot(base_dir=None, weights_path=None,
         return info
     if pool and steps - last_steps < OSFP_SNAPSHOT_MIN_STEPS:
         return info
-    pool_dir = os.path.join(base, "data", "osfp_pool")
+    pool_dir = os.path.join(base, _data_rel("osfp_pool"))
     try:
         os.makedirs(pool_dir, exist_ok=True)
         stamp = _time.strftime("%Y%m%d_%H%M%S")
@@ -432,7 +449,7 @@ def osfp_maybe_snapshot(base_dir=None, weights_path=None,
                  "path": dst})
     return info
 # Step135 Gemini hydrogen 三次諮詢採納（AWR 階段一）
-AWR_BETA = 0.5            # advantage 溫度
+AWR_BETA = _env_float("SV_AWR_BETA", 0.5, 0.05, 5.0)  # advantage 溫度
 AWR_W_MAX = 20.0          # 權重封頂防少數樣本主導
 EXPLORE_TEMPERATURE = 0.5  # 探索採樣溫度（90% argmax+10%採樣）
 # 線KE255：buffer 抽樣新近加權半衰期（buffer 長度比例）。
@@ -458,7 +475,7 @@ def recency_weights(n, half_life_frac=RECENCY_HALF_LIFE_FRAC):
         hl = RECENCY_HALF_LIFE_FRAC
     age = (n - 1 - np.arange(n, dtype=np.float64))
     return np.power(0.5, age / (hl * n))
-TRAIN_STATE_REL = os.path.join("data", "sandbox_train_state.json")
+TRAIN_STATE_REL = _data_rel("sandbox_train_state.json")
 
 def guard_strength(total_steps=0) -> float:
     """空過防呆退火：<=2000步=1，>=10000步=GUARD_MIN下限。"""
@@ -511,7 +528,11 @@ def planned_train_steps(new_samples, batch_size=128) -> int:
     _bs = _strict_float(batch_size)
     bs = int(_bs) if _bs is not None and math.isfinite(_bs) else 128
     if bs <= 0: bs = 128
-    return max(1, min(SANDBOX_MAX_TRAIN_STEPS,
+    # replay ratio>1 時步數封頂同比例放大，否則封頂 64
+    # 會把 ratio 2 吃掉（每 burst 樣本量大時恆打滿封頂）。
+    cap = max(1, int(round(
+        SANDBOX_MAX_TRAIN_STEPS * SANDBOX_REPLAY_RATIO)))
+    return max(1, min(cap,
         int(round(ns * SANDBOX_REPLAY_RATIO / bs))))
 
 def awr_weights(advantages, beta=AWR_BETA, w_max=AWR_W_MAX):
@@ -921,14 +942,14 @@ def weights_path_for(base_dir=None, weights_path=None) -> str:
     if weights_path:
         return str(weights_path)
     if base_dir:
-        return os.path.join(str(base_dir), "data",
-                            "sv_eval_model_v2.pt")
+        return os.path.join(str(base_dir),
+                            _data_rel("sv_eval_model_v2.pt"))
     try:
         from config import MODEL_WEIGHTS_PATH
         return MODEL_WEIGHTS_PATH
     except Exception:
-        return os.path.join(_CONFIG_BASE_DIR, "data",
-                            "sv_eval_model_v2.pt")
+        return os.path.join(_CONFIG_BASE_DIR,
+                            _data_rel("sv_eval_model_v2.pt"))
 
 
 def weights_fingerprint(path=None, base_dir=None):

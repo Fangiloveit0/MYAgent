@@ -76,16 +76,18 @@ from collections import Counter
 
 try:
     from config import BASE_DIR as _CONFIG_BASE_DIR
+    from config import data_rel as _data_rel
 except Exception:
     _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    def _data_rel(*parts):
+        return os.path.join("data", *parts)
 
-STATE_REL = os.path.join("data", "ladder_sandbox.json")
-LOG_REL = os.path.join("data", "ladder_sandbox_log.txt")
+STATE_REL = _data_rel("ladder_sandbox.json")
+LOG_REL = _data_rel("ladder_sandbox_log.txt")
 # 線KQ255：主流牌組專用訓練環境。與一般模式（主流+變體
 # 演化淘汰）分開狀態檔，兩邊名單/CR/輪次互不污染，可
 # 各自續跑後用第5頁固定 seed 評估比對兩種模型。
-META_ONLY_STATE_REL = os.path.join(
-    "data", "ladder_sandbox_meta_only.json")
+META_ONLY_STATE_REL = _data_rel("ladder_sandbox_meta_only.json")
 SANDBOX_MODE_GENERAL = "general"
 SANDBOX_MODE_META_ONLY = "meta_only"
 SANDBOX_MODE_LABELS = {
@@ -209,9 +211,8 @@ ORIGIN_COLOR_DEFAULT = ("#c8e6c9", "#173d1a", False)  # 生成/填補
 def origin_color(origin):
     return ORIGIN_COLORS.get(str(origin or ""), ORIGIN_COLOR_DEFAULT)
 
-SELECTED_META_REL = os.path.join("data", "sandbox_selected_meta.json")
-SELECTED_USER_DECKS_REL = os.path.join(
-    "data", "sandbox_selected_user_decks.json")
+SELECTED_META_REL = _data_rel("sandbox_selected_meta.json")
+SELECTED_USER_DECKS_REL = _data_rel("sandbox_selected_user_decks.json")
 
 # Step130：主流牌組中文顯示名（slug 對應不變）
 META_NAME_ZH = {
@@ -302,8 +303,7 @@ def filter_meta_pool(meta_pool, selected):
 # 線KW255-A：弱套加權設定檔（可調，缺檔用預設弱套
 # 2x；weight=1 停用）。格式 {weight, slugs,
 # winrate_threshold, min_games}，正規化見 curriculum。
-WEAK_DECK_CONFIG_REL = os.path.join(
-    "data", "sandbox_weak_deck_weight.json")
+WEAK_DECK_CONFIG_REL = _data_rel("sandbox_weak_deck_weight.json")
 
 
 def weak_deck_config_path(base_dir=None):
@@ -984,7 +984,7 @@ def load_user_decks(base_dir=None, db=None, active_name=None) -> list:
     ensure_roster 閘門檢查（不合格明示警告跳過）。
     """
     directory = os.path.join(base_dir or _CONFIG_BASE_DIR,
-                             "data", "decks")
+                             _data_rel("decks"))
     entries = []
     try:
         fnames = sorted(os.listdir(directory))
@@ -4261,8 +4261,8 @@ def _reset_targets(base):
     """待刪路徑清單（存在才列）。"""
     targets = []
     for rel in (STATE_REL, META_ONLY_STATE_REL, LOG_REL,
-                os.path.join("data", "sandbox_replays.json"),
-                os.path.join("data", "sandbox_training_buffer.npz")):
+                _data_rel("sandbox_replays.json"),
+                _data_rel("sandbox_training_buffer.npz")):
         path = os.path.join(base, rel)
         if os.path.exists(path):
             targets.append(path)
@@ -4294,18 +4294,18 @@ def reset_all_agent_decks(base_dir=None, now=None) -> dict:
                 "message": f"模型備份失敗，已中止未刪除：{exc}"}
     stamp = time.strftime("%Y%m%d_%H%M%S",
                           time.localtime(now))
-    staging = os.path.join(base, "data",
+    staging = os.path.join(base, _data_rel(),
                            f".step118_reset_staging_{stamp}")
     seq = 2
     while os.path.exists(staging):
         staging = os.path.join(
-            base, "data", f".step118_reset_staging_{stamp}_{seq}")
+            base, _data_rel(f".step118_reset_staging_{stamp}_{seq}"))
         seq += 1
     # Step123：保留每職業名額設定，其餘歸零
     _old = load_state(base)
     _apc = (_old or {}).get("agents_per_class") or AGENTS_PER_CLASS
     targets = _reset_targets(base)
-    meta_path = os.path.join(base, "data", "meta_archetypes.json")
+    meta_path = os.path.join(base, _data_rel("meta_archetypes.json"))
     meta_original = None
     moved = []  # (原路徑, staging 路徑)
     try:

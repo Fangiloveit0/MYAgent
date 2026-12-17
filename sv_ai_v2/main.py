@@ -374,6 +374,16 @@ if __name__ == "__main__":
     parser.add_argument("--sandbox-reset", action="store_true",
                         help="sandbox: 封存舊沙盒狀態（不刪除）"
                              "並重新建立族群")
+    parser.add_argument("--sandbox-mode",
+                        choices=["general", "meta_only"],
+                        default="general",
+                        help="sandbox: 訓練環境（平行雙臂 B 臂"
+                             "子程序用，預設 general）")
+    parser.add_argument("--sandbox-copies", type=int, default=None,
+                        help="sandbox: 主流專用每套副本數")
+    parser.add_argument("--sandbox-weights", type=str, default=None,
+                        help="sandbox: 訓練權重路徑（未指定用"
+                             "選定/現役）")
     parser.add_argument("--sandbox-record-replays",
                         action="store_true",
                         help="sandbox: 推演中記錄冠軍/精選回放"
@@ -659,6 +669,9 @@ if __name__ == "__main__":
             reset=args.sandbox_reset, log_callback=print,
             record_replays=args.sandbox_record_replays,
             policy_mode=args.sandbox_policy,
+            sandbox_mode=args.sandbox_mode,
+            copies_per_deck=args.sandbox_copies,
+            weights_path=args.sandbox_weights,
             model_batch_size=args.sandbox_batch_size)
         print(format_sandbox_summary(result))
         sys.exit(0 if result["ok"] else 1)

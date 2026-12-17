@@ -39,10 +39,13 @@ import time
 
 try:
     from config import BASE_DIR as _CONFIG_BASE_DIR
+    from config import data_rel as _data_rel
 except Exception:
     _CONFIG_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    def _data_rel(*parts):
+        return os.path.join("data", *parts)
 
-LADDER_STATE_REL = os.path.join("data", "ladder_cr.json")
+LADDER_STATE_REL = _data_rel("ladder_cr.json")
 INITIAL_CR = 1500.0
 CR_SCALE_VERSION = 4  # Step118：基礎±15+分差調整（v3=Step70 上限2400分段壓縮）
 _LEGACY_CR_OFFSET = 500.0

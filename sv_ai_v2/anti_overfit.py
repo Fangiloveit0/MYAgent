@@ -31,7 +31,23 @@ import math
 from numbers import Real
 
 DEFAULT_WEIGHT_DECAY = 1e-4
-DEFAULT_DROPOUT_RATE = 0.10
+def _env_dropout():
+    import os as _os
+    raw = (_os.environ.get("SV_DROPOUT") or "").strip()
+    if not raw:
+        return 0.10
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.10
+    if value != value or value in (float("inf"), float("-inf")):
+        return 0.10
+    return min(0.5, max(0.0, value))
+
+
+# 平行雙臂旋鈕：SV_DROPOUT 覆寫（B 臂 dropout=0 對照），
+# 未設維持 0.10 向後相容。
+DEFAULT_DROPOUT_RATE = _env_dropout()
 DEFAULT_VAL_GAMES = 40  # Step83: 配對換座 20 對，20 局噪聲過大
 DEFAULT_EARLY_STOP_PATIENCE = 3
 DEFAULT_EARLY_STOP_MIN_DELTA = 0.02
