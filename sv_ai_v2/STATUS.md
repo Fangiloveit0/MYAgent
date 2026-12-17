@@ -628,3 +628,7 @@ wave2b value 混 root（Nai 2026-12-17 核准推送，隔離 buffer 啟動）：
 
 ## Step336
 雙臂退火混雜修復（Nai 2026-12-17 核准推送，停 B 臂重建真克隆）：Step335 建立 B 臂時 total_steps 歸零＋buffer 從空，使 guard/探索率/教師糾正/蒸餾率/entropy/shaping 全回熱身期設定，與 A 臂成熟期混雜、非單變量 A/B。修法：B 臂真克隆——train_state 原樣複製含 total_steps（退火時鐘同起點）、buffer 一併複製同起點，兩臂只差旋鈕；同段步數判讀兩臂皆扣 manifest a_start_steps。舊 data_arm_b 須刪除重建，該段資料混雜作廢。契約246/32/24未動、零新參數。test_parallel_arms 7項OK。Qt/實機吞吐待實機，未宣稱變強。
+
+## Step337
+老師標籤去偏包＋雙臂顯示修復＋dropout 預設 0（Nai 2026-12-17 核准推送，啟用隔離兩臂 buffer）：(1) chance 補漏——alphazero_search 蒸餾老師比照 Step333 洗自己牌庫＋每 sim 重播種，原偷看抽牌序且隨機效果全樹同一序列。(2) clean-prior——Gumbel completed-Q 目標與 prior fallback 用乾淨 prior，Dirichlet 噪聲只進 PUCT 探索不進標籤。(3) v_mix——v_hat 用網路 root value（Danihelka App. D），不用 visit 加權 Q（系統性樂觀灌高未訪問動作、稀釋好手）。(4) 雙臂狀態 5 秒自動刷新、對照評估進度顯示（A/B 臂逐局百分比）、結果專用 label＋落檔 data/parallel_eval_last.txt（原 append 進 ⑤-2 log box 畫面外且可被覆寫）。(5) dropout 預設 0.10→0 併主線（雙臂 +512 步 A 33.0%／B 33.5%，B-A +0.5pp inconclusive 無傷害），SV_DROPOUT 可回退；旋鈕首選改 replay2（判讀以累計樣本對齊、不可用步數）。標籤語意改版，啟用須隔離兩臂 buffer。契約 246/32/24 未動、零新參數。相關測試 46 項 OK。Qt 渲染待實機，未宣稱變強。
+雙臂狀態自動刷新細節：Step335/336 雙臂步數標籤僅建立/啟動/評估/手動按鈕才刷新，長跑中恆顯示啟動時舊值（Nai 18:15 啟動、19:40 第55輪標籤仍同段A0/B0），誤判訓練沒更新；訓練端每輪結束 append buffer（上限8192）後 train_on_sandbox_buffer burst 64步並 save_train_state 落檔，檔案本身正常。修法：_poll_queue 節流5秒自動刷新（任一臂執行中才讀檔），③-1提示文字同步更正真克隆。契約246/32/24未動、零新參數、buffer不需隔離。test_parallel_arms 8項OK。Qt渲染待實機，未宣稱變強。

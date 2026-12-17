@@ -7695,9 +7695,10 @@ class ControlPanel(QWidget):
         header_layout.addLayout(danger_row)
         _section("③-1 平行雙臂（A 對照／B 改動，同起點同時跑）")
         arm_hint = QLabel(
-            "B 臂以子程序跑在 data_arm_b/（buffer 從空、"
-            "步數歸零），A 臂照常啟動；兩臂 worker 各設一半"
-            "避免超額訂閱。判讀以步數對齊，不以牆鐘。")
+            "B 臂以子程序跑在 data_arm_b/（真克隆：同起點"
+            "模型/buffer/步數），A 臂照常啟動；兩臂 worker "
+            "各設一半避免超額訂閱。判讀以同段步數對齊，"
+            "不以牆鐘；狀態每 5 秒自動刷新。")
         arm_hint.setObjectName("hintLabel")
         try:
             arm_hint.setWordWrap(True)
@@ -7716,8 +7717,8 @@ class ControlPanel(QWidget):
                 for _key, _label, _env in KNOB_OPTIONS:
                     self.arm_knob_combo.addItem(_label, _key)
             except Exception:
-                self.arm_knob_combo.addItem("dropout 0.10 → 0",
-                                            "dropout0")
+                self.arm_knob_combo.addItem(
+                    "replay ratio 1 → 2", "replay2")
             arm_row.addWidget(_compact(
                 self._cap_combo_min_width(self.arm_knob_combo),
                 320))
@@ -7771,6 +7772,25 @@ class ControlPanel(QWidget):
         except Exception:
             pass
         header_layout.addWidget(self.arm_status_label)
+        # 對照評估結果專用 label：原 append 進 ⑤-2 推演
+        # log box（排行榜下方畫面外）且可被 sandbox_done
+        # setPlainText 覆寫，跑完看不到。結果落檔
+        # data/parallel_eval_last.txt，開 UI 先載入上次。
+        self.arm_eval_label = QLabel("")
+        self.arm_eval_label.setObjectName("hintLabel")
+        try:
+            self.arm_eval_label.setWordWrap(True)
+        except Exception:
+            pass
+        try:
+            from parallel_arms import load_compare_eval_result
+            _last_eval = load_compare_eval_result(self.base_dir)
+            if _last_eval:
+                self.arm_eval_label.setText(
+                    "上次對照評估：\n" + _last_eval)
+        except Exception:
+            pass
+        header_layout.addWidget(self.arm_eval_label)
         self._arm_b_proc = None
         _section("④ 進度")
         self.sandbox_summary_label = QLabel("尚無天梯沙盒紀錄")
@@ -10422,7 +10442,7 @@ class ControlPanel(QWidget):
             data = combo.currentData()
             if data:
                 return str(data)
-        return "dropout0"
+        return "replay2"
 
     def _refresh_arm_snapshot_combo(self):
         combo = getattr(self, "arm_snapshot_combo", None)
@@ -10461,6 +10481,34 @@ class ControlPanel(QWidget):
             label.setText(text)
         except Exception as e:
             label.setText(f"雙臂狀態讀取失敗：{e}")
+
+    def _maybe_refresh_arm_status(self, now=None):
+        """雙臂狀態自動刷新（Step337）：原僅建立/啟動/評估/
+        手動按鈕才刷新，長跑中步數標籤恆顯示啟動時舊值，
+        誤判訓練沒更新。_poll_queue 每 200ms 呼叫、此處
+        節流 5 秒；僅任一臂執行中才讀檔（arm_status 讀
+        train_state/buffer metadata/log 尾巴）。"""
+        label = getattr(self, "arm_status_label", None)
+        if label is None:
+            return False
+        thread = getattr(self, "_sandbox_thread", None)
+        proc = getattr(self, "_arm_b_proc", None)
+        running = bool(
+            (thread is not None and thread.is_alive())
+            or (proc is not None and proc.poll() is None))
+        if not running:
+            return False
+        now = time.time() if now is None else now
+        last = getattr(self, "_arm_status_last_refresh", 0.0)
+        try:
+            last = float(last)
+        except (TypeError, ValueError):
+            last = 0.0
+        if now - last < SANDBOX_AUTO_REFRESH_SEC:
+            return False
+        self._arm_status_last_refresh = now
+        self._refresh_arm_status()
+        return True
 
     def _on_create_arm_b(self):
         try:
@@ -10544,6 +10592,9 @@ class ControlPanel(QWidget):
         self.arm_eval_btn.setEnabled(False)
         self.sandbox_log_box.append(
             "平行雙臂對照評估中：兩臂各對同一快照 200 局…")
+        _lbl = getattr(self, "arm_eval_label", None)
+        if _lbl is not None:
+            _lbl.setText("對照評估進行中：A 臂準備中…")
 
         def work():
             try:
@@ -10563,14 +10614,26 @@ class ControlPanel(QWidget):
                 b_weights = os.path.join(
                     b_dir, "model_backups", b_name) if b_name \
                     else os.path.join(b_dir, "sv_eval_model_v2.pt")
+                def _progress(arm):
+                    def cb(done, total, label):
+                        if total and (done == total
+                                      or done % 10 == 0):
+                            self._msg_queue.put((
+                                "parallel_eval_progress",
+                                f"對照評估進行中：{arm} 臂 "
+                                f"vs {label}，{done}/{total} 局"
+                                f"（{done * 100 // total}%）…"))
+                    return cb
                 a_rec = run_model_progress(
                     base_dir=self.base_dir, games=200,
                     model_path=a_weights,
-                    snapshot_path=snapshot, save=False)
+                    snapshot_path=snapshot, save=False,
+                    progress_callback=_progress("A"))
                 b_rec = run_model_progress(
                     base_dir=self.base_dir, games=200,
                     model_path=b_weights,
-                    snapshot_path=snapshot, save=False)
+                    snapshot_path=snapshot, save=False,
+                    progress_callback=_progress("B"))
                 for rec, data_dir in (
                         (a_rec, arm_a_dir(self.base_dir)),
                         (b_rec, b_dir)):
@@ -11574,6 +11637,7 @@ class ControlPanel(QWidget):
     def _poll_queue(self):
         self._maybe_refresh_live()
         self._maybe_auto_refresh_sandbox()
+        self._maybe_refresh_arm_status()
         while True:
             try:
                 kind, payload = self._msg_queue.get_nowait()
@@ -11758,8 +11822,24 @@ class ControlPanel(QWidget):
                         f"評估進行中：vs {label}，"
                         f"{done}/{total} 局"
                         f"（{done * 100 // total}%）…")
+            elif kind == "parallel_eval_progress":
+                _eval_label = getattr(
+                    self, "arm_eval_label", None)
+                if _eval_label is not None:
+                    _eval_label.setText(str(payload))
             elif kind == "parallel_eval_done":
                 self.sandbox_log_box.append(str(payload))
+                _eval_label = getattr(
+                    self, "arm_eval_label", None)
+                if _eval_label is not None:
+                    _eval_label.setText(str(payload))
+                try:
+                    from parallel_arms import (
+                        save_compare_eval_result)
+                    save_compare_eval_result(
+                        self.base_dir, str(payload))
+                except Exception:
+                    pass
                 if getattr(self, "arm_eval_btn", None) is not None:
                     self.arm_eval_btn.setEnabled(True)
                 self._refresh_arm_status()

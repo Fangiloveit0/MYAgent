@@ -26,15 +26,16 @@ ARM_B_DIRNAME = "data_arm_b"
 MANIFEST_NAME = "parallel_arm.json"
 
 # 改動項目下拉：(key, 顯示名, 環境變數 dict)
-# A 臂維持預設（dropout 0.10/replay 1.0/beta 0.5）。
+# A 臂維持預設（dropout 0/replay 1.0/beta 0.5，Step337）。
+# replay2 判讀以累計樣本對齊，不可用步數（同步數只吃
+# 半數樣本、退火快一倍）。
 KNOB_OPTIONS = (
-    ("dropout0", "dropout 0.10 → 0", {"SV_DROPOUT": "0"}),
     ("replay2", "replay ratio 1 → 2", {"SV_REPLAY_RATIO": "2"}),
     ("awr_beta_1", "AWR beta 0.5 → 1.0", {"SV_AWR_BETA": "1.0"}),
     ("awr_beta_025", "AWR beta 0.5 → 0.25",
      {"SV_AWR_BETA": "0.25"}),
-    ("dropout0_replay2", "dropout 0 ＋ replay ratio 2（打包）",
-     {"SV_DROPOUT": "0", "SV_REPLAY_RATIO": "2"}),
+    ("dropout01", "dropout 0 → 0.10（回退對照）",
+     {"SV_DROPOUT": "0.10"}),
     ("none", "無改動（同設定對照，量噪音）", {}),
 )
 
@@ -84,7 +85,7 @@ def load_manifest(base_dir=None):
         return None
 
 
-def create_arm_b(base_dir=None, knob_key="dropout0",
+def create_arm_b(base_dir=None, knob_key="replay2",
                  weights_path=None, now=None) -> dict:
     """建立 B 臂：複製選定模型與沙盒狀態，buffer 從空。
 
@@ -346,3 +347,33 @@ def format_compare_eval(a_record, b_record, manifest=None) -> str:
         "200 局 CI 約 ±7pp，小差異分不清，併看步數差與"
         "弱套近期勝率，強結論走 SPRT。",
     ])
+
+
+COMPARE_EVAL_RESULT_NAME = "parallel_eval_last.txt"
+
+
+def save_compare_eval_result(base_dir, text) -> str:
+    """對照評估結果落檔（data/parallel_eval_last.txt）。
+
+    原結果只 append 進 ⑤-2 推演 log box（排行榜下方、
+    畫面外），且 sandbox_done 的 setPlainText 可整段覆寫、
+    save=False 無歷史檔——跑完看不到、關 UI 即遺失。
+    落檔後 UI 專用 label 顯示，刷新/重開都還在。
+    """
+    path = os.path.join(arm_a_dir(base_dir),
+                        COMPARE_EVAL_RESULT_NAME)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(str(text) + "\n")
+    return path
+
+
+def load_compare_eval_result(base_dir):
+    path = os.path.join(arm_a_dir(base_dir),
+                        COMPARE_EVAL_RESULT_NAME)
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read().strip()
+        return text or None
+    except OSError:
+        return None

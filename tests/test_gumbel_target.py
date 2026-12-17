@@ -20,6 +20,7 @@ from module_4_brain import (  # noqa: E402
     MCTSNode, _DeterminizedTree, gumbel_improved_policy,
     run_parallel_determinized_trees, run_single_determinized_tree)
 from bench import synthetic_db  # noqa: E402
+import alphazero_search as az  # noqa: E402
 
 
 class TestGumbelImprovedPolicy(unittest.TestCase):
@@ -86,6 +87,32 @@ class TestTreeIntegration(unittest.TestCase):
         self.assertAlmostEqual(root_val, 0.0, places=6)
         # 非 root 合法動作不捏造質量
         self.assertAlmostEqual(float(pi[0]), 0.0, places=9)
+
+    def test_vmix_uses_network_root_value_not_visit_q(self):
+        tree = self._tree(True)
+        tree.root_val = -0.8
+        pi, root_val = tree.result()
+        expected = gumbel_improved_policy(
+            [0.6, 0.3, 0.1], [8, 8, 0], [-0.8, 0.8, 0.0],
+            root_value=-0.8)
+        self.assertAlmostEqual(float(pi[158]),
+                               float(expected[2]), places=6)
+        self.assertAlmostEqual(root_val, 0.0, places=6)
+
+    def test_alphazero_tree_reports_network_root_value(self):
+        env = base._behind_env()
+        calls = []
+        def evaluator(states):
+            calls.append(1)
+            value = -0.9 if len(calls) == 1 else 0.9
+            return (np.zeros((len(states), 246)),
+                    np.full(len(states), value))
+        root, done, root_network_value = az._run_tree(
+            env, synthetic_db(), evaluator, 24,
+            np.random.default_rng(1))
+        self.assertGreater(done, 0)
+        self.assertAlmostEqual(root_network_value, -0.9)
+        self.assertGreater(root.q, 0.0)
 
     def test_parallel_matches_sequential_gumbel(self):
         env = base._behind_env()

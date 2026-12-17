@@ -6,7 +6,7 @@
 
 - Weight decay：AdamW weight_decay 預設 1e-4（Step18 起
   即有，本步參數化並顯示；過大會欠擬合，不盲目加大）。
-- Dropout：ResBlock 內 dropout 預設 0.10，只在梯度
+- Dropout：ResBlock 內 dropout 預設 0（Step337，SV_DROPOUT 可覆寫），只在梯度
   更新（train mode）生效；自我對局蒐集/MCTS/live 推論
   一律 eval mode 關閉，pi/value 不受隨機遮罩污染。
   Dropout 無參數、不改 state_dict 鍵名，舊權重可載入。
@@ -35,18 +35,19 @@ def _env_dropout():
     import os as _os
     raw = (_os.environ.get("SV_DROPOUT") or "").strip()
     if not raw:
-        return 0.10
+        return 0.0
     try:
         value = float(raw)
     except ValueError:
-        return 0.10
+        return 0.0
     if value != value or value in (float("inf"), float("-inf")):
-        return 0.10
+        return 0.0
     return min(0.5, max(0.0, value))
 
 
-# 平行雙臂旋鈕：SV_DROPOUT 覆寫（B 臂 dropout=0 對照），
-# 未設維持 0.10 向後相容。
+# Step337：dropout 預設改 0 併主線（雙臂 +512 步判讀
+# B-A=+0.5pp inconclusive、無傷害，replay ratio 約 1
+# 無過擬合空間）；SV_DROPOUT 可覆寫回 0.10 對照。
 DEFAULT_DROPOUT_RATE = _env_dropout()
 DEFAULT_VAL_GAMES = 40  # Step83: 配對換座 20 對，20 局噪聲過大
 DEFAULT_EARLY_STOP_PATIENCE = 3
@@ -54,7 +55,7 @@ DEFAULT_EARLY_STOP_MIN_DELTA = 0.02
 DEFAULT_VALIDATION_FRACTION = 0.2
 
 ANTI_OVERFIT_HINT = (
-    "防過擬合：weight decay 1e-4、dropout 0.10（僅梯度"
+    "防過擬合：weight decay 1e-4、dropout 預設 0（僅梯度"
     "更新時開啟，推論關閉）、驗證集早停（保留約20%對手"
     "本輪不訓練，驗證勝率連續回落即停並還原最佳快照）、"
     "對手多樣性（主流+變體+league歷史快照）、獎勵"

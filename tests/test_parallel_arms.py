@@ -40,7 +40,7 @@ class TestParallelArms(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             _make_base(tmp)
             result = create_arm_b(base_dir=tmp,
-                                  knob_key="dropout0")
+                                  knob_key="replay2")
             self.assertTrue(result["ok"], result)
             b = os.path.join(tmp, "data_arm_b")
             self.assertTrue(os.path.isfile(
@@ -58,7 +58,7 @@ class TestParallelArms(unittest.TestCase):
                 self.assertEqual(json.load(f)["total_steps"], 57360)
             manifest = load_manifest(tmp)
             self.assertEqual(manifest["a_start_steps"], 57360)
-            self.assertEqual(manifest["env"], {"SV_DROPOUT": "0"})
+            self.assertEqual(manifest["env"], {"SV_REPLAY_RATIO": "2"})
             # A 臂未被動
             with open(os.path.join(
                     tmp, "data", "sandbox_train_state.json"),
@@ -117,7 +117,7 @@ class TestParallelArms(unittest.TestCase):
                 arm_status(arm_b_dir(tmp)),
                 load_manifest(tmp))
             self.assertIn("A 臂（對照）", text)
-            self.assertIn("dropout", text)
+            self.assertIn("replay", text)
             self.assertIn("同段步數：A 0／B 0", text)
 
     def test_compare_eval_format(self):
@@ -142,6 +142,85 @@ class TestParallelArms(unittest.TestCase):
                 config.data_rel("x.json"),
                 os.path.join("data", "x.json"))
 
+    def test_arm_status_auto_refresh_throttled(self):
+        # Step337：長跑中雙臂標籤須自動刷新（原僅手動/
+        # 建立/啟動才刷新，步數恆顯示啟動時舊值）。
+        from control_panel import ControlPanel
+        from parallel_arms import create_arm_b
+
+        class _Label:
+            def __init__(self):
+                self.text = ""
+            def setText(self, text):
+                self.text = text
+
+        class _Thread:
+            def is_alive(self):
+                return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_base(tmp)
+            create_arm_b(base_dir=tmp)
+
+            class _Fake:
+                pass
+            fake = _Fake()
+            fake.base_dir = tmp
+            fake.arm_status_label = _Label()
+            fake._sandbox_thread = _Thread()
+            fake._arm_b_proc = None
+            fake._refresh_arm_status = lambda: (
+                ControlPanel._refresh_arm_status(fake))
+            maybe = ControlPanel._maybe_refresh_arm_status
+            self.assertTrue(maybe(fake, now=1000.0))
+            self.assertIn("同段步數：A 0／B 0",
+                          fake.arm_status_label.text)
+            # 節流窗內不重讀
+            self.assertFalse(maybe(fake, now=1002.0))
+            # 模擬一輪 burst 後 train_state 步數更新
+            for sub in ("data", "data_arm_b"):
+                with open(os.path.join(
+                        tmp, sub, "sandbox_train_state.json"),
+                        "w", encoding="utf-8") as f:
+                    json.dump({"total_steps": 57424}, f)
+            self.assertTrue(maybe(fake, now=1006.0))
+            self.assertIn("同段步數：A 64／B 64",
+                          fake.arm_status_label.text)
+            # 兩臂皆未執行不刷新
+            fake._sandbox_thread = None
+            self.assertFalse(maybe(fake, now=2000.0))
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCompareEvalResultPersistence(unittest.TestCase):
+    def test_save_load_roundtrip(self):
+        from parallel_arms import (load_compare_eval_result,
+                                   save_compare_eval_result)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(load_compare_eval_result(tmp))
+            path = save_compare_eval_result(
+                tmp, "平行雙臂對照評估\nA 臂：快照 50.0%")
+            self.assertTrue(os.path.isfile(path))
+            self.assertIn("parallel_eval_last.txt", path)
+            loaded = load_compare_eval_result(tmp)
+            self.assertIn("A 臂：快照 50.0%", loaded)
+
+    def test_dropout_default_zero_and_knob_replay_first(self):
+        # Step337：dropout 預設 0 併主線，旋鈕首選 replay2
+        import subprocess
+        code = ("import anti_overfit as ao;"
+                "print(ao.DEFAULT_DROPOUT_RATE)")
+        env = {k: v for k, v in os.environ.items()
+               if k != "SV_DROPOUT"}
+        out = subprocess.run(
+            [sys.executable, "-c", code], env=env,
+            cwd=os.path.join(os.path.dirname(
+                os.path.dirname(os.path.abspath(__file__))),
+                "sv_ai_v2"),
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.strip(), "0.0", out.stderr)
+        from parallel_arms import KNOB_OPTIONS
+        self.assertEqual(KNOB_OPTIONS[0][0], "replay2")
