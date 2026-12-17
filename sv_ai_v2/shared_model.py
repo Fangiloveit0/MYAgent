@@ -301,6 +301,45 @@ OSFP_SNAPSHOT_MIN_STEPS = 512
 # 下溢）遮罩 logp，AWR 與 pi 蒸餾 CE（係數 0.15，
 # 多數 pi 為自身行為分布防凍結）共用。
 PI_DISTILL_COEF = 0.15
+# 第二波B value 混 root search value（MuZero bootstrap 形狀）：
+# 搜尋蒸餾狀態的 root value（search_policy 回傳、原丟棄）
+# 以 alpha 混入該樣本 value target，降 outcome 標籤方差。
+# 僅搜尋樣本（約基礎抽樣率量級）受影響，其餘樣本維持
+# outcome-only。混入既有 target 欄位（float32、凸組合仍
+# 在 [-1,1]、alpha<0.5 保證 target 正負號不翻轉，輔助
+# 勝負標籤 z>0 不變），不改 BUFFER_SCHEMA、舊 buffer
+# 可直接續用；但新舊樣本 target 語意漸進混合，乾淨 A/B
+# 建議啟用時隔離舊 buffer（見報告判定）。
+# root value 來自決定化樹（2樹x24 sims visit 加權 Q），
+# 有 determinization 偏差，alpha 先小（0.25）勿高。
+VALUE_MIX_ROOT_ALPHA = 0.25
+
+
+def mix_value_target(outcome, root_value,
+                     alpha=VALUE_MIX_ROOT_ALPHA):
+    """value target 混 root（純函式）：(1-a)*outcome+a*root。
+
+    root 缺失/壞值回 outcome 原值；root 夾 [-1,1]；
+    alpha 夾 [0,0.5]（保正負號與 outcome 主導）。
+    """
+    try:
+        z = float(outcome)
+    except (TypeError, ValueError):
+        return outcome
+    if not math.isfinite(z):
+        return outcome
+    if root_value is None or isinstance(root_value, bool):
+        return z
+    try:
+        rv = float(root_value)
+        a = float(alpha)
+    except (TypeError, ValueError):
+        return z
+    if not math.isfinite(rv) or not math.isfinite(a):
+        return z
+    rv = max(-1.0, min(1.0, rv))
+    a = min(0.5, max(0.0, a))
+    return (1.0 - a) * z + a * rv
 
 
 def osfp_assignments(n_matches, pool_size, rng=None,
@@ -1672,6 +1711,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "two_turn_progress":0,"two_turn_missed":0,
                "opp_bonus_sum":0.0,"opp_bonus_n":0,"opp_lethal_prob_sum":0.0,"opp_lethal_prob_n":0,"opp_lethal_curve_sum":0.0,"idle_pass_states":0,
                "teacher_queries":0,"teacher_corrections":0,"teacher_general_queries":0,"teacher_disagreements":0,"teacher_general_disagreements":0,
+               "value_mix_applied":0,
+               "value_mix_root_abs_sum":0.0,
+               "value_mix_shift_sum":0.0,
                "search_distill_queries":0,"search_distill_applied":0,
                "search_distill_changed":0,"search_distill_failed":0,
                "search_distill_sims":0,"search_distill_ms":0.0,
@@ -1751,6 +1793,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     _opp_evals[_pool_idx]
                     if _pool_idx >= 0 else None),
                 "steps": 0, "traj": [], "replay": None,
+                # 第二波B：traj index -> root search value
+                # （不動 traj tuple 欄位，避免索引漂移）
+                "root_values": {},
                 "phi_cache": None,
                 "rng": random.Random(int(match["seed"]) ^ 0x5EED),
                 # 線C15：NaN/Inf/負 sample_weight 原入
@@ -1827,7 +1872,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
         # 和局懲罰；原 winner in (0,1) 條件把和局樣本全丟，
         # 沙盒模型從未學到拖和懲罰（Nai 截圖大量和局）。
         if collect_training and env.done:
-            for _t in game["traj"]:
+            for _ti, _t in enumerate(game["traj"]):
                 state_tuple, pi, player, shaping = _t[:4]
                 # 線LQ255 OSFP：歷史方決策不入 buffer，
                 # 只訓當前模型面對歷史對手的樣本
@@ -1844,10 +1889,18 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     np.argmax(pi))
                 _agg = _t[6] if len(_t) > 6 else 0.0
                 _lethal_adj = _t[7] if len(_t) > 7 else 0.0
+                _outcome = training_value_target(
+                    env.winner, player)
+                _root_v = (game.get("root_values") or {}).get(_ti)
+                _target = mix_value_target(_outcome, _root_v)
+                if _root_v is not None and _target != _outcome:
+                    metrics["value_mix_applied"] += 1
+                    metrics["value_mix_root_abs_sum"] += abs(
+                        float(_root_v))
+                    metrics["value_mix_shift_sum"] += abs(
+                        _target - _outcome)
                 samples.append((
-                    state_tuple, pi,
-                    training_value_target(env.winner, player),
-                    int(_act)))
+                    state_tuple, pi, _target, int(_act)))
                 # 線KW255-A：權重/弱套標記依決策方歸屬
                 # （player 為 env 玩家索引，a_player 對照）
                 _is_a = (player == game["a_player"])
@@ -2045,6 +2098,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
             # 斬殺線優先、回放局不搜（展示原行為）、每輪
             # 上限封頂成本，失敗明示計數不假裝搜尋成功。
             _search_applied = False
+            _search_root_value = None
             _is_weak_actor = bool(game.get(
                 "weak_a" if actor == game["a_player"]
                 else "weak_b"))
@@ -2097,6 +2151,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                         action = _new_action
                         pi = _blended_pi
                         _search_applied = True
+                        _search_root_value = _sval
                         metrics["search_distill_applied"] += 1
                         metrics["search_distill_sims"] += int(
                             _sinfo.get("sims_done", 0))
@@ -2290,6 +2345,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     _state_shaping(env, actor, total_steps), _pen,
                     int(action), 0.0, float(_lethal_adj),
                     _phi_before, _prior, _fusion_adj))
+                if _search_root_value is not None:
+                    game.setdefault("root_values", {})[
+                        len(game["traj"]) - 1] = _search_root_value
             replay = game["replay"]
             label = None
             if replay is not None:
@@ -2486,6 +2544,15 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "osfp_historical_decisions": metrics.get(
                "osfp_historical_decisions", 0),
            "osfp_pool_size": len(_opp_evals),
+           "value_mix_applied": metrics.get("value_mix_applied",0),
+           "value_mix_root_abs_avg": (
+               round(metrics.get("value_mix_root_abs_sum",0.0)
+                     / metrics["value_mix_applied"],4)
+               if metrics.get("value_mix_applied") else None),
+           "value_mix_shift_avg": (
+               round(metrics.get("value_mix_shift_sum",0.0)
+                     / metrics["value_mix_applied"],4)
+               if metrics.get("value_mix_applied") else None),
            "guard": guard, "total_steps": total_steps,
            "vs_heuristic_winrate": None}  # 無現成對照局，不捏造
     _completed = sum(1 for r in results if r is not None)
