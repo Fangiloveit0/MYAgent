@@ -7599,6 +7599,16 @@ class ControlPanel(QWidget):
                 self.sandbox_model_combo.currentIndexChanged.connect(
                     lambda _i=0:
                     self._on_sandbox_model_changed())
+        # Step343：批量刪除備份（Nai 要求）；只刪主
+        # data/model_backups，選定/訓練中模型受保護
+        self.sandbox_batch_delete_btn = QPushButton(
+            "批量刪除備份") if QPushButton else None
+        if self.sandbox_batch_delete_btn is not None:
+            self.sandbox_batch_delete_btn.clicked.connect(
+                lambda checked=False:
+                self._on_batch_delete_backups("sandbox"))
+            sandbox_model_row.addWidget(
+                self.sandbox_batch_delete_btn)
         self.sandbox_model_hint = QLabel(
             "選定後推演/回饋訓練用此權重，更新寫回此檔；"
             "不再自動備份，關閉 UI 前才確認是否備份。"
@@ -11372,6 +11382,203 @@ class ControlPanel(QWidget):
             if result.get("ok")
             else result.get("error", "刪除失敗"))
         return result
+
+    # -- Step343：批量刪除備份 --------------------------------
+    def _batch_delete_protected_paths(self):
+        """選定/訓練中權重：沙盒選定＋助手選定＋運行中。"""
+        paths = list(self._protected_model_paths())
+        for getter in (self._selected_sandbox_weights,
+                       self._selected_live_weights):
+            try:
+                path = getter()
+            except Exception:
+                path = None
+            if path:
+                paths.append(path)
+        return paths
+
+    def _on_batch_delete_backups(self, kind="sandbox"):
+        """批量刪除 data/model_backups 備份（勾選對話框）。
+
+        使用中（選定/訓練中）列灰掉不可勾；全選/全不選/
+        保留最新 5 份快捷；刪除前確認明示數量與總大小、
+        不可復原；刪後刷新兩下拉＋對照快照清單，失敗
+        逐筆明示不假成功。data_arm_b 備份不在範圍。
+        """
+        if QDialog is None or QCheckBox is None \
+                or QScrollArea is None:
+            self._set_model_hint(
+                kind, "批量刪除備份對話框不可用（缺 Qt 元件）")
+            return {"ok": False, "error": "對話框不可用"}
+        try:
+            from model_registry import (
+                delete_model_backups_batch, list_backup_entries,
+                select_batch_delete_paths,
+                summarize_batch_delete)
+            protected = self._batch_delete_protected_paths()
+            entries = list_backup_entries(
+                self.base_dir, protected_paths=protected)
+        except Exception as e:
+            self._set_model_hint(kind, f"讀取備份清單失敗：{e}")
+            return {"ok": False, "error": str(e)}
+        dialog = QDialog(self)
+        dialog.setWindowTitle("批量刪除備份")
+        try:
+            dialog.resize(640, 560)
+            dialog.setMinimumWidth(520)
+        except Exception:
+            pass
+        layout = QVBoxLayout()
+        hint = QLabel(
+            "勾選要刪除的備份（data/model_backups）；"
+            "使用中的模型不可勾選。刪除不可復原。")
+        hint.setObjectName("hintLabel")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        checks = []  # [(QCheckBox, entry)]
+        summary_label = QLabel("")
+        summary_label.setObjectName("hintLabel")
+        summary_label.setWordWrap(True)
+        delete_btn = QPushButton("刪除已勾選")
+        try:
+            delete_btn.setObjectName("dangerButton")
+        except Exception:
+            pass
+
+        def _selected_paths():
+            return [e["path"] for cb, e in checks
+                    if cb.isChecked()]
+
+        def _refresh_summary():
+            summary = summarize_batch_delete(
+                entries, _selected_paths())
+            summary_label.setText(
+                f"已勾選 {summary['count']} 份，"
+                f"共 {summary['size_label']}")
+            delete_btn.setEnabled(summary["count"] > 0)
+            return summary
+
+        def _apply_shortcut(mode):
+            picked = select_batch_delete_paths(
+                entries, mode, keep_latest=5)
+            for cb, e in checks:
+                cb.setChecked(e["path"] in picked)
+            _refresh_summary()
+
+        shortcut_row = QHBoxLayout()
+        for text, mode in (("全選", "all"),
+                           ("全不選", "none"),
+                           ("保留最新 5 份", "keep_latest")):
+            btn = QPushButton(text)
+            btn.setEnabled(bool(entries))
+            btn.clicked.connect(
+                lambda checked=False, m=mode:
+                _apply_shortcut(m))
+            shortcut_row.addWidget(btn)
+        layout.addLayout(shortcut_row)
+        scroll = QScrollArea()
+        try:
+            scroll.setWidgetResizable(True)
+        except Exception:
+            pass
+        list_widget = QWidget()
+        list_layout = QVBoxLayout()
+        if not entries:
+            empty = QLabel("尚無備份（model_backups 內沒有備份檔）")
+            empty.setObjectName("hintLabel")
+            empty.setWordWrap(True)
+            list_layout.addWidget(empty)
+        for entry in entries:
+            row = QHBoxLayout()
+            cb = QCheckBox()
+            cb.setEnabled(bool(entry["can_delete"]))
+            cb.stateChanged.connect(
+                lambda _state=0: _refresh_summary())
+            row.addWidget(cb)
+            text = (f"{entry['name']}"
+                    f"（{entry['mtime']} · "
+                    f"{entry['size_label']}）")
+            if entry["in_use"]:
+                text += "【使用中】"
+            label = QLabel(text)
+            label.setWordWrap(True)
+            try:
+                row.addWidget(label, 1)
+            except TypeError:
+                row.addWidget(label)
+            list_layout.addLayout(row)
+            checks.append((cb, entry))
+        try:
+            list_layout.addStretch(1)
+        except Exception:
+            pass
+        list_widget.setLayout(list_layout)
+        scroll.setWidget(list_widget)
+        layout.addWidget(scroll)
+        layout.addWidget(summary_label)
+        button_row = QHBoxLayout()
+        cancel_btn = QPushButton("取消")
+        cancel_btn.clicked.connect(dialog.reject)
+        button_row.addWidget(cancel_btn)
+        button_row.addWidget(delete_btn)
+        layout.addLayout(button_row)
+        dialog.setLayout(layout)
+        _refresh_summary()
+
+        def _confirm_and_delete():
+            summary = _refresh_summary()
+            if summary["count"] <= 0:
+                return
+            names = "\n".join(
+                f"・{n}" for n in summary["names"][:20])
+            if summary["count"] > 20:
+                names += f"\n…等共 {summary['count']} 份"
+            confirmed = self._confirm_step(
+                "批量刪除備份",
+                f"確定刪除 {summary['count']} 份備份，"
+                f"共 {summary['size_label']}？"
+                f"此操作不可復原。\n{names}",
+                "_batch_delete_armed", delete_btn,
+                "再按一次確認刪除", "刪除已勾選")
+            if confirmed is None:
+                summary_label.setText(
+                    f"待確認刪除 {summary['count']} 份，"
+                    "再按一次確認")
+                return
+            if not confirmed:
+                summary_label.setText("已取消刪除")
+                return
+            result = delete_model_backups_batch(
+                _selected_paths(), self.base_dir,
+                protected_paths=protected)
+            for item in result["deleted"]:
+                self._after_model_deleted(item["path"])
+            dialog.accept()
+            self._refresh_both_model_combos(kind)
+            self._refresh_arm_snapshot_combo()
+            msg = (f"已刪除 {len(result['deleted'])} 份備份，"
+                   f"釋放 {result['freed_label']}")
+            if result["failed"]:
+                failed = "；".join(
+                    f"{f['name']}（{f['error']}）"
+                    for f in result["failed"])
+                msg += (f"；失敗 {len(result['failed'])} 份："
+                        f"{failed}")
+            self._set_model_hint(kind, msg)
+            self._batch_delete_last_result = result
+
+        delete_btn.clicked.connect(
+            lambda checked=False: _confirm_and_delete())
+        self._batch_delete_last_result = None
+        try:
+            dialog.exec()
+        except Exception:
+            try:
+                dialog.show()
+            except Exception:
+                pass
+        return self._batch_delete_last_result or {
+            "ok": False, "cancelled": True}
 
     def _on_backup_model(self, kind, name=None):
         """清單底部「＋備份目前模型」：彈命名，空=自動時間。

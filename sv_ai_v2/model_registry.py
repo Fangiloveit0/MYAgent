@@ -462,3 +462,116 @@ def build_model_rows(options, base_dir=None, protected_paths=()):
             "reason": reason,
         })
     return rows
+
+
+# Step343：批量刪除備份（Nai 要求）。清單/勾選/彙總/刪除
+# 全抽純函式，UI 對話框只負責顯示與收集勾選；保護沿用
+# delete_model_backup（現役/protected/穿越逐檔把關）。
+def format_size_bytes(size_bytes):
+    return _format_size(max(0, int(size_bytes or 0)))
+
+
+def list_backup_entries(base_dir=None, protected_paths=()):
+    """data/model_backups/ 直屬 .pt 備份清單（新到舊）。
+
+    每筆 {name,path,size_bytes,size_label,mtime,label,
+    in_use,can_delete,reason}。protected_paths=目前選定/
+    訓練中權重，命中者 in_use=True、can_delete=False。
+    空目錄/無備份回 []（UI 明示尚無備份，不捏造）。
+    範圍只含 model_backups/，舊慣例 data/*.bak-* 與
+    data_arm_b 備份不在批量刪除範圍。
+    """
+    protected = {os.path.realpath(x)
+                 for x in protected_paths if x}
+    root = os.path.realpath(backup_dir(base_dir))
+    entries = []
+    for opt in list_model_options(base_dir):
+        if opt.get("is_current"):
+            continue
+        path = opt["path"]
+        if os.path.dirname(os.path.realpath(path)) != root:
+            continue
+        in_use = os.path.realpath(path) in protected
+        entries.append({
+            "name": os.path.basename(path),
+            "path": path,
+            "size_bytes": opt["size_bytes"],
+            "size_label": _format_size(opt["size_bytes"]),
+            "mtime": opt["mtime"],
+            "label": opt["label"],
+            "in_use": in_use,
+            "can_delete": not in_use,
+            "reason": "使用中" if in_use else "",
+        })
+    return entries
+
+
+def select_batch_delete_paths(entries, mode, keep_latest=5):
+    """快捷勾選：回應勾選的 path 集合（僅 can_delete 者）。
+
+    mode: "all" 全選可刪、"none" 全不選、
+    "keep_latest" 保留清單前 keep_latest 份（新到舊，
+    使用中者也佔保留名額）、勾選其餘可刪者。
+    未知 mode 回空集合（不誤刪）。
+    """
+    rows = [e for e in (entries or []) if isinstance(e, dict)]
+    if mode == "all":
+        return {e["path"] for e in rows if e.get("can_delete")}
+    if mode == "keep_latest":
+        try:
+            keep = max(0, int(keep_latest))
+        except (TypeError, ValueError):
+            keep = 5
+        return {e["path"] for e in rows[keep:]
+                if e.get("can_delete")}
+    return set()
+
+
+def summarize_batch_delete(entries, selected_paths):
+    """已勾選彙總 {count,total_bytes,size_label,names}。
+
+    只計 entries 內且 can_delete 的勾選（使用中/清單外
+    路徑不計入，防 UI 狀態與實際刪除不一致）。
+    """
+    selected = {os.path.realpath(p)
+                for p in (selected_paths or []) if p}
+    picked = [e for e in (entries or [])
+              if isinstance(e, dict) and e.get("can_delete")
+              and os.path.realpath(e["path"]) in selected]
+    total = sum(int(e.get("size_bytes") or 0) for e in picked)
+    return {"count": len(picked), "total_bytes": total,
+            "size_label": _format_size(total),
+            "names": [e["name"] for e in picked]}
+
+
+def delete_model_backups_batch(paths, base_dir=None,
+                               protected_paths=()):
+    """逐檔刪除備份，回 {deleted,failed,freed_bytes}。
+
+    每檔走 delete_model_backup 既有保護；重複路徑只刪
+    一次；失敗逐筆記錄 {name,path,error} 不假成功，
+    其餘照常繼續刪。
+    """
+    deleted, failed, seen = [], [], set()
+    freed = 0
+    for path in paths or []:
+        if not path:
+            continue
+        key = os.path.realpath(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        result = delete_model_backup(
+            path, base_dir, protected_paths=protected_paths)
+        if result.get("ok"):
+            deleted.append(result)
+            freed += int(result.get("size_bytes") or 0)
+        else:
+            failed.append({
+                "name": result.get(
+                    "name", os.path.basename(str(path))),
+                "path": path,
+                "error": result.get("error", "刪除失敗")})
+    return {"deleted": deleted, "failed": failed,
+            "freed_bytes": freed,
+            "freed_label": _format_size(freed)}
