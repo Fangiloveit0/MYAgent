@@ -650,3 +650,6 @@ replay2 併主線＋AWR beta 臂＋搜尋蒸餾 IndexError 修復（Nai 2026-12-
 
 ## Step343
 批量刪除備份（Nai 2026-12-18 要求）：沙盒頁訓練模型下拉旁新增「批量刪除備份」按鈕，開啟勾選對話框列 data/model_backups 全部備份（檔名/時間/大小、新到舊、可捲動、文字折行）；全選/全不選/保留最新 5 份快捷，底部即時顯示已勾選數量與總大小；目前選定/訓練中模型灰掉標「使用中」不可勾（沙盒選定＋助手選定＋運行中三重保護，刪除逐檔再走 delete_model_backup 把關）；刪除前確認明示數量/總大小/檔名/不可復原；刪後刷新兩模型下拉與對照快照清單，失敗逐筆明示不假成功；空清單明示尚無備份。清單/勾選/彙總/刪除抽 model_registry 純函式（list_backup_entries/select_batch_delete_paths/summarize_batch_delete/delete_model_backups_batch）。範圍只含主 data/model_backups，舊慣例 data/*.bak-* 與 data_arm_b 備份不動。不改訓練語意、buffer 不隔離、契約 246/47/24 未動、零新參數。測試新 9 項＋回歸 21 項 OK；Qt 對話框渲染待實機。pi mix 雙臂運行中勿中斷，下次停機 pull 後生效。
+
+## Step344
+B 臂 stdout unbuffered（Nai 2026-12-18 核准推送）：build_arm_b_command 強制 env PYTHONUNBUFFERED=1（置於旋鈕迴圈後，旋鈕與繼承環境不得覆寫）。根因：B 子程序 stdout 導向 arm_b_stdout.log 檔案時 Python 預設 block buffering，log 長時間 0 bytes、監控只能看 ladder_sandbox_log.txt（pi mix 劑量查證時實際踩到）。用 env 而非指令 -u：env 傳給 spawn worker 子程序、frozen exe 不因未知參數報錯。不改訓練語意、buffer 不隔離、契約 246/47/24 未動、零新參數。pi mix 雙臂運行中勿中斷，下次停機 pull 後生效（新啟 B 臂才適用）。
