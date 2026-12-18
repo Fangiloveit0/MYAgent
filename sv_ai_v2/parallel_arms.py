@@ -304,6 +304,12 @@ def build_arm_b_command(base_dir=None, hours=8.0, games=6,
     env["SV_AI_NO_AUTO_UPDATE"] = "1"
     for key, value in (manifest.get("env") or {}).items():
         env[str(key)] = str(value)
+    # stdout 導向 arm_b_stdout.log 檔案時 Python 預設 block
+    # buffering，log 長時間 0 bytes、監控只能看
+    # ladder_sandbox_log.txt。用 env 而非指令 -u：env 會傳給
+    # spawn worker 子程序（-u 不傳），且 frozen exe 不會因
+    # 未知參數 -u 報錯。置於旋鈕迴圈後，旋鈕不得覆寫。
+    env["PYTHONUNBUFFERED"] = "1"
     cmd = [python_exe or sys.executable,
            os.path.join(base, "main.py"),
            "--mode", "sandbox",

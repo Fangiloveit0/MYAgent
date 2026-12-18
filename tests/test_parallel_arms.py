@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -92,9 +93,16 @@ class TestParallelArms(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             _make_base(tmp)
             create_arm_b(base_dir=tmp, knob_key="awr_beta_1")
-            cmd, env = build_arm_b_command(
-                base_dir=tmp, sandbox_mode="meta_only",
-                copies_per_deck=50, workers=4)
+            # 繼承環境即使設 0 也須強制 unbuffered，否則
+            # arm_b_stdout.log 因 block buffering 長時間 0 bytes
+            with unittest.mock.patch.dict(
+                    os.environ, {"PYTHONUNBUFFERED": "0"}):
+                cmd, env = build_arm_b_command(
+                    base_dir=tmp, sandbox_mode="meta_only",
+                    copies_per_deck=50, workers=4)
+            self.assertEqual(env["PYTHONUNBUFFERED"], "1")
+            # 擇一即可：env 已傳 spawn worker，不再疊 -u
+            self.assertNotIn("-u", cmd)
             self.assertEqual(env["SV_DATA_DIR"],
                              os.path.join(tmp, "data_arm_b"))
             self.assertEqual(env["SV_ARM"], "arm_b")
