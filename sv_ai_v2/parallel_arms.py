@@ -29,10 +29,14 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
-    # Step340：B 臂職業身分（A 臂新欄全零），class dropout
-    # 0.2 遮對手 unknown；判讀同段步數、buffer 兩臂隔離。
-    ("class_identity", "職業身分 GLOBAL 32→47",
-     {"SV_CLASS_IDENTITY": "1", "SV_CLASS_DROPOUT": "0.2"}),
+    # Step342：職業身分已併主線（預設啟用、dropout 0.2，
+    # 兩臂一致），標籤品質第一刀 pi mix 升首選；A 臂未設
+    # env 維持 mix 0.75，判讀同段步數、buffer 兩臂隔離。
+    ("search_pi_mix_1", "搜尋 pi mix 0.75 → 1.0",
+     {"SV_SEARCH_PI_MIX": "1.0"}),
+    # 職業身分回退對照（併主線後保留量測/回退路徑）。
+    ("class_identity_off", "職業身分 1 → 0（回退對照）",
+     {"SV_CLASS_IDENTITY": "0", "SV_CLASS_DROPOUT": "0"}),
     ("awr_beta_1", "AWR beta 0.5 → 1.0", {"SV_AWR_BETA": "1.0"}),
     ("awr_beta_025", "AWR beta 0.5 → 0.25",
      {"SV_AWR_BETA": "0.25"}),
@@ -89,7 +93,7 @@ def load_manifest(base_dir=None):
         return None
 
 
-def create_arm_b(base_dir=None, knob_key="class_identity",
+def create_arm_b(base_dir=None, knob_key="search_pi_mix_1",
                  weights_path=None, now=None) -> dict:
     """建立 B 臂：複製選定模型與沙盒狀態，buffer 從空。
 

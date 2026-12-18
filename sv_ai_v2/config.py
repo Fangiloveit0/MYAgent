@@ -97,19 +97,26 @@ ITEM_DIM = 24  # Step215 Nai核准擴充
 GLOBAL_DIM = 47  # Step340 Nai核准職業身分 32->47
 # Step340 職業身分佈局：global 32-38 自己職業 one-hot
 # （class_id 1-7），39-46 對手職業 one-hot（1-7＋unknown）。
-# SV_CLASS_IDENTITY=1 才填值（B 臂）；A 臂/預設全零，
-# 兩臂同 47 維模型、同 checkpoint 墊零載入，單變量對照。
-# SV_CLASS_DROPOUT（0-1，B 臂訓練 0.2）：每局以此機率把
-# 對手職業遮成 unknown，防 live 辨識 unknown 時不一致。
+# Step342 職業身分併主線（判讀 B-A 啟發式 +8.0pp、後攻
+# 45%、快照 -1.0pp，Nai 2026-12-18 核准）：預設啟用，
+# SV_CLASS_IDENTITY=0 才回退全零（回退對照臂/舊權重評估，
+# 新欄為零的舊權重 identity 開著函數不變）。
+# SV_CLASS_DROPOUT 預設 0.2（訓練每局以此機率把對手職業
+# 遮成 unknown，防 live 辨識 unknown 時不一致）；評估路徑
+# 明示設 0（model_progress/對照評估），live 快照
+# class_masked=False 不受影響。
 def class_identity_enabled() -> bool:
-    return (os.environ.get("SV_CLASS_IDENTITY") or "").strip() == "1"
+    return (os.environ.get("SV_CLASS_IDENTITY") or "").strip() != "0"
 
 def class_dropout_rate() -> float:
+    raw = os.environ.get("SV_CLASS_DROPOUT")
+    if raw is None or not str(raw).strip():
+        return 0.2
     try:
-        v = float(os.environ.get("SV_CLASS_DROPOUT") or 0)
+        v = float(raw)
     except (TypeError, ValueError):
-        return 0.0
-    return min(1.0, max(0.0, v)) if v == v else 0.0
+        return 0.2
+    return min(1.0, max(0.0, v)) if v == v else 0.2
 MAX_HAND = 9
 MAX_BOARD = 5
 

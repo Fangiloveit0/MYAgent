@@ -491,7 +491,22 @@ def _load_benchmark_decks():
     return _dedupe_decks(load_meta_decks())
 
 
-def run_model_progress(base_dir=None, games=DEFAULT_GAMES,
+def run_model_progress(*args, **kwargs):
+    """Step342：評估不遮職業（class dropout 訓練預設 0.2，
+    評估明示 0，identity 維持呼叫端設定——對照評估依臂
+    切換、一般評估走主線預設啟用）。"""
+    _saved = os.environ.get("SV_CLASS_DROPOUT")
+    os.environ["SV_CLASS_DROPOUT"] = "0"
+    try:
+        return _run_model_progress_impl(*args, **kwargs)
+    finally:
+        if _saved is None:
+            os.environ.pop("SV_CLASS_DROPOUT", None)
+        else:
+            os.environ["SV_CLASS_DROPOUT"] = _saved
+
+
+def _run_model_progress_impl(base_dir=None, games=DEFAULT_GAMES,
                        seed=BENCH_SEED, decks=None, deck_names=None,
                        model_policy=None, opponent_factories=None,
                        snapshot_policy=None, db=None,

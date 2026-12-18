@@ -69,13 +69,43 @@ class ClassIdentityTest(unittest.TestCase):
         self.assertEqual(clone.player_class, [2, 5])
         self.assertEqual(clone.class_masked, [True, False])
 
-    def test_knob_first_is_class_identity(self):
+    def test_knob_first_is_pi_mix_after_merge(self):
+        # Step342：職業身分併主線，pi mix 升首選，職業
+        # 身分保留回退對照旋鈕。
         from parallel_arms import KNOB_OPTIONS, knob_by_key
-        self.assertEqual(KNOB_OPTIONS[0][0], "class_identity")
+        self.assertEqual(KNOB_OPTIONS[0][0], "search_pi_mix_1")
         self.assertEqual(
-            knob_by_key("class_identity")["env"],
-            {"SV_CLASS_IDENTITY": "1",
-             "SV_CLASS_DROPOUT": "0.2"})
+            knob_by_key("class_identity_off")["env"],
+            {"SV_CLASS_IDENTITY": "0",
+             "SV_CLASS_DROPOUT": "0"})
+
+    def test_default_enabled_dropout_02(self):
+        # Step342 併主線預設：未設 env identity 開、
+        # dropout 0.2；明示 0 才回退。
+        from config import (class_dropout_rate,
+                            class_identity_enabled)
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("SV_CLASS_IDENTITY",
+                            "SV_CLASS_DROPOUT")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertTrue(class_identity_enabled())
+            self.assertEqual(class_dropout_rate(), 0.2)
+        with mock.patch.dict(os.environ,
+                             {"SV_CLASS_IDENTITY": "0",
+                              "SV_CLASS_DROPOUT": "0"}):
+            self.assertFalse(class_identity_enabled())
+            self.assertEqual(class_dropout_rate(), 0.0)
+
+    def test_encode_default_on(self):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("SV_CLASS_IDENTITY",
+                            "SV_CLASS_DROPOUT")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            e = self._env()
+            e.class_masked = [False, False]
+            g = e.encode_structured_state(_DB())[0]
+        self.assertEqual(g[32 + 1], 1.0)
+        self.assertEqual(g[39 + 4], 1.0)
 
     def test_buffer_schema_bumped(self):
         import shared_model
