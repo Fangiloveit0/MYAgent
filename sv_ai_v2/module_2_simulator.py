@@ -5,6 +5,7 @@ import re
 import numpy as np
 from config import (ACTION_SIZE, ENGAGE_ACTION_BASE,
                     FUSION_ACTION_BASE, ITEM_DIM, GLOBAL_DIM, MAX_HAND, MAX_BOARD,
+                    class_identity_enabled, class_dropout_rate,
                     ROI_MAP, board_slot_boxes)
 from module_1_database import CardDatabase
 from token_stats import lookup_token
@@ -1781,6 +1782,9 @@ class SVHeadlessEnv:
     """無 UI 極速對戰模擬器：支援連擊、土印、死靈術、增幅與超進化分支"""
     __slots__ = (
         "turn", "active", "first_player", "hp", "max_pp", "cur_pp", "ep", "sep", "extra_pp_used",
+        # Step340 職業身分：player_class=[class_id或0,同]、
+        # class_masked=[對手遮蔽unknown與否x2]（None未決定）
+        "player_class", "class_masked",
         "combo_count", "earth_sigils", "graveyard", "has_super_evolved",
         "hands", "decks", "boards", "done", "winner",
         # Step111E：本 step 內首次致死方（0/1），未致死為 None。
@@ -1963,6 +1967,21 @@ class SVHeadlessEnv:
         self._seq_state = {}
         self._ctx_card = None
         self.decks = [list(deck0 or []), list(deck1 or [])]
+        # Step340：職業由牌組多數非中立 class_id 推斷
+        # （1-7；無/全中立=0 unknown），live 快照另行寫入。
+        def _infer_class(cards):
+            counts = {}
+            for _c in cards:
+                try:
+                    _cid = int((_c or {}).get("class_id") or 0)
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if 1 <= _cid <= 7:
+                    counts[_cid] = counts.get(_cid, 0) + 1
+            return max(counts, key=counts.get) if counts else 0
+        self.player_class = [_infer_class(self.decks[0]),
+                             _infer_class(self.decks[1])]
+        self.class_masked = [None, None]
         self.rng.shuffle(self.decks[0])
         self.rng.shuffle(self.decks[1])
         # Step71 開局留換：雙方先各抽 4 張，依 mulligan 策略
@@ -2113,6 +2132,10 @@ class SVHeadlessEnv:
         env = SVHeadlessEnv.__new__(SVHeadlessEnv)
         env.turn, env.active = self.turn, self.active
         env.first_player = getattr(self, "first_player", 0) or 0
+        env.player_class = list(getattr(
+            self, "player_class", (0, 0)))
+        env.class_masked = list(getattr(
+            self, "class_masked", (None, None)))
         env.hp = [self.hp[0], self.hp[1]]
         env.max_pp, env.cur_pp = [self.max_pp[0], self.max_pp[1]], [self.cur_pp[0], self.cur_pp[1]]
         env.ep, env.sep = [self.ep[0], self.ep[1]], [self.sep[0], self.sep[1]]
@@ -2330,6 +2353,8 @@ class SVHeadlessEnv:
             self.rng = FastRNG(random.getrandbits(64))
         for attr, default in (
                 ("first_player", 0),
+                ("player_class", [0, 0]),
+                ("class_masked", [None, None]),
                 ("max_hp_leader", [20, 20]),
                 ("leader_barrier", [False, False]),
                 ("evidence_count", [0, 0]),
@@ -12461,6 +12486,38 @@ class SVHeadlessEnv:
                                else -1)
         return True
 
+    def _class_identity_features(self, p, opp):
+        """Step340 global 32-46：自己職業 7 維 one-hot＋
+        對手職業 8 維（1-7＋unknown）。未啟用（A 臂）全零；
+        啟用時對手未知/被 class dropout 遮蔽走 unknown 維，
+        自己未知全零（不臆測）。遮蔽每局每視角決定一次
+        （class_masked），搜尋 clone 沿用同局遮蔽。"""
+        feats = [0.0] * 15
+        if not class_identity_enabled():
+            return feats
+        classes = getattr(self, "player_class", (0, 0)) or (0, 0)
+        try:
+            my_c = int(classes[p] or 0)
+        except (TypeError, ValueError, IndexError):
+            my_c = 0
+        try:
+            opp_c = int(classes[opp] or 0)
+        except (TypeError, ValueError, IndexError):
+            opp_c = 0
+        if 1 <= my_c <= 7:
+            feats[my_c - 1] = 1.0
+        masked = getattr(self, "class_masked", None)
+        if masked is None:
+            masked = self.class_masked = [None, None]
+        if masked[p] is None:
+            rate = class_dropout_rate()
+            masked[p] = bool(rate > 0 and self.rng.random() < rate)
+        if masked[p] or not (1 <= opp_c <= 7):
+            feats[14] = 1.0  # unknown
+        else:
+            feats[7 + opp_c - 1] = 1.0
+        return feats
+
     def encode_structured_state(self, db: CardDatabase) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         self._ensure_state()
         p, opp = self.active, 1 - self.active
@@ -12500,7 +12557,8 @@ class SVHeadlessEnv:
             min(1.0, len(self.emblems[opp]) / 5.0),
             _soft_tail(self.earth_sigils[opp], 5.0),
             _soft_tail(self.combo_count[opp], 10.0),
-        ], dtype=np.float32)
+        ] + self._class_identity_features(p, opp),
+            dtype=np.float32)
 
         hand_mat = np.zeros((MAX_HAND, ITEM_DIM), dtype=np.float32)
         # 線C33：熱路徑局部化（bound method/快取 dict/奧義

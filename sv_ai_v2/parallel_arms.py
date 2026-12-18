@@ -9,7 +9,7 @@ A 臂＝現行 data/，B 臂＝data_arm_b/ 子程序（SV_DATA_DIR
 
 安全紅線：建立 B 臂只複製不刪不覆寫 A 臂；B 臂目錄已
 存在明示拒絕覆蓋；停止 B 臂只停子程序。
-契約 246/32/24 未動。
+契約 246/47/24（Step340 職業身分，Nai 核准）。
 """
 import json
 import os
@@ -29,6 +29,10 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
+    # Step340：B 臂職業身分（A 臂新欄全零），class dropout
+    # 0.2 遮對手 unknown；判讀同段步數、buffer 兩臂隔離。
+    ("class_identity", "職業身分 GLOBAL 32→47",
+     {"SV_CLASS_IDENTITY": "1", "SV_CLASS_DROPOUT": "0.2"}),
     ("awr_beta_1", "AWR beta 0.5 → 1.0", {"SV_AWR_BETA": "1.0"}),
     ("awr_beta_025", "AWR beta 0.5 → 0.25",
      {"SV_AWR_BETA": "0.25"}),
@@ -85,7 +89,7 @@ def load_manifest(base_dir=None):
         return None
 
 
-def create_arm_b(base_dir=None, knob_key="awr_beta_1",
+def create_arm_b(base_dir=None, knob_key="class_identity",
                  weights_path=None, now=None) -> dict:
     """建立 B 臂：複製選定模型與沙盒狀態，buffer 從空。
 

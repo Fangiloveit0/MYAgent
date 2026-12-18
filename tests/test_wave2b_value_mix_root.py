@@ -34,7 +34,7 @@ class TestMixValueTarget(unittest.TestCase):
             mix_value_target(1.0, -1.0, alpha=0.9), 0.0)
 
     def test_mixed_target_passes_buffer_validation(self):
-        state = (np.zeros(32), np.zeros((9, 24)),
+        state = (np.zeros(47), np.zeros((9, 24)),
                  np.zeros((5, 24)), np.zeros((5, 24)))
         pi = np.zeros(246); pi[158] = 1.0
         samples = [(state, pi, mix_value_target(1.0, -0.4), 158),

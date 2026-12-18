@@ -3261,6 +3261,36 @@ class ScreenPerception:
         opp_pool = self.belief.sample_hidden_pool()
         env.hands[1] = opp_pool[:opp_hand_n]
         env.decks[1] = opp_pool[opp_hand_n:]
+        # Step340 職業身分 live 接線：自己職業由剩餘牌庫＋
+        # 手牌多數非中立 class_id 推斷；對手職業只認圖示/
+        # belief 已確認值，未知維持 0（encode 走 unknown 維，
+        # 不臆測）。identity 未啟用時 encode 全零、無副作用。
+        def _majority_class(cards):
+            counts = {}
+            for _c in cards or []:
+                try:
+                    _cid = int((_c or {}).get("class_id") or 0)
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if 1 <= _cid <= 7:
+                    counts[_cid] = counts.get(_cid, 0) + 1
+            return max(counts, key=counts.get) if counts else 0
+        _opp_c = 0
+        for _src in (getattr(self, "opp_class_id", None),
+                     getattr(getattr(self, "belief", None),
+                             "active_class_id", None)):
+            try:
+                _v = int(_src)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= _v <= 7:
+                _opp_c = _v
+                break
+        env.player_class = [
+            _majority_class(list(env.decks[0])
+                            + list(env.hands[0])), _opp_c]
+        env.class_masked = [False, False]
+        meta["player_class"] = list(env.player_class)
         return env, hand_boxes
 
     # Step 14: camera/OCR/FSM/last_* 共享狀態加鎖；背景 tick 與

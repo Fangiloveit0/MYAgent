@@ -638,3 +638,6 @@ replay2 併主線＋AWR beta 臂＋搜尋蒸餾 IndexError 修復（Nai 2026-12-
 
 ## Step339
 平行樹 IndexError 修復（Nai 2026-12-18 核准推送）：Step338 只修 alphazero_search 蒸餾老師，live 搜尋 module_4_brain._DeterminizedTree.request_leaf 同形未修——chance 重播種後子節點在不同隨機未來重訪，展開時合法槽位動作指向空槽，sim.step IndexError 或回 False 原崩整棵樹。改 catch 例外與非法動作同路徑記 -0.5 低值、丟棄該 sim、sims_done 照計，不崩樹。契約 246/32/24 未動、零新參數、buffer 不需隔離（live 路徑）。test_step339_parallel_tree 1 項＋chance_reseed 8 項 OK。未宣稱變強。
+
+## Step340
+職業身分 GLOBAL 32→47（Nai 2026-12-18 核准動契約，beta 雙臂判讀 inconclusive 後下一臂）：global 32-38 自己職業 one-hot（class_id 1-7）、39-46 對手職業 one-hot（1-7＋unknown）。兩臂同 47 維模型，A 臂新欄全零（SV_CLASS_IDENTITY 未設）、B 臂旋鈕首選職業身分（SV_CLASS_IDENTITY=1、SV_CLASS_DROPOUT=0.2 每局遮對手 unknown），同 checkpoint 單變量對照；stem 新欄 zero-init、舊權重 (256,224) 墊零載入函數不變（+3840 參數），不用從零重訓。職業由牌組多數非中立 class_id 推斷，live 快照自己由剩餘牌庫＋手牌推斷、對手只認圖示/belief 確認值未知走 unknown 不臆測；對照評估依 manifest 切換 B 臂 identity encode、dropout 評估關。BUFFER_SCHEMA 2→3，舊 buffer 自動拒載，啟用兩臂 buffer 同步隔離重建。判讀同段 +512 步配對差與 discordant m、後攻併看。test_step340_class_identity 7 項 OK（torch 項本環境 skip）。Qt/真前向/實機待確認，未宣稱變強。

@@ -94,7 +94,22 @@ ACTION_SIZE = 246
 ENGAGE_ACTION_BASE = 160
 FUSION_ACTION_BASE = 165
 ITEM_DIM = 24  # Step215 Nai核准擴充
-GLOBAL_DIM = 32  # Step215 Nai核准擴充
+GLOBAL_DIM = 47  # Step340 Nai核准職業身分 32->47
+# Step340 職業身分佈局：global 32-38 自己職業 one-hot
+# （class_id 1-7），39-46 對手職業 one-hot（1-7＋unknown）。
+# SV_CLASS_IDENTITY=1 才填值（B 臂）；A 臂/預設全零，
+# 兩臂同 47 維模型、同 checkpoint 墊零載入，單變量對照。
+# SV_CLASS_DROPOUT（0-1，B 臂訓練 0.2）：每局以此機率把
+# 對手職業遮成 unknown，防 live 辨識 unknown 時不一致。
+def class_identity_enabled() -> bool:
+    return (os.environ.get("SV_CLASS_IDENTITY") or "").strip() == "1"
+
+def class_dropout_rate() -> float:
+    try:
+        v = float(os.environ.get("SV_CLASS_DROPOUT") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return min(1.0, max(0.0, v)) if v == v else 0.0
 MAX_HAND = 9
 MAX_BOARD = 5
 

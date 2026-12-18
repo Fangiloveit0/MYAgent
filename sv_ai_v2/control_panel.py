@@ -7718,7 +7718,7 @@ class ControlPanel(QWidget):
                     self.arm_knob_combo.addItem(_label, _key)
             except Exception:
                 self.arm_knob_combo.addItem(
-                    "AWR beta 0.5 → 1.0", "awr_beta_1")
+                    "職業身分 GLOBAL 32→47", "class_identity")
             arm_row.addWidget(_compact(
                 self._cap_combo_min_width(self.arm_knob_combo),
                 320))
@@ -10442,7 +10442,7 @@ class ControlPanel(QWidget):
             data = combo.currentData()
             if data:
                 return str(data)
-        return "awr_beta_1"
+        return "class_identity"
 
     def _refresh_arm_snapshot_combo(self):
         combo = getattr(self, "arm_snapshot_combo", None)
@@ -10624,16 +10624,33 @@ class ControlPanel(QWidget):
                                 f"vs {label}，{done}/{total} 局"
                                 f"（{done * 100 // total}%）…"))
                     return cb
-                a_rec = run_model_progress(
-                    base_dir=self.base_dir, games=200,
-                    model_path=a_weights,
-                    snapshot_path=snapshot, save=False,
-                    progress_callback=_progress("A"))
-                b_rec = run_model_progress(
-                    base_dir=self.base_dir, games=200,
-                    model_path=b_weights,
-                    snapshot_path=snapshot, save=False,
-                    progress_callback=_progress("B"))
+                # Step340：職業身分臂評估須開 identity encode，
+                # A 臂關、B 臂依 manifest 旋鈕；dropout 評估關。
+                _b_env = (manifest or {}).get("env") or {}
+                _saved = {k: os.environ.get(k) for k in
+                          ("SV_CLASS_IDENTITY",
+                           "SV_CLASS_DROPOUT")}
+                try:
+                    os.environ["SV_CLASS_IDENTITY"] = "0"
+                    os.environ["SV_CLASS_DROPOUT"] = "0"
+                    a_rec = run_model_progress(
+                        base_dir=self.base_dir, games=200,
+                        model_path=a_weights,
+                        snapshot_path=snapshot, save=False,
+                        progress_callback=_progress("A"))
+                    os.environ["SV_CLASS_IDENTITY"] = str(
+                        _b_env.get("SV_CLASS_IDENTITY", "0"))
+                    b_rec = run_model_progress(
+                        base_dir=self.base_dir, games=200,
+                        model_path=b_weights,
+                        snapshot_path=snapshot, save=False,
+                        progress_callback=_progress("B"))
+                finally:
+                    for _k, _v in _saved.items():
+                        if _v is None:
+                            os.environ.pop(_k, None)
+                        else:
+                            os.environ[_k] = _v
                 for rec, data_dir in (
                         (a_rec, arm_a_dir(self.base_dir)),
                         (b_rec, b_dir)):
