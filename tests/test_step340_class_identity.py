@@ -73,7 +73,8 @@ class ClassIdentityTest(unittest.TestCase):
         # Step342：職業身分併主線，pi mix 升首選，職業
         # 身分保留回退對照旋鈕。
         from parallel_arms import KNOB_OPTIONS, knob_by_key
-        self.assertEqual(KNOB_OPTIONS[0][0], "search_pi_mix_1")
+        self.assertEqual(KNOB_OPTIONS[0][0],
+                         "search_coverage_x2")
         self.assertEqual(
             knob_by_key("class_identity_off")["env"],
             {"SV_CLASS_IDENTITY": "0",

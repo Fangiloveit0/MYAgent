@@ -125,7 +125,7 @@ class TestParallelArms(unittest.TestCase):
                 arm_status(arm_b_dir(tmp)),
                 load_manifest(tmp))
             self.assertIn("A 臂（對照）", text)
-            self.assertIn("搜尋 pi mix", text)
+            self.assertIn("搜尋覆蓋率", text)
             self.assertIn("同段步數：A 0／B 0", text)
 
     def test_compare_eval_format(self):
@@ -231,4 +231,5 @@ class TestCompareEvalResultPersistence(unittest.TestCase):
             capture_output=True, text=True, timeout=60)
         self.assertEqual(out.stdout.strip(), "0.0", out.stderr)
         from parallel_arms import KNOB_OPTIONS
-        self.assertEqual(KNOB_OPTIONS[0][0], "search_pi_mix_1")
+        self.assertEqual(KNOB_OPTIONS[0][0],
+                         "search_coverage_x2")
