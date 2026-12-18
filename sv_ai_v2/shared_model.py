@@ -192,7 +192,14 @@ SEARCH_DISTILL_RATE = 0.02  # Step326：搜尋當主老師
 SEARCH_DISTILL_MAX = 256
 SEARCH_DISTILL_SIMS = 24
 SEARCH_DISTILL_TREES = 2
-SEARCH_DISTILL_MIX = 0.75
+# 標籤品質第一刀（Nai 2026-12-18 核准方向）：pi' 本身已是
+# 對 prior 的 KL 正則改進（Gumbel completed-Q），再以 0.75
+# 混回 training_pi（同一模型 prior）等於雙重 prior 錨定，
+# KL 保留率僅約 57%（估計）。旋鈕 SV_SEARCH_PI_MIX 使 B 臂
+# 可設 1.0（標籤＝pi'，劑量約放大 1.75 倍）；A 臂未設維持
+# 0.75 預設、行為逐字不變。壞值回退 0.75、夾 [0,1]。
+# 僅沙盒搜尋蒸餾標籤；live module_4_brain 不經此常數。
+SEARCH_DISTILL_MIX = _env_float("SV_SEARCH_PI_MIX", 0.75, 0.0, 1.0)
 SEARCH_DISTILL_MIN_TURN = 3
 # 第二波A 弱套搜尋抽樣（Step328 整晚未突破後）：搜尋蒸餾
 # 是非 argmax 發現通道，弱套（增幅/融合）狀態抽樣率提高
@@ -286,6 +293,7 @@ def format_search_distill_monitor(metrics):
         f"本批弱佔比={m.get('search_distill_weak_share_est')}"
         f"弱率={m.get('search_distill_weak_rate')}"
         f"強率={m.get('search_distill_strong_rate')},"
+        f"mix={m.get('search_distill_mix')},"
         f"標籤前4={top_s},{fail_s})")
 
 
@@ -2482,6 +2490,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                metrics.get("teacher_general_disagreements", 0),
                metrics.get("teacher_general_queries", 0)),
            "search_distill_queries": metrics.get("search_distill_queries",0),
+           "search_distill_mix": SEARCH_DISTILL_MIX,
            "search_distill_applied": metrics.get("search_distill_applied",0),
            "search_distill_changed": metrics.get("search_distill_changed",0),
            "search_distill_failed": metrics.get("search_distill_failed",0),

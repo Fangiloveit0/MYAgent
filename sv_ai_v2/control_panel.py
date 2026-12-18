@@ -7718,7 +7718,8 @@ class ControlPanel(QWidget):
                     self.arm_knob_combo.addItem(_label, _key)
             except Exception:
                 self.arm_knob_combo.addItem(
-                    "職業身分 GLOBAL 32→47", "class_identity")
+                    "搜尋 pi mix 0.75 → 1.0",
+                    "search_pi_mix_1")
             arm_row.addWidget(_compact(
                 self._cap_combo_min_width(self.arm_knob_combo),
                 320))
@@ -10442,7 +10443,7 @@ class ControlPanel(QWidget):
             data = combo.currentData()
             if data:
                 return str(data)
-        return "class_identity"
+        return "search_pi_mix_1"
 
     def _refresh_arm_snapshot_combo(self):
         combo = getattr(self, "arm_snapshot_combo", None)
@@ -10624,14 +10625,15 @@ class ControlPanel(QWidget):
                                 f"vs {label}，{done}/{total} 局"
                                 f"（{done * 100 // total}%）…"))
                     return cb
-                # Step340：職業身分臂評估須開 identity encode，
-                # A 臂關、B 臂依 manifest 旋鈕；dropout 評估關。
+                # Step342：職業身分併主線，兩臂評估預設開
+                # identity encode；B 臂回退旋鈕 manifest 明示
+                # 0 才關。dropout 評估關（兩臂皆 0）。
                 _b_env = (manifest or {}).get("env") or {}
                 _saved = {k: os.environ.get(k) for k in
                           ("SV_CLASS_IDENTITY",
                            "SV_CLASS_DROPOUT")}
                 try:
-                    os.environ["SV_CLASS_IDENTITY"] = "0"
+                    os.environ["SV_CLASS_IDENTITY"] = "1"
                     os.environ["SV_CLASS_DROPOUT"] = "0"
                     a_rec = run_model_progress(
                         base_dir=self.base_dir, games=200,
@@ -10639,7 +10641,7 @@ class ControlPanel(QWidget):
                         snapshot_path=snapshot, save=False,
                         progress_callback=_progress("A"))
                     os.environ["SV_CLASS_IDENTITY"] = str(
-                        _b_env.get("SV_CLASS_IDENTITY", "0"))
+                        _b_env.get("SV_CLASS_IDENTITY", "1"))
                     b_rec = run_model_progress(
                         base_dir=self.base_dir, games=200,
                         model_path=b_weights,
