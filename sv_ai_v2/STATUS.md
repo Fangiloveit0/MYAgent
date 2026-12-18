@@ -653,3 +653,9 @@ replay2 併主線＋AWR beta 臂＋搜尋蒸餾 IndexError 修復（Nai 2026-12-
 
 ## Step344
 B 臂 stdout unbuffered（Nai 2026-12-18 核准推送）：build_arm_b_command 強制 env PYTHONUNBUFFERED=1（置於旋鈕迴圈後，旋鈕與繼承環境不得覆寫）。根因：B 子程序 stdout 導向 arm_b_stdout.log 檔案時 Python 預設 block buffering，log 長時間 0 bytes、監控只能看 ladder_sandbox_log.txt（pi mix 劑量查證時實際踩到）。用 env 而非指令 -u：env 傳給 spawn worker 子程序、frozen exe 不因未知參數報錯。不改訓練語意、buffer 不隔離、契約 246/47/24 未動、零新參數。pi mix 雙臂運行中勿中斷，下次停機 pull 後生效（新啟 B 臂才適用）。
+
+## Step345
+搜尋覆蓋率 ×2 旋鈕（Nai 2026-12-18 18:57 核准推送，預設 mult=1.0 不啟用，pi mix 判讀後接、pi mix 翻負則擱置）：SEARCH_DISTILL_RATE 改 SEARCH_DISTILL_BASE_RATE(0.02)×SV_SEARCH_DISTILL_MULT（預設 1.0 行為不變、壞值回退、夾 [0.25,4]），B 臂旋鈕「搜尋覆蓋率 ×2」設 2.0 使基礎率 2%→4%。search_distill_rates 對 base 齊次（弱 3 倍、弱預算份額封頂 85%、強下限基礎率 25% 皆比例），弱/強率同步翻倍（弱 6%→12%、強下限 0.5%→1%）、弱:強比例不變；MAX 維持 256（實測 queries 53-75/block，翻倍估 106-150 不撞上限，判讀併看 queries 是否常態=256）。監控新增 search_distill_mult/search_distill_rate 欄與 log mult=/基率= 驗劑量；僅沙盒蒸餾抽樣，live 不經此常數。契約 246/47/24 未動、零新參數、不改針對性代碼；標籤覆蓋語意改版，啟用兩臂 buffer 同步隔離，起始 checkpoint 依 pi mix 判讀（B 贏用 B 權重且 mix 1.0 兩臂一致、A 贏用 A 權重 mix 維持 0.75）。Qt/實機待確認，未宣稱變強。
+
+## Step346
+雙臂對照評估 discordant m＋逐局 outcome 落檔（Nai 2026-12-18 18:57 核准與 Step345 同批推送，停機先 pull 重開 UI 再評估使本次判讀有 m）：實查對照評估本為配對設計（兩臂同 BENCH_SEED/200局/同快照/同牌組順序，pairing 與 game_seed 只由局號決定），缺的只是逐局 outcome 未保留。model_progress 新增 collect_outcomes（預設關、行為不變；歷史檔剝除逐局免膨脹），對照評估兩臂啟用並 append 落檔 data/parallel_eval_outcomes.jsonl（一局一列：臂別/對手/pair_key/game_seed/雙方牌組/先後攻/勝負和/回合，eval_id 區分批次）。parallel_arms 新增 discordant_stats/format_discordant_lines：逐對手顯示配對差 B−A pp＋95%CI（逐局分差標準誤）與 discordant m=b+c（b=A勝B敗、c=A敗B勝、z=(c−b)/√m、含和局不一致局數）；逐局缺失/局數不一/配對鍵不一致明示無法計算，不以總勝率反推。bench 配對平衡 patch 仍擱置未核准、本步未啟用（200局仍只涵蓋 100/182 有序對，m 只在已打配對內有效）。契約 246/47/24 未動、零新參數、不改訓練語意、buffer 不隔離。Qt 渲染待實機（label 既有 wordWrap）。未宣稱變強。

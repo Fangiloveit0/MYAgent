@@ -13,6 +13,9 @@ Nai 要求建立驗證目前模型訓練進度的方法，不要只看沙盒 CR
   預設現役模型，亦可指定任一備份模型。
 - 每對手局數可選（預設 200），三對手共用同一 seed 序列
   （paired 比較，洗牌/效果隨機一致）。
+- Step346：collect_outcomes=True 時逐局保留 outcome＋配對鍵
+  （局號/game_seed/雙方牌組索引/先後攻），供雙臂 discordant
+  m 配對判讀；歷史檔不存逐局（避免 jsonl 膨脹）。
 - 指標：勝-敗-和、勝率（和局計 0.5）、95% Wilson 信賴區間、
   和局率、平均回合、先攻/後攻勝率。
 - 結果 append 至 data/model_progress_history.jsonl，含模型
@@ -130,7 +133,7 @@ def _play_one(deck_model, deck_opp, model_first, model_policy,
 
 def run_matchup(decks, model_policy, opp_policy_factory,
                 games=DEFAULT_GAMES, seed=BENCH_SEED,
-                progress_callback=None):
+                progress_callback=None, collect_outcomes=False):
     """模型 vs 單一對手 games 局（固定 seed、14 套輪替）。
 
     opp_policy_factory(game_seed) -> policy，逐局建立使隨機
@@ -148,6 +151,7 @@ def run_matchup(decks, model_policy, opp_policy_factory,
                 "second": {"games": 0, "winrate": None}}
     rng = random.Random(seed)
     game_seeds = [rng.randrange(2 ** 31) for _ in range(games)]
+    outcomes = [] if collect_outcomes else None
     wins = losses = draws = 0
     turns_total = 0
     split = {True: [0, 0, 0], False: [0, 0, 0]}  # 先攻? -> [w,l,d]
@@ -158,6 +162,12 @@ def run_matchup(decks, model_policy, opp_policy_factory,
             decks[i], decks[j], model_first, model_policy,
             opp_policy, game_seeds[g])
         turns_total += turns
+        if outcomes is not None:
+            outcomes.append({
+                "g": g, "game_seed": game_seeds[g],
+                "model_deck": i, "opp_deck": j,
+                "model_first": bool(model_first),
+                "outcome": outcome, "turns": turns})
         bucket = split[model_first]
         if outcome == "win":
             wins += 1
@@ -182,7 +192,7 @@ def run_matchup(decks, model_policy, opp_policy_factory,
                 "winrate": round((w + 0.5 * d) / total, 4)
                 if total else None}
 
-    return {
+    result = {
         "games": games, "wins": wins, "losses": losses,
         "draws": draws,
         "winrate": round((wins + 0.5 * draws) / games, 4),
@@ -191,6 +201,9 @@ def run_matchup(decks, model_policy, opp_policy_factory,
         "avg_turns": round(turns_total / games, 2),
         "first": _split(True), "second": _split(False),
     }
+    if outcomes is not None:
+        result["outcomes"] = outcomes
+    return result
 
 
 def composite_score(opponents):
@@ -511,7 +524,8 @@ def _run_model_progress_impl(base_dir=None, games=DEFAULT_GAMES,
                        model_policy=None, opponent_factories=None,
                        snapshot_policy=None, db=None,
                        progress_callback=None, save=True, now=None,
-                       model_path=None, snapshot_path=None):
+                       model_path=None, snapshot_path=None,
+                       collect_outcomes=False):
     """一鍵基準評估：模型 vs 隨機/啟發式/凍結快照。
 
     注入點（測試）：decks、model_policy、opponent_factories
@@ -658,7 +672,8 @@ def _run_model_progress_impl(base_dir=None, games=DEFAULT_GAMES,
         opponents[key] = run_matchup(
             decks, model_policy, opponent_factories[key],
             games=games, seed=seed,
-            progress_callback=_progress(label))
+            progress_callback=_progress(label),
+            collect_outcomes=collect_outcomes)
         done_games[0] += games
 
     previous_list = load_history(base)
@@ -689,7 +704,15 @@ def _run_model_progress_impl(base_dir=None, games=DEFAULT_GAMES,
         if previous else None
     if save:
         try:
-            append_history(record, base)
+            # 逐局 outcome 只回傳呼叫端（雙臂落檔另走
+            # parallel_eval_outcomes.jsonl），歷史檔不存，
+            # 免每筆膨脹 600 列。
+            history_record = dict(record)
+            history_record["opponents"] = {
+                k: {kk: vv for kk, vv in v.items()
+                    if kk != "outcomes"}
+                for k, v in opponents.items()}
+            append_history(history_record, base)
         except Exception as e:
             record["notes"] = notes + [f"歷史紀錄寫入失敗：{e}"]
     return record

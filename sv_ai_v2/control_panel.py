@@ -10613,7 +10613,8 @@ class ControlPanel(QWidget):
                 from parallel_arms import (arm_a_dir, arm_b_dir,
                                            arm_status,
                                            format_compare_eval,
-                                           load_manifest)
+                                           load_manifest,
+                                           save_compare_eval_outcomes)
                 manifest = load_manifest(self.base_dir)
                 a_weights = None
                 getter = getattr(
@@ -10649,6 +10650,7 @@ class ControlPanel(QWidget):
                         base_dir=self.base_dir, games=200,
                         model_path=a_weights,
                         snapshot_path=snapshot, save=False,
+                        collect_outcomes=True,
                         progress_callback=_progress("A"))
                     os.environ["SV_CLASS_IDENTITY"] = str(
                         _b_env.get("SV_CLASS_IDENTITY", "1"))
@@ -10656,6 +10658,7 @@ class ControlPanel(QWidget):
                         base_dir=self.base_dir, games=200,
                         model_path=b_weights,
                         snapshot_path=snapshot, save=False,
+                        collect_outcomes=True,
                         progress_callback=_progress("B"))
                 finally:
                     for _k, _v in _saved.items():
@@ -10670,6 +10673,20 @@ class ControlPanel(QWidget):
                         rec["train_total_steps"] = arm_status(
                             data_dir).get("total_steps")
                 text = format_compare_eval(a_rec, b_rec, manifest)
+                # Step346：逐局 outcome 落檔（配對鍵/seed/
+                # 先後攻），失敗明示不吞、不影響勝率顯示
+                try:
+                    _path, _rows = save_compare_eval_outcomes(
+                        self.base_dir, a_rec, b_rec, manifest)
+                    if _rows:
+                        text += (f"\n逐局 outcome 已落檔："
+                                 f"data/parallel_eval_outcomes"
+                                 f".jsonl（{_rows} 列）")
+                    else:
+                        text += ("\n逐局 outcome 無資料，"
+                                 "未落檔（評估未完成？）")
+                except Exception as _e:
+                    text += f"\n逐局 outcome 落檔失敗：{_e}"
             except Exception as e:
                 text = f"對照評估失敗：{type(e).__name__}: {e}"
             self._msg_queue.put(("parallel_eval_done", text))
