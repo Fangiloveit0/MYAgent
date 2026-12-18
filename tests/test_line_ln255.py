@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sv_ai_v2"))
 import numpy as np  # noqa
 import shared_model as sm  # noqa
 from module_2_simulator import SVHeadlessEnv  # noqa
-from reward_system import fusion_assessment, value_target  # noqa
+from reward_system import fusion_assessment  # noqa
 
 
 def _env(hand, pp=10, turn=1, active=0):
@@ -146,14 +146,6 @@ class TestFusionResource(unittest.TestCase):
         self.assertEqual(
             sm.choose_model_action(logits, only, guard=1.0), 158)
         self.assertEqual(sm.meaningful_actions(only), [])
-
-    def test_value_target_fusion_adjust_clamped(self):
-        base = value_target(0, 0, 0.0, 10)
-        self.assertLess(value_target(0, 0, 0.0, 10,
-                                     fusion_adjust=-0.12), base)
-        self.assertEqual(
-            value_target(0, 0, 0.0, 10, fusion_adjust=-9),
-            value_target(0, 0, 0.0, 10, fusion_adjust=-0.12))
 
 
 if __name__ == "__main__":

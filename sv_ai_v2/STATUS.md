@@ -641,3 +641,6 @@ replay2 併主線＋AWR beta 臂＋搜尋蒸餾 IndexError 修復（Nai 2026-12-
 
 ## Step340
 職業身分 GLOBAL 32→47（Nai 2026-12-18 核准動契約，beta 雙臂判讀 inconclusive 後下一臂）：global 32-38 自己職業 one-hot（class_id 1-7）、39-46 對手職業 one-hot（1-7＋unknown）。兩臂同 47 維模型，A 臂新欄全零（SV_CLASS_IDENTITY 未設）、B 臂旋鈕首選職業身分（SV_CLASS_IDENTITY=1、SV_CLASS_DROPOUT=0.2 每局遮對手 unknown），同 checkpoint 單變量對照；stem 新欄 zero-init、舊權重 (256,224) 墊零載入函數不變（+3840 參數），不用從零重訓。職業由牌組多數非中立 class_id 推斷，live 快照自己由剩餘牌庫＋手牌推斷、對手只認圖示/belief 確認值未知走 unknown 不臆測；對照評估依 manifest 切換 B 臂 identity encode、dropout 評估關。BUFFER_SCHEMA 2→3，舊 buffer 自動拒載，啟用兩臂 buffer 同步隔離重建。判讀同段 +512 步配對差與 discordant m、後攻併看。test_step340_class_identity 7 項 OK（torch 項本環境 skip）。Qt/真前向/實機待確認，未宣稱變強。
+
+## Step341
+死碼清理（Nai 2026-12-18 要求）：Batch B shaping 死代碼＋unused imports。刪 reward_system 舊 value_target/potential_shaping、module_4_brain shaped_return，三路 traj 簡化為 (state, pi, player, action)，移除每步算了又丟的 shaping/pen/agg/lethal/phi/prior/bonus/fusion 死欄位（target Step326 起 outcome-only，訓練語意不變）；診斷 reward_breakdown/episode_rewards 與 phi/threat 監控保留。刪 module_4_brain 未用 Gumbel import，加 AST 未用 import 守門測試。全域 grep 同步清理引用死函式的舊測試（f14/f25/kh255/kj255/le255/ln255/model_c/step3/step49a 等改 outcome-only 語意）。KL anchor 未刪（與 AWR baseline 耦合，待量測）。契約 246/47/24 未動、零新參數、buffer 不需隔離。112 項測試 OK（1 skip 無 torch）；test_step55/test_step49a 既有失敗與基底相同非回歸。未宣稱變強。

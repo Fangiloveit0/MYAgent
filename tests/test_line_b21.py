@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""線B21 獎勵二輪：統計損壞防護、avg_turn 分母、gamma 夾限、場面價值。"""
+"""線B21 獎勵二輪：統計損壞防護、avg_turn 分母、場面價值。"""
 import os, sys, types, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sv_ai_v2"))
 import reward_system as r  # noqa
@@ -24,11 +24,6 @@ class TestB21(unittest.TestCase):
             self.assertIsInstance(r.reward_stats_summary(bad), dict)
             self.assertIsInstance(r.format_reward_summary(bad), str)
 
-    def test_potential_gamma_clamped(self):
-        self.assertAlmostEqual(
-            r.potential_shaping(0, 0.2, gamma=5), 0.2)
-        self.assertAlmostEqual(
-            r.potential_shaping(0, 0.2, gamma=-1), 0.0)
 
     def test_board_value_amulet_and_dead(self):
         # shared_model 不需 torch 的 _board_value

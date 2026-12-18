@@ -192,22 +192,17 @@ class RewardSystemTest(unittest.TestCase):
             else:
                 self.assertLess(both["0"]["raw"], 0)
                 self.assertLess(both["1"]["raw"], 0)
-        # 勝局最差 > 敗局最好 > 和局最好 > 和局最差
-        # （和局 -1 等同敗局+拖延扣分，Nai 2026-12-15 定版）
-        worst_win = rs.value_target(0, 0, -0.15, 25)
-        best_draw = rs.value_target(-1, 0, 0.15, 25)
-        worst_draw = rs.value_target(-1, 0, -0.15, 25)
-        best_loss = rs.value_target(1, 0, 0.15, 25)
-        self.assertGreater(worst_win, best_draw)
-        self.assertLess(best_draw, best_loss)
-        self.assertLess(worst_draw, best_loss)
+        # Step326 訓練 target outcome-only：勝 +1、
+        # 敗/和 -1（和局等同敗局，Nai 2026-12-15 定版）
+        self.assertEqual(rs.training_value_target(0, 0), 1.0)
+        self.assertEqual(rs.training_value_target(-1, 0), -1.0)
+        self.assertEqual(rs.training_value_target(1, 0), -1.0)
 
-    def test_value_target_symmetric(self):
+    def test_training_value_target_symmetric(self):
         for winner in (0, 1):
-            for shaping in (-0.15, 0.0, 0.07, 0.15):
-                self.assertAlmostEqual(
-                    rs.value_target(winner, 0, shaping, 10),
-                    -rs.value_target(winner, 1, -shaping, 10))
+            self.assertAlmostEqual(
+                rs.training_value_target(winner, 0),
+                -rs.training_value_target(winner, 1))
 
     def test_reward_stats_and_format(self):
         stats = rs.empty_reward_stats()

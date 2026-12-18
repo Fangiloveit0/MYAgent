@@ -1,7 +1,10 @@
 """Step55：正反方勝利獎勵機制（勝負零和、雙方對稱）。
 
-本模組為純邏輯（不 import torch/brain/simulator），
-定義訓練 value target 的獎勵組成，正方（主方）與
+本模組為純邏輯（不 import torch/brain/simulator）。
+Step326 起訓練 value target 只留勝負
+（training_value_target，outcome-only）；以下 shaping／
+效率分量僅供 reward_breakdown／episode_rewards
+診斷與 UI 統計，不入訓練 target。正方（主方）與
 反方（對手）用同一套公式、各自視角計算：
 
 - 勝負獎勵：勝 +1、敗 -1、和 -1 雙方各扣防拖（等同敗局）
@@ -14,11 +17,9 @@
   雙方各扣（拖和越久扣越多）。
 
 勝負局各分量雙方互為相反數，raw 零和；和局 outcome
-與 efficiency 雙方同扣、非零和。target = clamp(raw,
--1, 1) 夾入 value head 的 tanh 值域。shaping 不翻轉
-勝負語意：勝局最差 0.75 > 敗局最好 -0.75 ≥ 和局最好
-（-1+shaping-拖延扣分）> 和局最差 -1.00（clamp；
-和局等同敗局，拖和完全不划算，Nai 2026-12-15 定版）。
+與 efficiency 雙方同扣、非零和。診斷 target =
+clamp(raw, -1, 1) 僅供統計對照，不是訓練目標
+（訓練目標見 training_value_target）。
 
 統計：empty_reward_stats/update_reward_stats 累計
 正/反方各分量平均與零和檢查（勝負局雙方平均總和
@@ -38,7 +39,7 @@ PASS_PENALTY = 0.04  # 線ME255 全面加強（原0.02）；滿PP空過或漏打
 # 獎勵不然互拖）：逐動作 credit，夾 [-0.10, +0.15]，
 # 勝局最差仍 >0.6、敗局最好仍 <=-0.6，不壓過勝負 ±1，
 # 和局 -1 基礎不變。三路（沙盒/一般/針對性）共用
-# aggression_reward + value_target(aggression=)。
+# aggression_reward（Step326 起僅診斷監控，不入 target）。
 AGGRESSION_CAP = 0.15
 AGGRESSION_FLOOR = -0.10
 FACE_DAMAGE_WEIGHT = 0.02  # 線ME255 每點主戰者傷害（原0.012）
@@ -280,14 +281,6 @@ def state_shaping(hp, board_values, player, total_steps=0) -> float:
                   + board_shaping(board_values, player, sc),
                   -STATE_SHAPING_CAP, STATE_SHAPING_CAP)
 
-def potential_shaping(prev_potential, next_potential, gamma=0.99) -> float:
-    """Potential-based shaping F=γΦ(s')-Φ(s)，不改最優策略。"""
-    # 線B21：gamma 超出 [0,1] 原放大/反轉 shaping
-    return _clamp(_clamp(_finite(gamma, 0.99), 0.0, 1.0)
-                  * _finite(next_potential)
-                  - _finite(prev_potential),
-                  -STATE_SHAPING_CAP, STATE_SHAPING_CAP)
-
 
 def turn_efficiency(winner, player, turn,
                     max_turns=MAX_TURNS) -> float:
@@ -499,8 +492,9 @@ def reward_breakdown(winner, player, hp, board_values, turn,
     呈現供統計對照）；未給定以終局 hp/board 計。
     回傳 {outcome, hp_shaping, board_shaping, efficiency,
     shaping, raw, target}；勝負局 raw 雙方互為相反數
-    （和局雙方各扣非零和），target = clamp(raw, -1, 1) 為 value
-    訓練目標（tanh 值域，clamp 為奇函數仍對稱）。
+    （和局雙方各扣非零和），target = clamp(raw, -1, 1)
+    僅供診斷統計，訓練目標見 training_value_target
+    （Step326 outcome-only）。
     """
     outcome = outcome_reward(winner, player)
     hp_term = hp_shaping(hp, player)
@@ -749,33 +743,6 @@ def training_value_target(winner, player) -> float:
     if not _valid_side(player):
         return DRAW_REWARD
     return outcome_reward(winner, player)
-
-
-def value_target(winner, player, shaping, turn, pass_penalty=0.0,
-                 aggression=0.0, lethal_adjust=0.0,
-                 strategic_bonus=0.0,
-                 fusion_adjust=0.0) -> float:
-    """訓練樣本 value target：勝負+shaping+效率-空過
-    +進攻獎勵+斬殺調整+戰略獎勵，clamp [-1,1]。
-    總量不翻勝負（勝局最差 > 敗局最好）。
-    """
-    if not _valid_side(player):
-        # 線F28：無效視角不加 shaping/pass 懲罰捏造 target。
-        return DRAW_REWARD
-    raw = (outcome_reward(winner, player)
-           + _clamp(shaping, -STATE_SHAPING_CAP,
-                    STATE_SHAPING_CAP)
-           + turn_efficiency(winner, player, turn)
-           - _clamp(_finite(pass_penalty), 0.0, PASS_PENALTY)
-           + _clamp(_finite(aggression),
-                    AGGRESSION_FLOOR, AGGRESSION_CAP)
-           + _clamp(_finite(lethal_adjust),
-                    -LETHAL_ADJUST_CAP, LETHAL_ADJUST_CAP)
-           + _clamp(_finite(strategic_bonus),
-                    -STRATEGIC_BONUS_CAP, STRATEGIC_BONUS_CAP)
-           + _clamp(_finite(fusion_adjust),
-                    FUSION_ADJUST_FLOOR, FUSION_ADJUST_CAP))
-    return _clamp(raw)
 
 
 def episode_rewards(winner, hp, board_values, turn) -> dict:

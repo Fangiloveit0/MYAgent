@@ -28,8 +28,10 @@ class TestF31(unittest.TestCase):
         self.assertEqual(r.turn_efficiency(0, 0, BIG), 0.0)
         self.assertEqual(r.turn_efficiency(-1, 0, BIG), -0.05)
         self.assertTrue(math.isfinite(
-            r.value_target(0, 0, BIG, 10, pass_penalty=BIG)))
-        self.assertTrue(math.isfinite(r.potential_shaping(-BIG, BIG)))
+            r.training_value_target(0, 0)))
+        self.assertTrue(math.isfinite(
+            r.reward_breakdown(0, 0, [BIG, 0], [BIG, 0], 10,
+                               shaping=BIG)["target"]))
         good = types.SimpleNamespace(atk=BIG, hp=1)
         self.assertEqual(
             r.board_value_of([[good], []], [[], []], 0), 1001.0)

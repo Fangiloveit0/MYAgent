@@ -316,12 +316,11 @@ class WorkerTaskEquivalenceTest(unittest.TestCase):
             for part, ref_part in zip(state, ref_state):
                 np.testing.assert_allclose(part, ref_part)
             np.testing.assert_allclose(pi, ref_pi)
-            # Step55：零和獎勵 target（勝+1/敗-1/和0 +
-            # shaping + 回合效率），單程序/worker 一致
-            from reward_system import value_target
+            # outcome-only target（勝+1/敗-1/和-1），
+            # 單程序/worker 一致（Batch B 刪舊 value_target）
+            from reward_system import training_value_target
             self.assertAlmostEqual(
-                target, value_target(env.winner, player,
-                                     shaping, env.turn))
+                target, training_value_target(env.winner, player))
 
 
 class ParallelCollectorTest(unittest.TestCase):

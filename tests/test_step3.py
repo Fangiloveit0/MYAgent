@@ -157,7 +157,7 @@ from module_2_simulator import Follower, SVHeadlessEnv  # noqa: E402
 from module_4_brain import (  # noqa: E402
     TacticalBrainV2, build_random_decks, evaluate_states_batch,
     load_archetype_decks, reward_shaping, run_parallel_determinized_trees,
-    run_single_determinized_tree, sanitize_deck_ids, shaped_return,
+    run_single_determinized_tree, sanitize_deck_ids,
 )
 
 
@@ -338,10 +338,6 @@ class TestTrainingDecks(unittest.TestCase):
         self.assertGreater(reward_shaping(env, 0), 0)
         self.assertLess(reward_shaping(env, 1), 0)
         self.assertLessEqual(abs(reward_shaping(env, 0)), 0.15)
-        self.assertGreater(shaped_return(1.0, env, 0),
-                           shaped_return(-1.0, env, 0))
-        self.assertLessEqual(shaped_return(1.0, env, 0), 1.0)
-        self.assertGreaterEqual(shaped_return(-1.0, env, 1), -1.0)
 
 
 def fake_evaluator_factory(calls=None):

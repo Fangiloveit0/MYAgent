@@ -20,8 +20,8 @@ class TestModelC(unittest.TestCase):
             value_ev=0.5)
         self.assertTrue(ok["ok"])
     def test_reward_ordering_and_hint(self):
-        self.assertGreater(rs.value_target(0,0,-1,20),
-                           rs.value_target(-1,0,1,1))
+        self.assertGreater(rs.training_value_target(0,0),
+                           rs.training_value_target(-1,0))
         self.assertIn("±0.15", rs.REWARD_MECHANISM_HINT)
     def test_train_log_fields_static(self):
         src=open(os.path.join(os.path.dirname(__file__),"..",

@@ -1265,7 +1265,6 @@ def idle_pass_state(env, actor, legal_mask=None) -> bool:
     return False
 
 
-
 def fusion_action_assessment(env, actor, action):
     """融合動作資源評估（線LN255）：非融合/損壞回 None。
     material_returns：素材有 hand_fused_as_material 變身
@@ -1609,17 +1608,11 @@ def _board_value(env, player) -> float:
     # 線B21/F23：與 module_4 board_value 共用
     # reward_system.board_value_of（排除死亡、負攻夾 0、
     # 護符計入、損壞條目不崩潰），避免兩處漂移。
+    # Batch B 後僅保留相容介面／診斷，不再每步算 shaping。
     from reward_system import board_value_of
     return board_value_of(
         getattr(env, "boards", None),
         getattr(env, "amulet_entities", None), player)
-
-def _state_shaping(env, player, total_steps=0) -> float:
-    from reward_system import state_shaping
-    return state_shaping(
-        list(env.hp),
-        [_board_value(env, 0), _board_value(env, 1)], player,
-        total_steps=total_steps)
 
 
 def _new_env(deck_ids_a, deck_ids_b, cards, a_is_first, seed):
@@ -1893,27 +1886,24 @@ def play_model_games_batched(matches, cards, db, evaluator,
         # 模型A2：步數上限截斷局（env.done=False）無勝負，
         # 樣本不入訓練（原以和局 target 污染 value）。
         # 線KG255：真和局（env.done 且 winner=-1，回合上限
-        # 同血）樣本必須入訓練，value_target 給雙方 -1
+        # 同血）樣本必須入訓練，training_value_target 給雙方 -1
         # 和局懲罰；原 winner in (0,1) 條件把和局樣本全丟，
         # 沙盒模型從未學到拖和懲罰（Nai 截圖大量和局）。
         if collect_training and env.done:
             for _ti, _t in enumerate(game["traj"]):
-                state_tuple, pi, player, shaping = _t[:4]
+                # 第一層 Batch B：traj 只留訓練實際用到的
+                # (state, pi, player, action)；shaping/pen/
+                # agg/lethal/phi/prior/bonus/fusion 死欄位
+                # 已移除（target Step326 起 outcome-only）。
+                state_tuple, pi, player, _act = _t
                 # 線LQ255 OSFP：歷史方決策不入 buffer，
                 # 只訓當前模型面對歷史對手的樣本
                 if player == game.get("hist_player"):
                     continue
-                _pen = _t[4] if len(_t) > 4 else 0.0
-                _bonus = _t[10] if len(_t) > 10 else 0.0
-                _fusion_adj = _t[11] if len(_t) > 11 else 0.0
                 # 線B28：樣本帶實際執行動作（探索採樣/guard
                 # 遮罩後動作常 != argmax(pi)，AWR 原以
                 # argmax(pi) 歸因：pi 結束回合封頂 0.05 仍
                 # 可為 argmax，勝局反而強化未執行的空過）。
-                _act = _t[5] if len(_t) > 5 else int(
-                    np.argmax(pi))
-                _agg = _t[6] if len(_t) > 6 else 0.0
-                _lethal_adj = _t[7] if len(_t) > 7 else 0.0
                 _outcome = training_value_target(
                     env.winner, player)
                 _root_v = (game.get("root_values") or {}).get(_ti)
@@ -2043,7 +2033,6 @@ def play_model_games_batched(matches, cards, db, evaluator,
             # 有斬殺線時 pi 一熱教首招；回放/推演局直接
             # 選斬殺首招，訓練局保留採樣動作並以把握/
             # 錯過獎勵調整學習（不覆蓋探索）。
-            _lethal_adj = 0.0
             _opp_deck = (game.get("deck_cards_b")
                          if actor == game["a_player"]
                          else game.get("deck_cards_a"))
@@ -2062,13 +2051,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 if game["replay"] is not None:
                     action = _line[0]
                 if collect_training:
-                    from reward_system import (
-                        LETHAL_BONUS, LETHAL_MISS_PENALTY)
                     if action in _line:
-                        _lethal_adj = LETHAL_BONUS
                         metrics["lethal_taken"] += 1
                     else:
-                        _lethal_adj = LETHAL_MISS_PENALTY
                         metrics["lethal_missed"] += 1
             elif collect_training or game["replay"] is not None:
                 # 跨回合斬殺窗口（7費打7、8費再打8型）：
@@ -2103,8 +2088,6 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                     opp_deck_cards=_opp_deck,
                                     plan=_plan)
                                 if _assess["adjust"]:
-                                    _lethal_adj = _assess[
-                                        "adjust"]
                                     game.setdefault(
                                         "two_turn_rewarded",
                                         set()).add(_key)
@@ -2273,10 +2256,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                                agree=True))
                 except Exception:
                     pass
-            # 進化收益（Nai 攻擊完才超進化）：收益併入
-            # lethal_adjust（不改 buffer schema）；浪費進化
-            # 已 masking，此處扣分涵蓋有效果分支的低收益
-            # 進化與搜尋/教師改招後的進化。
+            # 進化收益診斷（Nai 攻擊完才超進化）：浪費進化
+            # 已 masking，此處僅累計 metrics 監控
+            # （Step326 起 adjust 不入訓練 target）。
             if collect_training and 117 <= action <= 126:
                 try:
                     from lethal import evolution_assessment
@@ -2285,8 +2267,6 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 except Exception:
                     _evo = None
                 if _evo:
-                    _lethal_adj = max(-0.15, min(
-                        0.10, _lethal_adj + _evo["adjust"]))
                     metrics["evolution_actions"] = metrics.get(
                         "evolution_actions", 0) + 1
                     metrics["evolution_wasteful"] = metrics.get(
@@ -2320,20 +2300,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
             _agg_before = aggression_snapshot(env, actor)
             _meaningful = bool(_meaningful_acts)
             if collect_training:
-                from reward_system import PASS_PENALTY
-                # Step135 空過懲罰條件化（護控制牌留解）：
-                # 第4回合後滿PP未用才扣；線ME255 漏打臉
-                # 不分回合/PP 必扣（與 missed_face 疊加）。
-                _mx = float((getattr(env, 'max_pp', [0, 0]) or [0, 0])[actor] or 0)
-                _cur = float((getattr(env, 'cur_pp', [0, 0]) or [0, 0])[actor] or 0)
-                _pen = PASS_PENALTY if (
-                    action == END_TURN_ACTION
-                    and _meaningful_acts
-                    and (_face_acts
-                         or (int(getattr(env, "turn", 0) or 0) >= 4
-                             and _mx > 0 and _cur >= _mx))) else 0.0
-                # 線LF255：動作前戰略勢能 Φ（公開資訊+對手
-                # 牌型先驗），step 後差分入樣本獎勵
+                # 線LF255 診斷：動作前戰略勢能 Φ／對手斬殺
+                # 機率累計 metrics 監控（opp_lethal_*／
+                # opp_bonus_*）；Step326 起不入訓練 target，
+                # traj 不再存 phi/prior/bonus 死欄位。
                 from opponent_model import threat_assessment
                 _prior = game.get(
                     "prior_b" if actor == game["a_player"]
@@ -2356,20 +2326,17 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 metrics["opp_lethal_prob_n"] += 1
                 _fassess = fusion_action_assessment(
                     env, actor, action)
-                _fusion_adj = (_fassess["adjust"]
-                               if _fassess else 0.0)
                 if _fassess:
                     metrics["fusion_actions"] = metrics.get(
                         "fusion_actions", 0) + 1
                     metrics["fusion_adjust_sum"] = metrics.get(
-                        "fusion_adjust_sum", 0.0) + _fusion_adj
+                        "fusion_adjust_sum", 0.0) + _fassess["adjust"]
                     metrics["fusion_adjust_n"] = metrics.get(
                         "fusion_adjust_n", 0) + 1
+                # 第一層 Batch B：traj 只存訓練用欄位，
+                # 不再每步算 state_shaping 存入後丟棄。
                 game["traj"].append((
-                    state_tuple, pi, actor,
-                    _state_shaping(env, actor, total_steps), _pen,
-                    int(action), 0.0, float(_lethal_adj),
-                    _phi_before, _prior, _fusion_adj))
+                    state_tuple, pi, actor, int(action)))
                 if _search_root_value is not None:
                     game.setdefault("root_values", {})[
                         len(game["traj"]) - 1] = _search_root_value
@@ -2405,9 +2372,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 metrics["aggression_n"] += 1
                 if collect_training and game["traj"]:
                     _last = game["traj"][-1]
-                    game["traj"][-1] = _last[:5] + (
-                        END_TURN_ACTION, _agg_val) \
-                        + _last[7:11] + (0.0,)
+                    game["traj"][-1] = _last[:3] + (
+                        END_TURN_ACTION,)
                 if replay is not None:
                     append_step(action, label + "（非法，未執行）",
                                 illegal=True)
@@ -2425,27 +2391,20 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 metrics["face_damage"] += max(
                     0.0, _agg_before.get("opp_hp", 0)
                     - _agg_after.get("opp_hp", 0))
-                if collect_training and game["traj"]:
-                    _last = game["traj"][-1]
-                    game["traj"][-1] = _last[:6] + (_agg_val,) + _last[7:]
                 if replay is not None:
                     append_step(action, label)
-            if collect_training and game["traj"] \
-                    and len(game["traj"][-1]) > 9:
+            if collect_training:
+                # 診斷續算：更新 Φ快取並累計 opp_bonus
+                # metrics；不寫入 traj（Batch B 死欄位移除，
+                # 原 bonus 插入 index10 使 fusion 漂移至 11）。
                 from opponent_model import (strategic_bonus,
                                             threat_assessment)
-                _last = game["traj"][-1]
                 _threat_after = threat_assessment(
-                    env, actor, _last[9])
+                    env, actor, _prior)
                 game["phi_cache"] = (
                     actor, game["steps"] + 1, _threat_after)
                 _bonus = strategic_bonus(
-                    _last[8], _threat_after["phi"])
-                # 線LQ255 修 traj 欄位聯集遺失：原 _last[11:]
-                # 把 index10 fusion_adjust 丟掉，finish_game
-                # 讀 _t[11] 恆 0，融合獎懲從未入 target。
-                game["traj"][-1] = _last[:10] + (_bonus,) \
-                    + _last[10:11]
+                    _phi_before, _threat_after["phi"])
                 metrics["opp_bonus_sum"] += _bonus
                 metrics["opp_bonus_n"] += 1
             game["steps"] += 1
@@ -2741,7 +2700,7 @@ def _samples_to_arrays(samples):
 def _validate_arrays(arrays) -> bool:
     # 線C17 buffer 二輪：形狀須精確（target (n,1) 原放行，
     # 後續 concat/載入才爆）、n>0、值域須合生產端契約——
-    # target=value_target clamp [-1,1]、pi=masked softmax
+    # target=training_value_target ∈{-1,+1}、pi=masked softmax
     # （每列總和≈1、單值<=1；float16 存儲容差 0.02）、
     # 狀態特徵皆正規化量級（|x|<=100 寬鬆上限）。原只驗
     # 有限性，target=1e30/pi 總和 100 的損壞樣本可入

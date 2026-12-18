@@ -31,12 +31,11 @@ class T(unittest.TestCase):
         self.assertGreater(float(sm.training_pi(logits,mask,guard=0.0)[158]),0.4)
         # 空過懲罰保留
         self.assertEqual(rs.PASS_PENALTY,0.02)  # Step135
-    def test_shaping_decay_potential(self):
+    def test_shaping_decay(self):
         self.assertEqual(rs.shaping_scale(0),1.0); self.assertAlmostEqual(rs.shaping_scale(50000),0.1)  # Step135
         early=rs.state_shaping([20,10],[20,0],0,total_steps=0)
         late=rs.state_shaping([20,10],[20,0],0,total_steps=50000)
         self.assertGreater(early,late); self.assertAlmostEqual(late/early,0.1,places=5)
-        self.assertAlmostEqual(rs.potential_shaping(0.1,0.2),0.99*0.2-0.1)
         print(f"[diag] shaping early={early:.4f} late={late:.4f}")
     def test_metrics_wiring(self):
         src=open(os.path.join(ROOT,"sv_ai_v2","ladder_sandbox.py"),encoding="utf-8").read()
