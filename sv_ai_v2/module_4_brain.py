@@ -264,6 +264,11 @@ class SVAlphaNetV2(nn.Module):
         self.opp_board_enc = SetEncoder(ITEM_DIM, 64)
         in_dim = GLOBAL_DIM + 64 * 3
         self.stem = nn.Sequential(nn.Linear(in_dim, hidden_dim), nn.LayerNorm(hidden_dim), nn.GELU())
+        # Step340 職業身分：stem 對 global 32-46 新欄 zero-init，
+        # 載入舊權重墊零後函數與舊模型完全相同，續訓漸進學用
+        # （+15x256=3840 參數，Nai 核准動契約 GLOBAL 32->47）。
+        with torch.no_grad():
+            self.stem[0].weight[:, 32:GLOBAL_DIM].zero_()
         self.res = nn.Sequential(ResBlock(hidden_dim, self.dropout_rate), ResBlock(hidden_dim, self.dropout_rate), ResBlock(hidden_dim, self.dropout_rate))
         # Step83 slot-aware policy head（架構級修正）：
         # 舊版 DeepSets 池化後 Linear(hidden,160)，logits 對
@@ -1974,10 +1979,20 @@ def _state_dict_mismatch(model, state) -> str | None:
                              "action_adapter.")))
     unexpected = sorted(set(state) - set(current))
     common = set(current) & set(state)
+    def _pad_ok(k):
+        # Step340：舊 stem 權重 (256,224) 墊零至 (256,239)
+        # 為唯一允許的形狀差（新欄 zero-init 函數不變）。
+        if k != "stem.0.weight":
+            return False
+        src = tuple(getattr(state[k], "shape", ()))
+        dst = tuple(current[k].shape)
+        return (len(src) == 2 and len(dst) == 2
+                and src[0] == dst[0]
+                and dst[1] - src[1] == 15)
     bad_shape = sorted(
         k for k in common
         if tuple(getattr(state[k], "shape", ())) !=
-        tuple(current[k].shape))
+        tuple(current[k].shape) and not _pad_ok(k))
     bad_dtype = sorted(
         k for k in common
         if getattr(state[k], "dtype", None) is None
@@ -2177,6 +2192,17 @@ def _load_weights(model, path, device) -> bool:
                     and _k not in state:
                 state = dict(state)
                 state[_k] = copy.deepcopy(_v)
+        # Step340：舊 stem (256,224) 右側墊 15 欄零（職業欄），
+        # 載入當下函數與舊權重完全相同。
+        _stem = state.get("stem.0.weight")
+        _want = backup["stem.0.weight"]
+        if _stem is not None and tuple(_stem.shape) != tuple(
+                _want.shape):
+            state = dict(state)
+            _padded = _want.clone()
+            _padded.zero_()
+            _padded[:, :_stem.shape[1]] = _stem
+            state["stem.0.weight"] = _padded
         try:
             model.load_state_dict(state)
         except Exception:

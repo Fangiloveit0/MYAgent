@@ -33,7 +33,7 @@
   時應 bump BUFFER_SCHEMA 並由 reset 流程封存舊 buffer，
   避免舊規則樣本污染新訓練。
 
-核心契約：ACTION_SIZE=246、GLOBAL_DIM=32、
+核心契約：ACTION_SIZE=246、GLOBAL_DIM=47（Step340 職業身分）、
 hand (9,24)、board (5,24)（Step214-215）。
 """
 import hashlib
@@ -60,7 +60,7 @@ except Exception:
 POLICY_MODES = ("model", "heuristic")
 DEFAULT_POLICY_MODE = "model"
 BUFFER_REL = _data_rel("sandbox_training_buffer.npz")
-BUFFER_SCHEMA = 2  # Step215
+BUFFER_SCHEMA = 3  # Step340 GLOBAL 47，舊 buffer 自動拒載隔離
 # 上限樣本數：float16 存 (32+216+120+120+246) 維約 1.5KB/樣本，
 # 65536 約 92MiB，整夜運行不會無界累積（Step62 原則；
 # 線KD255 Nai 核准 32768->65536，配每輪 8192 維持
@@ -907,7 +907,7 @@ DEFAULT_MODEL_BATCH_SIZE = 128  # Step249: 64->128 吃滿 GPU
 END_TURN_ACTION = 158
 MAX_MODEL_GAME_STEPS = 1000  # 線KI255：回合上限60同步
 
-_STATE_SHAPES = ((32,), (9, 24), (5, 24), (5, 24))
+_STATE_SHAPES = ((47,), (9, 24), (5, 24), (5, 24))  # Step340
 
 
 def parse_policy_mode(value, default=DEFAULT_POLICY_MODE) -> str:

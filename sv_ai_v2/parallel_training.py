@@ -47,7 +47,7 @@ RESERVED_CORES = 1
 MAX_SELF_PLAY_STEPS = 600
 
 # 樣本格式契約（與單程序 buffer 完全一致）
-STATE_SHAPES = ((32,), (9, 24), (5, 24), (5, 24))
+STATE_SHAPES = ((47,), (9, 24), (5, 24), (5, 24))  # Step340
 try:
     from config import ACTION_SIZE as PI_SIZE
 except Exception:
