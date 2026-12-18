@@ -7728,8 +7728,8 @@ class ControlPanel(QWidget):
                     self.arm_knob_combo.addItem(_label, _key)
             except Exception:
                 self.arm_knob_combo.addItem(
-                    "搜尋 pi mix 0.75 → 1.0",
-                    "search_pi_mix_1")
+                    "搜尋覆蓋率 ×2（2% → 4%）",
+                    "search_coverage_x2")
             arm_row.addWidget(_compact(
                 self._cap_combo_min_width(self.arm_knob_combo),
                 320))
@@ -10453,7 +10453,7 @@ class ControlPanel(QWidget):
             data = combo.currentData()
             if data:
                 return str(data)
-        return "search_pi_mix_1"
+        return "search_coverage_x2"
 
     def _refresh_arm_snapshot_combo(self):
         combo = getattr(self, "arm_snapshot_combo", None)

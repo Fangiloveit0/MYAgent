@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """標籤品質第一刀：搜尋 pi mix 旋鈕 SV_SEARCH_PI_MIX。
 
-A 臂未設 env 維持 0.75（行為不變）；B 臂旋鈕設 1.0，
+Step347 併主線後預設 1.0（兩臂一致）；B 臂回退旋鈕設 0.75，
 標籤＝pi'（刪雙重 prior 錨定）。壞值回退預設、夾 [0,1]。
 """
 import os
@@ -33,15 +33,16 @@ def _mix_in_subprocess(env_value):
 
 
 class TestPiMixKnob(unittest.TestCase):
-    def test_default_mix_unchanged(self):
-        self.assertEqual(_mix_in_subprocess(None), 0.75)
+    def test_default_mix_is_one(self):
+        # Step347：判讀 +4.5/-1.5pp 灰區，Nai 拍板併主線。
+        self.assertEqual(_mix_in_subprocess(None), 1.0)
 
     def test_env_mix_one(self):
         self.assertEqual(_mix_in_subprocess("1.0"), 1.0)
 
     def test_bad_env_falls_back(self):
         for bad in ("abc", "nan", "inf", "-inf", ""):
-            self.assertEqual(_mix_in_subprocess(bad), 0.75, bad)
+            self.assertEqual(_mix_in_subprocess(bad), 1.0, bad)
 
     def test_env_clamped(self):
         self.assertEqual(_mix_in_subprocess("2.5"), 1.0)
@@ -66,14 +67,15 @@ class TestPiMixKnob(unittest.TestCase):
 
     def test_knob_option_env_mapping(self):
         from parallel_arms import KNOB_OPTIONS, knob_by_key
-        knob = knob_by_key("search_pi_mix_1")
+        knob = knob_by_key("search_pi_mix_075")
         self.assertIsNotNone(knob)
-        self.assertEqual(knob["env"], {"SV_SEARCH_PI_MIX": "1.0"})
-        # Step342 職業身分併主線後 pi mix 升下拉首選；
-        # 覆蓋率 ×2 排第二，職業身分回退對照排第三。
-        self.assertEqual(KNOB_OPTIONS[0][0], "search_pi_mix_1")
-        self.assertEqual(KNOB_OPTIONS[1][0],
+        self.assertEqual(knob["env"], {"SV_SEARCH_PI_MIX": "0.75"})
+        # Step347 pi mix 併主線後覆蓋率 ×2 升下拉首選；
+        # pi mix 回退對照排第二，職業身分回退對照排第三。
+        self.assertEqual(KNOB_OPTIONS[0][0],
                          "search_coverage_x2")
+        self.assertEqual(KNOB_OPTIONS[1][0],
+                         "search_pi_mix_075")
         self.assertEqual(KNOB_OPTIONS[2][0],
                          "class_identity_off")
 
@@ -97,13 +99,13 @@ class TestPiMixKnob(unittest.TestCase):
                     "w", encoding="utf-8") as f:
                 json.dump({"total_steps": 60304}, f)
             result = create_arm_b(base_dir=tmp,
-                                  knob_key="search_pi_mix_1")
+                                  knob_key="search_pi_mix_075")
             self.assertTrue(result["ok"], result)
             manifest = load_manifest(tmp)
             self.assertEqual(manifest["env"],
-                             {"SV_SEARCH_PI_MIX": "1.0"})
+                             {"SV_SEARCH_PI_MIX": "0.75"})
             _cmd, env = build_arm_b_command(base_dir=tmp)
-            self.assertEqual(env["SV_SEARCH_PI_MIX"], "1.0")
+            self.assertEqual(env["SV_SEARCH_PI_MIX"], "0.75")
 
     def test_monitor_shows_mix(self):
         from shared_model import format_search_distill_monitor

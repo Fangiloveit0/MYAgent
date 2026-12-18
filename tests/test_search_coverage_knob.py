@@ -85,9 +85,11 @@ class TestCoverageKnob(unittest.TestCase):
         self.assertEqual(knob["env"],
                          {"SV_SEARCH_DISTILL_MULT": "2.0"})
         # 排 pi mix 之後、職業身分回退對照之前
-        self.assertEqual(KNOB_OPTIONS[0][0], "search_pi_mix_1")
-        self.assertEqual(KNOB_OPTIONS[1][0],
+        # Step347：覆蓋率 ×2 升首選，pi mix 回退排第二。
+        self.assertEqual(KNOB_OPTIONS[0][0],
                          "search_coverage_x2")
+        self.assertEqual(KNOB_OPTIONS[1][0],
+                         "search_pi_mix_075")
 
     def test_manifest_and_command_env(self):
         from parallel_arms import (build_arm_b_command, create_arm_b,

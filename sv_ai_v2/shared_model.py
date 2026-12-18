@@ -206,12 +206,24 @@ SEARCH_DISTILL_TREES = 2
 # 標籤品質第一刀（Nai 2026-12-18 核准方向）：pi' 本身已是
 # 對 prior 的 KL 正則改進（Gumbel completed-Q），再以 0.75
 # 混回 training_pi（同一模型 prior）等於雙重 prior 錨定，
-# KL 保留率僅約 57%（估計）。旋鈕 SV_SEARCH_PI_MIX 使 B 臂
-# 可設 1.0（標籤＝pi'，劑量約放大 1.75 倍）；A 臂未設維持
-# 0.75 預設、行為逐字不變。壞值回退 0.75、夾 [0,1]。
+# KL 保留率僅約 57%（估計）。Step347 併主線：pi mix 雙臂
+# 判讀同段 1408 步 B−A 啟發式 +4.5pp／快照 −1.5pp（灰區，
+# 與 128 步 +3.5／−1.5 同向複現），Nai 2026-12-18 21:38
+# 拍板照成效最高併，預設 0.75→1.0（標籤＝pi'，兩臂一致）；
+# 旋鈕 SV_SEARCH_PI_MIX 保留回退對照（B 臂可設 0.75）。
+# 壞值回退 1.0、夾 [0,1]。
 # 僅沙盒搜尋蒸餾標籤；live module_4_brain 不經此常數。
-SEARCH_DISTILL_MIX = _env_float("SV_SEARCH_PI_MIX", 0.75, 0.0, 1.0)
+SEARCH_DISTILL_MIX = _env_float("SV_SEARCH_PI_MIX", 1.0, 0.0, 1.0)
 SEARCH_DISTILL_MIN_TURN = 3
+# 速度第一名（Step347，Nai 2026-12-18 核准判讀後先推）：
+# threat_assessment 診斷抽樣。
+# Step326 起 phi/opp_bonus 不入 target、traj 不存死欄位，
+# 每決策算 threat（多回合被斬曲線 horizon 4-6、逐回合
+# 超幾何）只為 metrics 平均。改系統性抽樣 1/16 決策算
+# 診斷，平均仍由 opp_lethal_prob_n/opp_bonus_n 正規化；
+# 不抽 RNG、不改 pi/action/樣本/標籤，訓練語意零變更。
+# 回退：改回 1 即逐決策全算（舊行為）。
+DIAG_THREAT_SAMPLE_EVERY = 16
 # 第二波A 弱套搜尋抽樣（Step328 整晚未突破後）：搜尋蒸餾
 # 是非 argmax 發現通道，弱套（增幅/融合）狀態抽樣率提高
 # 至基礎 3 倍，強套相應降低使期望總抽樣率約等於基礎率
@@ -1763,7 +1775,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "search_distill_strong_applied":0,
                "search_distill_strong_ms":0.0,
                "search_distill_by_slug":{},
-               "search_distill_empty_pi":0,
+               "search_distill_empty_pi":0,"diag_threat_n":0,
                "search_distill_failed_by_type":{},
                "fusion_actions":0,"wasteful_fusions_masked":0,"wasteful_evolutions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
@@ -2329,22 +2341,30 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 _prior = game.get(
                     "prior_b" if actor == game["a_player"]
                     else "prior_a")
-                # 線LZ255 Φ快取：同方連續決策時，上一動作
-                # 後的 threat 即本決策前的 threat（狀態未變，
-                # 逐值等價），免每決策算兩次（原佔批次97%）。
-                _pc = game.get("phi_cache")
-                if _pc is not None and _pc[0] == actor \
-                        and _pc[1] == game["steps"]:
-                    _threat = _pc[2]
-                else:
-                    _threat = threat_assessment(
-                        env, actor, _prior)
-                _phi_before = _threat["phi"]
-                metrics["opp_lethal_prob_sum"] += _threat[
-                    "opp_lethal_probability"]
-                metrics["opp_lethal_curve_sum"] += _threat.get(
-                    "opp_lethal_probability_horizon", 0.0)
-                metrics["opp_lethal_prob_n"] += 1
+                # Step347：診斷抽樣（見 DIAG_THREAT_SAMPLE_EVERY）
+                _diag = (
+                    (game["steps"] + game["index"])
+                    % DIAG_THREAT_SAMPLE_EVERY == 0)
+                game["_diag_sample"] = _diag
+                _phi_before = None
+                if _diag:
+                    # 線LZ255 Φ快取：同方連續決策時，上一動作
+                    # 後的 threat 即本決策前的 threat（狀態未變，
+                    # 逐值等價），免每決策算兩次（原佔批次97%）。
+                    _pc = game.get("phi_cache")
+                    if _pc is not None and _pc[0] == actor \
+                            and _pc[1] == game["steps"]:
+                        _threat = _pc[2]
+                    else:
+                        _threat = threat_assessment(
+                            env, actor, _prior)
+                    _phi_before = _threat["phi"]
+                    metrics["opp_lethal_prob_sum"] += _threat[
+                        "opp_lethal_probability"]
+                    metrics["opp_lethal_curve_sum"] += _threat.get(
+                        "opp_lethal_probability_horizon", 0.0)
+                    metrics["opp_lethal_prob_n"] += 1
+                    metrics["diag_threat_n"] += 1
                 _fassess = fusion_action_assessment(
                     env, actor, action)
                 if _fassess:
@@ -2414,10 +2434,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     - _agg_after.get("opp_hp", 0))
                 if replay is not None:
                     append_step(action, label)
-            if collect_training:
+            if collect_training and game.get("_diag_sample"):
                 # 診斷續算：更新 Φ快取並累計 opp_bonus
                 # metrics；不寫入 traj（Batch B 死欄位移除，
                 # 原 bonus 插入 index10 使 fusion 漂移至 11）。
+                # Step347：僅抽樣決策續算（_phi_before 非 None）。
                 from opponent_model import (strategic_bonus,
                                             threat_assessment)
                 _threat_after = threat_assessment(
@@ -2552,6 +2573,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "osfp_historical_decisions": metrics.get(
                "osfp_historical_decisions", 0),
            "osfp_pool_size": len(_opp_evals),
+           "diag_threat_n": metrics.get("diag_threat_n",0),
            "value_mix_applied": metrics.get("value_mix_applied",0),
            "value_mix_root_abs_avg": (
                round(metrics.get("value_mix_root_abs_sum",0.0)

@@ -30,15 +30,15 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
-    # Step342：職業身分已併主線（預設啟用、dropout 0.2，
-    # 兩臂一致），標籤品質第一刀 pi mix 升首選；A 臂未設
-    # env 維持 mix 0.75，判讀同段步數、buffer 兩臂隔離。
-    ("search_pi_mix_1", "搜尋 pi mix 0.75 → 1.0",
-     {"SV_SEARCH_PI_MIX": "1.0"}),
-    # 標籤覆蓋率（pi mix 判讀後接；mix 設定兩臂一致，
-    # 本旋鈕只改抽樣倍率，弱:強比例不變、MAX 不變）。
+    # Step347：pi mix 1.0 已併主線為預設（判讀 +4.5/−1.5pp
+    # 灰區，Nai 拍板併），標籤覆蓋率升首選；mix 兩臂一致
+    # 1.0，本旋鈕只改抽樣倍率，弱:強比例不變、MAX 不變。
+    # 啟用兩臂 buffer 同步隔離（舊標籤混入會污染對照）。
     ("search_coverage_x2", "搜尋覆蓋率 ×2（2% → 4%）",
      {"SV_SEARCH_DISTILL_MULT": "2.0"}),
+    # pi mix 回退對照（併主線後保留量測/回退路徑）。
+    ("search_pi_mix_075", "搜尋 pi mix 1.0 → 0.75（回退對照）",
+     {"SV_SEARCH_PI_MIX": "0.75"}),
     # 職業身分回退對照（併主線後保留量測/回退路徑）。
     ("class_identity_off", "職業身分 1 → 0（回退對照）",
      {"SV_CLASS_IDENTITY": "0", "SV_CLASS_DROPOUT": "0"}),
@@ -98,7 +98,7 @@ def load_manifest(base_dir=None):
         return None
 
 
-def create_arm_b(base_dir=None, knob_key="search_pi_mix_1",
+def create_arm_b(base_dir=None, knob_key="search_coverage_x2",
                  weights_path=None, now=None) -> dict:
     """建立 B 臂：複製選定模型與沙盒狀態，buffer 從空。
 
