@@ -69,10 +69,12 @@ class TestPiMixKnob(unittest.TestCase):
         knob = knob_by_key("search_pi_mix_1")
         self.assertIsNotNone(knob)
         self.assertEqual(knob["env"], {"SV_SEARCH_PI_MIX": "1.0"})
-        # Step342 職業身分併主線後 pi mix 升下拉首選，
-        # 職業身分改回退對照排第二。
+        # Step342 職業身分併主線後 pi mix 升下拉首選；
+        # 覆蓋率 ×2 排第二，職業身分回退對照排第三。
         self.assertEqual(KNOB_OPTIONS[0][0], "search_pi_mix_1")
         self.assertEqual(KNOB_OPTIONS[1][0],
+                         "search_coverage_x2")
+        self.assertEqual(KNOB_OPTIONS[2][0],
                          "class_identity_off")
 
     def test_manifest_and_command_env(self):

@@ -188,7 +188,18 @@ KL_ANCHOR_COEF = 0.01
 # visit分布蒸餾進pi並執行搜尋動作（搜尋改進進樣本，
 # 補AWR正權重永不反向學習的缺陷）。抽樣率0.5%、
 # 每輪上限128次、2樹x24 sims，成本以metrics明示。
-SEARCH_DISTILL_RATE = 0.02  # Step326：搜尋當主老師
+SEARCH_DISTILL_BASE_RATE = 0.02  # Step326：搜尋當主老師
+# 標籤覆蓋率旋鈕（Nai 2026-12-18 核准先準備，pi mix 判讀
+# 後接）：SV_SEARCH_DISTILL_MULT 使基礎率等比例縮放，
+# B 臂設 2.0 時 2%→4%。search_distill_rates 對 base 齊次
+# （弱 3 倍、預算份額封頂 85%、強下限 25% 皆為比例），
+# 故弱/強率同步翻倍、弱:強比例不變；MAX 維持 256
+# （實測 queries 53-75/block，翻倍估 106-150 仍不撞）。
+# A 臂未設維持 1.0、行為逐字不變；壞值回退 1.0、夾
+# [0.25,4]。僅沙盒蒸餾抽樣，live 不經此常數。
+SEARCH_DISTILL_MULT = _env_float(
+    "SV_SEARCH_DISTILL_MULT", 1.0, 0.25, 4.0)
+SEARCH_DISTILL_RATE = SEARCH_DISTILL_BASE_RATE * SEARCH_DISTILL_MULT
 SEARCH_DISTILL_MAX = 256
 SEARCH_DISTILL_SIMS = 24
 SEARCH_DISTILL_TREES = 2
@@ -294,6 +305,8 @@ def format_search_distill_monitor(metrics):
         f"弱率={m.get('search_distill_weak_rate')}"
         f"強率={m.get('search_distill_strong_rate')},"
         f"mix={m.get('search_distill_mix')},"
+        f"mult={m.get('search_distill_mult')}"
+        f"基率={m.get('search_distill_rate')},"
         f"標籤前4={top_s},{fail_s})")
 
 
@@ -2491,6 +2504,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                metrics.get("teacher_general_queries", 0)),
            "search_distill_queries": metrics.get("search_distill_queries",0),
            "search_distill_mix": SEARCH_DISTILL_MIX,
+           "search_distill_mult": SEARCH_DISTILL_MULT,
+           "search_distill_rate": round(SEARCH_DISTILL_RATE, 4),
            "search_distill_applied": metrics.get("search_distill_applied",0),
            "search_distill_changed": metrics.get("search_distill_changed",0),
            "search_distill_failed": metrics.get("search_distill_failed",0),
