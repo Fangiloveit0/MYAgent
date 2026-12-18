@@ -615,7 +615,7 @@ def outcome_aux_target(winner, side) -> float:
 def outcome_aux_label_from_target(target) -> float:
     """由 buffer value target 推輔助標籤（schema 不變）。
 
-    value_target 勝局約 +1、敗/和局約 -1（含 shaping 小量），
+    training target 勝局 +1、敗/和局 -1（outcome-only），
     以 0 為界：>0 勝、<=0 敗/和。舊 buffer 亦可直接用。
     """
     return 1.0 if _finite(target) > 0 else 0.0

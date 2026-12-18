@@ -29,16 +29,17 @@ class TestF28(unittest.TestCase):
             r.board_value_of([[Bad(), good], []], [[], []], 0), 5.0)
 
     def test_invalid_player_no_shaping_fabrication(self):
-        # 原 player=2 仍加 explicit shaping，target 被抬高
-        self.assertEqual(r.value_target(0, 2, 0.25, 10), r.DRAW_REWARD)
+        # 無效視角訓練 target 不捏造（Step326 outcome-only）
         self.assertEqual(
-            r.value_target(0, "0", 0.25, 10, pass_penalty=0.02),
-            r.DRAW_REWARD)
+            r.training_value_target(0, 2), r.DRAW_REWARD)
+        self.assertEqual(
+            r.training_value_target(0, "0"), r.DRAW_REWARD)
         bd = r.reward_breakdown(0, 2, [20, 0], [0, 0], 10, shaping=0.25)
         self.assertEqual(bd["shaping"], 0.0)
         self.assertEqual(bd["raw"], r.DRAW_REWARD)
-        # 合法視角和局 shaping 照常
-        self.assertGreater(r.value_target(None, 0, 0.25, 0), r.DRAW_REWARD)
+        # 合法視角和局訓練 target = -1
+        self.assertEqual(
+            r.training_value_target(None, 0), r.DRAW_REWARD)
 
     def test_extreme_finite_diff_saturates_not_zero(self):
         # 原 1e308-(-1e308) 溢位 inf 使 shaping 歸 0 反轉語意

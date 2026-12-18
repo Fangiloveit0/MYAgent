@@ -20,15 +20,10 @@ class TestKJ255(unittest.TestCase):
         self.assertIn("和-1", rs.REWARD_MECHANISM_HINT)
 
     def test_draw_target_clamped_with_efficiency(self):
-        # 回合60拖延扣 -0.05，raw -1.05 clamp -1
-        self.assertEqual(rs.value_target(-1, 0, 0.0, 60), -1.0)
-        # 正 shaping 也救不回敗局最好
-        self.assertLess(rs.value_target(-1, 0, 0.25, 60),
-                        rs.value_target(1, 0, 0.25, 60))
-        for turn in (1, 20, 40, 60):
-            t = rs.value_target(-1, 0, 0.25, turn)
-            self.assertGreaterEqual(t, -1.0)
-            self.assertLessEqual(t, 1.0)
+        # outcome-only：和局 target 恆 -1，不含拖延/shaping
+        self.assertEqual(rs.training_value_target(-1, 0), -1.0)
+        self.assertEqual(rs.training_value_target(-1, 0),
+                         rs.training_value_target(1, 0))
 
     def test_stats_draw_not_loss(self):
         stats = rs.empty_reward_stats()

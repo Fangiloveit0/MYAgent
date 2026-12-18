@@ -60,11 +60,10 @@ class T(unittest.TestCase):
     def test_reward_aggression_pass_penalty(self):
         self.assertEqual(rs.HP_SHAPING_WEIGHT,0.15)
         self.assertEqual(rs.BOARD_SHAPING_WEIGHT,0.10)
-        self.assertLess(rs.value_target(0,0,-0.2,10,pass_penalty=0.05),
-                        rs.value_target(0,0,-0.2,10))
-        # 不翻轉勝負
-        self.assertGreater(rs.value_target(0,0,-0.25,40,pass_penalty=0.2),
-                           rs.value_target(-1,0,0.25,1))
+        # Step326 訓練 target outcome-only，shaping/空過
+        # 懲罰僅診斷、不入 target
+        self.assertEqual(rs.training_value_target(0,0),1.0)
+        self.assertEqual(rs.training_value_target(-1,0),-1.0)
 
     def test_param_update_numpy(self):
         # 無torch環境以numpy梯度步驗證更新機制量級(lr=1e-3,Adam式)

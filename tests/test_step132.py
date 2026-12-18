@@ -16,12 +16,11 @@ class T(unittest.TestCase):
     def test_draw_penalty_both(self):
         self.assertEqual(rs.outcome_reward(-1, 0), -1.0)
         self.assertEqual(rs.outcome_reward(-1, 1), -1.0)
-        # 和局等同敗局+拖延扣分，最好仍低於敗局最好（KJ255）
-        draw_best = rs.value_target(-1, 0, 0.15, 1)
-        win_worst = rs.value_target(0, 0, -0.15, 40)
-        loss_best = rs.value_target(1, 0, 0.15, 40)
-        self.assertLess(draw_best, win_worst)
-        self.assertLess(draw_best, loss_best)
+        # Step326 訓練 target outcome-only：和局等同敗局 -1
+        self.assertEqual(rs.training_value_target(-1, 0), -1.0)
+        self.assertEqual(rs.training_value_target(1, 0), -1.0)
+        self.assertLess(rs.training_value_target(-1, 0),
+                        rs.training_value_target(0, 0))
         # 統計仍計和局不計敗
         stats = rs.empty_reward_stats()
         rs.update_reward_stats(stats, {

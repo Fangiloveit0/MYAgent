@@ -17,7 +17,6 @@ from module_2_simulator import SVHeadlessEnv, Follower  # noqa
 from lethal import (assess_two_turn_action, estimate_opponent_heal,
                     find_lethal_line, lethal_estimate,
                     maybe_lethal_line, two_turn_lethal_plan)
-from reward_system import value_target
 
 
 def _fol(name, atk, hp, kw=(), cost=2):
@@ -134,24 +133,13 @@ class TestImmediateLethal(unittest.TestCase):
         from module_1_database import CardDatabase
         db = CardDatabase.__new__(CardDatabase)
         g, hand, my_b, opp_b = e.encode_structured_state(db)
-        self.assertEqual(g.shape, (32,))
+        self.assertEqual(g.shape, (47,))  # Step340 GLOBAL 47
         self.assertEqual(my_b.shape, (5, 24))
         self.assertGreaterEqual(float(my_b[0, 16]), 1.0)
         self.assertGreaterEqual(float(my_b[0, 17]), 0.0)
         # 敵方場攻威脅 10+進化 對我血20
         self.assertGreater(float(opp_b[0, 16]), 0.4)
         self.assertLess(float(opp_b[0, 17]), 0.0)
-
-    def test_reward_lethal_adjust(self):
-        base = value_target(0, 0, 0.0, 10)
-        bonus = value_target(0, 0, 0.0, 10, lethal_adjust=0.10)
-        # 錯過斬殺後仍贏：target 明顯低於把握斬殺勝局
-        miss = value_target(0, 0, 0.0, 10, lethal_adjust=-0.15)
-        self.assertGreaterEqual(bonus, base)
-        self.assertLess(miss, base)
-        # 夾上限不翻轉
-        self.assertLessEqual(
-            value_target(1, 0, 0.0, 10, lethal_adjust=99), 1.0)
 
     def test_greedy_policy_picks_lethal(self):
         from shared_model import make_model_greedy_policy

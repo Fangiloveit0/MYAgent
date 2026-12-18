@@ -21,22 +21,12 @@ class TestF25(unittest.TestCase):
         self.assertEqual(r.board_shaping([0, "20"], 0), 0.0)
         self.assertAlmostEqual(r.hp_shaping([20, 0], 0), 0.15)
 
-    def test_string_bool_target_inputs_no_fabrication(self):
-        base = r.value_target(None, 0, 0, 20)
-        # 原 shaping="0.2"/True 抬高 target、pass="0.02"/True 扣分
-        self.assertEqual(r.value_target(None, 0, "0.2", 20), base)
-        self.assertEqual(r.value_target(None, 0, True, 20), base)
-        self.assertEqual(
-            r.value_target(None, 0, 0, 20, pass_penalty="0.02"), base)
-        self.assertEqual(
-            r.value_target(None, 0, 0, 20, pass_penalty=True), base)
-        self.assertEqual(
-            r.reward_breakdown(None, 0, [10, 10], [0, 0], 20,
-                               shaping="0.2")["shaping"], 0.0)
-        self.assertEqual(r.potential_shaping("0", "0.2"), 0.0)
-        self.assertEqual(r.turn_efficiency(0, 0, "1"), 0.0)
-        self.assertEqual(r.turn_efficiency(0, 0, True), 0.0)
-        self.assertGreater(r.turn_efficiency(0, 0, 1), 0.0)
+    def test_outcome_only_target(self):
+        # Batch B：舊 value_target/potential_shaping 已刪
+        self.assertEqual(r.training_value_target(None, 0), -1.0)
+        self.assertEqual(r.training_value_target(0, 0), 1.0)
+        self.assertFalse(hasattr(r, "value_target"))
+        self.assertFalse(hasattr(r, "potential_shaping"))
 
     def test_shaping_scale_corrupt_steps(self):
         # 原 "50000" 解析、inf 直接全衰減 0.1

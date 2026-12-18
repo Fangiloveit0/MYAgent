@@ -4,7 +4,7 @@
 沙盒（shared_model）、一般訓練（module_4_brain）、
 針對性訓練（parallel_training）與 MCTS 終局值
 （module_4_brain outcome_reward）皆走 reward_system
-單一來源，三路 value_target 一致為 -1 基準。
+單一來源，三路 training_value_target 一致為 -1 基準。
 """
 import os, sys, unittest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -30,14 +30,11 @@ class TestKH255(unittest.TestCase):
         self.assertIn("和-1", rs.REWARD_MECHANISM_HINT)
 
     def test_value_target_draw_near_loss(self):
-        # 無 shaping、回合 60：-1 - 0.05 clamp 至 -1
-        self.assertAlmostEqual(rs.value_target(-1, 0, 0.0, 60), -1.0)
-        self.assertAlmostEqual(rs.value_target(-1, 1, 0.0, 60), -1.0)
-        # 和局最好低於敗局最好（拖延扣分）、和局最差 clamp -1
-        self.assertLess(rs.value_target(-1, 0, 0.15, 40),
-                        rs.value_target(1, 0, 0.15, 40))
-        self.assertLess(rs.value_target(-1, 0, -0.15, 40),
-                        rs.value_target(1, 0, 0.15, 40))
+        # outcome-only：和局 target 恆 -1，等同敗局
+        self.assertEqual(rs.training_value_target(-1, 0), -1.0)
+        self.assertEqual(rs.training_value_target(-1, 1), -1.0)
+        self.assertEqual(rs.training_value_target(-1, 0),
+                         rs.training_value_target(1, 0))
 
     def test_stats_classify_draw_not_loss(self):
         stats = rs.empty_reward_stats()
@@ -48,11 +45,11 @@ class TestKH255(unittest.TestCase):
         self.assertEqual(stats["main"]["losses"], 0)
 
     def test_all_training_paths_share_reward_system(self):
-        # 沙盒 / 一般 / 針對性三路皆呼叫同一 value_target，
+        # 沙盒 / 一般 / 針對性三路皆呼叫同一 training_value_target，
         # MCTS 終局值走 outcome_reward，無硬編碼 -0.3 殘留
-        self.assertIn("value_target(env.winner", _src("shared_model.py"))
-        self.assertIn("value_target(env.winner", _src("module_4_brain.py"))
-        self.assertIn("value_target(env.winner",
+        self.assertIn("training_value_target(", _src("shared_model.py"))
+        self.assertIn("training_value_target(", _src("module_4_brain.py"))
+        self.assertIn("training_value_target(",
                       _src("parallel_training.py"))
         self.assertIn("outcome_reward(sim.winner",
                       _src("module_4_brain.py"))

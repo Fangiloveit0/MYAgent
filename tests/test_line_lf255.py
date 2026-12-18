@@ -14,7 +14,7 @@ _p.Field = lambda *a, **k: None; sys.modules.setdefault("pydantic", _p)
 import numpy as np  # noqa: E402
 from module_2_simulator import Follower, SVHeadlessEnv  # noqa: E402
 import opponent_model as om  # noqa: E402
-from reward_system import value_target  # noqa: E402
+from reward_system import training_value_target  # noqa: E402
 
 
 def _card(cid, name, cost=2, atk=2, hp=2, branches=None, kw=None,
@@ -194,17 +194,10 @@ class RewardTest(unittest.TestCase):
                                om.OPP_MODEL_BONUS_CAP)
         self.assertAlmostEqual(om.strategic_bonus(1, -1),
                                -om.OPP_MODEL_BONUS_CAP)
-        # 勝局最差 shaping/效率/戰略全扣仍 > 敗局最好全加
-        worst_win = value_target(0, 0, -0.25, 1,
-                                 strategic_bonus=-99)
-        best_loss = value_target(1, 0, 0.25, 1,
-                                 strategic_bonus=99)
-        self.assertGreater(worst_win, best_loss)
-        self.assertGreater(worst_win, 0.5)
-        # 預設 bonus=0 與舊行為一致
-        self.assertEqual(value_target(0, 0, 0.1, 8),
-                         value_target(0, 0, 0.1, 8,
-                                      strategic_bonus=0.0))
+        # Step326 訓練 target outcome-only：戰略 bonus
+        # 僅診斷監控，不入 target、不翻勝負
+        self.assertEqual(training_value_target(0, 0), 1.0)
+        self.assertEqual(training_value_target(1, 0), -1.0)
 
 
 class IntegrationTest(unittest.TestCase):

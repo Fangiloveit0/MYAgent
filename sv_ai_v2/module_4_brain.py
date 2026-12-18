@@ -29,8 +29,6 @@ from reward_system import (SHAPING_CAP, empty_reward_stats,
                            episode_rewards, format_reward_summary,
                            outcome_reward, reward_stats_summary,
                            state_shaping, update_reward_stats,
-                           aggression_reward,
-                           aggression_snapshot, fusion_adjust_for_action,
                            training_value_target)
 
 
@@ -423,8 +421,7 @@ FPU_REDUCTION = 0.2
 # 採 mctx 未正規化 Q 的 0.1（論文正規化 Q 用 1.0 過銳，
 # 本專案 Q 含決定化抽樣噪聲，取保守值）。Step321
 # Nai 核准第一波：訓練/沙盒搜尋路徑啟用，live 不變。
-from alphazero_search import (  # noqa: E402
-    GUMBEL_C_SCALE, GUMBEL_C_VISIT, gumbel_improved_policy)
+from alphazero_search import gumbel_improved_policy  # noqa: E402
 # 梯度裁剪：全域範數上限 1.0（AdamW + 雙頭 loss 的慣例值），
 # 防 value 目標跳變/稀有局面造成單步梯度爆炸；正常梯度
 # 範數遠小於 1 時不介入。<=0 停用。
@@ -653,8 +650,6 @@ def unvisited_q(parent_q: float,
     if math.isnan(fpu_reduction):
         fpu_reduction = FPU_REDUCTION
     return float(max(-1.0, min(1.0, parent_q - fpu_reduction)))
-
-
 
 
 def gradient_updates_for_episode(
@@ -1887,24 +1882,15 @@ def board_value(env: SVHeadlessEnv, side: int) -> float:
         getattr(env, "amulet_entities", None), side)
 
 def reward_shaping(env: SVHeadlessEnv, player: int) -> float:
-    """狀態 shaping：血量差（±0.10）+場面差（±0.05），夾 ±0.15。
+    """狀態 shaping 診斷值（血量差+場面差）。
 
     Step55 起委派 reward_system.state_shaping（正反方
-    對稱：shaping(player) = -shaping(對手)）；量級與
-    Step3 相同，不翻轉勝負語意。
+    對稱）；Step326 起訓練 target outcome-only，
+    本函式僅保留相容介面／診斷，不入 target。
     """
     return state_shaping(env.hp,
                          [board_value(env, 0), board_value(env, 1)],
                          player)
-
-
-def shaped_return(z: float, env: SVHeadlessEnv, player: int) -> float:
-    """value 訓練目標 = 勝負 z 加 shaping，夾在 [-1, 1]（相容介面）。"""
-    # 線B21：z=NaN 原 clamp 成 +1（勝局目標污染）
-    _z = float(z) if isinstance(z, (int, float)) \
-        and math.isfinite(z) else 0.0
-    return float(max(-1.0, min(1.0,
-                               _z + reward_shaping(env, player))))
 
 
 def episode_reward(env: SVHeadlessEnv) -> dict:
@@ -3507,24 +3493,8 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 # 第一波）：訓練 pi 目標改 improved policy。
                 gumbel_target=True)
             step_idx = len(traj)
-            # 線LD255 進攻性獎勵：行動前快照+有意義動作
-            # 判定，step 後算逐動作 credit（與沙盒同公式）。
             _actor = env.active
-            _agg_before = aggression_snapshot(env, _actor)
-            try:
-                _mask = env.get_legal_mask()
-                _meaningful = bool(any(
-                    _mask[i] > 0 for i in range(len(_mask))
-                    if i != 158 and i < 165))
-            except Exception:
-                _meaningful = False
             _state_tuple = env.encode_structured_state(db)
-            _shaping = reward_shaping(env, _actor)
-            # 線LF255：動作前戰略勢能 Φ（公開資訊+對手牌型
-            # 先驗 d0/d1 組成，不讀對手手牌身分）
-            from opponent_model import strategic_potential
-            _prior = d1 if env.active == 0 else d0
-            _phi_before = strategic_potential(env, env.active, _prior)
             # Step41A 溫度退火：前期依 pi 採樣探索、後期近
             # argmax（見 temperature_for_step）
             tau = temperature_for_step(
@@ -3532,6 +3502,7 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 tau_init=tau_init, tau_final=tau_final)
             # 線ME255：pi 目標與採樣同步遮罩漏打臉結束。
             try:
+                _mask = env.get_legal_mask()
                 if any(_mask[127 + _i * 6] > 0
                        for _i in range(5)):
                     pi = np.array(pi, copy=True)
@@ -3541,27 +3512,15 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
             except Exception:
                 pass
             _action = sample_action_from_pi(pi, tau)
-            _fusion_adj = fusion_adjust_for_action(
-                env, _actor, _action)
             if not env.step(_action):
-                _agg = aggression_reward(
-                    _agg_before, _agg_before, 158,
-                    meaningful=_meaningful)
                 if not env.step(158):
-                    traj.append((_state_tuple, pi, _actor,
-                                 _shaping, _agg, 0.0, 0.0))
+                    traj.append((_state_tuple, pi, _actor))
                     break
-            else:
-                _agg = aggression_reward(
-                    _agg_before,
-                    aggression_snapshot(env, _actor), _action,
-                    meaningful=_meaningful)
-            from opponent_model import (strategic_bonus,
-                                        strategic_potential)
-            _bonus = strategic_bonus(
-                _phi_before, strategic_potential(env, _actor, _prior))
-            traj.append((_state_tuple, pi, _actor,
-                         _shaping, _agg, _bonus, _fusion_adj))
+            # 第一層 Batch B：traj 只存訓練用欄位
+            # (state, pi, player)；shaping/agg/bonus/
+            # fusion 死欄位與每步 phi 計算已移除
+            # （target Step326 起 outcome-only）。
+            traj.append((_state_tuple, pi, _actor))
             # episode 內心跳：CPU 單局可能很久，每 15 秒報一次步數
             now = time.monotonic()
             if now - last_heartbeat >= 15.0:
@@ -3575,16 +3534,13 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
         samples = []
         skipped_opponent = 0
         for _entry in traj:
-            state_tuple, pi, player, shaping = _entry[:4]
-            _agg = _entry[4] if len(_entry) > 4 else 0.0
-            _bonus = _entry[5] if len(_entry) > 5 else 0.0
-            _fusion_adj = _entry[6] if len(_entry) > 6 else 0.0
+            state_tuple, pi, player = _entry
             # Step54：歷史局凍結對手樣本不訓練（舊策略 pi）
             if main_side is not None and player != main_side:
                 skipped_opponent += 1
                 continue
-            # Step55：零和獎勵 target（勝+1/敗-1/和0 +
-            # shaping + 回合效率，正反方對稱）
+            # Step326：訓練 target outcome-only
+            # （勝+1/敗-1/和-1），shaping 僅診斷。
             target = training_value_target(env.winner, player)
             samples.append((state_tuple, pi, target))
         return {"episode": ep, "i0": i0, "i1": i1,

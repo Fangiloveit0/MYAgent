@@ -100,30 +100,13 @@ class TestAggressionReward(unittest.TestCase):
         self.assertEqual(
             r.aggression_reward(_snap(), _snap(), True), 0.0)
 
-    def test_value_target_not_flip_outcome(self):
-        # 勝局最差（shaping -0.25、空過懲罰、進攻 -0.10）
-        win_worst = r.value_target(0, 0, -0.25, 30,
-                                   pass_penalty=r.PASS_PENALTY,
-                                   aggression=r.AGGRESSION_FLOOR)
-        # 敗局最好（shaping +0.25、進攻 +0.15）
-        loss_best = r.value_target(0, 1, 0.25, 30,
-                                   aggression=r.AGGRESSION_CAP)
-        self.assertGreater(win_worst, 0.6)
-        self.assertLessEqual(loss_best, -0.6)
-        self.assertGreater(win_worst, loss_best)
-        # 和局基礎 -1 不變，進攻獎勵不使和局優於勝局
-        draw_best = r.value_target(-1, 0, 0.25, 10,
-                                   aggression=r.AGGRESSION_CAP)
-        self.assertLess(draw_best, win_worst)
+    def test_training_target_outcome_only(self):
+        # Step326：進攻/shaping 僅診斷，訓練 target
+        # 只留勝負（勝 +1、敗/和 -1）
+        self.assertEqual(r.training_value_target(0, 0), 1.0)
+        self.assertEqual(r.training_value_target(0, 1), -1.0)
+        self.assertEqual(r.training_value_target(-1, 0), -1.0)
         self.assertEqual(r.DRAW_REWARD, -1.0)
-        # 進攻獎勵單調：同局面進攻動作 target 較高
-        self.assertGreater(
-            r.value_target(0, 0, 0.0, 10, aggression=0.07),
-            r.value_target(0, 0, 0.0, 10, aggression=-0.06))
-        # 壞值不捏造
-        self.assertEqual(
-            r.value_target(0, 0, 0.0, 10, aggression="0.15"),
-            r.value_target(0, 0, 0.0, 10))
 
     def test_snapshot_from_env_like(self):
         class F:
@@ -157,13 +140,20 @@ class TestAggressionReward(unittest.TestCase):
         self.assertIn("進攻性", r.REWARD_MECHANISM_HINT)
 
     def test_three_paths_wired(self):
+        # Step326/Batch B：三路訓練 target outcome-only；
+        # 進攻獎勵僅沙盒 shared_model 診斷 metrics 保留，
+        # brain/parallel 不再每步計算存 traj 後丟棄
         root = os.path.join(os.path.dirname(__file__), "..", "sv_ai_v2")
         for name in ("shared_model.py", "module_4_brain.py",
                      "parallel_training.py"):
             src = open(os.path.join(root, name),
                        encoding="utf-8").read()
-            self.assertIn("aggression_reward", src, name)
-            self.assertIn("aggression=_agg", src, name)
+            self.assertIn(
+                "training_value_target(",
+                src, name)
+        src = open(os.path.join(root, "shared_model.py"),
+                   encoding="utf-8").read()
+        self.assertIn("aggression_reward", src)
         # Step130 針對性代碼本體未動
         src = open(os.path.join(root, "targeted_training.py"),
                    encoding="utf-8").read()
