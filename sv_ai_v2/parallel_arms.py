@@ -30,13 +30,17 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
-    # FPU root0（Nai 2026-12-19 核准）：合成翻轉 5-14%、
-    # distinct +40%，首選 B 臂；覆蓋率 ×2 已回退不首選。
-    ("fpu_root0", "FPU root0（root 不扣分）",
+    # 探索溫度（Nai 2026-12-19 核准）：entropy 0.16 真銳化、
+    # 實際偏離 argmax 僅約 1.6-2.8%，0.5→1.0 首選 B 臂。
+    ("explore_temp_1", "探索溫度 0.5 → 1.0",
+     {"SV_EXPLORE_TEMPERATURE": "1.0"}),
+    ("none", "無改動（同設定對照，量噪音）", {}),
+    # FPU root0 已判無效（512 步複合 -0.75pp、直接對打
+    # 50.5%），保留複現路徑排後，勿再首選。
+    ("fpu_root0", "FPU root0（root 不扣分，已判無效）",
      {"SV_FPU_MODE": "root0"}),
     ("fpu_sqrt", "FPU sqrt（扣分隨已探索質量）",
      {"SV_FPU_MODE": "sqrt"}),
-    ("none", "無改動（同設定對照，量噪音）", {}),
     # 覆蓋率 ×2 保留量測/複現路徑（已判讀回退，勿再首選）。
     ("search_coverage_x2", "搜尋覆蓋率 ×2（2% → 4%，已回退）",
      {"SV_SEARCH_DISTILL_MULT": "2.0"}),
@@ -718,9 +722,16 @@ def head_to_head_stats(outcomes, deck_names=None,
                    for name, rs in sorted(per_deck.items())}
     tokens = [str(t).strip() for t in (weak_tokens or [])
               if str(t).strip()]
+    # Step352：顯示名 "Amulet Havencraft" vs slug token
+    # "amulet_havencraft" 子字串永不命中；兩邊正規化
+    # （小寫、空白/連字號→底線）再比。
+    def _norm(x):
+        return str(x).strip().lower().replace(
+            " ", "_").replace("-", "_")
+    norm_tokens = [_norm(t) for t in tokens]
     weak_rows = [r for r in rows
-                 if any(t in _name(r.get("model_deck"))
-                        for t in tokens)]
+                 if any(t in _norm(_name(r.get("model_deck")))
+                        for t in norm_tokens)]
     return {"total": total, "first": first, "second": second,
             "sweep": sweep, "per_deck": deck_slices,
             "weak": _slice_stats(weak_rows),
