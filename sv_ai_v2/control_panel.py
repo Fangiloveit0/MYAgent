@@ -7729,9 +7729,13 @@ class ControlPanel(QWidget):
             except Exception:
                 self.arm_knob_combo.addItem(
                     "無改動（同設定對照，量噪音）", "none")
+            # B 臂下拉寬度：標籤最長約 24 字，320px+16字
+            # minimum 會截斷（2026-12-19 截圖實測），放寬
+            # 至 480px/30字，popup 同寬完整顯示。
             arm_row.addWidget(_compact(
-                self._cap_combo_min_width(self.arm_knob_combo),
-                320))
+                self._cap_combo_min_width(
+                    self.arm_knob_combo, 30),
+                480))
         self.arm_create_btn = QPushButton("一鍵建立 B 臂")
         self.arm_create_btn.clicked.connect(
             lambda checked=False: self._on_create_arm_b())
