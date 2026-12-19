@@ -74,7 +74,7 @@ class ClassIdentityTest(unittest.TestCase):
         # 身分保留回退對照旋鈕。
         from parallel_arms import KNOB_OPTIONS, knob_by_key
         self.assertEqual(KNOB_OPTIONS[0][0],
-                         "none")
+                         "search_evo_x6")
         self.assertEqual(
             knob_by_key("class_identity_off")["env"],
             {"SV_CLASS_IDENTITY": "0",

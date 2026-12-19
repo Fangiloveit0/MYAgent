@@ -30,11 +30,16 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
+    # 進化決策搜尋覆蓋（Nai 2026-12-19 核准）：進化合法
+    # 局面搜尋抽樣率 x6，資格門不變；eps 判讀後首選。
+    ("search_evo_x6", "進化局面搜尋抽樣 ×6",
+     {"SV_SEARCH_EVO_MULT": "6.0"}),
     # 錯斬第一刀（Nai 2026-12-19 回放錯斬）：斬殺 pi 一熱
     # 使做對時 CE 梯度恆零，eps=0.1 平滑支撐集=合法集。
-    # 預設 0 不變；零牆鐘、零 schema。探索溫度排後保留。
-    ("lethal_pi_eps_01", "斬殺 pi eps 平滑 0 → 0.1",
-     {"SV_LETHAL_PI_EPS": "0.1"}),
+    # Step355 eps 併主線預設 0.1（512步複合+0.5pp、直接
+    # 對打53.0%），保留回退對照。
+    ("lethal_pi_eps_0", "斬殺 pi eps 平滑 0.1 → 0（回退對照）",
+     {"SV_LETHAL_PI_EPS": "0"}),
     # 探索溫度（Nai 2026-12-19 核准）：entropy 0.16 尖峰形，
     # T=1.0 實際偏離僅約 0.5%/微動作屬安慰劑劑量，
     # 首選 0.5→1.5，1.0 保留第二作劑量對照。
