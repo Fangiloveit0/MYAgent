@@ -87,8 +87,8 @@ class TestCoverageKnob(unittest.TestCase):
         # 排 pi mix 之後、職業身分回退對照之前
         # Step347：覆蓋率 ×2 升首選，pi mix 回退排第二。
         self.assertEqual(KNOB_OPTIONS[0][0],
-                         "explore_temp_15")
-        self.assertEqual(KNOB_OPTIONS[5][0],
+                         "lethal_pi_eps_01")
+        self.assertEqual(KNOB_OPTIONS[6][0],
                          "search_coverage_x2")
 
     def test_manifest_and_command_env(self):
@@ -139,7 +139,7 @@ class TestCoverageKnob(unittest.TestCase):
             "search_distill_failed": 0,
             "search_distill_empty_pi": 0,
         })
-        self.assertIn("mult=2.0,fpu=flat,temp=None,基率=0.04", text)
+        self.assertIn("mult=2.0,fpu=flat,temp=None,eps=None,基率=0.04", text)
         self.assertIn("弱率=0.12", text)
 
 

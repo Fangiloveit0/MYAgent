@@ -320,6 +320,7 @@ def format_search_distill_monitor(metrics):
         f"mult={m.get('search_distill_mult')},"
         f"fpu={m.get('search_distill_fpu_mode') or 'flat'},"
         f"temp={m.get('explore_temperature')},"
+        f"eps={m.get('lethal_pi_eps')},"
         f"基率={m.get('search_distill_rate')},"
         f"標籤前4={top_s},{fail_s})")
 
@@ -493,6 +494,40 @@ AWR_W_MAX = 20.0          # 權重封頂防少數樣本主導
 # Step352 探索溫度旋鈕（預設 0.5 不變；B 臂 1.0 驗尾端探索）
 EXPLORE_TEMPERATURE = _env_float(
     "SV_EXPLORE_TEMPERATURE", 0.5, 0.05, 4.0)
+# 錯斬第一刀（Nai 2026-12-19 回放錯斬）：有斬殺線 pi
+# 原一熱首招，loss 支撐集=pi>0∪{act}，做對時支撐單點、
+# CE 梯度恆零（正確斬殺零學習訊號），做錯仍贏時 AWR
+# 反向強化錯誤動作。eps 平滑：pi=(1-eps)一熱+eps 合法
+# 集均勻，支撐集=合法集，做對也有 CE 梯度壓低非斬殺
+# 動作。預設 0=A 臂逐字不變；B 臂首選 0.1。零 schema
+# （pi 形狀/dtype 不變、float16 存 eps/n 不下溢），壞值
+# 回退 0、夾 [0,0.5]。僅沙盒收集標籤；live/回放覆寫
+# 動作不經此常數。
+LETHAL_PI_EPS = _env_float("SV_LETHAL_PI_EPS", 0.0, 0.0, 0.5)
+
+
+def lethal_pi(legal_mask, first_action, eps=None):
+    """有斬殺線 pi 標籤（純函式）：(1-eps)一熱首招 +
+    eps 合法集（mask>0）均勻。eps 預設 LETHAL_PI_EPS，
+    壞值/None 回退常數、夾 [0,0.5]；eps=0 與舊一熱逐字
+    相同（float32）。首招不在合法集（浪費融合遮罩後
+    斬殺覆蓋）仍得 1-eps，支撐集=合法集∪{首招}；
+    合法集空回一熱。和=1。"""
+    mask = np.asarray(legal_mask)
+    pi = np.zeros(len(mask), dtype=np.float64)
+    first = int(first_action)
+    e = LETHAL_PI_EPS if eps is None else _strict_float(eps)
+    if e is None or not math.isfinite(e):
+        e = LETHAL_PI_EPS
+    e = min(0.5, max(0.0, e))
+    legal = mask > 0
+    n = int(legal.sum())
+    if e > 0 and n > 0:
+        pi[legal] = e / n
+        pi[first] += 1.0 - e
+    else:
+        pi[first] = 1.0
+    return pi.astype(np.float32)
 # 線KE255：buffer 抽樣新近加權半衰期（buffer 長度比例）。
 # buffer 依時間序保存（append 保留最新），均勻抽樣使最新
 # 一輪樣本只佔 batch 的 1/8（4096/32768），舊策略/舊牌效
@@ -2083,8 +2118,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 _line = None
             if _line:
                 metrics["lethal_opportunities"] += 1
-                pi = np.zeros_like(pi)
-                pi[_line[0]] = 1.0
+                pi = lethal_pi(mask, _line[0])
                 if game["replay"] is not None:
                     action = _line[0]
                 if collect_training:
@@ -2533,6 +2567,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "search_distill_fpu_mode": (
                os.environ.get("SV_FPU_MODE") or "flat"),
            "explore_temperature": EXPLORE_TEMPERATURE,
+           "lethal_pi_eps": LETHAL_PI_EPS,
            "search_distill_rate": round(SEARCH_DISTILL_RATE, 4),
            "search_distill_applied": metrics.get("search_distill_applied",0),
            "search_distill_changed": metrics.get("search_distill_changed",0),

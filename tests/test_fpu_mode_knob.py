@@ -46,7 +46,7 @@ class FpuModeKnobTest(unittest.TestCase):
 
     def test_knob_options_first_is_explore_temp(self):
         # Step353：root0 已判無效排後，首選探索溫度 1.5。
-        key, _label, env = pa.KNOB_OPTIONS[0]
+        key, _label, env = pa.KNOB_OPTIONS[1]
         self.assertEqual(key, "explore_temp_15")
         self.assertEqual(
             env, {"SV_EXPLORE_TEMPERATURE": "1.5"})
