@@ -16,7 +16,7 @@ class EvoSearchCoverageTest(unittest.TestCase):
         self.assertEqual(shared_model.SEARCH_EVO_MULT, 1.0)
 
     def test_knob_first_option_is_evo_x6(self):
-        key, _label, env = parallel_arms.KNOB_OPTIONS[0]
+        key, _label, env = parallel_arms.KNOB_OPTIONS[1]
         self.assertEqual(key, "search_evo_x6")
         self.assertEqual(env, {"SV_SEARCH_EVO_MULT": "6.0"})
 

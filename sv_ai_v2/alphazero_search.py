@@ -95,6 +95,51 @@ EVAL_CACHE_MAX = 4096
 # Step321 Gumbel completed-Q（Danihelka et al. ICLR 2022）
 GUMBEL_C_VISIT = 50.0
 GUMBEL_C_SCALE = 0.1
+# Step356 Gumbel Sequential Halving（Nai 2026-12-19 核准
+# 最後一刀）：root 分配由 PUCT+Dirichlet 換成
+# Gumbel-top-m 候選＋分階段淘汰。m=8（24 sims 下
+# m=16 第一階段 0.375 sims/候選、保證失效）；兩樹
+# 同候選集（噪聲在 search_policy 層抽一次共享，
+# disjoint 排後不綁同臂）；SH 時 root 關 Dirichlet
+# 避免雙重噪聲。預設關，A 臂逐字不變；壞值回退關。
+# 標籤語意變更：開 B 臂須兩臂 buffer 同步隔離。
+GUMBEL_SH_M = 8
+
+
+def gumbel_sh_enabled():
+    """SV_GUMBEL_SH 現值（純函式，壞值回退關）。"""
+    return str(os.environ.get("SV_GUMBEL_SH") or "0") \
+        .strip().lower() in ("1", "on", "true", "yes")
+
+
+def sh_phase_quotas(sims, m):
+    """SH 階段配額表（純函式）：回每階段每候選 sims。
+
+    子節點預算 = sims-1（root 展開吃 1 sim）。生產值
+    sims=24,m=8 回 [1,2,3]（8x1+4x2+2x3=22，餘 1 給
+    決賽勝者，winner visits=7）。預算 < m 時回 []
+    （呼叫端縮 m），不 floor 出零配額階段。
+    """
+    try:
+        budget = int(sims) - 1
+        m = int(m)
+    except (TypeError, ValueError):
+        return []
+    if m <= 1 or budget < m:
+        return []
+    counts = []
+    n = m
+    while n > 1:
+        counts.append(n)
+        n = (n + 1) // 2
+    quotas = []
+    remaining = budget - 1  # 決賽勝者保留 1
+    for i, n in enumerate(counts):
+        denom = sum(counts[i:])
+        q = max(1, remaining // denom) if denom else 1
+        quotas.append(q)
+        remaining -= q * n
+    return quotas
 
 # 線LT255 likelihood-weighted determinization（Bridge
 # NooK 式似然加權決定化）：未見池切手牌/牌庫不再均勻，
@@ -302,7 +347,7 @@ def _determinize(env, actor, prior_cards, rng):
 
 class _Node:
     __slots__ = ("prior", "clean_prior", "visits",
-                 "value_sum", "children")
+                 "value_sum", "children", "sh_info")
 
     def __init__(self, prior=1.0, clean_prior=None):
         self.prior = float(prior)
@@ -314,6 +359,7 @@ class _Node:
         self.visits = 0
         self.value_sum = 0.0
         self.children = {}
+        self.sh_info = None
 
     @property
     def q(self):
@@ -388,9 +434,56 @@ def encoded_state_key(state):
 
 
 def _run_tree(root_env, db, evaluator, sims, rng,
-              eval_cache=None, cache_stats=None):
+              eval_cache=None, cache_stats=None,
+              sh_noise=None):
     root = _Node(1.0)
     sims_done = 0
+    _sh_on = gumbel_sh_enabled()
+    _sh = {"candidates": [], "scores": {}, "survivors": [],
+           "quotas": [], "phase": 0, "targets": {},
+           "winner_extra_done": False, "top1": None}
+
+    def _sh_rank(acts):
+        max_n = max((root.children[a].visits for a in acts),
+                    default=0)
+        def _score(a):
+            child = root.children[a]
+            sigma = (GUMBEL_C_VISIT + max_n) * GUMBEL_C_SCALE \
+                * (max(-1.0, min(1.0, child.q)) + 1.0) / 2.0
+            return _sh["scores"].get(a, 0.0) + sigma
+        return sorted(acts, key=lambda a: (-_score(a), a))
+
+    def _sh_pick():
+        """SH root 強制選招；回 None 表示交回 PUCT。"""
+        if not _sh["candidates"]:
+            return None
+        while True:
+            pending = [a for a in _sh["survivors"]
+                       if root.children[a].visits
+                       < _sh["targets"].get(a, 0)]
+            if pending:
+                return min(
+                    pending,
+                    key=lambda a: (
+                        root.children[a].visits,
+                        -_sh["scores"].get(a, 0.0), a))
+            if _sh["phase"] < len(_sh["quotas"]) - 1:
+                keep = (len(_sh["survivors"]) + 1) // 2
+                _sh["survivors"] = _sh_rank(
+                    _sh["survivors"])[:keep]
+                _sh["phase"] += 1
+                q = _sh["quotas"][_sh["phase"]]
+                _sh["targets"] = {
+                    a: root.children[a].visits + q
+                    for a in _sh["survivors"]}
+                continue
+            if not _sh["winner_extra_done"]:
+                _sh["winner_extra_done"] = True
+                winner = _sh_rank(_sh["survivors"])[:1]
+                _sh["survivors"] = winner
+                return winner[0] if winner else None
+            return None
+
     # Gumbel v_mix 用網路 root value（Danihelka App. D），
     # 不用 visit 加權 Q（PUCT 集中高 Q、系統性樂觀，
     # 會灌高未訪問動作 completed Q、稀釋好手標籤）。
@@ -427,7 +520,13 @@ def _run_tree(root_env, db, evaluator, sims, rng,
                 _mode, node is root, _explored)))
             best_act = best_child = None
             best_score = None
-            for act, child in node.children.items():
+            if _sh_on and node is root:
+                _forced = _sh_pick()
+                if _forced is not None:
+                    best_act = _forced
+                    best_child = node.children[_forced]
+            for act, child in (node.children.items()
+                               if best_child is None else ()):
                 score = ((child.q if child.visits else fpu_q)
                          + PUCT_C * child.prior * sqrt_n
                          / (1 + child.visits))
@@ -509,14 +608,59 @@ def _run_tree(root_env, db, evaluator, sims, rng,
                             value)
             if node is root and root_network_value is None:
                 root_network_value = value
-            priors = _softmax_priors(
-                logits_row, legal, rng=rng, root=node is root)
             clean = (_clean_priors(logits_row, legal)
-                     if node is root else priors)
+                     if node is root else None)
+            if node is root and _sh_on:
+                priors = clean  # SH 取代 Dirichlet，不雙重噪聲
+            else:
+                priors = _softmax_priors(
+                    logits_row, legal, rng=rng,
+                    root=node is root)
+                if clean is None:
+                    clean = priors
             for act, prior, cp in zip(legal, priors, clean):
                 node.children[act] = _Node(prior, cp)
+            if node is root and _sh_on and legal:
+                _m = min(GUMBEL_SH_M, len(legal),
+                         max(1, sims - 1))
+                _noise = sh_noise
+                def _g(act):
+                    try:
+                        return float(_noise[act])
+                    except (TypeError, IndexError, KeyError,
+                            ValueError):
+                        return 0.0
+                _scores = {
+                    a: (math.log(cp) if cp > 0 else -1e18)
+                    + _g(a)
+                    for a, cp in zip(legal, clean)}
+                _ranked = sorted(
+                    legal, key=lambda a: (-_scores[a], a))
+                _sh["candidates"] = _ranked[:_m]
+                _sh["scores"] = _scores
+                _sh["survivors"] = list(_sh["candidates"])
+                _sh["quotas"] = sh_phase_quotas(sims, _m)
+                _sh["phase"] = 0
+                _q0 = _sh["quotas"][0] if _sh["quotas"] else 0
+                _sh["targets"] = {
+                    a: _q0 for a in _sh["candidates"]}
+                _sh["top1"] = max(
+                    zip(legal, clean),
+                    key=lambda t: (t[1], -t[0]))[0]
             _backprop(path, value, sim.active)
             sims_done += 1
+    _visited = [a for a, c in root.children.items()
+                if c.visits]
+    root.sh_info = {
+        "legal": len(root.children),
+        "distinct": len(_visited),
+        "max_n": max((root.children[a].visits
+                      for a in _visited), default=0),
+        "candidates": tuple(_sh["candidates"]),
+        "m": len(_sh["candidates"]),
+        "top1_in": bool(_sh["candidates"])
+        and _sh["top1"] in _sh["candidates"],
+    }
     return root, sims_done, root_network_value
 
 
@@ -626,6 +770,16 @@ def search_policy(env, db, evaluator, prior_cards=None,
     # 編碼重複亦跨樹），僅存活本次呼叫。
     shared_cache = {} if eval_cache else None
     cache_stats = {"hits": 0, "misses": 0}
+    _sh_on = gumbel_sh_enabled()
+    # 共享噪聲向量：search_policy 層抽一次，兩樹同
+    # top-m 候選集（逐樹抽會變隨機 disjoint）。
+    _sh_noise = None
+    if _sh_on:
+        _sh_noise = []
+        for _ in range(int(action_size)):
+            _u = min(1.0 - 1e-12, max(1e-12, rng.random()))
+            _sh_noise.append(-math.log(-math.log(_u)))
+    _tree_infos = []
     for _ in range(trees):
         if deadline is not None and trees_done >= 1 \
                 and time.perf_counter() >= deadline:
@@ -634,7 +788,10 @@ def search_policy(env, db, evaluator, prior_cards=None,
         det_env = _determinize(env, actor, prior_cards, rng)
         root, done, root_network_value = _run_tree(
             det_env, db, evaluator, sims, np_rng,
-            eval_cache=shared_cache, cache_stats=cache_stats)
+            eval_cache=shared_cache, cache_stats=cache_stats,
+            sh_noise=_sh_noise)
+        if getattr(root, "sh_info", None):
+            _tree_infos.append(root.sh_info)
         sims_done += done
         trees_done += 1
         for act, child in root.children.items():
@@ -670,7 +827,38 @@ def search_policy(env, db, evaluator, prior_cards=None,
     pi = (pi / pi.sum()).astype(np.float32)
     value = (max(-1.0, min(1.0, value_sum / value_weight))
              if value_weight else 0.0)
+    _cand_sets = [set(t["candidates"]) for t in _tree_infos
+                  if t.get("candidates")]
+    _overlap = (len(set.intersection(*_cand_sets))
+                if _cand_sets else 0)
+    _pi_pos = pi[pi > 0]
     info = {"sims_done": sims_done, "trees_done": trees_done,
+            "sh_enabled": 1 if _sh_on else 0,
+            "sh_m": (round(sum(t["m"] for t in _tree_infos)
+                           / len(_tree_infos), 2)
+                     if _tree_infos else 0),
+            "sh_overlap": _overlap,
+            "sh_top1_rate": (
+                round(sum(1 for t in _tree_infos
+                          if t.get("top1_in"))
+                      / len(_tree_infos), 3)
+                if _tree_infos else None),
+            "root_legal": (
+                round(sum(t["legal"] for t in _tree_infos)
+                      / len(_tree_infos), 2)
+                if _tree_infos else None),
+            "root_distinct": (
+                round(sum(t["distinct"] for t in _tree_infos)
+                      / len(_tree_infos), 2)
+                if _tree_infos else None),
+            "root_max_n": (
+                round(sum(t["max_n"] for t in _tree_infos)
+                      / len(_tree_infos), 2)
+                if _tree_infos else None),
+            "pi_argmax_visits": float(
+                visits[int(np.argmax(pi))]),
+            "pi_entropy": round(float(
+                -(_pi_pos * np.log(_pi_pos)).sum()), 4),
             "sims_planned": sims * trees,
             "deadline_hit": deadline_hit,
             "eval_cache_hits": cache_stats["hits"],

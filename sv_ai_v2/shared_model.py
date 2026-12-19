@@ -330,6 +330,15 @@ def format_search_distill_monitor(metrics):
         f"temp={m.get('explore_temperature')},"
         f"eps={m.get('lethal_pi_eps')},"
         f"evo_mult={m.get('search_evo_mult')},"
+        f"sh={m.get('search_sh_enabled') or 0}"
+        f"(m={m.get('search_sh_m')},"
+        f"重疊{m.get('search_sh_overlap')},"
+        f"top1={m.get('search_sh_top1_rate')},"
+        f"合法{m.get('search_root_legal')},"
+        f"distinct{m.get('search_root_distinct')},"
+        f"maxN{m.get('search_root_max_n')},"
+        f"argmaxVis{m.get('search_pi_argmax_visits')},"
+        f"piH={m.get('search_pi_entropy')}),"
         f"進化{m.get('search_distill_evo_applied')}/"
         f"{m.get('search_distill_evo_queries')}"
         f"(門擋{m.get('search_distill_evo_gate_blocked')}/"
@@ -1835,6 +1844,15 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "search_distill_evo_applied":0,
                "search_distill_evo_changed":0,
                "search_distill_failed_by_type":{},
+               "search_sh_enabled":0,"search_sh_m_sum":0.0,
+               "search_sh_overlap_sum":0.0,
+               "search_sh_top1_sum":0.0,
+               "search_root_legal_sum":0.0,
+               "search_root_distinct_sum":0.0,
+               "search_root_max_n_sum":0.0,
+               "search_pi_argmax_visits_sum":0.0,
+               "search_pi_entropy_sum":0.0,
+               "search_instrument_n":0,
                "fusion_actions":0,"wasteful_fusions_masked":0,"wasteful_evolutions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
                "evolution_actions":0,"evolution_wasteful":0,
@@ -2297,6 +2315,28 @@ def play_model_games_batched(matches, cards, db, evaluator,
                             _sinfo.get("sims_done", 0))
                         metrics["search_distill_ms"] += float(
                             _sinfo.get("elapsed_ms", 0.0))
+                        metrics["search_sh_enabled"] = int(
+                            _sinfo.get("sh_enabled") or 0)
+                        metrics["search_instrument_n"] += 1
+                        for _k, _mk in (
+                                ("sh_m", "search_sh_m_sum"),
+                                ("sh_overlap",
+                                 "search_sh_overlap_sum"),
+                                ("sh_top1_rate",
+                                 "search_sh_top1_sum"),
+                                ("root_legal",
+                                 "search_root_legal_sum"),
+                                ("root_distinct",
+                                 "search_root_distinct_sum"),
+                                ("root_max_n",
+                                 "search_root_max_n_sum"),
+                                ("pi_argmax_visits",
+                                 "search_pi_argmax_visits_sum"),
+                                ("pi_entropy",
+                                 "search_pi_entropy_sum")):
+                            _v = _sinfo.get(_k)
+                            if isinstance(_v, (int, float)):
+                                metrics[_mk] += float(_v)
                         _cls = ("weak" if _is_weak_actor
                                 else "strong")
                         metrics[f"search_distill_{_cls}_applied"] += 1
@@ -2638,6 +2678,16 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "search_distill_evo_changed",0),
            "search_distill_fpu_mode": (
                os.environ.get("SV_FPU_MODE") or "flat"),
+           "search_sh_enabled": metrics.get(
+               "search_sh_enabled", 0),
+           **{f"search_{_k}": (
+               round(metrics.get(f"search_{_k}_sum", 0.0)
+                     / metrics["search_instrument_n"], 3)
+               if metrics.get("search_instrument_n") else None)
+              for _k in ("sh_m", "sh_overlap", "sh_top1_rate",
+                         "root_legal", "root_distinct",
+                         "root_max_n", "pi_argmax_visits",
+                         "pi_entropy")},
            "explore_temperature": EXPLORE_TEMPERATURE,
            "lethal_pi_eps": LETHAL_PI_EPS,
            "search_distill_rate": round(SEARCH_DISTILL_RATE, 4),
