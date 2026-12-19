@@ -7728,8 +7728,7 @@ class ControlPanel(QWidget):
                     self.arm_knob_combo.addItem(_label, _key)
             except Exception:
                 self.arm_knob_combo.addItem(
-                    "搜尋覆蓋率 ×2（2% → 4%）",
-                    "search_coverage_x2")
+                    "無改動（同設定對照，量噪音）", "none")
             arm_row.addWidget(_compact(
                 self._cap_combo_min_width(self.arm_knob_combo),
                 320))
@@ -7767,6 +7766,13 @@ class ControlPanel(QWidget):
         self.arm_eval_btn.clicked.connect(
             lambda checked=False: self._on_arm_compare_eval())
         arm_row2.addWidget(self.arm_eval_btn)
+        # Step350：灰區第三軸 A-vs-B 直接對打（B 主體 vs
+        # A 對手 200 局），原只有兩臂各打快照、無直接入口
+        self.arm_h2h_btn = QPushButton(
+            "A-vs-B 直接對打（200 局）")
+        self.arm_h2h_btn.clicked.connect(
+            lambda checked=False: self._on_arm_head_to_head())
+        arm_row2.addWidget(self.arm_h2h_btn)
         self.arm_refresh_btn = QPushButton("刷新雙臂狀態")
         self.arm_refresh_btn.clicked.connect(
             lambda checked=False: self._refresh_arm_status())
@@ -10463,11 +10469,25 @@ class ControlPanel(QWidget):
             combo.clear()
             from model_progress import list_model_choices
             choices = list_model_choices(self.base_dir)
+            # Step350：預設選雙臂起始 checkpoint（判讀錨，
+            # manifest model_name，如 021）；無 manifest 才
+            # 退舊 006 慣例。006 已被批量刪除，硬編碼預設
+            # 會默默落到 choices[0] 非錨模型。
+            anchor_name = None
+            try:
+                from parallel_arms import load_manifest
+                anchor_name = (load_manifest(self.base_dir)
+                               or {}).get("model_name")
+            except Exception:
+                anchor_name = None
             default_idx = 0
             for i, choice in enumerate(choices):
                 combo.addItem(choice.get("label") or choice["path"],
                               choice["path"])
-                if "006" in os.path.basename(choice["path"]):
+                name = os.path.basename(choice["path"])
+                if anchor_name and name == anchor_name:
+                    default_idx = i
+                elif not anchor_name and "006" in name:
                     default_idx = i
             if choices:
                 combo.setCurrentIndex(default_idx)
@@ -10601,6 +10621,8 @@ class ControlPanel(QWidget):
                 getattr(combo, "currentData", None)):
             snapshot = combo.currentData()
         self.arm_eval_btn.setEnabled(False)
+        if getattr(self, "arm_h2h_btn", None) is not None:
+            self.arm_h2h_btn.setEnabled(False)
         self.sandbox_log_box.append(
             "平行雙臂對照評估中：兩臂各對同一快照 200 局…")
         _lbl = getattr(self, "arm_eval_label", None)
@@ -10693,6 +10715,55 @@ class ControlPanel(QWidget):
 
         self._arm_eval_thread = threading.Thread(
             target=work, daemon=True, name="parallel-arm-eval")
+        self._arm_eval_thread.start()
+
+    def _on_arm_head_to_head(self):
+        """Step350：A-vs-B 直接對打（灰區第三軸，停機時跑）。"""
+        if (getattr(self, "_arm_eval_thread", None) is not None
+                and self._arm_eval_thread.is_alive()):
+            self.sandbox_log_box.append("對照評估進行中")
+            return
+        self.arm_eval_btn.setEnabled(False)
+        if getattr(self, "arm_h2h_btn", None) is not None:
+            self.arm_h2h_btn.setEnabled(False)
+        self.sandbox_log_box.append(
+            "A-vs-B 直接對打中：B 主體 vs A 對手 200 局…")
+        _lbl = getattr(self, "arm_eval_label", None)
+        if _lbl is not None:
+            _lbl.setText("A-vs-B 直接對打進行中…")
+
+        def work():
+            try:
+                from parallel_arms import run_head_to_head
+                a_weights = None
+                getter = getattr(
+                    self, "_selected_sandbox_weights", None)
+                if callable(getter):
+                    a_weights = getter()
+
+                def _progress(done, total, label):
+                    if total and (done == total
+                                  or done % 10 == 0):
+                        self._msg_queue.put((
+                            "parallel_eval_progress",
+                            f"A-vs-B 直接對打進行中："
+                            f"{done}/{total} 局"
+                            f"（{done * 100 // total}%）…"))
+
+                result = run_head_to_head(
+                    base_dir=self.base_dir, games=200,
+                    a_weights=a_weights,
+                    progress_callback=_progress)
+                text = result.get("text") if result.get("ok") \
+                    else ("A-vs-B 直接對打未執行："
+                          f"{result.get('error')}")
+            except Exception as e:
+                text = (f"A-vs-B 直接對打失敗："
+                        f"{type(e).__name__}: {e}")
+            self._msg_queue.put(("parallel_h2h_done", text))
+
+        self._arm_eval_thread = threading.Thread(
+            target=work, daemon=True, name="parallel-arm-h2h")
         self._arm_eval_thread.start()
 
     def _on_reset_sandbox_params(self):
@@ -11401,9 +11472,18 @@ class ControlPanel(QWidget):
         return result
 
     # -- Step343：批量刪除備份 --------------------------------
-    def _batch_delete_protected_paths(self):
-        """選定/訓練中權重：沙盒選定＋助手選定＋運行中。"""
+    def _batch_delete_protection(self):
+        """批量刪除保護 (paths, reasons)：選定/訓練中＋
+        評估快照錨＋各評估下拉選定（Step350）。
+
+        006 教訓：對照評估快照下拉選定的錨不在原保護清單，
+        批量刪除全選/保留最新5 會直接刪掉判讀錨。現保護：
+        manifest 起始 checkpoint（snapshot_anchor_paths）、
+        對照評估快照下拉、模型進度主體/對手下拉選定者，
+        reason 明示於對話框且不可勾選。
+        """
         paths = list(self._protected_model_paths())
+        reasons = {}
         for getter in (self._selected_sandbox_weights,
                        self._selected_live_weights):
             try:
@@ -11412,7 +11492,30 @@ class ControlPanel(QWidget):
                 path = None
             if path:
                 paths.append(path)
-        return paths
+        try:
+            from parallel_arms import snapshot_anchor_paths
+            for path in snapshot_anchor_paths(self.base_dir):
+                reasons[path] = "雙臂起始錨"
+        except Exception:
+            pass
+        combo = getattr(self, "arm_snapshot_combo", None)
+        if combo is not None:
+            path = self._combo_current_data(combo)
+            if path:
+                reasons.setdefault(path, "對照評估快照")
+        for kind, reason in (("subject", "評估主體"),
+                             ("snapshot", "評估快照")):
+            try:
+                path = self._selected_model_progress_path(kind)
+            except Exception:
+                path = None
+            if path:
+                reasons.setdefault(path, reason)
+        paths.extend(reasons)
+        return paths, reasons
+
+    def _batch_delete_protected_paths(self):
+        return self._batch_delete_protection()[0]
 
     def _on_batch_delete_backups(self, kind="sandbox"):
         """批量刪除 data/model_backups 備份（勾選對話框）。
@@ -11432,9 +11535,11 @@ class ControlPanel(QWidget):
                 delete_model_backups_batch, list_backup_entries,
                 select_batch_delete_paths,
                 summarize_batch_delete)
-            protected = self._batch_delete_protected_paths()
+            protected, protected_reasons = \
+                self._batch_delete_protection()
             entries = list_backup_entries(
-                self.base_dir, protected_paths=protected)
+                self.base_dir, protected_paths=protected,
+                protected_reasons=protected_reasons)
         except Exception as e:
             self._set_model_hint(kind, f"讀取備份清單失敗：{e}")
             return {"ok": False, "error": str(e)}
@@ -11448,7 +11553,7 @@ class ControlPanel(QWidget):
         layout = QVBoxLayout()
         hint = QLabel(
             "勾選要刪除的備份（data/model_backups）；"
-            "使用中的模型不可勾選。刪除不可復原。")
+            "使用中/評估快照錨不可勾選。刪除不可復原。")
         hint.setObjectName("hintLabel")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -11516,7 +11621,7 @@ class ControlPanel(QWidget):
                     f"（{entry['mtime']} · "
                     f"{entry['size_label']}）")
             if entry["in_use"]:
-                text += "【使用中】"
+                text += f"【{entry.get('reason') or '使用中'}】"
             label = QLabel(text)
             label.setWordWrap(True)
             try:
@@ -12085,6 +12190,21 @@ class ControlPanel(QWidget):
                     pass
                 if getattr(self, "arm_eval_btn", None) is not None:
                     self.arm_eval_btn.setEnabled(True)
+                if getattr(self, "arm_h2h_btn", None) is not None:
+                    self.arm_h2h_btn.setEnabled(True)
+                self._refresh_arm_status()
+            elif kind == "parallel_h2h_done":
+                # Step350：直接對打結果不覆寫對照評估結果檔
+                # （run_head_to_head 自行落 parallel_h2h_last）
+                self.sandbox_log_box.append(str(payload))
+                _eval_label = getattr(
+                    self, "arm_eval_label", None)
+                if _eval_label is not None:
+                    _eval_label.setText(str(payload))
+                if getattr(self, "arm_eval_btn", None) is not None:
+                    self.arm_eval_btn.setEnabled(True)
+                if getattr(self, "arm_h2h_btn", None) is not None:
+                    self.arm_h2h_btn.setEnabled(True)
                 self._refresh_arm_status()
             elif kind == "model_progress_done":
                 self._apply_model_progress_result(payload)

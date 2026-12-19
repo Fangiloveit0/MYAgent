@@ -30,11 +30,12 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
-    # Step347：pi mix 1.0 已併主線為預設（判讀 +4.5/−1.5pp
-    # 灰區，Nai 拍板併），標籤覆蓋率升首選；mix 兩臂一致
-    # 1.0，本旋鈕只改抽樣倍率，弱:強比例不變、MAX 不變。
-    # 啟用兩臂 buffer 同步隔離（舊標籤混入會污染對照）。
-    ("search_coverage_x2", "搜尋覆蓋率 ×2（2% → 4%）",
+    # Step350：覆蓋率 ×2 判讀複合 −4.75pp 已回退（2026-12-19
+    # Nai 拍板），預設 mult 維持 1.0，下拉不再首選 ×2；
+    # 下一刀 FPU 量測未做成旋鈕前，首選無改動對照。
+    ("none", "無改動（同設定對照，量噪音）", {}),
+    # 覆蓋率 ×2 保留量測/複現路徑（已判讀回退，勿再首選）。
+    ("search_coverage_x2", "搜尋覆蓋率 ×2（2% → 4%，已回退）",
      {"SV_SEARCH_DISTILL_MULT": "2.0"}),
     # pi mix 回退對照（併主線後保留量測/回退路徑）。
     ("search_pi_mix_075", "搜尋 pi mix 1.0 → 0.75（回退對照）",
@@ -49,7 +50,6 @@ KNOB_OPTIONS = (
      {"SV_REPLAY_RATIO": "1"}),
     ("dropout01", "dropout 0 → 0.10（回退對照）",
      {"SV_DROPOUT": "0.10"}),
-    ("none", "無改動（同設定對照，量噪音）", {}),
 )
 
 # 建立 B 臂時自 A 臂複製的檔案（同起點真克隆，含 buffer：
@@ -575,3 +575,383 @@ def load_compare_eval_result(base_dir):
         return text or None
     except OSError:
         return None
+
+
+# ---------- Step350：A-vs-B 直接對打＋快照錨保護 ----------
+# 背景：對照評估只有 A vs 快照、B vs 快照；灰區判讀卡要求
+# A-vs-B 第三軸，原 UI 無入口、B 臂權重（data_arm_b）也不在
+# 快照下拉清單（只列主 data）。後端 run_model_progress 本就
+# 支援任意 model_path/snapshot_path，且 opponent_factories={}
+# 時只跑 snapshot 一軸——直接對打 = 主體 B、對手 A，只跑
+# games 局不陪跑隨機/啟發式。配對種子/先後攻交換沿用
+# run_matchup（BENCH_SEED、同一配對連打兩局交換先後手）。
+
+def snapshot_anchor_paths(base_dir=None):
+    """評估快照錨路徑清單（批量刪除保護用，純讀）。
+
+    manifest 的 model_source＝雙臂起始 checkpoint（判讀錨，
+    如 021），另含主 data/model_backups 同名檔（model_source
+    可能是相對/舊路徑時以同名兜底）。無 manifest 回 []。
+    """
+    base = os.path.abspath(base_dir) if base_dir \
+        else _CONFIG_BASE_DIR
+    manifest = load_manifest(base) or {}
+    paths = []
+    source = manifest.get("model_source")
+    if source:
+        paths.append(str(source))
+    name = manifest.get("model_name")
+    if name:
+        paths.append(os.path.join(
+            arm_a_dir(base), "model_backups", str(name)))
+    seen, out = set(), []
+    for path in paths:
+        key = os.path.normcase(os.path.realpath(path))
+        if key not in seen:
+            seen.add(key)
+            out.append(path)
+    return out
+
+
+def resolve_arm_weights(base_dir=None, a_weights=None):
+    """兩臂現行權重路徑 (a_path, b_path, manifest)。
+
+    A：a_weights 指定優先，否則沙盒選定（load_sandbox_
+    selected_model）。B：manifest model_name 指向
+    data_arm_b/model_backups 同名檔（與 control_panel 對照
+    評估同一約定），無 manifest 退 data_arm_b 現役檔。
+    路徑不保證存在，呼叫端驗證並明示。
+    """
+    base = os.path.abspath(base_dir) if base_dir \
+        else _CONFIG_BASE_DIR
+    manifest = load_manifest(base)
+    a_path = a_weights
+    if not a_path:
+        try:
+            from model_registry import \
+                load_sandbox_selected_model
+            a_path = load_sandbox_selected_model(base)
+        except Exception:
+            a_path = None
+    b_dir = arm_b_dir(base)
+    b_name = (manifest or {}).get("model_name")
+    b_path = os.path.join(b_dir, "model_backups", b_name) \
+        if b_name else os.path.join(
+            b_dir, "sv_eval_model_v2.pt")
+    return a_path, b_path, manifest
+
+
+def _slice_stats(rows):
+    wins = sum(1 for r in rows if r.get("outcome") == "win")
+    losses = sum(1 for r in rows if r.get("outcome") == "lose")
+    draws = sum(1 for r in rows if r.get("outcome") == "draw")
+    n = wins + losses + draws
+    return {"games": n, "wins": wins, "losses": losses,
+            "draws": draws,
+            "winrate": round((wins + 0.5 * draws) / n, 4)
+            if n else None}
+
+
+def head_to_head_stats(outcomes, deck_names=None,
+                       weak_tokens=None):
+    """B vs A 直接對打逐局統計（純函式，outcome 以 B 視角）。
+
+    回總量（勝率和計 0.5＋Wilson CI）、先/後攻拆分、
+    配對 sweep discordant（同一牌組配對連打兩局交換先後
+    手：B 雙勝/A 雙勝/分勝/含和局；z 以雙勝對數符號檢定
+    近似，分勝對不提供方向證據）、逐 B 牌組切片、弱套
+    切片（weak_tokens 子字串命中 B 牌組名；未命中明示
+    games=0 不捏造）。
+    """
+    rows = [r for r in (outcomes or [])
+            if isinstance(r, dict)
+            and r.get("outcome") in _OUTCOME_SCORE]
+    names = list(deck_names or [])
+
+    def _name(idx):
+        return names[idx] if isinstance(idx, int) \
+            and not isinstance(idx, bool) \
+            and 0 <= idx < len(names) else f"牌組{idx}"
+
+    total = _slice_stats(rows)
+    try:
+        from model_progress import wilson_ci
+        ci_low, ci_high = wilson_ci(
+            total["wins"], total["draws"], total["games"])
+    except Exception:
+        ci_low = ci_high = None
+    total["ci_low"], total["ci_high"] = ci_low, ci_high
+    first = _slice_stats(
+        [r for r in rows if r.get("model_first")])
+    second = _slice_stats(
+        [r for r in rows if not r.get("model_first")])
+    # 配對 sweep：g 偶/奇為同一配對（benchmark_pairing 約定）
+    by_g = {r.get("g"): r for r in rows}
+    b_sweep = a_sweep = split = draw_pairs = 0
+    for g in sorted(k for k in by_g
+                    if isinstance(k, int) and k % 2 == 0):
+        pair = [by_g.get(g), by_g.get(g + 1)]
+        if pair[1] is None:
+            continue
+        outs = [p["outcome"] for p in pair]
+        if outs == ["win", "win"]:
+            b_sweep += 1
+        elif outs == ["lose", "lose"]:
+            a_sweep += 1
+        elif "draw" in outs:
+            draw_pairs += 1
+        else:
+            split += 1
+    m = b_sweep + a_sweep
+    sweep = {"b_sweep": b_sweep, "a_sweep": a_sweep,
+             "split": split, "draw_pairs": draw_pairs, "m": m,
+             "z": round((b_sweep - a_sweep) / math.sqrt(m), 3)
+             if m else None}
+    per_deck = {}
+    for r in rows:
+        per_deck.setdefault(
+            _name(r.get("model_deck")), []).append(r)
+    deck_slices = {name: _slice_stats(rs)
+                   for name, rs in sorted(per_deck.items())}
+    tokens = [str(t).strip() for t in (weak_tokens or [])
+              if str(t).strip()]
+    weak_rows = [r for r in rows
+                 if any(t in _name(r.get("model_deck"))
+                        for t in tokens)]
+    return {"total": total, "first": first, "second": second,
+            "sweep": sweep, "per_deck": deck_slices,
+            "weak": _slice_stats(weak_rows),
+            "weak_tokens": tokens}
+
+
+def _default_weak_tokens(base_dir=None):
+    """弱套切片比對 token：weak config slugs＋預設弱套中文名。
+
+    deck_names 可能是 slug 或中文名，兩邊都比子字串；逐牌組
+    切片恆輸出，token 未命中時弱套切片明示 0 局可人工對照。
+    """
+    tokens = ["amulet_havencraft", "spellboost_runecraft",
+              "護符", "咒術"]
+    try:
+        path = os.path.join(
+            arm_a_dir(base_dir),
+            "sandbox_weak_deck_weight.json")
+        with open(path, encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+        for slug in (cfg.get("slugs") or []):
+            if isinstance(slug, str) and slug.strip() \
+                    and slug.strip() not in tokens:
+                tokens.append(slug.strip())
+    except (OSError, ValueError, AttributeError):
+        pass
+    return tokens
+
+
+def format_head_to_head(stats, a_name=None, b_name=None,
+                       games=None, seed=None) -> str:
+    """直接對打結果文字（純函式，UI/CLI 共用）。"""
+    def _pct(v):
+        return "—" if v is None else f"{v * 100:.1f}%"
+
+    total = (stats or {}).get("total") or {}
+    lines = [
+        f"A-vs-B 直接對打（B 主體 vs A 對手，{games} 局，"
+        f"seed {seed}，配對交換先後手）",
+        f"B（{b_name or '?'}）vs A（{a_name or '?'}）："
+        f"{total.get('wins')}勝-{total.get('losses')}敗-"
+        f"{total.get('draws')}和，B 勝率 "
+        f"{_pct(total.get('winrate'))}"
+        f"（95%CI {_pct(total.get('ci_low'))}–"
+        f"{_pct(total.get('ci_high'))}），"
+        f"B 先攻 {_pct(((stats or {}).get('first') or {}).get('winrate'))}"
+        f"／B 後攻 {_pct(((stats or {}).get('second') or {}).get('winrate'))}",
+    ]
+    sweep = (stats or {}).get("sweep") or {}
+    z_text = f"，z={sweep['z']:+.2f}" \
+        if sweep.get("z") is not None else ""
+    lines.append(
+        f"配對 sweep discordant：B 雙勝 {sweep.get('b_sweep')} 對／"
+        f"A 雙勝 {sweep.get('a_sweep')} 對（m={sweep.get('m')}"
+        f"{z_text}）；分勝 {sweep.get('split')} 對、"
+        f"含和局 {sweep.get('draw_pairs')} 對")
+    weak = (stats or {}).get("weak") or {}
+    if weak.get("games"):
+        lines.append(
+            f"弱套切片（B 用弱套，{weak['games']} 局）："
+            f"{weak['wins']}勝-{weak['losses']}敗-"
+            f"{weak['draws']}和，B 勝率 {_pct(weak.get('winrate'))}")
+    else:
+        lines.append(
+            "弱套切片：token 未命中任何 B 牌組名（0 局），"
+            "看下方逐牌組切片人工對照，勿當弱套無效應")
+    for name, entry in ((stats or {}).get("per_deck")
+                        or {}).items():
+        lines.append(
+            f"  B 牌組 {name}：{entry['wins']}-"
+            f"{entry['losses']}-{entry['draws']}，"
+            f"{_pct(entry.get('winrate'))}（{entry['games']} 局）")
+    lines.append(
+        "判讀：B 勝率 CI 跨 50% 且 |z|<1.96 屬灰區，"
+        "併看對照評估配對差與 discordant m 再定案。")
+    return "\n".join(lines)
+
+
+HEAD_TO_HEAD_RESULT_NAME = "parallel_h2h_last.txt"
+
+
+def run_head_to_head(base_dir=None, games=200, seed=None,
+                     a_weights=None, b_weights=None,
+                     weak_tokens=None,
+                     progress_callback=None, save=True):
+    """一鍵/一行 A-vs-B 直接對打（判讀停機時跑，勿訓練中跑）。
+
+    回 {ok, text, stats, record, a_path, b_path, error}。
+    只跑 games 局（opponent_factories={} 只留 snapshot 軸，
+    主體=B、對手=A）。兩臂 identity 設定不一致（manifest
+    env SV_CLASS_IDENTITY=0）時同程序無法一邊開一邊關，
+    明示拒絕不假裝公平；覆蓋率雙臂兩邊皆 1 不受影響。
+    save=True 落檔 data/parallel_h2h_last.txt＋逐局
+    outcome append 進 parallel_eval_outcomes.jsonl
+    （arm=B_vs_A），不覆寫對照評估結果檔。
+    """
+    base = os.path.abspath(base_dir) if base_dir \
+        else _CONFIG_BASE_DIR
+    a_path, b_path, manifest = resolve_arm_weights(
+        base, a_weights=a_weights)
+    if b_weights:
+        b_path = b_weights
+    for tag, path in (("A", a_path), ("B", b_path)):
+        if not path or not os.path.isfile(str(path)) \
+                or os.path.getsize(str(path)) <= 0:
+            return {"ok": False,
+                    "error": f"{tag} 臂權重不存在或為空檔：{path}",
+                    "a_path": a_path, "b_path": b_path}
+    if os.path.normcase(os.path.realpath(str(a_path))) == \
+            os.path.normcase(os.path.realpath(str(b_path))):
+        return {"ok": False,
+                "error": "A/B 權重為同一檔案，鏡像對打無判讀意義",
+                "a_path": a_path, "b_path": b_path}
+    env = (manifest or {}).get("env") or {}
+    if str(env.get("SV_CLASS_IDENTITY", "1")) == "0":
+        return {"ok": False,
+                "error": "B 臂 identity=0 與 A 臂不一致，"
+                         "同程序直接對打無法分別 encode，"
+                         "請走對照評估兩軸判讀",
+                "a_path": a_path, "b_path": b_path}
+    from model_progress import BENCH_SEED, run_model_progress
+    seed = BENCH_SEED if seed is None else seed
+    _saved = os.environ.get("SV_CLASS_IDENTITY")
+    os.environ["SV_CLASS_IDENTITY"] = "1"
+    try:
+        record = run_model_progress(
+            base_dir=base, games=games, seed=seed,
+            model_path=b_path, snapshot_path=a_path,
+            opponent_factories={}, save=False,
+            collect_outcomes=True,
+            progress_callback=progress_callback)
+    finally:
+        if _saved is None:
+            os.environ.pop("SV_CLASS_IDENTITY", None)
+        else:
+            os.environ["SV_CLASS_IDENTITY"] = _saved
+    if not isinstance(record, dict) or not record.get("ok"):
+        return {"ok": False,
+                "error": (record or {}).get("error")
+                or "直接對打未執行",
+                "record": record,
+                "a_path": a_path, "b_path": b_path}
+    outcomes = ((record.get("opponents") or {})
+                .get("snapshot") or {}).get("outcomes") or []
+    stats = head_to_head_stats(
+        outcomes, deck_names=record.get("deck_names"),
+        weak_tokens=weak_tokens
+        if weak_tokens is not None
+        else _default_weak_tokens(base))
+    text = format_head_to_head(
+        stats, a_name=os.path.basename(str(a_path)),
+        b_name=os.path.basename(str(b_path)),
+        games=games, seed=seed)
+    if save:
+        try:
+            path = os.path.join(
+                arm_a_dir(base), HEAD_TO_HEAD_RESULT_NAME)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text + "\n")
+            rows_path = os.path.join(
+                arm_a_dir(base), COMPARE_OUTCOMES_NAME)
+            eval_id = time.strftime("%Y-%m-%d %H:%M:%S")
+            deck_names = record.get("deck_names") or []
+            with open(rows_path, "a", encoding="utf-8") as f:
+                for row in outcomes:
+                    def _name(idx):
+                        return deck_names[idx] if isinstance(
+                            idx, int) and 0 <= idx < len(
+                            deck_names) else None
+                    f.write(json.dumps({
+                        "eval_id": eval_id, "arm": "B_vs_A",
+                        "knob_label": (manifest or {}).get(
+                            "knob_label"),
+                        "bench_seed": seed,
+                        "opponent": "head_to_head",
+                        "pair_key": f"head_to_head:{row.get('g')}",
+                        "g": row.get("g"),
+                        "game_seed": row.get("game_seed"),
+                        "model_deck": row.get("model_deck"),
+                        "model_deck_name": _name(
+                            row.get("model_deck")),
+                        "opp_deck": row.get("opp_deck"),
+                        "opp_deck_name": _name(
+                            row.get("opp_deck")),
+                        "model_first": row.get("model_first"),
+                        "outcome": row.get("outcome"),
+                        "turns": row.get("turns"),
+                    }, ensure_ascii=False) + "\n")
+            text += ("\n逐局 outcome 已落檔：data/"
+                     "parallel_eval_outcomes.jsonl"
+                     f"（{len(outcomes)} 列，arm=B_vs_A）")
+        except Exception as e:
+            text += f"\n落檔失敗：{e}"
+    return {"ok": True, "text": text, "stats": stats,
+            "record": record, "a_path": a_path,
+            "b_path": b_path}
+
+
+def _head_to_head_cli(argv=None):
+    """判讀停機一行指令入口（UI 按鈕之外備援）。
+
+    用法：python parallel_arms.py head-to-head [--games 200]
+    [--seed N] [--a 路徑] [--b 路徑] [--weak token,token]
+    """
+    import argparse
+    parser = argparse.ArgumentParser(
+        description="A-vs-B 直接對打（B 主體 vs A 對手）")
+    parser.add_argument("command", choices=["head-to-head"])
+    parser.add_argument("--games", type=int, default=200)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--a", dest="a_weights", default=None)
+    parser.add_argument("--b", dest="b_weights", default=None)
+    parser.add_argument("--weak", default=None,
+                        help="弱套 token 逗號分隔")
+    args = parser.parse_args(argv)
+    weak = [t.strip() for t in args.weak.split(",")
+            if t.strip()] if args.weak else None
+
+    def _progress(done, total, label):
+        if done == total or done % 10 == 0:
+            print(f"直接對打進行中：{done}/{total} 局",
+                  flush=True)
+
+    result = run_head_to_head(
+        games=args.games, seed=args.seed,
+        a_weights=args.a_weights, b_weights=args.b_weights,
+        weak_tokens=weak, progress_callback=_progress)
+    if not result.get("ok"):
+        print(f"A-vs-B 直接對打未執行：{result.get('error')}")
+        return 1
+    print(result["text"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_head_to_head_cli())
