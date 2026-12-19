@@ -318,7 +318,8 @@ def format_search_distill_monitor(metrics):
         f"強率={m.get('search_distill_strong_rate')},"
         f"mix={m.get('search_distill_mix')},"
         f"mult={m.get('search_distill_mult')},"
-        f"fpu={m.get('search_distill_fpu_mode') or 'flat'}"
+        f"fpu={m.get('search_distill_fpu_mode') or 'flat'},"
+        f"temp={m.get('explore_temperature')},"
         f"基率={m.get('search_distill_rate')},"
         f"標籤前4={top_s},{fail_s})")
 
@@ -489,7 +490,9 @@ def osfp_maybe_snapshot(base_dir=None, weights_path=None,
 # Step135 Gemini hydrogen 三次諮詢採納（AWR 階段一）
 AWR_BETA = _env_float("SV_AWR_BETA", 0.5, 0.05, 5.0)  # advantage 溫度
 AWR_W_MAX = 20.0          # 權重封頂防少數樣本主導
-EXPLORE_TEMPERATURE = 0.5  # 探索採樣溫度（90% argmax+10%採樣）
+# Step352 探索溫度旋鈕（預設 0.5 不變；B 臂 1.0 驗尾端探索）
+EXPLORE_TEMPERATURE = _env_float(
+    "SV_EXPLORE_TEMPERATURE", 0.5, 0.05, 4.0)
 # 線KE255：buffer 抽樣新近加權半衰期（buffer 長度比例）。
 # buffer 依時間序保存（append 保留最新），均勻抽樣使最新
 # 一輪樣本只佔 batch 的 1/8（4096/32768），舊策略/舊牌效
@@ -2529,6 +2532,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "search_distill_mult": SEARCH_DISTILL_MULT,
            "search_distill_fpu_mode": (
                os.environ.get("SV_FPU_MODE") or "flat"),
+           "explore_temperature": EXPLORE_TEMPERATURE,
            "search_distill_rate": round(SEARCH_DISTILL_RATE, 4),
            "search_distill_applied": metrics.get("search_distill_applied",0),
            "search_distill_changed": metrics.get("search_distill_changed",0),

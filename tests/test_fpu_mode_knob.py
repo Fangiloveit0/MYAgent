@@ -44,10 +44,15 @@ class FpuModeKnobTest(unittest.TestCase):
         self.assertAlmostEqual(
             az.fpu_reduction("sqrt", True, 4.0), 0.2)
 
-    def test_knob_options_first_is_fpu_root0(self):
+    def test_knob_options_first_is_explore_temp(self):
+        # Step352：root0 已判無效排後，首選探索溫度 1.0。
         key, _label, env = pa.KNOB_OPTIONS[0]
-        self.assertEqual(key, "fpu_root0")
-        self.assertEqual(env, {"SV_FPU_MODE": "root0"})
+        self.assertEqual(key, "explore_temp_1")
+        self.assertEqual(
+            env, {"SV_EXPLORE_TEMPERATURE": "1.0"})
+        self.assertEqual(
+            pa.knob_by_key("fpu_root0")["env"],
+            {"SV_FPU_MODE": "root0"})
         self.assertEqual(
             pa.knob_by_key("fpu_sqrt")["env"],
             {"SV_FPU_MODE": "sqrt"})
