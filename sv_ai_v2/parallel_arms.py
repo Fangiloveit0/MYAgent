@@ -30,8 +30,11 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
-    # 探索溫度（Nai 2026-12-19 核准）：entropy 0.16 真銳化、
-    # 實際偏離 argmax 僅約 1.6-2.8%，0.5→1.0 首選 B 臂。
+    # 探索溫度（Nai 2026-12-19 核准）：entropy 0.16 尖峰形，
+    # T=1.0 實際偏離僅約 0.5%/微動作屬安慰劑劑量，
+    # 首選 0.5→1.5，1.0 保留第二作劑量對照。
+    ("explore_temp_15", "探索溫度 0.5 → 1.5",
+     {"SV_EXPLORE_TEMPERATURE": "1.5"}),
     ("explore_temp_1", "探索溫度 0.5 → 1.0",
      {"SV_EXPLORE_TEMPERATURE": "1.0"}),
     ("none", "無改動（同設定對照，量噪音）", {}),

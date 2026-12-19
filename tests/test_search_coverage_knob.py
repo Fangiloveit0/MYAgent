@@ -87,8 +87,8 @@ class TestCoverageKnob(unittest.TestCase):
         # 排 pi mix 之後、職業身分回退對照之前
         # Step347：覆蓋率 ×2 升首選，pi mix 回退排第二。
         self.assertEqual(KNOB_OPTIONS[0][0],
-                         "explore_temp_1")
-        self.assertEqual(KNOB_OPTIONS[4][0],
+                         "explore_temp_15")
+        self.assertEqual(KNOB_OPTIONS[5][0],
                          "search_coverage_x2")
 
     def test_manifest_and_command_env(self):

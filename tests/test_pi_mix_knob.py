@@ -73,10 +73,10 @@ class TestPiMixKnob(unittest.TestCase):
         # Step347 pi mix 併主線後覆蓋率 ×2 升下拉首選；
         # pi mix 回退對照排第二，職業身分回退對照排第三。
         self.assertEqual(KNOB_OPTIONS[0][0],
-                         "explore_temp_1")
-        self.assertEqual(KNOB_OPTIONS[4][0],
-                         "search_coverage_x2")
+                         "explore_temp_15")
         self.assertEqual(KNOB_OPTIONS[5][0],
+                         "search_coverage_x2")
+        self.assertEqual(KNOB_OPTIONS[6][0],
                          "search_pi_mix_075")
 
     def test_manifest_and_command_env(self):
