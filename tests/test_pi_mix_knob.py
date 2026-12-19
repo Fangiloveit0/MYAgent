@@ -72,11 +72,11 @@ class TestPiMixKnob(unittest.TestCase):
         self.assertEqual(knob["env"], {"SV_SEARCH_PI_MIX": "0.75"})
         # Step347 pi mix 併主線後覆蓋率 ×2 升下拉首選；
         # pi mix 回退對照排第二，職業身分回退對照排第三。
-        self.assertEqual(KNOB_OPTIONS[0][0],
+        self.assertEqual(KNOB_OPTIONS[1][0],
                          "search_evo_x6")
-        self.assertEqual(KNOB_OPTIONS[7][0],
-                         "search_coverage_x2")
         self.assertEqual(KNOB_OPTIONS[8][0],
+                         "search_coverage_x2")
+        self.assertEqual(KNOB_OPTIONS[9][0],
                          "search_pi_mix_075")
 
     def test_manifest_and_command_env(self):

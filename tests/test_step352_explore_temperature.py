@@ -14,11 +14,11 @@ import shared_model as sm  # noqa: E402
 class ExploreTemperatureTest(unittest.TestCase):
     def test_default_half_and_knob_first(self):
         self.assertEqual(sm.EXPLORE_TEMPERATURE, 0.5)
-        key, label, env = pa.KNOB_OPTIONS[2]
+        key, label, env = pa.KNOB_OPTIONS[3]
         self.assertEqual(key, "explore_temp_15")
         self.assertIn("1.5", label)
         self.assertEqual(env, {"SV_EXPLORE_TEMPERATURE": "1.5"})
-        key1, _label1, env1 = pa.KNOB_OPTIONS[3]
+        key1, _label1, env1 = pa.KNOB_OPTIONS[4]
         self.assertEqual(key1, "explore_temp_1")
         self.assertEqual(env1, {"SV_EXPLORE_TEMPERATURE": "1.0"})
 

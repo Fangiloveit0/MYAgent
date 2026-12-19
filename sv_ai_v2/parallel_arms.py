@@ -30,6 +30,12 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
+    # Gumbel SH 最後一刀（Nai 2026-12-19 核准）：root
+    # 分配 PUCT+Dirichlet → Gumbel-top-8＋分階段淘汰
+    # 8/8/6+勝者1，兩樹同候選集、關 Dirichlet；
+    # eps 0.1 兩臂一致、evo 回 1（進化已判回退）。
+    ("gumbel_sh", "Gumbel SH root 分配（m=8）",
+     {"SV_GUMBEL_SH": "1"}),
     # 進化決策搜尋覆蓋（Nai 2026-12-19 核准）：進化合法
     # 局面搜尋抽樣率 x6，資格門不變；eps 判讀後首選。
     ("search_evo_x6", "進化局面搜尋抽樣 ×6",

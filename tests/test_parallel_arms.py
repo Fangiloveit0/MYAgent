@@ -231,5 +231,5 @@ class TestCompareEvalResultPersistence(unittest.TestCase):
             capture_output=True, text=True, timeout=60)
         self.assertEqual(out.stdout.strip(), "0.0", out.stderr)
         from parallel_arms import KNOB_OPTIONS
-        self.assertEqual(KNOB_OPTIONS[0][0],
+        self.assertEqual(KNOB_OPTIONS[1][0],
                          "search_evo_x6")
