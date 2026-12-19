@@ -471,18 +471,25 @@ def format_size_bytes(size_bytes):
     return _format_size(max(0, int(size_bytes or 0)))
 
 
-def list_backup_entries(base_dir=None, protected_paths=()):
+def list_backup_entries(base_dir=None, protected_paths=(),
+                        protected_reasons=None):
     """data/model_backups/ 直屬 .pt 備份清單（新到舊）。
 
     每筆 {name,path,size_bytes,size_label,mtime,label,
     in_use,can_delete,reason}。protected_paths=目前選定/
     訓練中權重，命中者 in_use=True、can_delete=False。
-    空目錄/無備份回 []（UI 明示尚無備份，不捏造）。
-    範圍只含 model_backups/，舊慣例 data/*.bak-* 與
-    data_arm_b 備份不在批量刪除範圍。
+    Step350：protected_reasons={path: 原因} 另標評估快照
+    錨/下拉選定者（同樣不可勾選/刪除，reason 明示原因，
+    防 006 錨被批量刪除重演）。空目錄/無備份回 []（UI
+    明示尚無備份，不捏造）。範圍只含 model_backups/，
+    舊慣例 data/*.bak-* 與 data_arm_b 備份不在範圍。
     """
+    reasons = {os.path.realpath(k): str(v)
+               for k, v in (protected_reasons or {}).items()
+               if k and v}
     protected = {os.path.realpath(x)
                  for x in protected_paths if x}
+    protected.update(reasons)
     root = os.path.realpath(backup_dir(base_dir))
     entries = []
     for opt in list_model_options(base_dir):
@@ -501,7 +508,8 @@ def list_backup_entries(base_dir=None, protected_paths=()):
             "label": opt["label"],
             "in_use": in_use,
             "can_delete": not in_use,
-            "reason": "使用中" if in_use else "",
+            "reason": (reasons.get(os.path.realpath(path))
+                       or ("使用中" if in_use else "")),
         })
     return entries
 

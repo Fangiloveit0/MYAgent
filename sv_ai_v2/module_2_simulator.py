@@ -2834,9 +2834,14 @@ class SVHeadlessEnv:
         if name == "my_last_words_board_count":
             # 線H23：授予謝幕曲（granted_branches）亦計入
             # （原只認印刷分支，驅趕死神授予者漏計）
-            return sum(1 for f in self.boards[p]
-                       if f.hp > 0
-                       and self._follower_has_last_words(f))
+            # 10954110 紋章原文為「を持つカード」（卡片，含護符，
+            # 如結晶護符淵底上校），原只計從者，場上僅護符有
+            # 謝幕曲時紋章不觸發（Nai 2026-12-18 回放實測）。
+            return (sum(1 for f in self.boards[p]
+                        if f.hp > 0
+                        and self._follower_has_last_words(f))
+                    + sum(1 for e in self.amulet_entities[p]
+                          if self._card_has_last_words(e.get("card"))))
         if name == "field_other_same_cost_as_context":
             # Step111D／MF255：10503210 大遊戲世界——官方「自分が他の
             # カードをプレイしたとき、場にそれ以外の元のコストXの
@@ -5840,6 +5845,19 @@ class SVHeadlessEnv:
                         if eligible(f) and f is not _excl]
             elif target == "random_my_follower":
                 pool = [(p, f) for f in self.boards[p] if eligible(f)]
+                # 10954110 紋章：隨機破壞自己1張謝幕曲「卡片」含
+                # 護符（結晶護符等），原池只含從者，護符永遠選
+                # 不到。僅 destroy＋last_words 過濾時併入護符
+                # 實體（destroy 分派已支援護符 dict，含謝幕曲
+                # 觸發）；土之印免疫能力破壞不入池。其他
+                # random_my_follower 用法行為不變。
+                if (act.get("action_type") in
+                        ("destroy_follower", "destroy_opp_follower")
+                        and act.get("filter_keyword") == "last_words"):
+                    pool += [(p, e) for e in self.amulet_entities[p]
+                             if self._card_has_last_words(e.get("card"))
+                             and not self._is_earth_sigil_card(
+                                 e.get("card"))]
             else:
                 # 線C24：隨機其他從者排除自身（原無此 target，
                 # compile 句式未解析）
