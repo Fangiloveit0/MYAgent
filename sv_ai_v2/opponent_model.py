@@ -55,6 +55,13 @@ _W_ANSWER = 0.20
 _W_HEAL_DISCOUNT = 0.10
 
 
+def _is_second(env, p) -> bool:
+    """後攻判定依 first_player，不寫死座位 1（訓練
+    first_player=0 時等同 p==1；live 我方後攻座位 0、
+    first_player=1，寫死會把對手 +PP/進化時機判反）。"""
+    return p != (getattr(env, "first_player", 0) or 0)
+
+
 def _num(value, default=0.0):
     if isinstance(value, bool) or not isinstance(value, Real):
         return default
@@ -1082,7 +1089,7 @@ def _public_lethal_state(env, player, horizon=1):
     opp_turn_now = (active == opp)
     turn = int(_num(getattr(env, "turn", 1), 1))
     turn_next = turn if opp_turn_now else (
-        turn + 1 if opp == 0 else turn)
+        turn + 1 if not _is_second(env, opp) else turn)
     max_pp_now = int(_scalar(getattr(env, "max_pp", None), opp))
     extra = getattr(env, "extra_pp_used", [False, False])
     _extra_used = [bool(extra[0]), bool(extra[1])] \
@@ -1103,7 +1110,7 @@ def _public_lethal_state(env, player, horizon=1):
                 pp_i -= int(_scalar(
                     getattr(env, "pp_lock_next", None), opp))
             pp_i = max(0, pp_i)
-        if opp == 1:
+        if _is_second(env, opp):
             seg = 0 if t <= 5 else 1
             if not _extra_used[seg]:
                 pp_i += 1
@@ -1288,11 +1295,10 @@ def _public_lethal_state(env, player, horizon=1):
         + len(_seq(getattr(env, "amulet_entities", None),
                    opp)[:5])
     _evo_turn = turn_next + horizon - 1
-    can_evo = ((opp == 0 and _evo_turn >= 5)
-               or (opp == 1 and _evo_turn >= 4)) \
+    _opp_second = _is_second(env, opp)
+    can_evo = _evo_turn >= (4 if _opp_second else 5) \
         and _scalar(getattr(env, "ep", None), opp) > 0
-    can_sevo = ((opp == 0 and _evo_turn >= 7)
-                or (opp == 1 and _evo_turn >= 6)) \
+    can_sevo = _evo_turn >= (6 if _opp_second else 7) \
         and _scalar(getattr(env, "sep", None), opp) > 0
     if opp_turn_now and getattr(
             env, "evolved_this_turn", [False, False])[opp]:
@@ -1669,9 +1675,9 @@ def _adaptive_horizon(env, player, mixture):
     turn = int(_num(getattr(env, "turn", 1), 1))
     opp_turn_now = getattr(env, "active", player) == opp
     turn_next = turn if opp_turn_now else (
-        turn + 1 if opp == 0 else turn)
+        turn + 1 if not _is_second(env, opp) else turn)
     horizon = 4
-    sevo_turn = 7 if opp == 0 else 6
+    sevo_turn = 6 if _is_second(env, opp) else 7
     if turn_next < sevo_turn:
         horizon = max(horizon, sevo_turn - turn_next + 1)
     for e in _seq(getattr(env, "amulet_entities", None), opp):

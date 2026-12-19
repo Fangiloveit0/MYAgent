@@ -41,12 +41,14 @@ def _ce_and_grad(pi, act, logits):
 
 
 class LethalPiEpsTest(unittest.TestCase):
-    def test_default_zero_and_knob_first(self):
-        self.assertEqual(sm.LETHAL_PI_EPS, 0.0)
-        key, label, env = pa.KNOB_OPTIONS[0]
-        self.assertEqual(key, "lethal_pi_eps_01")
-        self.assertIn("0.1", label)
-        self.assertEqual(env, {"SV_LETHAL_PI_EPS": "0.1"})
+    def test_default_01_and_knob_rollback(self):
+        # Step355 eps 併主線預設 0.1，evo 升首選。
+        self.assertEqual(sm.LETHAL_PI_EPS, 0.1)
+        self.assertEqual(pa.KNOB_OPTIONS[0][0], "search_evo_x6")
+        key, label, env = pa.KNOB_OPTIONS[1]
+        self.assertEqual(key, "lethal_pi_eps_0")
+        self.assertIn("回退", label)
+        self.assertEqual(env, {"SV_LETHAL_PI_EPS": "0"})
 
     def test_eps0_bitwise_one_hot(self):
         legal = [3, 17, 42, 158, 200]
@@ -83,9 +85,13 @@ class LethalPiEpsTest(unittest.TestCase):
         pi = sm.lethal_pi(_mask([]), 7, eps=0.1)
         self.assertEqual(float(pi[7]), 1.0)
         self.assertAlmostEqual(float(pi.sum()), 1.0, places=6)
-        for bad in ("x", float("nan"), float("inf"), -1.0):
+        # 壞值回退預設 0.1（Step355 併主線）；-1 夾 0。
+        for bad in ("x", float("nan"), float("inf")):
             pi = sm.lethal_pi(_mask([1, 2, 3]), 2, eps=bad)
-            self.assertEqual(float(pi[2]), 1.0, bad)
+            self.assertAlmostEqual(float(pi[2]), 0.9 + 0.1 / 3,
+                                   places=6, msg=bad)
+        pi = sm.lethal_pi(_mask([1, 2, 3]), 2, eps=-1.0)
+        self.assertEqual(float(pi[2]), 1.0)
         pi = sm.lethal_pi(_mask([1, 2, 3]), 2, eps=2.0)
         self.assertAlmostEqual(float(pi[2]), 0.5 + 0.5 / 3,
                                places=6)

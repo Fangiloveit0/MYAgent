@@ -215,6 +215,14 @@ SEARCH_DISTILL_TREES = 2
 # 僅沙盒搜尋蒸餾標籤；live module_4_brain 不經此常數。
 SEARCH_DISTILL_MIX = _env_float("SV_SEARCH_PI_MIX", 1.0, 0.0, 1.0)
 SEARCH_DISTILL_MIN_TURN = 3
+# 進化決策搜尋覆蓋（Nai 2026-12-19 核准量測設計）：
+# meaningful_actions 排除進化/超進化（117-126），進化
+# 局面與一般局面同率抽樣（強套約 0.5%），花 EP/SEP
+# 的標籤劑量極薄。SV_SEARCH_EVO_MULT 使進化合法局面
+# 抽樣率乘倍（封頂 0.5），資格門形狀不變、單變量。
+# 預設 1.0（A 臂逐字不變），B 臂設 6.0。壞值回退
+# 1.0、夾 [1,16]。僅沙盒搜尋蒸餾，live 不經此常數。
+SEARCH_EVO_MULT = _env_float("SV_SEARCH_EVO_MULT", 1.0, 1.0, 16.0)
 # 速度第一名（Step347，Nai 2026-12-18 核准判讀後先推）：
 # threat_assessment 診斷抽樣。
 # Step326 起 phi/opp_bonus 不入 target、traj 不存死欄位，
@@ -321,6 +329,11 @@ def format_search_distill_monitor(metrics):
         f"fpu={m.get('search_distill_fpu_mode') or 'flat'},"
         f"temp={m.get('explore_temperature')},"
         f"eps={m.get('lethal_pi_eps')},"
+        f"evo_mult={m.get('search_evo_mult')},"
+        f"進化{m.get('search_distill_evo_applied')}/"
+        f"{m.get('search_distill_evo_queries')}"
+        f"(門擋{m.get('search_distill_evo_gate_blocked')}/"
+        f"{m.get('search_distill_evo_eligible')}),"
         f"基率={m.get('search_distill_rate')},"
         f"標籤前4={top_s},{fail_s})")
 
@@ -499,11 +512,12 @@ EXPLORE_TEMPERATURE = _env_float(
 # CE 梯度恆零（正確斬殺零學習訊號），做錯仍贏時 AWR
 # 反向強化錯誤動作。eps 平滑：pi=(1-eps)一熱+eps 合法
 # 集均勻，支撐集=合法集，做對也有 CE 梯度壓低非斬殺
-# 動作。預設 0=A 臂逐字不變；B 臂首選 0.1。零 schema
+# 動作。Step355 併主線預設 0.1（eps 臂複合+0.5pp、
+# 直接對打53.0%，Nai 核准）；SV_LETHAL_PI_EPS=0 回退。零 schema
 # （pi 形狀/dtype 不變、float16 存 eps/n 不下溢），壞值
-# 回退 0、夾 [0,0.5]。僅沙盒收集標籤；live/回放覆寫
+# 回退預設、夾 [0,0.5]。僅沙盒收集標籤；live/回放覆寫
 # 動作不經此常數。
-LETHAL_PI_EPS = _env_float("SV_LETHAL_PI_EPS", 0.0, 0.0, 0.5)
+LETHAL_PI_EPS = _env_float("SV_LETHAL_PI_EPS", 0.1, 0.0, 0.5)
 
 
 def lethal_pi(legal_mask, first_action, eps=None):
@@ -745,7 +759,7 @@ def extra_pp_enables_play(env, actor, legal_mask=None) -> bool:
     （保留時機選擇），法術留解不算。壞輸入回 False。"""
     try:
         actor = int(actor)
-        if actor != 1:
+        if actor == (getattr(env, "first_player", 0) or 0):
             return False
         cur = float(env.cur_pp[actor])
         hand = list(env.hands[actor])[:9]
@@ -1815,6 +1829,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "search_distill_strong_ms":0.0,
                "search_distill_by_slug":{},
                "search_distill_empty_pi":0,"diag_threat_n":0,
+               "search_distill_evo_eligible":0,
+               "search_distill_evo_gate_blocked":0,
+               "search_distill_evo_queries":0,
+               "search_distill_evo_applied":0,
+               "search_distill_evo_changed":0,
                "search_distill_failed_by_type":{},
                "fusion_actions":0,"wasteful_fusions_masked":0,"wasteful_evolutions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
@@ -2172,6 +2191,24 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                         ] += 1
                 except Exception:
                     pass
+            # LLM oracle 探針局面匯出（env 未設定時零成本
+            # 直接回 False；唯讀、不耗 RNG、零訓練語意）。
+            if collect_training and game["replay"] is None \
+                    and not _is_hist:
+                try:
+                    from llm_probe_export import (
+                        maybe_export_position)
+                    if maybe_export_position(
+                            env, actor, mask, logits, pi, action,
+                            lethal_line=_line,
+                            meta={"slug": game.get(
+                                "slug_a" if actor
+                                == game["a_player"] else "slug_b")}):
+                        metrics["llm_probe_exported"] = \
+                            metrics.get("llm_probe_exported", 0) + 1
+                except Exception:
+                    metrics["llm_probe_export_errors"] = \
+                        metrics.get("llm_probe_export_errors", 0) + 1
             # 線LP255 AlphaZero混合式搜尋蒸餾：抽樣狀態跑
             # 決定化PUCT，visit分布混入pi並執行搜尋動作；
             # 斬殺線優先、回放局不搜（展示原行為）、每輪
@@ -2181,8 +2218,22 @@ def play_model_games_batched(matches, cards, db, evaluator,
             _is_weak_actor = bool(game.get(
                 "weak_a" if actor == game["a_player"]
                 else "weak_b"))
+            # 進化/超進化合法（117-126）：量測計數兩臂都做，
+            # 抽樣率乘 SEARCH_EVO_MULT（預設 1.0 不變）。
+            # gate_blocked = 進化合法但 meaningful<3 被資格
+            # 門擋下（查詢率恆零的那一群），判準看其佔比。
+            _evo_legal = bool(
+                len(mask) > 126 and np.any(
+                    np.asarray(mask[117:127]) > 0))
+            if _evo_legal and collect_training:
+                metrics["search_distill_evo_eligible"] += 1
+                if len(_meaningful_acts) < 3:
+                    metrics[
+                        "search_distill_evo_gate_blocked"] += 1
             _sd_rate = (_sd_weak_rate if _is_weak_actor
                         else _sd_strong_rate)
+            if _evo_legal:
+                _sd_rate = min(0.5, _sd_rate * SEARCH_EVO_MULT)
             if (collect_training and game["replay"] is None
                     and not _is_hist
                     and not _line and _sd_rate > 0
@@ -2193,6 +2244,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     and len(_meaningful_acts) >= 3
                     and game["rng"].random() < min(1.0, _sd_rate)):
                 metrics["search_distill_queries"] += 1
+                if _evo_legal:
+                    metrics["search_distill_evo_queries"] += 1
                 metrics["search_distill_weak_queries"
                         if _is_weak_actor else
                         "search_distill_strong_queries"] += 1
@@ -2227,11 +2280,19 @@ def play_model_games_batched(matches, cards, db, evaluator,
                             mix=SEARCH_DISTILL_MIX)
                         if _new_action != action:
                             metrics["search_distill_changed"] += 1
+                            if _evo_legal:
+                                metrics[
+                                    "search_distill_evo_changed"
+                                ] += 1
                         action = _new_action
                         pi = _blended_pi
                         _search_applied = True
                         _search_root_value = _sval
                         metrics["search_distill_applied"] += 1
+                        if _evo_legal:
+                            metrics[
+                                "search_distill_evo_applied"
+                            ] += 1
                         metrics["search_distill_sims"] += int(
                             _sinfo.get("sims_done", 0))
                         metrics["search_distill_ms"] += float(
@@ -2564,6 +2625,17 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "search_distill_queries": metrics.get("search_distill_queries",0),
            "search_distill_mix": SEARCH_DISTILL_MIX,
            "search_distill_mult": SEARCH_DISTILL_MULT,
+           "search_evo_mult": SEARCH_EVO_MULT,
+           "search_distill_evo_eligible": metrics.get(
+               "search_distill_evo_eligible",0),
+           "search_distill_evo_gate_blocked": metrics.get(
+               "search_distill_evo_gate_blocked",0),
+           "search_distill_evo_queries": metrics.get(
+               "search_distill_evo_queries",0),
+           "search_distill_evo_applied": metrics.get(
+               "search_distill_evo_applied",0),
+           "search_distill_evo_changed": metrics.get(
+               "search_distill_evo_changed",0),
            "search_distill_fpu_mode": (
                os.environ.get("SV_FPU_MODE") or "flat"),
            "explore_temperature": EXPLORE_TEMPERATURE,

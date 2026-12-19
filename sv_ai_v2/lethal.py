@@ -23,6 +23,14 @@ END_TURN_ACTION = 158
 EXTRA_PP_ACTION = 157
 
 
+def _is_second(env, p) -> bool:
+    """後攻判定依 first_player，不寫死座位 1：訓練/bench
+    first_player=0 時等同 p==1（逐字等價）；live 我方後攻
+    first_player=1、我方座位 0，寫死 p==1 會把 +PP/進化
+    時機全判反（sim mask 已依 first_player，估計層跟上）。"""
+    return p != (getattr(env, "first_player", 0) or 0)
+
+
 def _int(v, default=0):
     try:
         if isinstance(v, bool):
@@ -296,7 +304,7 @@ def lethal_estimate(env, side=None, fast=False,
     else:
         pp_budget = max(0, _int(env.cur_pp[p]))
         # 額外 PP（後攻）：mask 157 合法條件同 sim
-        if p == 1 and ((env.turn <= 5
+        if _is_second(env, p) and ((env.turn <= 5
                         and not env.extra_pp_used[0])
                        or (env.turn >= 6
                            and not env.extra_pp_used[1])):
@@ -407,10 +415,9 @@ def lethal_estimate(env, side=None, fast=False,
 
     # 進化/超進化增傷（每回合合計 1 次；回合門檻同 mask）
     evo_bonus_base = 0
-    can_evo = (p == 0 and env.turn >= 5) or \
-        (p == 1 and env.turn >= 4)
-    can_sevo = (p == 0 and env.turn >= 7) or \
-        (p == 1 and env.turn >= 6)
+    _second = _is_second(env, p)
+    can_evo = env.turn >= (4 if _second else 5)
+    can_sevo = env.turn >= (6 if _second else 7)
     if assume_turn:
         # 下回合門檻以 turn+1 近似（威脅估計）
         can_evo = can_evo or env.turn >= 3
@@ -1026,7 +1033,7 @@ def estimate_opponent_heal(env, opp, deck_cards=None,
     下回合攻擊回復另計入兩者。
     """
     pp_next = min(10, _int(env.max_pp[opp]) + 1)
-    if opp == 1 and not env.extra_pp_used[1]:
+    if _is_second(env, opp) and not env.extra_pp_used[1]:
         pp_next = min(10, pp_next + 1)
     board_drain = sum(
         max(0, _int(f.atk)) for f in env.boards[opp][:5]
@@ -1158,7 +1165,7 @@ def two_turn_lethal_plan(env, side=None, opp_deck_cards=None,
     est = lethal_estimate(env, side=p)
     pp1 = est["pp_budget"]
     pp2 = min(10, _int(env.max_pp[p]) + 1)
-    if p == 1 and not env.extra_pp_used[1]:
+    if _is_second(env, p) and not env.extra_pp_used[1]:
         pp2 = min(10, pp2 + 1)
     wards = _ward_blockers(env, opp)
     ward_hp = sum(wards)
@@ -1191,11 +1198,10 @@ def two_turn_lethal_plan(env, side=None, opp_deck_cards=None,
     evo_bonus = est["evo_bonus"]
     if not getattr(env, "evolved_this_turn",
                    [False, False])[p]:
-        _can_evo = ((p == 0 and env.turn >= 5)
-                    or (p == 1 and env.turn >= 4)) \
+        _second = _is_second(env, p)
+        _can_evo = env.turn >= (4 if _second else 5) \
             and _int(env.ep[p]) > 0
-        _can_sevo = ((p == 0 and env.turn >= 7)
-                     or (p == 1 and env.turn >= 6)) \
+        _can_sevo = env.turn >= (6 if _second else 7) \
             and _int(env.sep[p]) > 0
         if _can_sevo:
             evo_bonus = max(evo_bonus, 3)

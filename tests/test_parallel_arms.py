@@ -232,4 +232,4 @@ class TestCompareEvalResultPersistence(unittest.TestCase):
         self.assertEqual(out.stdout.strip(), "0.0", out.stderr)
         from parallel_arms import KNOB_OPTIONS
         self.assertEqual(KNOB_OPTIONS[0][0],
-                         "lethal_pi_eps_01")
+                         "search_evo_x6")
