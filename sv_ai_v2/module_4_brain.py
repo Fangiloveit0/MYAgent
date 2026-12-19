@@ -2069,6 +2069,13 @@ def _state_dict_mismatch(model, state) -> str | None:
     unexpected = sorted(set(state) - set(current))
     common = set(current) & set(state)
     def _pad_ok(k):
+        # Step358：vocab append-only 擴充後舊 embedding
+        # 列數較少可墊新 init 列（既有編號不動）。
+        if k == "card_embedding.weight":
+            src = tuple(getattr(state[k], "shape", ()))
+            dst = tuple(current[k].shape)
+            return (len(src) == 2 and len(dst) == 2
+                    and src[1] == dst[1] and src[0] <= dst[0])
         # Step340：舊 stem 權重 (256,224) 墊零至 (256,239)
         # 為唯一允許的形狀差（新欄 zero-init 函數不變）。
         if k != "stem.0.weight":
@@ -2256,7 +2263,8 @@ def write_card_vocab_sidecar(weights_path):
     try:
         with open(card_vocab_sidecar_path(weights_path), "w",
                   encoding="utf-8") as f:
-            json.dump({"card_vocab_hash": _card_vocab_hash()},
+            json.dump({"card_vocab_hash": _card_vocab_hash(),
+                      "card_vocab_size": _load_card_vocab()["vocab_size"]},
                       f, ensure_ascii=False)
         return True
     except OSError:
@@ -2269,14 +2277,34 @@ def card_vocab_hash_mismatch(weights_path):
     try:
         with open(card_vocab_sidecar_path(weights_path),
                   encoding="utf-8") as f:
-            stored = json.load(f).get("card_vocab_hash")
+            _side = json.load(f)
+        stored = _side.get("card_vocab_hash")
+        stored_size = _side.get("card_vocab_size")
     except (OSError, ValueError, AttributeError):
         return None
     current = _card_vocab_hash()
-    if stored and stored != current:
+    # Step358：append-only 擴充後 hash 必變；舊 sidecar
+    # 無 size（Step357）或 size<=現行視為可墊列遷移。
+    if stored and stored != current and stored_size is not None \
+            and int(stored_size) > _load_card_vocab()["vocab_size"]:
         return (f"card_vocab hash 不符（權重 {stored} != "
                 f"現行 {current}），拒絕靜默續訓/載入")
     return None
+
+
+def _pad_card_embedding(state, backup):
+    """Step358：舊 embedding 列不足墊現行 init 列。"""
+    emb = state.get("card_embedding.weight")
+    want = backup.get("card_embedding.weight")
+    if emb is None or want is None:
+        return state
+    if tuple(emb.shape) == tuple(want.shape):
+        return state
+    state = dict(state)
+    padded = want.clone()
+    padded[:emb.shape[0]] = emb
+    state["card_embedding.weight"] = padded
+    return state
 
 
 def _load_weights(model, path, device) -> bool:
@@ -2323,6 +2351,7 @@ def _load_weights(model, path, device) -> bool:
                 state[_k] = copy.deepcopy(_v)
         # Step340：舊 stem (256,224) 右側墊 15 欄零（職業欄），
         # 載入當下函數與舊權重完全相同。
+        state = _pad_card_embedding(state, backup)
         _stem = state.get("stem.0.weight")
         _want = backup["stem.0.weight"]
         if _stem is not None and tuple(_stem.shape) != tuple(
@@ -2499,11 +2528,11 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
         _stored_hash = ckpt.get("card_vocab_hash") \
             if isinstance(ckpt, dict) else None
         if _stored_hash and _stored_hash != _card_vocab_hash():
-            print("[Brain V2] 拒載 checkpoint：card_vocab "
-                  f"hash 不符（{_stored_hash} != "
-                  f"{_card_vocab_hash()}），不靜默續訓。",
+            # Step358 append-only 遷移：列數墊齊續訓，
+            # 形狀檢查已擋列數多於現行 vocab 的權重。
+            print("[Brain V2] card_vocab 已 append 擴充，"
+                  "checkpoint embedding 墊列續訓。",
                   flush=True)
-            return 0
         # 線F26：episode 先驗證再載入；原 episode="x" 在
         # model/optimizer 已載入後 int() 崩潰回 0，呼叫端
         # 改載權重檔卻留 checkpoint 的 optimizer 動量配
@@ -2541,7 +2570,8 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
         # 線LQ255：舊 checkpoint 缺 zero-init adapter 鍵
         # （entity/action）以現行零投影補齊，同 _load_weights
         # 口徑；原 strict load 失敗靜默回 0 失去續訓。
-        _model_state = dict(ckpt["model"])
+        _model_state = _pad_card_embedding(
+            dict(ckpt["model"]), _backup)
         for _k, _v in _backup.items():
             if _k.startswith(("entity_adapter.",
                               "action_adapter.",

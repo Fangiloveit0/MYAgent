@@ -131,12 +131,68 @@ def vocab_hash(ordered_ids=None):
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
+def _cards_candidates():
+    out = []
+    env = (os.environ.get("SV_CARDS_JSON") or "").strip()
+    if env:
+        out.append(env)
+    data_dir = (os.environ.get("SV_DATA_DIR") or "").strip()
+    if data_dir:
+        out.append(os.path.join(data_dir, "cards.json"))
+    out.append(os.path.join(_HERE, "data", "cards.json"))
+    return out
+
+
+def expand_vocab_from_cards(cards_path=None, vocab_path=None):
+    """Step358：本機 cards.json 全卡池 append-only 併入
+    凍結 vocab 並落檔。Step357 vocab 只掃 repo 覆寫/
+    引用（544 張），無覆寫的卡池卡全 OOV，實測
+    unknown 率 9-11% 超 5% 門檻。回新增數；無卡檔/
+    無新卡回 0，既有編號永不動。"""
+    global _cache
+    vpath = vocab_path or VOCAB_PATH
+    try:
+        with open(vpath, encoding="utf-8") as f:
+            existing = json.load(f)
+    except (OSError, ValueError):
+        existing = None
+    cards = None
+    for cand in ([cards_path] if cards_path
+                 else _cards_candidates()):
+        try:
+            with open(cand, encoding="utf-8") as f:
+                cards = json.load(f)
+            break
+        except (OSError, ValueError):
+            continue
+    if not cards:
+        return 0
+    out = generate_vocab(existing=existing, cards=cards)
+    before = len((existing or {}).get("mapping") or {})
+    added = out["card_count"] - before
+    if added <= 0:
+        return 0
+    tmp = vpath + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=1)
+        f.write("\n")
+    os.replace(tmp, vpath)
+    _cache = None
+    return added
+
+
 def load_vocab(path=None):
     """讀凍結檔（快取）；缺檔/損壞回最小 vocab（只 pad/
     unknown）並標 ok=False，不捏造編號。"""
     global _cache
     if path is None and _cache is not None:
         return _cache
+    if path is None and not os.environ.get(
+            "SV_CARD_VOCAB_NO_EXPAND"):
+        try:
+            expand_vocab_from_cards()
+        except Exception:
+            pass  # 擴充失敗用既有 vocab，unknown 率會報警
     result = {"ok": False, "mapping": {}, "names": {},
               "vocab_size": 2, "card_count": 0, "ordered": [],
               "hash": vocab_hash([])}
