@@ -45,7 +45,7 @@ class TestC33(unittest.TestCase):
     def test_hand_channels(self):
         c = card(fused_count=3, spellboost_count=4,
                  _skybound_base=1)
-        g, hand, my_b, opp_b = env_with([c]).encode_structured_state(DB)
+        g, hand, my_b, opp_b, _ids = env_with([c]).encode_structured_state(DB)
         self.assertEqual(g.shape, (32,))
         self.assertEqual(hand.shape, (9, 24))
         row = hand[0]

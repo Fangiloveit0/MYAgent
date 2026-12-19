@@ -99,7 +99,7 @@ class TestGumbelSH(unittest.TestCase):
         self.assertGreater(info["root_distinct"], 0)
 
     def test_b_first_choice_and_monitor(self):
-        key, _label, env = parallel_arms.KNOB_OPTIONS[0]
+        key, _label, env = parallel_arms.KNOB_OPTIONS[2]
         self.assertEqual(key, "gumbel_sh")
         self.assertEqual(env, {"SV_GUMBEL_SH": "1"})
         text = shared_model.format_search_distill_monitor({

@@ -508,7 +508,7 @@ class TestPlanGuard(unittest.TestCase):
         self.assertEqual(config.ACTION_SIZE, 160)
         self.assertEqual(config.GLOBAL_DIM, 32)
         db, env = make_env()
-        g, hand, my_b, opp_b = env.encode_structured_state(db)
+        g, hand, my_b, opp_b, _ids = env.encode_structured_state(db)
         self.assertEqual(g.shape, (32,))
         self.assertEqual(hand.shape, (9, 24))
         self.assertEqual(my_b.shape, (5, 24))

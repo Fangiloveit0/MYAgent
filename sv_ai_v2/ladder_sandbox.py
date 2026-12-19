@@ -2640,7 +2640,7 @@ def run_round(state, db, meta_pool=None,
                 else:
                     from shared_model import train_on_sandbox_buffer
                     _tr = train_on_sandbox_buffer(base_dir=base_dir, weights_path=weights_path)
-                log("[天梯沙盒] 模型參數更新：" + (f"{_tr['steps']}步 loss={_tr['loss']} policy={_tr.get('policy_loss')} value={_tr.get('value_loss')} entropy={_tr.get('train_entropy')} AWR-ESS={_tr.get('awr_ess')} valueEV={_tr.get('value_ev')} 變化={_tr['param_delta']} 指紋{_tr['fingerprint_before']}→{_tr['fingerprint_after']}" if _tr.get("ok") else f"未更新 {_tr.get('error')}"))
+                log("[天梯沙盒] 模型參數更新：" + (f"{_tr['steps']}步 loss={_tr['loss']} policy={_tr.get('policy_loss')} value={_tr.get('value_loss')} entropy={_tr.get('train_entropy')} AWR-ESS={_tr.get('awr_ess')} valueEV={_tr.get('value_ev')} card_id={_tr.get('card_id_enabled')}(unknown率{_tr.get('card_id_unknown_rate')},殘差norm中位{_tr.get('card_id_residual_median')}) evo_order={_tr.get('evo_order_relabel')} 變化={_tr['param_delta']} 指紋{_tr['fingerprint_before']}→{_tr['fingerprint_after']}" if _tr.get("ok") else f"未更新 {_tr.get('error')}"))
                 if _tr.get("ok"):
                     # 模型D2：訓練已更新權重，state/summary 指紋
                     # 須同步新指紋（原留舊指紋，sync 誤判未變

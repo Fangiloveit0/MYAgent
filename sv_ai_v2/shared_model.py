@@ -34,7 +34,8 @@
   避免舊規則樣本污染新訓練。
 
 核心契約：ACTION_SIZE=246、GLOBAL_DIM=47（Step340 職業身分）、
-hand (9,24)、board (5,24)（Step214-215）。
+hand (9,24)、board (5,24)（Step214-215）＋card_id ID19
+（Step357，246/47/24+ID19）。
 """
 import hashlib
 import math
@@ -60,7 +61,7 @@ except Exception:
 POLICY_MODES = ("model", "heuristic")
 DEFAULT_POLICY_MODE = "model"
 BUFFER_REL = _data_rel("sandbox_training_buffer.npz")
-BUFFER_SCHEMA = 3  # Step340 GLOBAL 47，舊 buffer 自動拒載隔離
+BUFFER_SCHEMA = 4  # Step357 card_id ID19 int16，舊 buffer 拒載隔離（兩臂同步隔離）
 # 上限樣本數：float16 存 (32+216+120+120+246) 維約 1.5KB/樣本，
 # 65536 約 92MiB，整夜運行不會無界累積（Step62 原則；
 # 線KD255 Nai 核准 32768->65536，配每輪 8192 維持
@@ -223,6 +224,21 @@ SEARCH_DISTILL_MIN_TURN = 3
 # 預設 1.0（A 臂逐字不變），B 臂設 6.0。壞值回退
 # 1.0、夾 [1,16]。僅沙盒搜尋蒸餾，live 不經此常數。
 SEARCH_EVO_MULT = _env_float("SV_SEARCH_EVO_MULT", 1.0, 1.0, 16.0)
+# 進化排序事後重標（Nai 2026-12-19 必修：打完頭才
+# 超進化少 3 傷）。同回合同一從者先打臉、後進化/
+# 超進化時，進化意圖已被實際花費證明，唯順序錯：
+# 回頭把打臉樣本 pi 改教當時合法的進化動作（斬殺
+# pi 同形 eps 平滑），執行與 AWR act 不變。不強迫
+# 花 EP/SEP（未進化者不重標）、不疊獎勵。Step357
+# Nai 定版兩臂都開（下一臂只測 card_id），預設 1，
+# SV_EVO_ORDER_RELABEL=0 可關（回退對照）。零 schema。
+EVO_ORDER_RELABEL = _env_float(
+    "SV_EVO_ORDER_RELABEL", 1.0, 0.0, 1.0)
+# Step357 card_id 訓練遮蔽：A 臂 SV_CARD_ID=0 全遮
+# unknown（buffer 存真值、讀取遮）；B 臂混合 dropout
+# 逐 item iid 0.05＋逐樣本 5% 整批遮。
+CARD_ID_ITEM_DROPOUT = 0.05
+CARD_ID_SAMPLE_DROPOUT = 0.05
 # 速度第一名（Step347，Nai 2026-12-18 核准判讀後先推）：
 # threat_assessment 診斷抽樣。
 # Step326 起 phi/opp_bonus 不入 target、traj 不存死欄位，
@@ -330,6 +346,13 @@ def format_search_distill_monitor(metrics):
         f"temp={m.get('explore_temperature')},"
         f"eps={m.get('lethal_pi_eps')},"
         f"evo_mult={m.get('search_evo_mult')},"
+        f"evo_order={m.get('evo_order_relabel')}"
+        f"(事件{m.get('evo_order_events')},"
+        f"重標{m.get('evo_order_relabeled')},"
+        f"少傷{m.get('evo_order_lost_face')}),"
+        f"card_id={m.get('card_id_enabled')}"
+        f"(unknown率{m.get('card_id_unknown_rate')},"
+        f"殘差norm中位{m.get('card_id_residual_median')}),"
         f"sh={m.get('search_sh_enabled') or 0}"
         f"(m={m.get('search_sh_m')},"
         f"重疊{m.get('search_sh_overlap')},"
@@ -551,6 +574,103 @@ def lethal_pi(legal_mask, first_action, eps=None):
     else:
         pi[first] = 1.0
     return pi.astype(np.float32)
+
+
+def evo_order_face_index(action):
+    """打臉動作 127+i*6 回場上索引 i，否則 None。"""
+    try:
+        a = int(action)
+    except (TypeError, ValueError):
+        return None
+    if 127 <= a <= 151 and (a - 127) % 6 == 0:
+        return (a - 127) // 6
+    return None
+
+
+def record_evo_order_pending(pending, env, actor, action,
+                             legal_mask, traj_index):
+    """打臉時登記待重標候選：同一從者當下可進化/
+    超進化才記（之後真花 EP/SEP 才重標）。pending
+    以從者物件 id 為鍵（場上位移不影響身分對照），
+    同回合首次打臉為準。回是否登記。壞輸入回 False。"""
+    idx = evo_order_face_index(action)
+    if idx is None or not isinstance(pending, dict):
+        return False
+    try:
+        actor = int(actor)
+        board = list(env.boards[actor])
+        mask = np.asarray(legal_mask).reshape(-1)
+        turn = int(getattr(env, "turn", 0) or 0)
+    except Exception:
+        return False
+    if idx >= len(board):
+        return False
+    legal_evo = tuple(
+        a for a in (117 + idx, 122 + idx)
+        if a < len(mask) and mask[a] > 0)
+    if not legal_evo:
+        return False
+    # 跨回合/換方殘留先清，防舊候選誤配新回合進化
+    for k in [k for k, v in pending.items()
+              if v.get("actor") != actor
+              or v.get("turn") != turn]:
+        pending.pop(k, None)
+    key = id(board[idx])
+    if key in pending:
+        return False
+    pending[key] = {
+        "traj_index": int(traj_index), "actor": actor,
+        "turn": turn, "board_index": idx,
+        "legal_evo": legal_evo,
+        "support": (mask > 0).copy()}
+    return True
+
+
+def apply_evo_order_relabel(traj, pending, env, actor,
+                            action, enabled=True):
+    """進化/超進化時結算待重標：同回合同一從者先
+    打臉後進化，把打臉樣本 pi 改教當時同型進化
+    動作。回 (事件成立, 是否重標, 少傷估計)；事件
+    計數與 enabled 無關（A 臂量基線），enabled=False
+    不動 pi。少傷 = 進化增攻 2/超進化 3（不含效果
+    增益，下界）。壞輸入回 (False, False, 0)。"""
+    try:
+        a = int(action)
+        actor = int(actor)
+    except (TypeError, ValueError):
+        return (False, False, 0)
+    if not 117 <= a <= 126 or not isinstance(pending, dict):
+        return (False, False, 0)
+    super_evo = a >= 122
+    idx = a - 122 if super_evo else a - 117
+    try:
+        board = list(env.boards[actor])
+        turn = int(getattr(env, "turn", 0) or 0)
+    except Exception:
+        return (False, False, 0)
+    if idx >= len(board):
+        return (False, False, 0)
+    rec = pending.pop(id(board[idx]), None)
+    if rec is None or rec.get("actor") != actor \
+            or rec.get("turn") != turn:
+        return (False, False, 0)
+    old_action = (122 if super_evo else 117) \
+        + int(rec.get("board_index", -1))
+    if old_action not in rec.get("legal_evo", ()):
+        return (False, False, 0)
+    lost = 3 if super_evo else 2
+    if not enabled:
+        return (True, False, lost)
+    ti = int(rec.get("traj_index", -1))
+    if not 0 <= ti < len(traj):
+        return (True, False, lost)
+    state_tuple, _pi, player, act = traj[ti]
+    if player != actor or evo_order_face_index(act) is None:
+        return (True, False, lost)
+    traj[ti] = (state_tuple,
+                lethal_pi(rec.get("support"), old_action),
+                player, act)
+    return (True, True, lost)
 # 線KE255：buffer 抽樣新近加權半衰期（buffer 長度比例）。
 # buffer 依時間序保存（append 保留最新），均勻抽樣使最新
 # 一輪樣本只佔 batch 的 1/8（4096/32768），舊策略/舊牌效
@@ -1858,7 +1978,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "evolution_actions":0,"evolution_wasteful":0,
                "wasteful_evolutions_masked":0,
                "evolution_adjust_sum":0.0,"evolution_adjust_n":0,
-               "evolution_face_gain_sum":0,
+               "evolution_face_gain_sum":0,"evo_order_events":0,"evo_order_relabeled":0,"evo_order_lost_face":0,
                "osfp_games":0,"osfp_historical_decisions":0,
                "decisions":0,"first_decisions":0,"second_decisions":0,"extra_pp_actions":0,"extra_pp_end_unused":0,"guard":guard,"total_steps":total_steps}
     # 第二波A：弱套決策佔比估計與弱/強抽樣率（預算中性）
@@ -2517,6 +2637,28 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 # 不再每步算 state_shaping 存入後丟棄。
                 game["traj"].append((
                     state_tuple, pi, actor, int(action)))
+                # 進化排序事後重標：打臉登記候選、進化
+                # 結算（同回合同一從者）。歷史/回放不記。
+                if game["replay"] is None and not _is_hist:
+                    _pending = game.setdefault(
+                        "_evo_order_pending", {})
+                    if record_evo_order_pending(
+                            _pending, env, actor, action, mask,
+                            len(game["traj"]) - 1):
+                        pass
+                    _ev, _rel, _lost = \
+                        apply_evo_order_relabel(
+                            game["traj"], _pending, env, actor,
+                            action,
+                            enabled=EVO_ORDER_RELABEL > 0)
+                    if _ev:
+                        metrics["evo_order_events"] += 1
+                        metrics["evo_order_lost_face"] += _lost
+                        if _rel:
+                            metrics[
+                                "evo_order_relabeled"] += 1
+                    if action == END_TURN_ACTION:
+                        _pending.clear()
                 if _search_root_value is not None:
                     game.setdefault("root_values", {})[
                         len(game["traj"]) - 1] = _search_root_value
@@ -2623,6 +2765,22 @@ def play_model_games_batched(matches, cards, db, evaluator,
             pass
     avg = (stats["states_evaluated"] / stats["evaluator_calls"]
            if stats["evaluator_calls"] else 0.0)
+    # Step357 card_id 劑量儀器：unknown 率以本批樣本
+    # present 槽計（真值，未遮蔽）；殘差 norm 在訓練
+    # info 印（train_on_sandbox_buffer）。
+    try:
+        from card_vocab import unknown_rate as _unk_rate
+        _sample_ids = [t[0][4] for t in samples
+                       if len(t[0]) > 4]
+        _card_unknown = _unk_rate(
+            np.stack(_sample_ids)) if _sample_ids else None
+    except Exception:
+        _card_unknown = None
+    try:
+        from config import card_id_enabled as _cid_on
+        _card_enabled = 1 if _cid_on() else 0
+    except Exception:
+        _card_enabled = 0
     mon = {"entropy": round(metrics["entropy_sum"]/metrics["entropy_n"],4) if metrics["entropy_n"] else None,
            "pp_utilization": round(metrics["pp_util_sum"]/metrics["pp_util_n"],4) if metrics["pp_util_n"] else None,
            "avg_end_turn": round(sum(metrics["end_turns"])/len(metrics["end_turns"]),2) if metrics["end_turns"] else None,
@@ -2666,6 +2824,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "search_distill_mix": SEARCH_DISTILL_MIX,
            "search_distill_mult": SEARCH_DISTILL_MULT,
            "search_evo_mult": SEARCH_EVO_MULT,
+           "evo_order_relabel": EVO_ORDER_RELABEL,
+           "evo_order_events": metrics.get("evo_order_events",0),
+           "evo_order_relabeled": metrics.get("evo_order_relabeled",0),
+           "evo_order_lost_face": metrics.get("evo_order_lost_face",0),
+           "card_id_enabled": _card_enabled,
+           "card_id_unknown_rate": _card_unknown,
+           "card_id_residual_median": None,
            "search_distill_evo_eligible": metrics.get(
                "search_distill_evo_eligible",0),
            "search_distill_evo_gate_blocked": metrics.get(
@@ -2880,10 +3045,14 @@ def _samples_to_arrays(samples):
     for s in samples:
         if not isinstance(s, (tuple, list)) or len(s) not in (3, 4) \
                 or not isinstance(s[0], (tuple, list)) \
-                or len(s[0]) != 4:
+                or len(s[0]) not in (4, 5):
             raise ValueError("訓練樣本結構不符")
         for _i, _shape in enumerate(_STATE_SHAPES):
             _num_array(s[0][_i], _shape, f"state[{_i}]")
+        if len(s[0]) == 5:
+            _ids = np.asarray(s[0][4])
+            if _ids.shape != (19,) or _ids.dtype.kind not in "iu":
+                raise ValueError("訓練樣本 card_ids 須為 (19,) 整數")
         _num_array(s[1], (_ACTION_SIZE,), "pi")
         if isinstance(s[2], bool) or not isinstance(
                 s[2], (int, float, np.integer, np.floating)):
@@ -2903,8 +3072,23 @@ def _samples_to_arrays(samples):
     act = np.asarray([
         int(s[3]) if len(s) > 3 else int(np.argmax(s[1]))
         for s in samples], dtype=np.int16)
+    # Step357：card_ids 19 int16 真值入 buffer；舊 4 元組
+    # 樣本 present 槽合成 unknown、空格 pad。
+    def _ids_of(s):
+        if len(s[0]) == 5:
+            return np.asarray(s[0][4], dtype=np.int16)
+        ids = np.zeros(19, dtype=np.int16)
+        present = np.concatenate([
+            np.abs(np.asarray(s[0][1])).sum(-1) > 1e-6,
+            np.abs(np.asarray(s[0][2])).sum(-1) > 1e-6,
+            np.abs(np.asarray(s[0][3])).sum(-1) > 1e-6])
+        ids[present] = 1
+        return ids
+    card_ids = np.asarray([_ids_of(s) for s in samples],
+                          dtype=np.int16)
     return {"g": g, "hand": hand, "my_b": my_b, "opp_b": opp_b,
-            "pi": pi, "target": target, "act": act}
+            "pi": pi, "target": target, "act": act,
+            "card_ids": card_ids}
 
 
 def _validate_arrays(arrays) -> bool:
@@ -2925,7 +3109,13 @@ def _validate_arrays(arrays) -> bool:
             and arrays["hand"].shape == (n,) + _STATE_SHAPES[1]
             and arrays["my_b"].shape == (n,) + _STATE_SHAPES[2]
             and arrays["opp_b"].shape == (n,) + _STATE_SHAPES[3]
-            and arrays["pi"].shape == (n, _ACTION_SIZE)):
+            and arrays["pi"].shape == (n, _ACTION_SIZE)
+            and np.asarray(arrays.get("card_ids")).shape
+            == (n, 19)):
+            return False
+        _cids = np.asarray(arrays["card_ids"])
+        if _cids.dtype.kind not in "iu" or (_cids < 0).any() \
+                or (_cids >= 32767).any():
             return False
         # 線AX254：dtype 型別守衛——load 路徑原只驗值域，
         # bool/str/complex 陣列經 astype 靜默捏造（complex
@@ -2998,7 +3188,8 @@ def load_buffer_arrays(base_dir=None, path=None):
                                     <= BUFFER_MAX_SAMPLES):
                 return None
             arrays = {key: data[key] for key in
-                      ("g", "hand", "my_b", "opp_b", "pi", "target")}
+                      ("g", "hand", "my_b", "opp_b", "pi",
+                       "target", "card_ids")}
             if "act" in data.files:
                 arrays["act"] = data["act"]
             _meta_raw = str(data["meta"].item())
@@ -3018,7 +3209,7 @@ def load_buffer_arrays(base_dir=None, path=None):
         # append concat 後整檔永久膨脹約 4 倍）；值域已驗證，
         # 轉 float16 不溢位。
         arrays = {k: arrays[k].astype(
-            np.int16 if k == "act" else
+            np.int16 if k in ("act", "card_ids") else
             np.float32 if k == "target" else np.float16)
             for k in arrays}
         # 線B28：舊 buffer 無 act，以 argmax(pi) 合成，
@@ -3240,7 +3431,8 @@ def load_training_samples(base_dir=None, path=None, limit=None,
         state = (arrays["g"][i].astype(np.float32),
                  arrays["hand"][i].astype(np.float32),
                  arrays["my_b"][i].astype(np.float32),
-                 arrays["opp_b"][i].astype(np.float32))
+                 arrays["opp_b"][i].astype(np.float32),
+                 arrays["card_ids"][i].astype(np.int16))
         samples.append((state,
                         arrays["pi"][i].astype(np.float32),
                         float(arrays["target"][i]),
@@ -3555,7 +3747,18 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                              replace=False, p=_rec_p)
             t = lambda k: torch.tensor(  # noqa: E731
                 arrays[k][idx].astype(np.float32), device=device)
-            logits, v = model(t("g"), t("hand"), t("my_b"), t("opp_b"))
+            # Step357：A 臂全遮 unknown；B 臂混合 dropout
+            # （逐 item 0.05＋逐樣本 5% 整批）。遮蔽在此
+            # 讀取端做，buffer 存真值；KL 錨同批同遮。
+            from card_vocab import mask_card_ids as _mask_ids
+            from config import card_id_enabled as _cid_on
+            _ids_np = _mask_ids(
+                arrays["card_ids"][idx], _cid_on(), rng=rng,
+                item_dropout=CARD_ID_ITEM_DROPOUT,
+                sample_dropout=CARD_ID_SAMPLE_DROPOUT)
+            _ids_t = torch.tensor(_ids_np, device=device)
+            logits, v = model(t("g"), t("hand"), t("my_b"),
+                              t("opp_b"), _ids_t)
             pi = t("pi"); z = t("target").reshape(-1)
             v = v.reshape(-1)
             # Step135 AWR 階段一：action=實際執行動作，
@@ -3624,7 +3827,8 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             if _anchor is not None:
                 with torch.no_grad():
                     _alogits, _av = _anchor(
-                        t("g"), t("hand"), t("my_b"), t("opp_b"))
+                        t("g"), t("hand"), t("my_b"), t("opp_b"),
+                        _ids_t)
                 _sup_m = pi > 0
                 _a_logp = F.log_softmax(
                     _alogits.masked_fill(~_sup_m, -1e9), dim=-1)
@@ -3667,6 +3871,8 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
         try:
             torch.save(model.state_dict(), tmp)
             os.replace(tmp, path)
+            from module_4_brain import write_card_vocab_sidecar
+            write_card_vocab_sidecar(path)
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)
@@ -3706,6 +3912,15 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                      "awr_ess": round(sum(ess_list) / len(ess_list), 4) if ess_list else None,
                      "entropy_coef": ent_c, "value_ev": value_ev,
                      "param_delta": round(delta, 6),
+                     "card_id_enabled": (
+                         1 if __import__("config").card_id_enabled()
+                         else 0),
+                     "card_id_unknown_rate": __import__(
+                         "card_vocab").unknown_rate(
+                             arrays["card_ids"]),
+                     "card_id_residual_median": round(
+                         model.card_residual_norm_median(), 4),
+                     "evo_order_relabel": EVO_ORDER_RELABEL,
                      "warning": _state_warn,
                      "fingerprint_after": weights_fingerprint(path)})
     except Exception as e:

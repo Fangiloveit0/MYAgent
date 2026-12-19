@@ -132,7 +132,7 @@ class TestImmediateLethal(unittest.TestCase):
         e.boards = [[_fol("a", 5, 5)], [_fol("b", 10, 5)]]
         from module_1_database import CardDatabase
         db = CardDatabase.__new__(CardDatabase)
-        g, hand, my_b, opp_b = e.encode_structured_state(db)
+        g, hand, my_b, opp_b, _ids = e.encode_structured_state(db)
         self.assertEqual(g.shape, (47,))  # Step340 GLOBAL 47
         self.assertEqual(my_b.shape, (5, 24))
         self.assertGreaterEqual(float(my_b[0, 16]), 1.0)

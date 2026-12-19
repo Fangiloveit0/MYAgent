@@ -94,9 +94,9 @@ class TestHandCacheFingerprint(unittest.TestCase):
         db = synthetic_db()
         c = card("m1", effects={"draw": 1})
         env = make_env([c])
-        _, hand1, _, _ = env.encode_structured_state(db)
+        _, hand1, _, _, _ids = env.encode_structured_state(db)
         c["effects"]["draw"] = 3  # 同 dict 原地修改，id 不變
-        _, hand2, _, _ = env.encode_structured_state(db)
+        _, hand2, _, _, _ids = env.encode_structured_state(db)
         np.testing.assert_array_equal(
             hand2[0], self._expected(db, env, c))
         self.assertFalse(np.array_equal(hand1[0], hand2[0]))
@@ -106,10 +106,10 @@ class TestHandCacheFingerprint(unittest.TestCase):
         v2 = {"keywords": [], "untargetable": False}
         c = card("m2", v2=v2)
         env = make_env([c])
-        _, hand1, _, _ = env.encode_structured_state(db)
+        _, hand1, _, _, _ids = env.encode_structured_state(db)
         v2["keywords"].append("storm")  # v2 關鍵字原地新增
         v2["untargetable"] = True       # v2 旗標原地修改
-        _, hand2, _, _ = env.encode_structured_state(db)
+        _, hand2, _, _, _ids = env.encode_structured_state(db)
         np.testing.assert_array_equal(
             hand2[0], self._expected(db, env, c))
         self.assertFalse(np.array_equal(hand1[0], hand2[0]))

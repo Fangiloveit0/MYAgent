@@ -205,7 +205,7 @@ class TestBench(unittest.TestCase):
     def test_synthetic_state_shapes(self):
         db = synthetic_db()
         env = synthetic_env(db)
-        g, hm, mb, ob = env.encode_structured_state(db)
+        g, hm, mb, ob, _ids = env.encode_structured_state(db)
         self.assertEqual(g.shape, (32,))
         self.assertEqual(hm.shape, (9, 24))
         self.assertEqual(mb.shape, (5, 24))

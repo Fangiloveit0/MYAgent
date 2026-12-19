@@ -27,7 +27,7 @@ class Test215(unittest.TestCase):
         env.emblems=[[{"name":"紋"}],[]]
         env._enter_amulet_entity(0,{"name":"護符","type":"amulet",
             "cost":2,"effects_v2":{"branches":[]}},countdown=2)
-        g,hand,myb,oppb=env.encode_structured_state(_DB())
+        g,hand,myb,oppb, _ids=env.encode_structured_state(_DB())
         self.assertEqual(g.shape,(32,));self.assertEqual(hand.shape,(9,24))
         self.assertEqual(myb.shape,(5,24))
         self.assertAlmostEqual(float(g[18]),0.3)

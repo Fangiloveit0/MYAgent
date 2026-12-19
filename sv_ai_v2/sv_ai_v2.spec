@@ -46,6 +46,7 @@ datas = [
     (os.path.join(HERE, "examples"), "examples"),
     (os.path.join(HERE, "README.md"), "."),
     (os.path.join(HERE, "PACKAGING.md"), "."),
+    (os.path.join(HERE, "card_vocab.json"), "."),  # Step357
 ]
 binaries = []
 
@@ -53,7 +54,7 @@ hiddenimports = [
     # 本專案模組（main 為入口，其餘多為延遲 import）
     "bench", "build_meta", "calibration", "check_meta",
     "auto_update", "class_icon", "control_panel", "deck_import", "evolution", "targeted_training", "league_training", "reward_system", "anti_overfit", "ladder_cr", "overnight_training", "ladder_sandbox", "sandbox_replay", "replay_query", "shared_model", "effect_overrides", "live_assistant", "model_registry", "manual_authoring", "card_text_verify", "recognition_audit",
-    "compile_effects_llm",
+    "compile_effects_llm", "card_vocab",  # Step357
     "config", "curriculum", "explain", "io_utils", "ismcts_config",
     "launcher", "match_log", "match_report", "reset_model_state",
     "data_validation",  # Step74 爬蟲資料驗證報告

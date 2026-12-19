@@ -30,6 +30,17 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
+    # Step357 card_id 身分（Nai 2026-12-19 核准契約
+    # 246/47/24+ID19）：A 臂 SV_CARD_ID 預設 0 全遮
+    # unknown、B 臂 1 開，同架構同 schema 量身分效應。
+    # 進化排序重標兩臂預設都開、eps 0.1 一致、SH 關、
+    # evo_mult 回 1，下一臂只測 card_id。
+    ("card_id", "card_id 身分開（ID19 embedding）",
+     {"SV_CARD_ID": "1"}),
+    # 進化排序重標已兩臂預設開，保留回退對照。
+    ("evo_order_relabel_off",
+     "進化排序重標 1 → 0（回退對照）",
+     {"SV_EVO_ORDER_RELABEL": "0"}),
     # Gumbel SH 最後一刀（Nai 2026-12-19 核准）：root
     # 分配 PUCT+Dirichlet → Gumbel-top-8＋分階段淘汰
     # 8/8/6+勝者1，兩樹同候選集、關 Dirichlet；
@@ -354,7 +365,8 @@ def build_arm_b_command(base_dir=None, hours=8.0, games=6,
     return cmd, env
 
 
-def format_compare_eval(a_record, b_record, manifest=None) -> str:
+def format_compare_eval(a_record, b_record, manifest=None,
+                        b_masked_record=None) -> str:
     """兩臂對照評估結果並排（純函式）。"""
     def _side(tag, record):
         if not record or not record.get("ok", True) \
@@ -393,6 +405,27 @@ def format_compare_eval(a_record, b_record, manifest=None) -> str:
     # Step346：配對差＋discordant m（同 seed/配對才算，
     # 缺逐局明示無法計算，不以總勝率反推）
     lines.extend(format_discordant_lines(a_record, b_record))
+    if b_masked_record is not None:
+        # Step357 masked 三數：A / B / B-masked（遮 ID）
+        # 同對手並排，讀法：B-masked≈A=身分效應乾淨；
+        # B-masked 崩（低 A >5pp）=live 認不出會崩；
+        # B-masked≈B=ID 沒被用上（劑量/學習問題）。
+        lines.append(_side("B-masked（遮 ID）",
+                           b_masked_record))
+        for key, label in (("heuristic", "啟發式"),
+                           ("snapshot", "快照")):
+            def _wr(rec):
+                opp = ((rec or {}).get("opponents") or {}).get(key)
+                return opp.get("winrate") if opp else None
+            a_wr, b_wr, m_wr = (_wr(a_record), _wr(b_record),
+                                _wr(b_masked_record))
+            if None not in (a_wr, b_wr, m_wr):
+                lines.append(
+                    f"masked 三數（{label}）：A {a_wr*100:.1f}%／"
+                    f"B {b_wr*100:.1f}%／B-masked "
+                    f"{m_wr*100:.1f}%（B-masked−A "
+                    f"{(m_wr-a_wr)*100:+.1f}pp，B−B-masked "
+                    f"{(b_wr-m_wr)*100:+.1f}pp）")
     lines.append(
         "判讀看配對差 CI 與 m（非兩勝率 CI 重疊與否）；"
         "CI 跨 0 或 |z|<1.96 屬灰區，併看步數差，"

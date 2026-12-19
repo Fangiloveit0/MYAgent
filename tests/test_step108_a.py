@@ -197,7 +197,7 @@ class TestContract(unittest.TestCase):
         env = make_env(hand0=[card("h1")],
                        board0=[Follower(card("b1"),
                                         summon_sick=False)])
-        g, hm, mb, ob = env.encode_structured_state(_FakeDB())
+        g, hm, mb, ob, _ids = env.encode_structured_state(_FakeDB())
         self.assertEqual(g.shape, (32,))
         self.assertEqual(hm.shape, (9, 24))
         self.assertEqual(mb.shape, (5, 24))

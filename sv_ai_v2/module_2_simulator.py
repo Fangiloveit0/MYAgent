@@ -13,6 +13,7 @@ from effect_overrides import (apply_override,
                               find_override_by_name,
                               load_overrides)
 from mulligan import mulligan_replace_indices
+from card_vocab import card_index as _card_vocab_index
 from effect_features import (board_category_channels,
                              has_enhance, has_fusion)
 
@@ -12550,7 +12551,7 @@ class SVHeadlessEnv:
             feats[7 + opp_c - 1] = 1.0
         return feats
 
-    def encode_structured_state(self, db: CardDatabase) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    def encode_structured_state(self, db: CardDatabase) -> tuple:
         self._ensure_state()
         p, opp = self.active, 1 - self.active
         # Step 24: 單人模式血量 25 / 牌庫 45 超出訓練分布，
@@ -12783,7 +12784,32 @@ class SVHeadlessEnv:
             except Exception:
                 pass  # 編碼不因估計失敗崩潰（特徵留 0）
 
-        return g_vec, hand_mat, my_b_mat, opp_b_mat
+        # Step357 card_id ID19：hand9+my_board5+opp_board5
+        # 平行整數張量（契約 246/47/24+ID19）。空格 pad=0、
+        # 認不出/低信心 unknown=1；進化形態共用本體 ID
+        # （card_vocab.card_index）。對手手牌不可見不進；
+        # 搜尋決定化抽到的對手手牌同理不進（只公開區）。
+        # encode 永遠寫真值，A 臂遮蔽在模型輸入做。
+        card_ids = np.zeros(19, dtype=np.int16)
+        for i, c in enumerate(self.hands[p][:MAX_HAND]):
+            card_ids[i] = _card_vocab_index(c)
+        def _board_ids(side, offset):
+            row = 0
+            for f in self.boards[side]:
+                if row >= MAX_BOARD:
+                    break
+                card_ids[offset + row] = _card_vocab_index(
+                    getattr(f, "card_data", None) or {})
+                row += 1
+            for e in self.amulet_entities[side]:
+                if row >= MAX_BOARD:
+                    break
+                card_ids[offset + row] = _card_vocab_index(
+                    e.get("card") or {})
+                row += 1
+        _board_ids(p, MAX_HAND)
+        _board_ids(opp, MAX_HAND + MAX_BOARD)
+        return g_vec, hand_mat, my_b_mat, opp_b_mat, card_ids
 
     def _board_box(self, side: str, idx: int,
                    dynamic_board_boxes=None) -> tuple:

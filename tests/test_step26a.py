@@ -88,7 +88,7 @@ class TestBoardEncoding(unittest.TestCase):
         db.cards, db.hash_index = {}, []
         e.hands[0] = [card("a")]
         e.boards[0] = [Follower(card("f"))]
-        g, hand, my_b, opp_b = e.encode_structured_state(db)
+        g, hand, my_b, opp_b, _ids = e.encode_structured_state(db)
         self.assertEqual((g.shape, hand.shape, my_b.shape, opp_b.shape),
                          ((32,), (9, 24), (5, 24), (5, 24)))
         self.assertTrue(np.all(opp_b == 0))  # 空位全零（mask 語意）
