@@ -10668,10 +10668,17 @@ class ControlPanel(QWidget):
                 _b_env = (manifest or {}).get("env") or {}
                 _saved = {k: os.environ.get(k) for k in
                           ("SV_CLASS_IDENTITY",
-                           "SV_CLASS_DROPOUT")}
+                           "SV_CLASS_DROPOUT",
+                           "SV_CARD_ID", "SV_CARD_ID_MASKED")}
+                b_masked_rec = None
                 try:
                     os.environ["SV_CLASS_IDENTITY"] = "1"
                     os.environ["SV_CLASS_DROPOUT"] = "0"
+                    # Step357：A 臂 card_id 全遮、B 臂依
+                    # manifest（card_id 臂=1）；快照錨舊權重
+                    # 投影 zero-init，ID 開關不影響錨函數。
+                    os.environ["SV_CARD_ID"] = "0"
+                    os.environ.pop("SV_CARD_ID_MASKED", None)
                     a_rec = run_model_progress(
                         base_dir=self.base_dir, games=200,
                         model_path=a_weights,
@@ -10680,12 +10687,24 @@ class ControlPanel(QWidget):
                         progress_callback=_progress("A"))
                     os.environ["SV_CLASS_IDENTITY"] = str(
                         _b_env.get("SV_CLASS_IDENTITY", "1"))
+                    os.environ["SV_CARD_ID"] = str(
+                        _b_env.get("SV_CARD_ID", "0"))
                     b_rec = run_model_progress(
                         base_dir=self.base_dir, games=200,
                         model_path=b_weights,
                         snapshot_path=snapshot, save=False,
                         collect_outcomes=True,
                         progress_callback=_progress("B"))
+                    if _b_env.get("SV_CARD_ID") == "1":
+                        # B-masked 切片：遮 ID 再打一輪
+                        os.environ["SV_CARD_ID_MASKED"] = "1"
+                        b_masked_rec = run_model_progress(
+                            base_dir=self.base_dir, games=200,
+                            model_path=b_weights,
+                            snapshot_path=snapshot, save=False,
+                            collect_outcomes=True,
+                            progress_callback=_progress(
+                                "B-masked"))
                 finally:
                     for _k, _v in _saved.items():
                         if _v is None:
@@ -10698,7 +10717,9 @@ class ControlPanel(QWidget):
                     if isinstance(rec, dict):
                         rec["train_total_steps"] = arm_status(
                             data_dir).get("total_steps")
-                text = format_compare_eval(a_rec, b_rec, manifest)
+                text = format_compare_eval(
+                    a_rec, b_rec, manifest,
+                    b_masked_record=b_masked_rec)
                 # Step346：逐局 outcome 落檔（配對鍵/seed/
                 # 先後攻），失敗明示不吞、不影響勝率顯示
                 try:

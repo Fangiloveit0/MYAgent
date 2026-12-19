@@ -123,7 +123,7 @@ class TestFastRNG(unittest.TestCase):
             def card_to_feature_vector(self, c):
                 import numpy as np
                 return np.zeros(16, dtype=np.float32)
-        g, hand, my_b, opp_b = env.encode_structured_state(FakeDB())
+        g, hand, my_b, opp_b, _ids = env.encode_structured_state(FakeDB())
         self.assertEqual(g.shape, (32,))
         self.assertEqual(hand.shape, (9, 24))
         self.assertEqual(my_b.shape, (5, 24))

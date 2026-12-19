@@ -239,10 +239,15 @@ def validate_episode_result(result) -> list:
             continue
         state, pi, target = sample
         if not (isinstance(state, (tuple, list))
-                and len(state) == 4):
-            problems.append(f"samples[{idx}] state 不是四元組")
+                and len(state) in (4, 5)):
+            problems.append(f"samples[{idx}] state 不是四/五元組")
             continue
-        for part, shape in zip(state, STATE_SHAPES):
+        if len(state) == 5:
+            _ids = np.asarray(state[4])
+            if _ids.shape != (19,) or _ids.dtype.kind not in "iu":
+                problems.append(
+                    f"samples[{idx}] card_ids 須為 (19,) 整數")
+        for part, shape in zip(state[:4], STATE_SHAPES):
             # 線B31：bool/字串數字 state 原鑄 float 放行，
             # 與 buffer 嚴格 dtype 語意不一致；只認數值 kind。
             try:

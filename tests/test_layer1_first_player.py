@@ -40,11 +40,11 @@ class TestFirstPlayerDefault(unittest.TestCase):
         # g_vec[11] 與舊版一致。
         env = _env(first_player=0, active=0)
         self.assertEqual(env.get_legal_mask()[157], 0.0)
-        g, _, _, _ = env.encode_structured_state(None)
+        g, _, _, _, _ids = env.encode_structured_state(None)
         self.assertEqual(float(g[11]), 0.0)
         env.active = 1
         self.assertEqual(env.get_legal_mask()[157], 1.0)
-        g, _, _, _ = env.encode_structured_state(None)
+        g, _, _, _, _ids = env.encode_structured_state(None)
         self.assertEqual(float(g[11]), 1.0)
 
     def test_default_field_is_zero(self):
@@ -57,14 +57,14 @@ class TestLiveSecondPlayer(unittest.TestCase):
         # g_vec[11]=1。
         env = _env(first_player=1, active=0)
         self.assertEqual(env.get_legal_mask()[157], 1.0)
-        g, _, _, _ = env.encode_structured_state(None)
+        g, _, _, _, _ids = env.encode_structured_state(None)
         self.assertEqual(float(g[11]), 1.0)
 
     def test_opponent_first_player_no_bonus(self):
         # 對手 seat1 為先攻：輪到對手時不得反拿 +PP、g_vec[11]=0。
         env = _env(first_player=1, active=1)
         self.assertEqual(env.get_legal_mask()[157], 0.0)
-        g, _, _, _ = env.encode_structured_state(None)
+        g, _, _, _, _ids = env.encode_structured_state(None)
         self.assertEqual(float(g[11]), 0.0)
 
     def test_bonus_segment_used(self):

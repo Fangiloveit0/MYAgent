@@ -108,6 +108,17 @@ GLOBAL_DIM = 47  # Step340 Nai核准職業身分 32->47
 def class_identity_enabled() -> bool:
     return (os.environ.get("SV_CLASS_IDENTITY") or "").strip() != "0"
 
+# Step357 card_id 身分（Nai 2026-12-19 核准契約
+# 246/47/24+ID19）：SV_CARD_ID 預設 0（A 臂全遮
+# unknown），B 臂下拉設 1 開。encode 永遠寫真值 ID，
+# 遮蔽在模型輸入/訓練讀取做，兩臂 buffer 同形。
+# SV_CARD_ID_MASKED=1 為 B-masked 評估切片（遮 ID
+# 打一輪，確認 live 認不出時不崩），優先於 SV_CARD_ID。
+def card_id_enabled() -> bool:
+    if (os.environ.get("SV_CARD_ID_MASKED") or "").strip() == "1":
+        return False
+    return (os.environ.get("SV_CARD_ID") or "").strip() == "1"
+
 def class_dropout_rate() -> float:
     raw = os.environ.get("SV_CLASS_DROPOUT")
     if raw is None or not str(raw).strip():

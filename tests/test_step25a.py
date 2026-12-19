@@ -567,7 +567,7 @@ class TestSnapshotAssembly(unittest.TestCase):
                                    "rally_count": 9,
                                    "fusion_count": 2})
         env.hands[0] = [card("a")]
-        g, hand, my_b, opp_b = env.encode_structured_state(db)
+        g, hand, my_b, opp_b, _ids = env.encode_structured_state(db)
         self.assertEqual(g.shape, (32,))
         self.assertEqual(hand.shape, (9, 24))
         self.assertEqual(my_b.shape, (5, 24))

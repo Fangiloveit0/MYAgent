@@ -76,7 +76,7 @@ class TestContractAndCompat(unittest.TestCase):
         e.hands[0] = [card("a")]
         db = types.SimpleNamespace(
             card_to_feature_vector=lambda c: np.zeros(ITEM_DIM, dtype=np.float32))
-        g, hand, my, opp = e.encode_structured_state(db)
+        g, hand, my, opp, _ids = e.encode_structured_state(db)
         self.assertEqual(g.shape, (32,))
         self.assertEqual(hand.shape, (9, 24))
         self.assertEqual(my.shape, (5, 24))

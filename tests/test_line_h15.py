@@ -92,7 +92,7 @@ class TestH15(unittest.TestCase):
                         {"name": "從者", "type": "follower", "cost": 1,
                          "atk": 1, "hp": 1, "countdown": 2,
                          "effects_v2": {"branches": []}}]
-        _g, hand, _mb, _ob = env.encode_structured_state(_DB())
+        _g, hand, _mb, _ob, _ids = env.encode_structured_state(_DB())
         self.assertEqual(float(hand[0, 22]), 1.0)
         self.assertEqual(float(hand[1, 22]), 0.0)
         self.assertEqual(float(hand[2, 22]), 0.0)

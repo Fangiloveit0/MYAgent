@@ -178,7 +178,7 @@ class TestContract(unittest.TestCase):
         self.assertEqual((MAX_HAND, MAX_BOARD), (9, 5))
         env = make_env(hand0=[card()],
                        board0=[Follower(card("b"))])
-        g, hand, my, opp = env.encode_structured_state(synthetic_db())
+        g, hand, my, opp, _ids = env.encode_structured_state(synthetic_db())
         self.assertEqual(g.shape, (32,))
         self.assertEqual(hand.shape, (9, 24))
         self.assertEqual(my.shape, (5, 24))
@@ -194,7 +194,7 @@ class TestEncodeCache(unittest.TestCase):
                  card("c", cost=1, atk=1, hp=1, keywords=["storm"])]
         env = make_env(hand0=cards)
         for _ in range(3):  # 首呼叫建快取、後續命中，結果相同
-            _, hand, _, _ = env.encode_structured_state(db)
+            _, hand, _, _, _ids = env.encode_structured_state(db)
             for i, c in enumerate(cards):
                 expected = db.card_to_feature_vector(c)
                 expected[0] = env._effective_cost(c) / 10.0
@@ -204,11 +204,11 @@ class TestEncodeCache(unittest.TestCase):
         db = synthetic_db()
         c = card("m", cost=3, atk=3, hp=4)
         env = make_env(hand0=[c])
-        _, hand1, _, _ = env.encode_structured_state(db)
+        _, hand1, _, _, _ids = env.encode_structured_state(db)
         c["atk"] = 9
         c["keywords"].append("ward")
         c["cost"] = 7
-        _, hand2, _, _ = env.encode_structured_state(db)
+        _, hand2, _, _, _ids = env.encode_structured_state(db)
         expected = db.card_to_feature_vector(c)
         expected[0] = env._effective_cost(c) / 10.0
         np.testing.assert_array_equal(hand2[0], expected)
@@ -217,20 +217,20 @@ class TestEncodeCache(unittest.TestCase):
     def test_cache_not_polluted_by_returned_array(self):
         db = synthetic_db()
         env = make_env(hand0=[card("p")])
-        _, hand1, _, _ = env.encode_structured_state(db)
+        _, hand1, _, _, _ids = env.encode_structured_state(db)
         hand1[0, :] = 99.0
-        _, hand2, _, _ = env.encode_structured_state(db)
+        _, hand2, _, _, _ids = env.encode_structured_state(db)
         self.assertFalse(np.any(hand2[0] == 99.0))
 
     def test_different_db_not_shared(self):
         c = card("q")
         env = make_env(hand0=[c])
-        _, hand_real, _, _ = env.encode_structured_state(
+        _, hand_real, _, _, _ids = env.encode_structured_state(
             synthetic_db())
         fake = types.SimpleNamespace(
             card_to_feature_vector=lambda _c: np.zeros(
                 ITEM_DIM, dtype=np.float32))
-        _, hand_fake, _, _ = env.encode_structured_state(fake)
+        _, hand_fake, _, _, _ids = env.encode_structured_state(fake)
         self.assertTrue(np.all(hand_fake[0, 1:] == 0))
         self.assertFalse(np.all(hand_real[0, 1:] == 0))
 
@@ -429,7 +429,7 @@ class TestTrainProgressAndBuffers(unittest.TestCase):
                   for _ in range(3)]
 
         def forward(stacked):
-            g, hm, mb, ob = stacked
+            g, hm, mb, ob, _ids = stacked
             logits = np.repeat(g[:, :1], ACTION_SIZE, axis=1) \
                 + hm.sum(axis=(1, 2))[:, None]
             return logits.astype(np.float32), \

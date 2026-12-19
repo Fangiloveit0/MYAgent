@@ -123,7 +123,7 @@ class TestSpellboostAudit(unittest.TestCase):
         for sb in (10, 20):
             e = env()
             e.hands[0] = [card(10834110, sb=sb)]
-            _g, hand, _mb, _ob = e.encode_structured_state(db)
+            _g, hand, _mb, _ob, _ids = e.encode_structured_state(db)
             vals.append(float(hand[0][20]))
         self.assertAlmostEqual(vals[0], 0.5)
         self.assertAlmostEqual(vals[1], 1.0)

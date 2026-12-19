@@ -44,7 +44,7 @@ class Step338Test(unittest.TestCase):
 
     def test_knob_first_is_awr_beta_1(self):
         from parallel_arms import KNOB_OPTIONS, knob_by_key
-        self.assertEqual(KNOB_OPTIONS[1][0], "search_evo_x6")
+        self.assertEqual(KNOB_OPTIONS[3][0], "search_evo_x6")
         self.assertEqual(knob_by_key("awr_beta_1")["env"],
                          {"SV_AWR_BETA": "1.0"})
         # replay 回退對照保留

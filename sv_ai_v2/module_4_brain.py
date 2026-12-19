@@ -11,7 +11,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from config import (ACTION_SIZE, ITEM_DIM, GLOBAL_DIM,
-                    MODEL_WEIGHTS_PATH, board_slot_boxes)
+                    MODEL_WEIGHTS_PATH, board_slot_boxes,
+                    card_id_enabled)
+from card_vocab import (CARD_ID_DIM, UNKNOWN_IDX,
+                        load_vocab as _load_card_vocab,
+                        vocab_hash as _card_vocab_hash)
 from module_1_database import CardDatabase, deck_copy_cap, is_deck_card
 from module_2_simulator import FastRNG, SVHeadlessEnv
 from module_3_belief_tracker import OpponentBeliefTracker
@@ -250,11 +254,45 @@ class ActionFeatureAdapter(nn.Module):
         return self.fc2(F.gelu(self.fc1(feats))).squeeze(-1)
 
 
+
+def _card_codebook(vocab_size, dim=CARD_ID_DIM, seed=20261219):
+    """embedding init codebook 篩選（Step357）：sd=1.0
+    逐列抽、與既有列 max cos>0.7 重抽（只篩正尾）。
+    固定 seed 可重現；pad 列 0 恆零。"""
+    gen = torch.Generator().manual_seed(seed)
+    rows = [torch.zeros(dim)]
+    while len(rows) < vocab_size:
+        cand = torch.randn(dim, generator=gen)  # sd=1.0
+        if len(rows) > 1:
+            prev = torch.stack(rows[1:])
+            cos = prev @ cand / (prev.norm(dim=1)
+                                 * cand.norm()).clamp(min=1e-9)
+            if float(cos.max()) > 0.7:
+                continue
+        rows.append(cand)
+    return torch.stack(rows)
+
+
 class SVAlphaNetV2(nn.Module):
     def __init__(self, hidden_dim: int = 256,
                  dropout_rate: float = DEFAULT_DROPOUT_RATE):
         self.dropout_rate = clamp_dropout(dropout_rate)
         super().__init__()
+        # Step357 card_id：embedding d=16 sd=1.0 codebook
+        # 篩選＋投影 Linear16->64 zero-init，舊權重缺兩鍵
+        # 載入當下函數全等（_load_weights 明示允許）。
+        _vocab = _load_card_vocab()
+        self.card_vocab_size = _vocab["vocab_size"]
+        self.card_vocab_hash = _vocab["hash"]
+        self.card_embedding = nn.Embedding(
+            self.card_vocab_size, CARD_ID_DIM, padding_idx=0)
+        with torch.no_grad():
+            self.card_embedding.weight.copy_(
+                _card_codebook(self.card_vocab_size))
+        self.card_proj = nn.Linear(CARD_ID_DIM, 64)
+        with torch.no_grad():
+            self.card_proj.weight.zero_()
+            self.card_proj.bias.zero_()
         self.entity_adapter = EntityAttentionAdapter(64)
         self.action_adapter = ActionFeatureAdapter()
         self.hand_enc = SetEncoder(ITEM_DIM, 64)
@@ -297,10 +335,49 @@ class SVAlphaNetV2(nn.Module):
         self.fusion_mat_proj = nn.Linear(64, 64)
         self.value_head = nn.Sequential(nn.Linear(hidden_dim, 64), nn.GELU(), nn.Linear(64, 1), nn.Tanh())
 
-    def forward(self, g_vec, hand_mat, my_b_mat, opp_b_mat):
+    def card_residual_norm_median(self):
+        """每卡殘差 norm ||W e_i + b|| 中位數（i>=2）；
+        <0.1 劑量未到、0.5-1.5 正常（判讀儀器）。"""
+        with torch.no_grad():
+            norms = self.card_proj(
+                self.card_embedding.weight[2:]).norm(dim=1)
+            return float(norms.median()) if norms.numel() else 0.0
+
+    def forward(self, g_vec, hand_mat, my_b_mat, opp_b_mat,
+                card_ids=None):
         hand_items, hand_mask = self.hand_enc.encode_items(hand_mat)
         my_items, my_mask = self.my_board_enc.encode_items(my_b_mat)
         opp_items, opp_mask = self.opp_board_enc.encode_items(opp_b_mat)
+        # Step357：ID 殘差加在 encode_items 後、
+        # entity_adapter 前（跨實體 attention 與 slot
+        # heads 都吃身分）；padding 乘 mask 防空位進池化。
+        # SV_CARD_ID=0（A 臂/B-masked）present 全遮 unknown；
+        # card_ids 缺席（舊 4 元組）present 全 unknown。
+        _mask19 = torch.cat([hand_mask, my_mask, opp_mask],
+                            dim=1).squeeze(-1)
+        if card_ids is None:
+            _ids = torch.where(
+                _mask19 > 0,
+                torch.full_like(_mask19, UNKNOWN_IDX,
+                                dtype=torch.long),
+                torch.zeros_like(_mask19, dtype=torch.long))
+        else:
+            _ids = card_ids.to(device=g_vec.device,
+                               dtype=torch.long)
+            _ids = torch.where(
+                (_ids < 0) | (_ids >= self.card_vocab_size),
+                torch.full_like(_ids, UNKNOWN_IDX), _ids)
+            _ids = torch.where(_mask19 > 0, _ids,
+                               torch.zeros_like(_ids))
+            if not card_id_enabled():
+                _ids = torch.where(
+                    _mask19 > 0,
+                    torch.full_like(_ids, UNKNOWN_IDX), _ids)
+        _resid = self.card_proj(
+            self.card_embedding(_ids)) * _mask19.unsqueeze(-1)
+        hand_items = hand_items + _resid[:, :9]
+        my_items = my_items + _resid[:, 9:14]
+        opp_items = opp_items + _resid[:, 14:19]
         hand_items, my_items, opp_items = self.entity_adapter(
             hand_items, my_items, opp_items,
             hand_mask, my_mask, opp_mask)
@@ -707,7 +784,8 @@ def clip_gradients(model, max_norm: float = GRAD_CLIP_NORM,
 
 # --- 批次葉節點評估（Step 3）---
 # evaluator 介面：callable(states) -> (logits, values)
-#   states: list[(g_vec, hand_mat, my_b_mat, opp_b_mat)]（numpy）
+#   states: list[(g, hand, my_b, opp_b, card_ids19)]（numpy；
+#   舊 4 元組相容，card_ids 缺席=present 全 unknown）
 #   logits: (batch, ACTION_SIZE) numpy；values: (batch,) numpy
 # 單樹路徑以 batch=1 呼叫、平行 8 樹以 batch<=8 呼叫，語意相同。
 
@@ -722,7 +800,8 @@ def _to_numpy(x) -> np.ndarray:
 def evaluate_states_batch(forward, states: list, buffers: list = None) -> tuple:
     """把多個葉節點狀態堆疊成單次 forward 呼叫（純函式骨架）。
 
-    forward 接受堆疊後的 (g, hand, my_b, opp_b) numpy tuple，
+    forward 接受堆疊後的 (g, hand, my_b, opp_b, card_ids)
+    numpy tuple（card_ids int64 (batch,19)），
     回傳 (logits, values)。空清單回空陣列且不呼叫 forward。
 
     Step 17：buffers 為可重用的堆疊緩衝（list of 4 arrays，
@@ -741,33 +820,55 @@ def evaluate_states_batch(forward, states: list, buffers: list = None) -> tuple:
     _want = ((GLOBAL_DIM,), (9, ITEM_DIM),
              (5, ITEM_DIM), (5, ITEM_DIM))
     try:
-        norm = [tuple(np.asarray(part, dtype=np.float32)
-                      for part in state) for state in states]
+        norm = []
+        for state in states:
+            if len(state) not in (4, 5):
+                raise ValueError("狀態須為 4 或 5 元組")
+            parts = tuple(np.asarray(part, dtype=np.float32)
+                          for part in state[:4])
+            if len(state) == 5:
+                ids = np.asarray(state[4])
+                if ids.shape != (19,) or ids.dtype.kind not in "iu":
+                    raise ValueError("card_ids 須為 (19,) 整數")
+                ids = ids.astype(np.int64)
+            else:
+                ids = np.zeros(19, dtype=np.int64)
+                # present 槽 unknown、空格 pad（依 item 列）
+                present = np.concatenate([
+                    np.abs(parts[1]).sum(-1) > 1e-6,
+                    np.abs(parts[2]).sum(-1) > 1e-6,
+                    np.abs(parts[3]).sum(-1) > 1e-6])
+                ids[present] = UNKNOWN_IDX
+            norm.append(parts + (ids,))
     except (TypeError, ValueError) as exc:
         raise ValueError(f"批次狀態無法正規化：{exc}") from exc
-    _shapes = [tuple(part.shape for part in state)
-               if len(state) == 4 else None for state in norm]
+    _shapes = [tuple(part.shape for part in state[:4])
+               for state in norm]
     if any(sh != _want for sh in _shapes):
         raise ValueError(
             f"批次狀態形狀不一致：須為 {_want}，收到 {_shapes}")
-    _reuse = isinstance(buffers, list) and len(buffers) == 4
+    _reuse = isinstance(buffers, list) and len(buffers) in (4, 5)
+    if _reuse and len(buffers) == 4:
+        buffers.append(None)
     if _reuse and all(
             isinstance(buffers[i], np.ndarray)
-            and buffers[i].dtype == np.float32
-            and buffers[i].shape == (batch,) + _want[i]
-            for i in range(4)):
-        for i in range(4):
+            and buffers[i].dtype == (np.int64 if i == 4
+                                     else np.float32)
+            and buffers[i].shape == (batch,) + (
+                (19,) if i == 4 else _want[i])
+            for i in range(5)):
+        for i in range(5):
             for j, state in enumerate(norm):
                 buffers[i][j] = state[i]
         stacked = tuple(buffers)
     else:
         stacked = tuple(np.stack([st[i] for st in norm])
-                        for i in range(4))
+                        for i in range(5))
         if _reuse:
             buffers[:] = list(stacked)
     # 非有限特徵（encode 異常）清 0 不污染整批推論；
     # stacked 為堆疊複本/buffer，in-place 不動呼叫端陣列。
-    for arr in stacked:
+    for arr in stacked[:4]:
         if not np.isfinite(arr).all():
             np.nan_to_num(arr, copy=False, nan=0.0,
                           posinf=0.0, neginf=0.0)
@@ -826,7 +927,7 @@ def make_torch_forward(model, device):
 
 def make_torch_evaluator(model, device):
     forward = make_torch_forward(model, device)
-    buffers: list = [None, None, None, None]
+    buffers: list = [None, None, None, None, None]
     return lambda states: evaluate_states_batch(forward, states, buffers)
 
 
@@ -1962,7 +2063,9 @@ def _state_dict_mismatch(model, state) -> str | None:
     missing = sorted(
         k for k in set(current) - set(state)
         if not k.startswith(("entity_adapter.",
-                             "action_adapter.")))
+                             "action_adapter.",
+                             "card_embedding.",
+                             "card_proj.")))
     unexpected = sorted(set(state) - set(current))
     common = set(current) & set(state)
     def _pad_ok(k):
@@ -2143,6 +2246,39 @@ def _optimizer_state_mismatch(optimizer, state) -> str | None:
     return None
 
 
+
+def card_vocab_sidecar_path(weights_path):
+    return str(weights_path) + ".card_vocab.json"
+
+
+def write_card_vocab_sidecar(weights_path):
+    """權重旁存 vocab hash（Step357）；失敗回 False 不擋存檔。"""
+    try:
+        with open(card_vocab_sidecar_path(weights_path), "w",
+                  encoding="utf-8") as f:
+            json.dump({"card_vocab_hash": _card_vocab_hash()},
+                      f, ensure_ascii=False)
+        return True
+    except OSError:
+        return False
+
+
+def card_vocab_hash_mismatch(weights_path):
+    """sidecar hash 與現行 vocab 不符回說明、相符/無
+    sidecar（舊權重）回 None。"""
+    try:
+        with open(card_vocab_sidecar_path(weights_path),
+                  encoding="utf-8") as f:
+            stored = json.load(f).get("card_vocab_hash")
+    except (OSError, ValueError, AttributeError):
+        return None
+    current = _card_vocab_hash()
+    if stored and stored != current:
+        return (f"card_vocab hash 不符（權重 {stored} != "
+                f"現行 {current}），拒絕靜默續訓/載入")
+    return None
+
+
 def _load_weights(model, path, device) -> bool:
     """載入權重；維度不符/損壞明確拒載回 False，模型不變。
 
@@ -2157,6 +2293,11 @@ def _load_weights(model, path, device) -> bool:
     前先備份現行權重，寫入中途失敗還原備份，模型不留
     半新半舊的混雜權重。"""
     if not os.path.exists(path):
+        return False
+    _hash_mismatch = card_vocab_hash_mismatch(path)
+    if _hash_mismatch:
+        print(f"[Brain V2] 拒載權重：{_hash_mismatch}。",
+              flush=True)
         return False
     try:
         state = torch.load(path, map_location=device,
@@ -2174,7 +2315,9 @@ def _load_weights(model, path, device) -> bool:
         # 續訓，初始函數與舊模型一致）
         for _k, _v in backup.items():
             if _k.startswith(("entity_adapter.",
-                              "action_adapter.")) \
+                              "action_adapter.",
+                              "card_embedding.",
+                              "card_proj.")) \
                     and _k not in state:
                 state = dict(state)
                 state[_k] = copy.deepcopy(_v)
@@ -2318,6 +2461,7 @@ def save_checkpoint(model, optimizer, episode: int,
          {"model": _state,
           "optimizer": optimizer.state_dict()
           if optimizer else None,
+          "card_vocab_hash": _card_vocab_hash(),
           "episode": int(_ep_f)}))
     tmps = []
     try:
@@ -2328,6 +2472,7 @@ def save_checkpoint(model, optimizer, episode: int,
             torch.save(payload, tmp)
         for tmp, target in tmps:
             os.replace(tmp, target)
+        write_card_vocab_sidecar(path)
     finally:
         for tmp, _target in tmps:
             if os.path.exists(tmp):
@@ -2350,6 +2495,14 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
         if mismatch:
             print(f"[Brain V2] 拒載舊 checkpoint：{mismatch}，"
                   "不續訓舊權重。", flush=True)
+            return 0
+        _stored_hash = ckpt.get("card_vocab_hash") \
+            if isinstance(ckpt, dict) else None
+        if _stored_hash and _stored_hash != _card_vocab_hash():
+            print("[Brain V2] 拒載 checkpoint：card_vocab "
+                  f"hash 不符（{_stored_hash} != "
+                  f"{_card_vocab_hash()}），不靜默續訓。",
+                  flush=True)
             return 0
         # 線F26：episode 先驗證再載入；原 episode="x" 在
         # model/optimizer 已載入後 int() 崩潰回 0，呼叫端
@@ -2391,7 +2544,9 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
         _model_state = dict(ckpt["model"])
         for _k, _v in _backup.items():
             if _k.startswith(("entity_adapter.",
-                              "action_adapter.")) \
+                              "action_adapter.",
+                              "card_embedding.",
+                              "card_proj.")) \
                     and _k not in _model_state:
                 _model_state[_k] = copy.deepcopy(_v)
         try:
@@ -3652,7 +3807,19 @@ def train_offline_v2(db: CardDatabase, episodes: int = 400,
                 ob_b = torch.tensor(np.array([x[0][3] for x in batch], dtype=np.float32), device=device)
                 pi_b = torch.tensor(np.array([x[1] for x in batch], dtype=np.float32), device=device)
                 z_b = torch.tensor(np.array([x[2] for x in batch], dtype=np.float32), device=device)
-                logits, v_pred = model(g_b, hm_b, mb_b, ob_b)
+                # Step357 card_id：同沙盒口徑遮蔽/dropout
+                from card_vocab import mask_card_ids as _mask_ids
+                _ids_raw = np.array([
+                    x[0][4] if len(x[0]) > 4
+                    else np.zeros(19, dtype=np.int16)
+                    for x in batch], dtype=np.int64)
+                _ids_np = _mask_ids(
+                    _ids_raw, card_id_enabled(),
+                    rng=np.random.default_rng(),
+                    item_dropout=0.05, sample_dropout=0.05)
+                ids_b = torch.tensor(_ids_np, device=device)
+                logits, v_pred = model(g_b, hm_b, mb_b, ob_b,
+                                       ids_b)
                 _policy_loss = -(pi_b * F.log_softmax(
                     logits, dim=-1)).sum(dim=-1).mean()
                 _value_loss = F.mse_loss(v_pred, z_b)

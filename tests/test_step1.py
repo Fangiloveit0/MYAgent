@@ -580,7 +580,7 @@ class TestSimulatorShapes(unittest.TestCase):
     def test_encode_shapes(self):
         deck = [make_card(str(i)) for i in range(40)]
         env = SVHeadlessEnv(list(deck), list(deck))
-        g, hand, my_b, opp_b = env.encode_structured_state(self.db)
+        g, hand, my_b, opp_b, _ids = env.encode_structured_state(self.db)
         self.assertEqual(g.shape, (32,))
         self.assertEqual(hand.shape, (9, 24))
         self.assertEqual(my_b.shape, (5, 24))

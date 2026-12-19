@@ -120,7 +120,7 @@ class TestEncodeEquivalence(unittest.TestCase):
         db = synthetic_db()
         env = synthetic_env(db)
         env._ensure_state()
-        g, hand, my_b, opp_b = env.encode_structured_state(db)
+        g, hand, my_b, opp_b, _ids = env.encode_structured_state(db)
         self.assertEqual(g.shape, (32,))
         self.assertEqual(hand.shape, (9, 24))
         self.assertEqual(my_b.shape, (5, 24))
@@ -130,7 +130,7 @@ class TestEncodeEquivalence(unittest.TestCase):
                 float(hand[i, 0]),
                 env._effective_cost(c) / 10.0, places=6)
         # 重複 encode 逐位相同（快取路徑穩定）
-        g2, hand2, my2, opp2 = env.encode_structured_state(db)
+        g2, hand2, my2, opp2, _ids = env.encode_structured_state(db)
         for a, b in ((g, g2), (hand, hand2), (my_b, my2),
                      (opp_b, opp2)):
             self.assertTrue((a == b).all())
