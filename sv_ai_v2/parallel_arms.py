@@ -30,9 +30,12 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
-    # Step350：覆蓋率 ×2 判讀複合 −4.75pp 已回退（2026-12-19
-    # Nai 拍板），預設 mult 維持 1.0，下拉不再首選 ×2；
-    # 下一刀 FPU 量測未做成旋鈕前，首選無改動對照。
+    # FPU root0（Nai 2026-12-19 核准）：合成翻轉 5-14%、
+    # distinct +40%，首選 B 臂；覆蓋率 ×2 已回退不首選。
+    ("fpu_root0", "FPU root0（root 不扣分）",
+     {"SV_FPU_MODE": "root0"}),
+    ("fpu_sqrt", "FPU sqrt（扣分隨已探索質量）",
+     {"SV_FPU_MODE": "sqrt"}),
     ("none", "無改動（同設定對照，量噪音）", {}),
     # 覆蓋率 ×2 保留量測/複現路徑（已判讀回退，勿再首選）。
     ("search_coverage_x2", "搜尋覆蓋率 ×2（2% → 4%，已回退）",

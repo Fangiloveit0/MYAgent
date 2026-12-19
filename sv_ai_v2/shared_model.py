@@ -317,7 +317,8 @@ def format_search_distill_monitor(metrics):
         f"弱率={m.get('search_distill_weak_rate')}"
         f"強率={m.get('search_distill_strong_rate')},"
         f"mix={m.get('search_distill_mix')},"
-        f"mult={m.get('search_distill_mult')}"
+        f"mult={m.get('search_distill_mult')},"
+        f"fpu={m.get('search_distill_fpu_mode') or 'flat'}"
         f"基率={m.get('search_distill_rate')},"
         f"標籤前4={top_s},{fail_s})")
 
@@ -2526,6 +2527,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "search_distill_queries": metrics.get("search_distill_queries",0),
            "search_distill_mix": SEARCH_DISTILL_MIX,
            "search_distill_mult": SEARCH_DISTILL_MULT,
+           "search_distill_fpu_mode": (
+               os.environ.get("SV_FPU_MODE") or "flat"),
            "search_distill_rate": round(SEARCH_DISTILL_RATE, 4),
            "search_distill_applied": metrics.get("search_distill_applied",0),
            "search_distill_changed": metrics.get("search_distill_changed",0),

@@ -43,6 +43,7 @@ rng 消耗逐值不變。快取僅存活於單次 search_policy
 呼叫（權重可能在呼叫間更新，不跨呼叫共用）。
 """
 import math
+import os
 import random
 import time
 from collections import Counter
@@ -51,6 +52,37 @@ import numpy as np
 
 PUCT_C = 1.4
 FPU_REDUCTION = 0.2
+# FPU 形狀旋鈕（Nai 2026-12-19 核准備 B 臂）：flat=現行
+# 全層平坦扣 0.2；root0=root 不扣（KataGo root 有
+# Dirichlet 噪聲時 c_FPU=0，避免雙重悲觀）、非 root 維持
+# 0.2；sqrt=全層 0.2*sqrt(已探索 prior 質量)。預設 flat，
+# A 臂行為逐字不變；壞值回退 flat。僅沙盒搜尋蒸餾，
+# live module_4_brain 不經此旋鈕。標籤語意變更：開 B 臂
+# 須兩臂 buffer 同步隔離。
+FPU_MODES = ("flat", "root0", "sqrt")
+
+
+def fpu_mode():
+    """SV_FPU_MODE 現值（純函式，壞值回退 flat）。"""
+    mode = str(os.environ.get("SV_FPU_MODE") or "flat") \
+        .strip().lower()
+    return mode if mode in FPU_MODES else "flat"
+
+
+def fpu_reduction(mode, is_root, explored_prior_mass=0.0):
+    """未訪問子節點 FPU 扣分（純函式）。"""
+    if mode == "root0" and is_root:
+        return 0.0
+    if mode == "sqrt":
+        try:
+            mass = float(explored_prior_mass)
+        except (TypeError, ValueError):
+            mass = 0.0
+        if not math.isfinite(mass):
+            mass = 0.0
+        return FPU_REDUCTION * math.sqrt(
+            min(1.0, max(0.0, mass)))
+    return FPU_REDUCTION
 DIRICHLET_ALPHA = 0.3
 DIRICHLET_EPSILON = 0.25
 MAX_SIMS = 512
@@ -387,7 +419,12 @@ def _run_tree(root_env, db, evaluator, sims, rng,
             sqrt_n = math.sqrt(node.visits + 1)
             parent_q = node.q if path[-1][1] == sim.active \
                 else -node.q
-            fpu_q = max(-1.0, min(1.0, parent_q - FPU_REDUCTION))
+            _mode = fpu_mode()
+            _explored = sum(
+                c.prior for c in node.children.values()
+                if c.visits) if _mode == "sqrt" else 0.0
+            fpu_q = max(-1.0, min(1.0, parent_q - fpu_reduction(
+                _mode, node is root, _explored)))
             best_act = best_child = None
             best_score = None
             for act, child in node.children.items():
