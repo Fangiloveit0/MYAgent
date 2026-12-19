@@ -7760,15 +7760,29 @@ class SVHeadlessEnv:
                 context_card=follower.card_data,
                 snapshot_keys=_evo_snap)
 
-    def _hand_sacrifice_score(self, side, card):
+    def _hand_sacrifice_score(self, side, card, for_discard=False):
         """指定捨棄/洗回/變身的犧牲選牌啟發式（[近似] 批次）。
 
         玩家指定無動作編碼，近似玩家挑「最卡手」者：有效費用
         越高、越打不出（>最大 PP）、手牌已有同名重複者優先
         犧牲；身材攻血高者保護。分數高＝先犧牲。
+
+        for_discard（指定捨棄專屬）：帶 discarded 觸發且分支
+        條件當下成立者優先犧牲——棄掉即賺效果（授予天刀棄
+        4 費回 2 費副本、古老天刀召喚），玩家必先棄它；
+        原評分不看觸發，天刀與 6 費吉爾沃同分擲骰誤棄後者
+        （Nai 2026-12-19 回放）。洗回/變身不觸發 discarded，
+        不給此優先分；條件不成立（如天刀已降至 2 費，
+        self_cost==4 不滿足）亦不給。
         """
         cost = self._effective_cost(card)
         score = cost * 2.0
+        if for_discard and any(
+                br.get("trigger") == "discarded"
+                and self._condition_met(br, side, card)
+                for br in (card.get("effects_v2") or {}).get(
+                    "branches", [])):
+            score += 100.0
         if cost > self.max_pp[side]:
             score += 10.0
         score += 3.0 * sum(
@@ -7778,11 +7792,11 @@ class SVHeadlessEnv:
                         + int(card.get("hp", 0) or 0))
         return score
 
-    def _pick_hand_sacrifice(self, side, pool):
+    def _pick_hand_sacrifice(self, side, pool, for_discard=False):
         best = max(self._hand_sacrifice_score(
-            side, self.hands[side][i]) for i in pool)
+            side, self.hands[side][i], for_discard) for i in pool)
         cand = [i for i in pool if self._hand_sacrifice_score(
-            side, self.hands[side][i]) == best]
+            side, self.hands[side][i], for_discard) == best]
         return cand[self.rng.randrange(len(cand))]
 
     def _discard_card_at(self, side, idx):
@@ -8692,7 +8706,7 @@ class SVHeadlessEnv:
                                     len(pool))]
                             else:
                                 idx = self._pick_hand_sacrifice(
-                                    side, pool)
+                                    side, pool, for_discard=True)
                             self._discard_card_at(side, idx)
                 elif atype == "banish_hand":
                     # Step91：手牌消失（90061140 地害之兔）：從手牌
