@@ -479,6 +479,9 @@ def format_search_distill_monitor(metrics):
         f"搜尋標籤率={m.get('teacher_search_label_rate')},"
         f"補量={m.get('teacher_search_supplement')}"
         f"x{m.get('teacher_supplement_scale')}),"
+        f"cross_attn={m.get('cross_attn')}"
+        f"(wo_norm={m.get('cross_attn_wo_norm')},"
+        f"attn_entropy={m.get('cross_attn_entropy')}),"
         f"self_ce={m.get('self_ce_coef')}"
         f"(外部片率={m.get('pi_src_ext_rate')},"
         f"ext_coef={m.get('ext_ce_coef')}),"
@@ -4444,6 +4447,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                )["general_rate"],
            "teacher_exit_knob": int(TEACHER_EXIT_KNOB > 0),
            "self_ce_coef": SELF_CE_COEF,
+           **__import__("module_4_brain").cross_attn_monitor_stats(),
            "ext_ce_coef": PI_DISTILL_COEF,
            "pi_src_ext_rate": round(
                metrics.get("pi_src_ext_n", 0)

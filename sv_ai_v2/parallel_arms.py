@@ -30,6 +30,13 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
+    # Step363 Cross-Attention 新架構（Nai 2026-12-20
+    # 核准 +33.5k）：hand×board 支路 identity start，
+    # 自我 CE 判讀後開；判併則兩臂同 SV_SELF_CE_COEF=0
+    # （A 啟動 env 同設），判退不帶。
+    ("cross_attn",
+     "Cross-Attention 新架構（hand×board，identity start）",
+     {"SV_CROSS_ATTN": "1"}),
     # 自我 CE 歸零（Nai 2026-12-20 選，Step362）：B 只
     # 刪自我 pi 克隆錨（0.15->0），外部片（搜尋/教師/
     # 斬殺/重標）CE 維持 0.15；老師退場已判回退故
@@ -351,6 +358,8 @@ def create_arm_b(base_dir=None, knob_key="search_coverage_x2",
     copied.append("sandbox_train_state.json（步數保留）")
     manifest = {
         "knob_key": knob["key"],
+        "arch": ("cross_attn" if knob["key"] == "cross_attn"
+                 else "base"),
         "knob_label": knob["label"],
         "env": knob["env"],
         "common_env": common_env_for_knob(knob),
