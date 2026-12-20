@@ -27,7 +27,6 @@ import numpy as np
 
 ACTION_SIZE = 246
 # 動作類型：play/evolve/sevo/attack/bpp/end/rsv/engage/fusion
-ACTION_TYPES = 9
 # 實體來源：none/hand/my_board/opp_board/opp_leader/my_leader
 KIND_NONE, KIND_HAND, KIND_MY, KIND_OPP = 0, 1, 2, 3
 KIND_OPP_LEADER, KIND_MY_LEADER = 4, 5

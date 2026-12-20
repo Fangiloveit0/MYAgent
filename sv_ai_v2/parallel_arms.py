@@ -30,6 +30,15 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
+    # 翻盤能力第一刀（Nai 2026-12-19 劣勢不翻盤觀察，
+    # card_id 判讀後候選首選）：僅搜尋資格門 meaningful
+    # v2（法術/融合/進化計入），guard/教師定義不變；
+    # 劣勢切片儀器兩臂預設都開。標籤分布變更，開臂須
+    # 兩臂 buffer 同步隔離。card_id 設定兩臂一致（判讀
+    # 併主線則兩臂都開、回退則都關），只測資格門。
+    ("meaningful_v2",
+     "資格門 meaningful v2（法術/融合/進化計入）",
+     {"SV_MEANINGFUL_V2": "1"}),
     # Step357 card_id 身分（Nai 2026-12-19 核准契約
     # 246/47/24+ID19）：A 臂 SV_CARD_ID 預設 0 全遮
     # unknown、B 臂 1 開，同架構同 schema 量身分效應。
@@ -341,6 +350,15 @@ def build_arm_b_command(base_dir=None, hours=8.0, games=6,
         else _CONFIG_BASE_DIR
     manifest = load_manifest(base) or {}
     env = dict(os.environ)
+    # Step359：UI env 殘留旋鈕不得靜默改 B 劑量。已知
+    # 旋鈕鍵先清/設 A 臂預設，再由 manifest 覆寫；
+    # SV_CARD_ID_MASKED 恆清（殘留=1 會使 B 身分歸零）。
+    for _k in list(env):
+        if _k.startswith("SV_") and _k not in (
+                "SV_DATA_DIR", "SV_ARM"):
+            del env[_k]
+    env["SV_CARD_ID"] = "0"
+    env["SV_CLASS_IDENTITY"] = "1"
     env["SV_DATA_DIR"] = arm_b_dir(base)
     env["SV_ARM"] = "arm_b"
     env["SV_AI_NO_AUTO_UPDATE"] = "1"
@@ -394,6 +412,31 @@ def format_compare_eval(a_record, b_record, manifest=None,
                 f"{label} {wr * 100:.1f}%{ci}{split}"
                 if wr is not None else f"{label} —")
         steps = record.get("train_total_steps")
+        # Step359 儀器行：bench 錯誤計數（非零先查 bug）
+        # ＋forced-play 率（guard=1 強制改招佔比）。
+        _err_tot = {}
+        _fp_best = None
+        for _opp in ((record.get("opponents") or {})
+                     .values()):
+            for _k, _v in ((_opp or {}).get(
+                    "bench_errors") or {}).items():
+                _err_tot[_k] = _err_tot.get(_k, 0) + int(_v or 0)
+            _fp = (_opp or {}).get("forced_play")
+            if _fp and (_fp_best is None or _fp.get(
+                    "decisions", 0) > _fp_best.get(
+                        "decisions", 0)):
+                _fp_best = _fp
+        if _err_tot or _fp_best:
+            _e = "/".join(
+                f"{_k}={_err_tot.get(_k, 0)}" for _k in (
+                    "model_forced_end", "opp_forced_end",
+                    "policy_exceptions", "illegal_actions"))
+            _f = (f"；forced-play {_fp_best['rate'] * 100:.1f}%"
+                  f"（{_fp_best['forced']}/"
+                  f"{_fp_best['decisions']}，END margin avg "
+                  f"{_fp_best['end_margin_avg']}）"
+                  if _fp_best else "")
+            rows.append(f"儀器 bench錯誤 {_e}{_f}")
         return (f"{tag}（步數 {steps if steps is not None else '—'}）："
                 + "；".join(rows))
     knob = (manifest or {}).get("knob_label") or "B 臂"
@@ -402,13 +445,46 @@ def format_compare_eval(a_record, b_record, manifest=None,
         _side("A 臂（對照）", a_record),
         _side(f"B 臂（{knob}）", b_record),
     ]
+    # 快照錨身分：判讀截圖須能核對錨是哪個檔、是否與
+    # A 主體同權重（鏡像）。record 的 snapshot/model 已含
+    # path/fingerprint，原顯示全丟棄，notes 的鏡像警告
+    # 也到不了判讀者眼前。
+    def _ident(record, key):
+        info = (record or {}).get(key) or {}
+        path = info.get("path")
+        name = os.path.basename(str(path)) if path else None
+        fp = info.get("fingerprint")
+        return name, (str(fp)[:12] if fp else None)
+    snap_a = _ident(a_record, "snapshot")
+    snap_b = _ident(b_record, "snapshot")
+    if snap_a[0] or snap_b[0]:
+        lines.append(
+            f"快照錨：{snap_a[0] or '—'}"
+            f"（fp {snap_a[1] or '—'}）")
+        if snap_b != snap_a:
+            lines.append(
+                f"警告：兩臂快照錨不一致（B 臂 {snap_b[0] or '—'}"
+                f" fp {snap_b[1] or '—'}），快照軸非配對設計。")
+        for tag, record in (("A", a_record), ("B", b_record)):
+            _name, model_fp = _ident(record, "model")
+            if model_fp and snap_a[1] and model_fp == snap_a[1]:
+                lines.append(
+                    f"警告：{tag} 臂主體與快照錨同權重（鏡像），"
+                    "快照軸量的是鏡像/直接對打、非對凍結錨。")
+    _seen_notes = set()
+    for record in (a_record, b_record, b_masked_record):
+        for note in (record or {}).get("notes") or []:
+            if note and note not in _seen_notes:
+                _seen_notes.add(note)
+                lines.append(f"註：{note}")
     # Step346：配對差＋discordant m（同 seed/配對才算，
     # 缺逐局明示無法計算，不以總勝率反推）
     lines.extend(format_discordant_lines(a_record, b_record))
     if b_masked_record is not None:
         # Step357 masked 三數：A / B / B-masked（遮 ID）
-        # 同對手並排，讀法：B-masked≈A=身分效應乾淨；
-        # B-masked 崩（低 A >5pp）=live 認不出會崩；
+        # 同對手並排。Step359 讀法對齊預登記：以複合
+        # 配對差為主，B-masked−A ≤-3pp 且 CI 不含 0
+        # ＝特徵萎縮成立；CI 含 0 只說未證萎縮不說乾淨；
         # B-masked≈B=ID 沒被用上（劑量/學習問題）。
         lines.append(_side("B-masked（遮 ID）",
                            b_masked_record))
@@ -426,6 +502,14 @@ def format_compare_eval(a_record, b_record, manifest=None,
                     f"{m_wr*100:.1f}%（B-masked−A "
                     f"{(m_wr-a_wr)*100:+.1f}pp，B−B-masked "
                     f"{(b_wr-m_wr)*100:+.1f}pp）")
+        # masked 同 seed/配對，配對差 CI/m 與主判讀同口徑；
+        # 裸勝率差的 ±2/-3pp 讀法須看 m 定 SE，勿裸讀。
+        lines.extend(format_discordant_lines(
+            a_record, b_masked_record,
+            left_label="A", right_label="B-masked"))
+        lines.extend(format_discordant_lines(
+            b_masked_record, b_record,
+            left_label="B-masked", right_label="B"))
     lines.append(
         "判讀看配對差 CI 與 m（非兩勝率 CI 重疊與否）；"
         "CI 跨 0 或 |z|<1.96 屬灰區，併看步數差，"
@@ -522,7 +606,9 @@ def discordant_stats(a_record, b_record):
     return stats
 
 
-def format_discordant_lines(a_record, b_record):
+def format_discordant_lines(a_record, b_record,
+                            left_label="A",
+                            right_label="B"):
     """discordant 顯示行（純函式，UI label wordWrap 折行）。"""
     lines = []
     for key, entry in discordant_stats(a_record,
@@ -551,7 +637,8 @@ COMPARE_OUTCOMES_NAME = "parallel_eval_outcomes.jsonl"
 
 
 def save_compare_eval_outcomes(base_dir, a_record, b_record,
-                               manifest=None, now=None):
+                               manifest=None, now=None,
+                               b_masked_record=None):
     """逐局 outcome append 落檔（data/parallel_eval_outcomes
     .jsonl，一局一列含臂別/對手/配對鍵/seed/先後攻/勝負）。
 
@@ -566,7 +653,8 @@ def save_compare_eval_outcomes(base_dir, a_record, b_record,
         time.localtime(now if now is not None else time.time()))
     knob = (manifest or {}).get("knob_label")
     rows = []
-    for arm, record in (("A", a_record), ("B", b_record)):
+    for arm, record in (("A", a_record), ("B", b_record),
+                        ("B-masked", b_masked_record)):
         if not isinstance(record, dict):
             continue
         deck_names = record.get("deck_names") or []
@@ -873,9 +961,13 @@ def run_head_to_head(base_dir=None, games=200, seed=None,
 
     回 {ok, text, stats, record, a_path, b_path, error}。
     只跑 games 局（opponent_factories={} 只留 snapshot 軸，
-    主體=B、對手=A）。兩臂 identity 設定不一致（manifest
-    env SV_CLASS_IDENTITY=0）時同程序無法一邊開一邊關，
-    明示拒絕不假裝公平；覆蓋率雙臂兩邊皆 1 不受影響。
+    主體=B、對手=A）。兩邊劑量（SV_CARD_ID／
+    SV_CLASS_IDENTITY）逐決策切換：B 吃 manifest env、
+    A 吃預設（card_id=0、identity=1），SV_CARD_ID_MASKED
+    兩邊皆清——舊版只設 identity=1，card_id 臂的 B 會在
+    預設 env 下全遮出賽（等於 B-masked vs A），或 env
+    殘留 =1 時 A 吃未訓練的身分，兩種都不是 B vs A。
+    覆蓋率雙臂兩邊皆 1 不受影響。
     save=True 落檔 data/parallel_h2h_last.txt＋逐局
     outcome append 進 parallel_eval_outcomes.jsonl
     （arm=B_vs_A），不覆寫對照評估結果檔。
@@ -898,28 +990,24 @@ def run_head_to_head(base_dir=None, games=200, seed=None,
                 "error": "A/B 權重為同一檔案，鏡像對打無判讀意義",
                 "a_path": a_path, "b_path": b_path}
     env = (manifest or {}).get("env") or {}
-    if str(env.get("SV_CLASS_IDENTITY", "1")) == "0":
-        return {"ok": False,
-                "error": "B 臂 identity=0 與 A 臂不一致，"
-                         "同程序直接對打無法分別 encode，"
-                         "請走對照評估兩軸判讀",
-                "a_path": a_path, "b_path": b_path}
+    b_env = {
+        "SV_CARD_ID": str(env.get("SV_CARD_ID", "0")),
+        "SV_CARD_ID_MASKED": None,
+        "SV_CLASS_IDENTITY": str(
+            env.get("SV_CLASS_IDENTITY", "1")),
+    }
+    a_env = {"SV_CARD_ID": "0", "SV_CARD_ID_MASKED": None,
+             "SV_CLASS_IDENTITY": "1"}
     from model_progress import BENCH_SEED, run_model_progress
     seed = BENCH_SEED if seed is None else seed
-    _saved = os.environ.get("SV_CLASS_IDENTITY")
-    os.environ["SV_CLASS_IDENTITY"] = "1"
-    try:
-        record = run_model_progress(
-            base_dir=base, games=games, seed=seed,
-            model_path=b_path, snapshot_path=a_path,
-            opponent_factories={}, save=False,
-            collect_outcomes=True,
-            progress_callback=progress_callback)
-    finally:
-        if _saved is None:
-            os.environ.pop("SV_CLASS_IDENTITY", None)
-        else:
-            os.environ["SV_CLASS_IDENTITY"] = _saved
+    record = run_model_progress(
+        base_dir=base, games=games, seed=seed,
+        model_path=b_path, snapshot_path=a_path,
+        opponent_factories={}, save=False,
+        collect_outcomes=True,
+        model_policy_env=b_env,
+        snapshot_policy_env=a_env,
+        progress_callback=progress_callback)
     if not isinstance(record, dict) or not record.get("ok"):
         return {"ok": False,
                 "error": (record or {}).get("error")
@@ -937,6 +1025,10 @@ def run_head_to_head(base_dir=None, games=200, seed=None,
         stats, a_name=os.path.basename(str(a_path)),
         b_name=os.path.basename(str(b_path)),
         games=games, seed=seed)
+    text += (f"\n劑量（逐邊切換）：B card_id="
+             f"{b_env['SV_CARD_ID']} identity="
+             f"{b_env['SV_CLASS_IDENTITY']}；"
+             "A card_id=0 identity=1")
     if save:
         try:
             path = os.path.join(

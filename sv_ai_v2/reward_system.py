@@ -61,9 +61,6 @@ TURN_DRAG_CAP = 0.02
 # 首招 +0.10、錯過 -0.15（錯過斬殺常直接輸掉節奏，
 # 扣重於加）；總調整夾 ±0.15，不翻轉勝負語意
 # （勝局最差仍 > 敗局最好，見模組 docstring 邊際）。
-LETHAL_BONUS = 0.10
-LETHAL_MISS_PENALTY = -0.15
-LETHAL_ADJUST_CAP = 0.15
 TURN_EFFICIENCY_WEIGHT = 0.10  # Step132 加強
 MAX_TURNS = 60  # 線KI255：與 sim TURN_LIMIT 同步
 EFFICIENCY_HORIZON = 20  # 多數對局10回合內分勝負，效率以20回合遞減
@@ -527,7 +524,6 @@ def reward_breakdown(winner, player, hp, board_values, turn,
             "raw": raw, "target": _clamp(raw)}
 
 
-STRATEGIC_BONUS_CAP = 0.08  # 線LF255 對手建模獎勵上限
 # 線LN255 融合資源獎懲（Nai 截圖回合1痴迷才女連融3張
 # 只剩自己）：融合免費且原 meaningful 含融合，guard 逼
 # 模型以融合代替結束回合；手牌資源無價格。逐融合動作

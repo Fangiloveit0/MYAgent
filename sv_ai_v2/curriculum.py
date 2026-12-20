@@ -27,7 +27,6 @@
 """
 import math
 
-DEFAULT_CURRICULUM_ENABLED = True
 DEFAULT_CURRICULUM_SPLIT = 0.6    # 前段（均勻）佔比
 DEFAULT_USER_DECK_WEIGHT = 3.0    # 後段使用者牌組槽位權重
 MAX_USER_DECK_WEIGHT = 20.0

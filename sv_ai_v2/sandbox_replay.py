@@ -61,7 +61,6 @@ except Exception:
 
 REPLAY_REL = os.path.join("data", "sandbox_replays.json")
 REPLAY_STORE_LIMIT = 30
-REPLAYS_PER_ROUND = 5
 END_TURN_ACTION = 158
 MAX_REPLAY_STEPS = 600
 

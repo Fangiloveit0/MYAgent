@@ -44,8 +44,8 @@ class LethalPiEpsTest(unittest.TestCase):
     def test_default_01_and_knob_rollback(self):
         # Step355 eps 併主線預設 0.1，evo 升首選。
         self.assertEqual(sm.LETHAL_PI_EPS, 0.1)
-        self.assertEqual(pa.KNOB_OPTIONS[3][0], "search_evo_x6")
-        key, label, env = pa.KNOB_OPTIONS[4]
+        self.assertEqual(pa.KNOB_OPTIONS[4][0], "search_evo_x6")
+        key, label, env = pa.KNOB_OPTIONS[5]
         self.assertEqual(key, "lethal_pi_eps_0")
         self.assertIn("回退", label)
         self.assertEqual(env, {"SV_LETHAL_PI_EPS": "0"})

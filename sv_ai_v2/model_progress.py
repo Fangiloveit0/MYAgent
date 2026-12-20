@@ -46,7 +46,6 @@ except Exception:
 
 BENCH_SEED = 20261215
 DEFAULT_GAMES = 200
-GAME_OPTIONS = (50, 100, 200, 400)
 MAX_BENCH_STEPS = 1000
 HISTORY_REL = _data_rel("model_progress_history.jsonl")
 HISTORY_MAX_LINES = 1000
@@ -63,6 +62,38 @@ VERDICT_DELTA = 0.03
 
 def _base(base_dir=None):
     return os.path.abspath(base_dir) if base_dir else _CONFIG_BASE_DIR
+
+
+def wrap_policy_env(policy, env_overrides):
+    """逐決策切換 env 的 policy wrapper（A-vs-B 逐邊劑量）。
+
+    card_id 遮蔽在模型 forward、職業身分在 encode，兩者都
+    在 policy 呼叫內讀 env 且 _play_one 逐決策循序呼叫，
+    故呼叫前設該邊劑量、呼叫後還原即可讓兩邊各吃自己
+    訓練時的設定；env_overrides 值 None 表示移除該鍵。
+    注意：env 是程序全域，訓練 thread 同程序運行時仍會
+    被切換污染，呼叫端須先停訓練（與對照評估同約束）。
+    """
+    if policy is None or not env_overrides:
+        return policy
+    overrides = dict(env_overrides)
+
+    def wrapped(env, player):
+        saved = {k: os.environ.get(k) for k in overrides}
+        try:
+            for k, v in overrides.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = str(v)
+            return policy(env, player)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    return wrapped
 
 
 def wilson_ci(wins, draws, games, z=1.96):
@@ -103,6 +134,10 @@ def _play_one(deck_model, deck_opp, model_first, model_policy,
         else [opp_policy, model_policy]
     state = random.getstate()
     random.seed(game_seed)
+    # Step359 bench 錯誤計數：fallback 不計數會把管線
+    # bug 偽裝成模型弱；任一非零先查 bug 再判強弱。
+    errors = {"model_forced_end": 0, "opp_forced_end": 0,
+              "policy_exceptions": 0, "illegal_actions": 0}
     try:
         env = SVHeadlessEnv(list(deck_first), list(deck_second))
         steps = 0
@@ -110,14 +145,23 @@ def _play_one(deck_model, deck_opp, model_first, model_policy,
             active = env.active
             if active not in (0, 1):
                 break
+            _is_model = (active == 0) == model_first
             try:
                 action = policies[active](env, active)
             except Exception:
+                errors["policy_exceptions"] += 1
                 action = None
+            _illegal_before = int(
+                getattr(env, "illegal_count", 0) or 0)
             if not isinstance(action, int) or isinstance(action, bool) \
                     or not 0 <= action < 246 or not env.step(action):
                 # 非法動作/例外：強制結束回合避免死循環
-                #（與 train_eval 評估約定一致）
+                #（與 train_eval 評估約定一致），並計數。
+                errors["model_forced_end" if _is_model
+                       else "opp_forced_end"] += 1
+                errors["illegal_actions"] += max(
+                    0, int(getattr(env, "illegal_count", 0)
+                           or 0) - _illegal_before)
                 if not env.step(END_TURN):
                     break
             steps += 1
@@ -126,9 +170,9 @@ def _play_one(deck_model, deck_opp, model_first, model_policy,
     finally:
         random.setstate(state)
     if winner not in (0, 1):
-        return "draw", turns
+        return "draw", turns, errors
     model_won = (winner == 0) == model_first
-    return ("win" if model_won else "lose"), turns
+    return ("win" if model_won else "lose"), turns, errors
 
 
 def run_matchup(decks, model_policy, opp_policy_factory,
@@ -154,13 +198,19 @@ def run_matchup(decks, model_policy, opp_policy_factory,
     outcomes = [] if collect_outcomes else None
     wins = losses = draws = 0
     turns_total = 0
+    bench_errors = {"model_forced_end": 0,
+                    "opp_forced_end": 0,
+                    "policy_exceptions": 0,
+                    "illegal_actions": 0}
     split = {True: [0, 0, 0], False: [0, 0, 0]}  # 先攻? -> [w,l,d]
     for g in range(games):
         i, j, model_first = benchmark_pairing(g, len(decks))
         opp_policy = opp_policy_factory(game_seeds[g])
-        outcome, turns = _play_one(
+        outcome, turns, _errs = _play_one(
             decks[i], decks[j], model_first, model_policy,
             opp_policy, game_seeds[g])
+        for _k in bench_errors:
+            bench_errors[_k] += int(_errs.get(_k) or 0)
         turns_total += turns
         if outcomes is not None:
             outcomes.append({
@@ -200,7 +250,18 @@ def run_matchup(decks, model_policy, opp_policy_factory,
         "draw_rate": round(draws / games, 4),
         "avg_turns": round(turns_total / games, 2),
         "first": _split(True), "second": _split(False),
+        "bench_errors": bench_errors,
     }
+    _fp = getattr(model_policy, "forced_play_stats", None)
+    if isinstance(_fp, dict) and _fp.get("decisions"):
+        result["forced_play"] = {
+            "decisions": int(_fp["decisions"]),
+            "forced": int(_fp.get("forced_play") or 0),
+            "rate": round(int(_fp.get("forced_play") or 0)
+                          / int(_fp["decisions"]), 4),
+            "end_margin_avg": round(
+                float(_fp.get("end_margin_sum") or 0.0)
+                / int(_fp["decisions"]), 3)}
     if outcomes is not None:
         result["outcomes"] = outcomes
     return result
@@ -525,7 +586,9 @@ def _run_model_progress_impl(base_dir=None, games=DEFAULT_GAMES,
                        snapshot_policy=None, db=None,
                        progress_callback=None, save=True, now=None,
                        model_path=None, snapshot_path=None,
-                       collect_outcomes=False):
+                       collect_outcomes=False,
+                       model_policy_env=None,
+                       snapshot_policy_env=None):
     """一鍵基準評估：模型 vs 隨機/啟發式/凍結快照。
 
     注入點（測試）：decks、model_policy、opponent_factories
@@ -615,6 +678,12 @@ def _run_model_progress_impl(base_dir=None, games=DEFAULT_GAMES,
         except Exception as e:
             return {"ok": False,
                     "error": f"模型載入失敗：{e}", "notes": notes}
+
+    # A-vs-B 逐邊劑量：主體/快照 policy 各包自己的 env
+    # （card_id/identity），未傳時行為與舊版完全相同。
+    model_policy = wrap_policy_env(model_policy, model_policy_env)
+    snapshot_policy = wrap_policy_env(
+        snapshot_policy, snapshot_policy_env)
 
     if opponent_factories is None:
         from evolution import make_heuristic_greedy_policy

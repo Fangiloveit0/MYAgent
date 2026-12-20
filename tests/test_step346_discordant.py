@@ -113,6 +113,25 @@ class TestFormatAndSave(unittest.TestCase):
         self.assertIn("A敗B勝 c=2", text)
         self.assertIn("配對差（啟發式）：B−A +33.3pp", text)
 
+    def test_format_shows_anchor_identity_and_notes(self):
+        from parallel_arms import format_compare_eval
+        snap = {"path": "/x/model_backups/027_anchor.pt",
+                "fingerprint": "abcdef0123456789"}
+        a = _record(["win"], snapshot=dict(snap),
+                    model={"path": "/x/027_anchor.pt",
+                           "fingerprint": "abcdef0123456789"},
+                    notes=["鏡像警告範例"])
+        b = _record(["lose"], snapshot=dict(snap),
+                    model={"path": "/y/b.pt",
+                           "fingerprint": "9999888877776666"},
+                    notes=["鏡像警告範例"])
+        text = format_compare_eval(a, b, {"knob_label": "k"})
+        self.assertIn("快照錨：027_anchor.pt（fp abcdef012345）",
+                      text)
+        self.assertIn("A 臂主體與快照錨同權重（鏡像）", text)
+        self.assertNotIn("B 臂主體與快照錨同權重", text)
+        self.assertEqual(text.count("註：鏡像警告範例"), 1)
+
     def test_save_outcomes_jsonl_append(self):
         from parallel_arms import save_compare_eval_outcomes
         a = _record(["win", "lose"])
@@ -211,3 +230,25 @@ class TestCollectOutcomesPipeline(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMaskedPaired(unittest.TestCase):
+    def test_masked_paired_lines_and_save(self):
+        from parallel_arms import (format_compare_eval,
+                                   save_compare_eval_outcomes)
+        a = _record(["win", "lose", "win", "lose"])
+        b = _record(["win", "win", "win", "lose"])
+        masked = _record(["lose", "lose", "win", "lose"])
+        for rec, wr in ((a, .5), (b, .75), (masked, .25)):
+            rec["opponents"]["heuristic"]["winrate"] = wr
+        text = format_compare_eval(a, b, b_masked_record=masked)
+        self.assertIn("B-masked−A -25.0pp", text)
+        self.assertIn("B−B-masked +50.0pp", text)
+        self.assertIn("discordant m=1", text)
+        with tempfile.TemporaryDirectory() as td:
+            _path, rows = save_compare_eval_outcomes(
+                td, a, b, b_masked_record=masked)
+            self.assertEqual(rows, 12)
+            with open(_path, encoding="utf-8") as f:
+                arms = [json.loads(x)["arm"] for x in f]
+            self.assertEqual(arms.count("B-masked"), 4)

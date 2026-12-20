@@ -224,6 +224,20 @@ SEARCH_DISTILL_MIN_TURN = 3
 # 預設 1.0（A 臂逐字不變），B 臂設 6.0。壞值回退
 # 1.0、夾 [1,16]。僅沙盒搜尋蒸餾，live 不經此常數。
 SEARCH_EVO_MULT = _env_float("SV_SEARCH_EVO_MULT", 1.0, 1.0, 16.0)
+# 翻盤能力第一刀（Nai 2026-12-19 劣勢不翻盤觀察）：
+# 搜尋資格門 meaningful>=3 沿用 guard 的 meaningful 定義，
+# 只算從者/護符出牌、攻擊、策動；空場手握清場法術、
+# 靠融合/進化解場的劣勢翻盤型局面查詢率恆零，搜尋
+# 老師從不教翻盤。SV_MEANINGFUL_V2=1 時僅搜尋資格門
+# 改用 search_gate_actions v2（法術出牌/進化/超進化/
+# 融合計入；+PP 157 與保留 159 仍不算），guard/結束
+# 回合遮罩/閒置判定/教師查詢/pass 標記共用的
+# meaningful_actions 定義逐字不變（單變量，不連帶）。
+# 預設 0（A 臂逐字不變），B 臂下拉設 1。壞值回退 0、
+# 夾 [0,1]。僅沙盒搜尋蒸餾資格門；live 不經此常數。
+# 標籤分布變更：開 B 臂須兩臂 buffer 同步隔離（零 schema）。
+SEARCH_MEANINGFUL_V2 = _env_float(
+    "SV_MEANINGFUL_V2", 0.0, 0.0, 1.0)
 # 進化排序事後重標（Nai 2026-12-19 必修：打完頭才
 # 超進化少 3 傷）。同回合同一從者先打臉、後進化/
 # 超進化時，進化意圖已被實際花費證明，唯順序錯：
@@ -328,6 +342,41 @@ def format_search_distill_monitor(metrics):
     if type_s:
         fail_s += f"({type_s})"
     fail_s += f"空分布{m.get('search_distill_empty_pi') or 0}"
+    # 翻盤儀器段（metrics-only）：門通過率/guard 遮 end
+    # 依 V 分層（劣 V<-0.5／均 -0.5~0／優 >0）、搜尋
+    # 標籤劣佔比、教師糾正三拆＋exit 現值，一行可讀。
+    def _pct(key):
+        v = m.get(key)
+        if not isinstance(v, (int, float)) \
+                or isinstance(v, bool) or v != v:
+            return "無"
+        return f"{100.0 * float(v):.1f}%"
+    def _stratum(tag, label):
+        return (
+            f"{label}門v1={_pct(f'cb_gate_v1_rate_{tag}')}"
+            f"/v2={_pct(f'cb_gate_v2_rate_{tag}')}"
+            f"(n={m.get(f'cb_decisions_{tag}') or 0},"
+            f"guard遮={_pct(f'cb_guard_rate_{tag}')})")
+    cb_s = (
+        f"翻盤門v2={m.get('comeback_gate_v2')},"
+        + ",".join((
+            _stratum("lo", "劣"),
+            _stratum("mid", "均"),
+            _stratum("hi", "優")))
+        + f",標籤劣佔={_pct('cb_search_label_lo_share')}"
+        f"({m.get('cb_search_applied_lo') or 0}/"
+        f"{m.get('cb_search_applied_total') or 0},"
+        f"劣distinct={m.get('cb_search_root_distinct_lo')}),"
+        f"劣uplift={m.get('cb_lo_uplift_pp')}pp"
+        f"(新合格佔={_pct('cb_lo_v2only_share')}),"
+        f"預期queries v1={m.get('cb_expected_queries_v1')}"
+        f"/v2={m.get('cb_expected_queries_v2')}"
+        f"(x{m.get('cb_expected_queries_ratio')},"
+        f"cap_hit={m.get('cb_cap_hit')}),"
+        f"教師糾正拆打臉{m.get('teacher_corrections_face') or 0}"
+        f"/空過{m.get('teacher_corrections_pass') or 0}"
+        f"/一般{m.get('teacher_corrections_general') or 0}"
+        f"(exit={m.get('teacher_exit_scale')})")
     return (
         f"搜尋蒸餾={m.get('search_distill_applied')}/"
         f"{m.get('search_distill_queries')}"
@@ -367,7 +416,7 @@ def format_search_distill_monitor(metrics):
         f"(門擋{m.get('search_distill_evo_gate_blocked')}/"
         f"{m.get('search_distill_evo_eligible')}),"
         f"基率={m.get('search_distill_rate')},"
-        f"標籤前4={top_s},{fail_s})")
+        f"標籤前4={top_s},{fail_s},{cb_s})")
 
 
 def record_search_distill_failure(metrics, exc):
@@ -1379,9 +1428,30 @@ def meaningful_actions(legal_mask, hand_types=None):
     忍住，guard 不再逼提前丟；從者/護符舖場、攻擊、
     策動維持。hand_types=None（純 mask 呼叫、型別未知）
     維持舊語意出牌全算，不捏造型別。"""
-    # 線F29：mask None/字串原比較崩潰；壞 mask 回空清單。
-    # 線D36：字串數字元素原解析捏造、2D 攤平錯位、
-    # 超過 ACTION_SIZE 的索引原冒充融合動作。
+    _idx = _legal_action_indices(legal_mask)
+    _types = _hand_type_names(hand_types)
+    def _keep(a):
+        if 127 <= a <= 156 or 160 <= a <= 164:
+            return True
+        if a >= 117:
+            return False
+        if _types is None:
+            return True
+        slot = int(a) // 13
+        return (slot < len(_types)
+                and _types[slot] in ("follower", "amulet"))
+    return [int(a) for a in _idx if _keep(int(a))]
+
+
+def _legal_action_indices(legal_mask):
+    """合法動作索引（meaningful/search 門共用 mask 守衛）。
+
+    線F29：mask None/字串原比較崩潰；壞 mask 回空清單。
+    線D36：字串數字元素原解析捏造、2D 攤平錯位、
+    超過 ACTION_SIZE 的索引原冒充融合動作。
+    線LS255：向量化取合法索引（原逐格 numpy 純量索引
+    246 次/呼叫，沙盒每決策呼叫多次）；篩選範圍與
+    回傳語意不變，NaN>0 為 False 同原版。"""
     if legal_mask is None or isinstance(
             legal_mask, (str, bytes, dict)):
         return []
@@ -1395,22 +1465,158 @@ def meaningful_actions(legal_mask, hand_types=None):
         _raw = _raw.reshape(-1)
     if _raw.ndim != 1:
         return []
-    # 線LS255：向量化取合法索引（原逐格 numpy 純量索引
-    # 246 次/呼叫，沙盒每決策呼叫多次）；篩選範圍與
-    # 回傳 list[int] 語意不變，NaN>0 為 False 同原版。
-    _idx = np.flatnonzero(_raw[:_ACTION_SIZE] > 0)
+    return [int(a) for a in
+            np.flatnonzero(_raw[:_ACTION_SIZE] > 0)]
+
+
+def search_gate_actions(legal_mask, hand_types=None, v2=None):
+    """搜尋蒸餾資格門專用動作清單（翻盤能力第一刀）。
+
+    v2=False（預設，SV_MEANINGFUL_V2 未開）逐字等於
+    meaningful_actions。v2=True 額外計入法術出牌
+    （<117 且 hand_types 明示 spell；型別未知不捏造，
+    hand_types=None 時出牌本已全算）、進化/超進化
+    （117-126）、融合（165-245）；+PP（157）、結束
+    （158）、保留（159）仍不算。此函數只供搜尋資格門
+    與翻盤儀器，絕不供 guard/閒置/教師/pass 使用——
+    那些共用定義維持 meaningful_actions 不變，否則
+    單變量混淆（留牌/保留融合資源的合法性不變）。
+    計數口徑與 v1 相同（逐合法動作計，含目標/素材
+    組合），資格門仍為 len>=3。"""
+    _v2 = (SEARCH_MEANINGFUL_V2 > 0 if v2 is None
+           else bool(v2))
+    _base = meaningful_actions(legal_mask, hand_types)
+    if not _v2:
+        return _base
     _types = _hand_type_names(hand_types)
-    def _keep(a):
-        if 127 <= a <= 156 or 160 <= a <= 164:
-            return True
-        if a >= 117:
-            return False
-        if _types is None:
-            return True
-        slot = int(a) // 13
-        return (slot < len(_types)
-                and _types[slot] in ("follower", "amulet"))
-    return [int(a) for a in _idx if _keep(int(a))]
+    _have = set(_base)
+    _extra = []
+    for a in _legal_action_indices(legal_mask):
+        if a in _have:
+            continue
+        if 117 <= a <= 126 or 165 <= a <= 245:
+            _extra.append(a)
+        elif a < 117 and _types is not None:
+            slot = a // 13
+            if slot < len(_types) and _types[slot] == "spell":
+                _extra.append(a)
+    return sorted(_base + _extra)
+
+
+def value_stratum(value):
+    """翻盤儀器 V 分層：lo=V<-0.5、mid=-0.5~0、hi=V>0。
+
+    V 為批次推論現成 values（actor 視角，outcome-only
+    target 同口徑），零額外 forward。壞值（bool/字串/
+    非有限）回 None 不計入任何層，不捏造分層。"""
+    v = _strict_float(value)
+    if v is None or not math.isfinite(v):
+        return None
+    if v < -0.5:
+        return "lo"
+    if v <= 0.0:
+        return "mid"
+    return "hi"
+
+
+def record_comeback_decision(metrics, value, gate_v1_count,
+                             gate_v2_count, guard_masked,
+                             weak=None, turn=None):
+    """翻盤儀器逐決策計數（metrics-only，純計數）。
+
+    母體由呼叫端限定（訓練決策、turn>=搜尋門檻、非
+    斬殺線）；本函數只依 V 分層累計決策數、v1/v2 門
+    通過（>=3，兩口徑兩臂都記，A 臂即可預估 B 臂
+    queries 變化）、guard 遮 end 數。回分層名或 None
+    （V 壞值不計）。不抽 RNG、不改任何訓練語意。"""
+    stratum = value_stratum(value)
+    if stratum is None or not isinstance(metrics, dict):
+        return None
+    def _inc(key):
+        metrics[key] = int(metrics.get(key) or 0) + 1
+    _inc(f"cb_decisions_{stratum}")
+    # Step359 巡查修：弱/強維（查詢率 3 倍，queries 預估
+    # 須率加權）、回合桶（粗比標準化）、V 校準護欄
+    # （均值＋邊界帶佔比，lo 分層跨臂不可比的旁證）。
+    _cls = ("weak" if weak else "strong") \
+        if weak is not None else None
+    if _cls:
+        _inc(f"cb_decisions_{stratum}_{_cls}")
+    try:
+        _t = int(turn)
+    except (TypeError, ValueError):
+        _t = None
+    _bucket = (None if _t is None else
+               "t35" if _t <= 5 else
+               "t68" if _t <= 8 else "t9p")
+    if _bucket:
+        _inc(f"cb_decisions_{stratum}_{_bucket}")
+    _v = _strict_float(value)
+    if _v is not None and math.isfinite(_v):
+        metrics["cb_value_sum"] = float(
+            metrics.get("cb_value_sum") or 0.0) + _v
+        _inc("cb_value_n")
+        if -0.6 <= _v <= -0.4:
+            _inc("cb_value_boundary_n")
+    _pass = {}
+    for _tag, _count in (("v1", gate_v1_count),
+                         ("v2", gate_v2_count)):
+        try:
+            _passed = int(_count) >= 3
+        except (TypeError, ValueError):
+            _passed = False
+        _pass[_tag] = _passed
+        if _passed:
+            _inc(f"cb_gate_{_tag}_pass_{stratum}")
+            if _cls:
+                _inc(f"cb_gate_{_tag}_pass_{stratum}_{_cls}")
+            if _bucket:
+                _inc(f"cb_gate_{_tag}_pass_{stratum}_{_bucket}")
+    if _pass.get("v2") and not _pass.get("v1"):
+        _inc(f"cb_gate_v2only_{stratum}")
+        if _cls:
+            _inc(f"cb_gate_v2only_{stratum}_{_cls}")
+    if guard_masked:
+        _k = f"cb_guard_masked_{stratum}"
+        metrics[_k] = int(metrics.get(_k) or 0) + 1
+    return stratum
+
+
+def record_comeback_search(metrics, value, applied,
+                           root_distinct=None, query=True):
+    """翻盤儀器搜尋標籤分層計數（metrics-only）。
+
+    queries 依 V 分層（query=True 時計，查詢當下呼叫）；
+    applied（標籤真套用）另計並累計 root distinct
+    （現成 _sinfo，無則不記；套用當下以 query=False
+    呼叫不重計查詢），供「搜尋標籤 V<-0.5 佔比」與
+    劣勢標籤品質判讀。"""
+    stratum = value_stratum(value)
+    if stratum is None or not isinstance(metrics, dict):
+        return None
+    if query:
+        _qk = f"cb_search_queries_{stratum}"
+        metrics[_qk] = int(metrics.get(_qk) or 0) + 1
+    if applied:
+        _ak = f"cb_search_applied_{stratum}"
+        metrics[_ak] = int(metrics.get(_ak) or 0) + 1
+        # Step359：三門檻敏感度（自評 V 分層跨臂不可比，
+        # 結論三門檻同向才讀）。
+        _vv = _strict_float(value)
+        if _vv is not None and math.isfinite(_vv):
+            for _thr, _tn in ((-0.4, "m04"), (-0.5, "m05"),
+                              (-0.6, "m06")):
+                if _vv < _thr:
+                    _tk = f"cb_applied_v_lt_{_tn}"
+                    metrics[_tk] = int(
+                        metrics.get(_tk) or 0) + 1
+        _d = _strict_float(root_distinct)
+        if _d is not None and math.isfinite(_d):
+            _dk = f"cb_search_root_distinct_sum_{stratum}"
+            metrics[_dk] = float(metrics.get(_dk) or 0.0) + _d
+            _nk = f"cb_search_root_distinct_n_{stratum}"
+            metrics[_nk] = int(metrics.get(_nk) or 0) + 1
+    return stratum
 
 
 def _card_type_name(card) -> str:
@@ -1702,6 +1908,41 @@ def apply_pass_dampen(weights, pass_flags,
     return w
 
 
+def guard_masks_end(logits, legal_mask, guard=1.0,
+                    idle_pass=False, hand_types=None,
+                    meaningful_acts=None) -> bool:
+    """guard 是否遮掉結束回合（choose/sample/儀器共用）。
+
+    Step133防空過+Step134熱身退火：guard=1有可打/可攻
+    遮罩結束回合；guard遞減後結束回合須以(1-guard)*5
+    logit邊際勝過最佳有意義動作才可空過；guard=0完全
+    解除；真閒置恆全額。meaningful 定義不變（法術/
+    融合/進化不觸發 guard，留牌合法化維持）。翻盤儀器
+    以此量 guard 遮 end 佔比，與執行路徑同源不漂移；
+    training_pi 的 pi 封頂是另一機制，不在此計。"""
+    _coerced = _coerce_action_inputs(logits, legal_mask)
+    if _coerced is None:
+        return False
+    scores, mask = _coerced
+    scores = np.where(np.isfinite(scores), scores, 0.0)
+    acts = (meaningful_actions(mask, hand_types)
+            if meaningful_acts is None
+            else list(meaningful_acts))
+    if idle_pass and not acts:
+        # +PP 啟用出牌時 meaningful 為空（157 不在內），
+        # idle 仍須遮罩結束，否則判定了卻放行。
+        acts = [int(a) for a in np.flatnonzero(mask > 0)
+                if a != END_TURN_ACTION]
+    g = 1.0 if idle_pass else _sanitize_guard(guard)
+    if not acts or mask[END_TURN_ACTION] <= 0 or g <= 0.0:
+        return False
+    if g >= 1.0:
+        return True
+    best = max(scores[a] for a in acts)
+    return bool(
+        scores[END_TURN_ACTION] < best + (1.0 - g) * 5.0)
+
+
 def choose_model_action(logits, legal_mask, guard=1.0,
                         idle_pass=False, hand_types=None) -> int:
     """Step133防空過+Step134熱身退火：guard=1有可打/可攻遮罩
@@ -1714,20 +1955,10 @@ def choose_model_action(logits, legal_mask, guard=1.0,
     scores, mask = _coerced
     scores = np.where(np.isfinite(scores), scores, 0.0)
     scores[mask <= 0] = -1e18
-    acts = meaningful_actions(mask, hand_types)
-    if idle_pass and not acts:
-        # +PP 啟用出牌時 meaningful 為空（157 不在內），
-        # idle 仍須遮罩結束，否則判定了卻放行。
-        acts = [int(a) for a in np.flatnonzero(mask > 0)
-                if a != END_TURN_ACTION]
-    g = 1.0 if idle_pass else _sanitize_guard(guard)
-    if acts and mask[END_TURN_ACTION] > 0:
-        if g >= 1.0:
-            scores[END_TURN_ACTION] = -1e18
-        elif g > 0.0:
-            best = max(scores[a] for a in acts)
-            if scores[END_TURN_ACTION] < best + (1.0-g)*5.0:
-                scores[END_TURN_ACTION] = -1e18
+    if guard_masks_end(logits, legal_mask, guard=guard,
+                       idle_pass=idle_pass,
+                       hand_types=hand_types):
+        scores[END_TURN_ACTION] = -1e18
     return int(np.argmax(scores)) if (mask > 0).any() else END_TURN_ACTION
 
 def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
@@ -1771,15 +2002,10 @@ def sample_model_action(logits, legal_mask, guard=1.0, rng=None,
         return END_TURN_ACTION
     scores, mask = _coerced
     scores = np.where(np.isfinite(scores), scores, 0.0)
-    acts = meaningful_actions(mask, hand_types)
-    if idle_pass and not acts:
-        acts = [int(a) for a in np.flatnonzero(mask > 0)
-                if a != END_TURN_ACTION]
-    g = 1.0 if idle_pass else _sanitize_guard(guard)
-    if acts and mask[END_TURN_ACTION] > 0 and g > 0.0:
-        best = max(scores[a] for a in acts)
-        if g >= 1.0 or scores[END_TURN_ACTION] < best + (1.0 - g) * 5.0:
-            mask = mask.copy(); mask[END_TURN_ACTION] = 0
+    if guard_masks_end(logits, legal_mask, guard=guard,
+                       idle_pass=idle_pass,
+                       hand_types=hand_types):
+        mask = mask.copy(); mask[END_TURN_ACTION] = 0
     pi = masked_policy_distribution(
         scores, mask, temperature=EXPLORE_TEMPERATURE)
     if pi.sum() <= 0:
@@ -1943,7 +2169,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "lethal_missed":0,"two_turn_windows":0,
                "two_turn_progress":0,"two_turn_missed":0,
                "opp_bonus_sum":0.0,"opp_bonus_n":0,"opp_lethal_prob_sum":0.0,"opp_lethal_prob_n":0,"opp_lethal_curve_sum":0.0,"idle_pass_states":0,
-               "teacher_queries":0,"teacher_corrections":0,"teacher_general_queries":0,"teacher_disagreements":0,"teacher_general_disagreements":0,
+               "teacher_queries":0,"teacher_corrections":0,"teacher_corrections_face":0,"teacher_corrections_pass":0,"teacher_corrections_general":0,"teacher_general_queries":0,"teacher_disagreements":0,"teacher_general_disagreements":0,
+               # 翻盤儀器（metrics-only，預設開、零訓練語意）：
+               # V 分層 lo/mid/hi 決策/門通過/guard 遮/搜尋
+               **{f"cb_{_k}_{_s}":0 for _s in ("lo","mid","hi") for _k in ("decisions","gate_v1_pass","gate_v2_pass","guard_masked","search_queries","search_applied","search_root_distinct_n")},
+               **{f"cb_search_root_distinct_sum_{_s}":0.0 for _s in ("lo","mid","hi")},
                "value_mix_applied":0,
                "value_mix_root_abs_sum":0.0,
                "value_mix_shift_sum":0.0,
@@ -2208,7 +2438,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
         stats["max_batch_size"] = max(stats["max_batch_size"],
                                       len(active))
         survivors = []
-        for game, state_tuple, logits in zip(active, states, logits_batch):
+        # _values 為批次推論現成 actor 視角 V（翻盤儀器
+        # 分層用，零額外 forward；原丟棄不用）。
+        for game, state_tuple, logits, _value in zip(
+                active, states, logits_batch, _values):
             if _stop_requested():
                 _stopped[0] = True
                 break
@@ -2356,16 +2589,45 @@ def play_model_games_batched(matches, cards, db, evaluator,
             _is_weak_actor = bool(game.get(
                 "weak_a" if actor == game["a_player"]
                 else "weak_b"))
+            # 翻盤第一刀：搜尋資格門專用清單（v2 旋鈕開
+            # 才含法術/進化/融合；guard/教師/pass 共用的
+            # _meaningful_acts 不變）。儀器母體＝訓練決策、
+            # 非回放/非歷史方、turn>=門檻、非斬殺線（搜尋
+            # 查詢母體扣 RNG/上限/抽樣率），v1/v2 兩口徑
+            # 通過率兩臂都記；metrics-only、不抽 RNG。
+            _gate_acts = (search_gate_actions(mask, _hand_types)
+                          if collect_training
+                          else _meaningful_acts)
+            if (collect_training and game["replay"] is None
+                    and not _is_hist and not _line
+                    and int(getattr(env, "turn", 0) or 0)
+                    >= SEARCH_DISTILL_MIN_TURN):
+                record_comeback_decision(
+                    metrics, _value, len(_meaningful_acts),
+                    len(_gate_acts)
+                    if SEARCH_MEANINGFUL_V2 > 0 else len(
+                        search_gate_actions(
+                            mask, _hand_types, v2=True)),
+                    guard_masks_end(
+                        logits, mask, guard=guard,
+                        idle_pass=_idle,
+                        hand_types=_hand_types,
+                        meaningful_acts=_meaningful_acts),
+                    weak=_is_weak_actor,
+                    turn=int(getattr(env, "turn", 0) or 0))
             # 進化/超進化合法（117-126）：量測計數兩臂都做，
             # 抽樣率乘 SEARCH_EVO_MULT（預設 1.0 不變）。
-            # gate_blocked = 進化合法但 meaningful<3 被資格
-            # 門擋下（查詢率恆零的那一群），判準看其佔比。
+            # gate_blocked = 進化合法但資格門動作<3 被擋下。
+            # Step359 更正：v2 開時不趨零（單進化只計 1、
+            # 門檻 >=3，殘差＝單進化孤立局面佔比），且母體
+            # 含歷史方/斬殺/turn<3，非查詢母體——只作輔助，
+            # 劑量驗證看率加權預估 queries 對照實測。
             _evo_legal = bool(
                 len(mask) > 126 and np.any(
                     np.asarray(mask[117:127]) > 0))
             if _evo_legal and collect_training:
                 metrics["search_distill_evo_eligible"] += 1
-                if len(_meaningful_acts) < 3:
+                if len(_gate_acts) < 3:
                     metrics[
                         "search_distill_evo_gate_blocked"] += 1
             _sd_rate = (_sd_weak_rate if _is_weak_actor
@@ -2379,9 +2641,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     < max(0, int(search_distill_max or 0))
                     and int(getattr(env, "turn", 0) or 0)
                     >= SEARCH_DISTILL_MIN_TURN
-                    and len(_meaningful_acts) >= 3
+                    and len(_gate_acts) >= 3
                     and game["rng"].random() < min(1.0, _sd_rate)):
                 metrics["search_distill_queries"] += 1
+                record_comeback_search(
+                    metrics, _value, applied=False)
                 if _evo_legal:
                     metrics["search_distill_evo_queries"] += 1
                 metrics["search_distill_weak_queries"
@@ -2427,6 +2691,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                         _search_applied = True
                         _search_root_value = _sval
                         metrics["search_distill_applied"] += 1
+                        record_comeback_search(
+                            metrics, _value, applied=True,
+                            root_distinct=_sinfo.get(
+                                "root_distinct"),
+                            query=False)
                         if _evo_legal:
                             metrics[
                                 "search_distill_evo_applied"
@@ -2539,6 +2808,17 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                  if _general_query
                                  else TEACHER_PI_MIX))
                         metrics["teacher_corrections"] += 1
+                        # 翻盤儀器：糾正三拆（漏打臉強制／
+                        # 其他空過／一般抽查；三者互斥、和
+                        # =teacher_corrections，metrics-only）
+                        _corr_key = (
+                            "teacher_corrections_general"
+                            if _general_query else
+                            "teacher_corrections_face"
+                            if _face_acts else
+                            "teacher_corrections_pass")
+                        metrics[_corr_key] = metrics.get(
+                            _corr_key, 0) + 1
                     elif (_general_query and _ta == action
                             and 0 <= _ta < len(mask)
                             and mask[_ta] > 0):
@@ -2781,6 +3061,88 @@ def play_model_games_batched(matches, cards, db, evaluator,
         _card_enabled = 1 if _cid_on() else 0
     except Exception:
         _card_enabled = 0
+    # 翻盤儀器彙總：原始計數＋分層率（率無母體回 None
+    # 不捏造 0）；標籤劣佔比母體為三層 applied 總和。
+    _cb_applied_total = sum(
+        int(metrics.get(f"cb_search_applied_{_s}") or 0)
+        for _s in ("lo", "mid", "hi"))
+    _cb_mon = {"comeback_gate_v2": int(
+                   SEARCH_MEANINGFUL_V2 > 0),
+               "cb_search_applied_total": _cb_applied_total,
+               "cb_search_label_lo_share": (
+                   round(int(metrics.get(
+                       "cb_search_applied_lo") or 0)
+                       / _cb_applied_total, 4)
+                   if _cb_applied_total else None)}
+    for _s in ("lo", "mid", "hi"):
+        _n = int(metrics.get(f"cb_decisions_{_s}") or 0)
+        _cb_mon[f"cb_decisions_{_s}"] = _n
+        for _k in ("gate_v1_pass", "gate_v2_pass",
+                   "guard_masked", "search_queries",
+                   "search_applied"):
+            _cb_mon[f"cb_{_k}_{_s}"] = int(
+                metrics.get(f"cb_{_k}_{_s}") or 0)
+        for _k, _rk in (("gate_v1_pass", "cb_gate_v1_rate"),
+                        ("gate_v2_pass", "cb_gate_v2_rate"),
+                        ("guard_masked", "cb_guard_rate")):
+            _cb_mon[f"{_rk}_{_s}"] = (
+                round(_cb_mon[f"cb_{_k}_{_s}"] / _n, 4)
+                if _n else None)
+        _dn = int(metrics.get(
+            f"cb_search_root_distinct_n_{_s}") or 0)
+        _cb_mon[f"cb_search_root_distinct_{_s}"] = (
+            round(float(metrics.get(
+                f"cb_search_root_distinct_sum_{_s}") or 0.0)
+                / _dn, 3) if _dn else None)
+        for _cls in ("weak", "strong"):
+            for _k in ("decisions", "gate_v1_pass",
+                       "gate_v2_pass", "gate_v2only"):
+                _cb_mon[f"cb_{_k}_{_s}_{_cls}"] = int(
+                    metrics.get(f"cb_{_k}_{_s}_{_cls}") or 0)
+        for _b in ("t35", "t68", "t9p"):
+            for _k in ("decisions", "gate_v1_pass",
+                       "gate_v2_pass"):
+                _cb_mon[f"cb_{_k}_{_s}_{_b}"] = int(
+                    metrics.get(f"cb_{_k}_{_s}_{_b}") or 0)
+        _cb_mon[f"cb_gate_v2only_{_s}"] = int(
+            metrics.get(f"cb_gate_v2only_{_s}") or 0)
+    # Step359：配對 uplift（同決策集 v2-v1，成立判準主軸）、
+    # 率加權預期 queries（弱率/強率加權通過數，防低估
+    # cap 撞頂）、cap_hit 護欄、三門檻與 V 校準旁證。
+    # lo 分層為自評 V，標籤劣佔比只作臂內描述不跨臂判劑量。
+    _lo_n = _cb_mon.get("cb_decisions_lo") or 0
+    _cb_mon["cb_lo_uplift_pp"] = (
+        round(100.0 * (_cb_mon["cb_gate_v2_pass_lo"]
+                       - _cb_mon["cb_gate_v1_pass_lo"])
+              / _lo_n, 2) if _lo_n else None)
+    _cb_mon["cb_lo_v2only_share"] = (
+        round(_cb_mon["cb_gate_v2only_lo"] / _lo_n, 4)
+        if _lo_n else None)
+    for _tag in ("v1", "v2"):
+        _exp = sum(
+            _cb_mon[f"cb_gate_{_tag}_pass_{_s}_{_cls}"]
+            * (_sd_weak_rate if _cls == "weak"
+               else _sd_strong_rate)
+            for _s in ("lo", "mid", "hi")
+            for _cls in ("weak", "strong"))
+        _cb_mon[f"cb_expected_queries_{_tag}"] = round(_exp, 1)
+    _cb_mon["cb_expected_queries_ratio"] = (
+        round(_cb_mon["cb_expected_queries_v2"]
+              / _cb_mon["cb_expected_queries_v1"], 3)
+        if _cb_mon["cb_expected_queries_v1"] > 0 else None)
+    _cb_mon["cb_cap_hit"] = int(
+        int(metrics.get("search_distill_queries") or 0)
+        >= max(1, int(search_distill_max or 0)))
+    for _tn in ("m04", "m05", "m06"):
+        _cb_mon[f"cb_applied_v_lt_{_tn}"] = int(
+            metrics.get(f"cb_applied_v_lt_{_tn}") or 0)
+    _vn = int(metrics.get("cb_value_n") or 0)
+    _cb_mon["cb_value_mean"] = (
+        round(float(metrics.get("cb_value_sum") or 0.0)
+              / _vn, 4) if _vn else None)
+    _cb_mon["cb_value_boundary_share"] = (
+        round(int(metrics.get("cb_value_boundary_n") or 0)
+              / _vn, 4) if _vn else None)
     mon = {"entropy": round(metrics["entropy_sum"]/metrics["entropy_n"],4) if metrics["entropy_n"] else None,
            "pp_utilization": round(metrics["pp_util_sum"]/metrics["pp_util_n"],4) if metrics["pp_util_n"] else None,
            "avg_end_turn": round(sum(metrics["end_turns"])/len(metrics["end_turns"]),2) if metrics["end_turns"] else None,
@@ -2820,6 +3182,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "teacher_exit_scale": teacher_exit_scale(
                metrics.get("teacher_general_disagreements", 0),
                metrics.get("teacher_general_queries", 0)),
+           "teacher_corrections_face": metrics.get(
+               "teacher_corrections_face", 0),
+           "teacher_corrections_pass": metrics.get(
+               "teacher_corrections_pass", 0),
+           "teacher_corrections_general": metrics.get(
+               "teacher_corrections_general", 0),
+           **_cb_mon,
            "search_distill_queries": metrics.get("search_distill_queries",0),
            "search_distill_mix": SEARCH_DISTILL_MIX,
            "search_distill_mult": SEARCH_DISTILL_MULT,
@@ -2932,6 +3301,8 @@ def make_model_greedy_policy(db, evaluator,
     兩回合斬殺窗口存在，選推進窗口的動作（打臉/鋪場/
     直傷），其餘維持模型貪婪。
     """
+    stats = {"decisions": 0, "forced_play": 0,
+             "end_margin_sum": 0.0}
     def policy(env, player):
         try:
             from lethal import (assess_two_turn_action,
@@ -3014,10 +3385,31 @@ def make_model_greedy_policy(db, evaluator,
             _ht = _hand_type_names(env.hands[player])
         except Exception:
             _ht = None
+        _idle = idle_pass_state(env, player, mask)
+        # Step359 forced-play 儀器（metrics-only）：bench
+        # guard=1 絕對遮 END，量 END 為 argmax 且勝最佳
+        # meaningful >3.75（訓練 guard 0.25 會放行）卻被
+        # 強制改招的佔比，判讀歸因旁證、不改選招。
+        try:
+            _scores = np.asarray(logits[0], dtype=np.float64)
+            _acts = meaningful_actions(mask, _ht)
+            stats["decisions"] += 1
+            if _acts and len(mask) > END_TURN_ACTION \
+                    and mask[END_TURN_ACTION] > 0:
+                _margin = float(
+                    _scores[END_TURN_ACTION]
+                    - max(_scores[a] for a in _acts))
+                stats["end_margin_sum"] += _margin
+                if _margin > 3.75 and guard_masks_end(
+                        logits[0], mask, guard=1.0,
+                        idle_pass=_idle, hand_types=_ht):
+                    stats["forced_play"] += 1
+        except Exception:
+            pass
         return choose_model_action(
-            logits[0], mask,
-            idle_pass=idle_pass_state(env, player, mask),
+            logits[0], mask, idle_pass=_idle,
             hand_types=_ht)
+    policy.forced_play_stats = stats
     return policy
 
 
@@ -3745,8 +4137,17 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
             # 同一樣本單 batch 重複出現降低多樣性）。
             idx = rng.choice(n, size=min(batch_size, n),
                              replace=False, p=_rec_p)
-            t = lambda k: torch.tensor(  # noqa: E731
+            # 速度批次（Step349 rebase 22ccc00 修正版）：
+            # 每步輸入 tensor 只建一次，KL 錨前向共用
+            # （原 t() 重呼叫重做 astype+H2D）。須含
+            # pi/target 全部 t() 鍵——原本地 patch 只建
+            # 四個輸入鍵，t("pi") 會 KeyError 使 burst
+            # 整輪失敗，不可照原樣推。
+            _inp = {k: torch.tensor(
                 arrays[k][idx].astype(np.float32), device=device)
+                for k in ("g", "hand", "my_b", "opp_b",
+                          "pi", "target")}
+            t = lambda k: _inp[k]  # noqa: E731
             # Step357：A 臂全遮 unknown；B 臂混合 dropout
             # （逐 item 0.05＋逐樣本 5% 整批）。遮蔽在此
             # 讀取端做，buffer 存真值；KL 錨同批同遮。

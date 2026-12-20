@@ -83,6 +83,35 @@ def _num(v, cap=99.0):
     return max(-cap, min(cap, x))
 
 
+# 速度批次（base 22ccc00 本地候選）：encode 手牌指紋
+# hash(repr(branches)) 每卡每決策重算（真實 branches repr
+# 中位 362 字元、9 張手牌約 63us，2026-12-19 本地量測），
+# 是 encode 熱路徑可觀佔比。branches 在 sim 期視為靜態
+# 定義（clone 共享、整表替換產生新 list；既有
+# _SPELLBOOST/_COST_STATIC/_ENHANCE_TIERS 快取同此不變量），
+# 故以 id(branches) 快取並保存參照防 id 重用、驗長度
+# 擋 append/extend/pop。回傳值與 hash(repr(branches))
+# 逐值相同（同程序內），訓練語意零變更；branch dict
+# 原地改值不在既有不變量內（同上述既有快取）。
+_BRANCHES_FP_CACHE: dict = {}
+
+
+def branches_fingerprint(branches):
+    """hash(repr(branches)) 的快取版（見上方不變量說明）。"""
+    if type(branches) is not list:
+        return hash(repr(branches))
+    key = id(branches)
+    hit = _BRANCHES_FP_CACHE.get(key)
+    if hit is not None and hit[0] is branches \
+            and hit[1] == len(branches):
+        return hit[2]
+    fp = hash(repr(branches))
+    if len(_BRANCHES_FP_CACHE) >= 8192:
+        _BRANCHES_FP_CACHE.clear()
+    _BRANCHES_FP_CACHE[key] = (branches, len(branches), fp)
+    return fp
+
+
 def _branches(card):
     if not isinstance(card, dict):
         return []

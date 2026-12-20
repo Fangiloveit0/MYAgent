@@ -76,7 +76,6 @@ _FIELD_ALIASES = {
     "name_ja": ("name_ja",),
 }
 
-_VALID_TYPES = ("follower", "spell", "amulet", "unknown")
 _WB_TYPE_MAP = {1: "follower", 2: "amulet", 3: "amulet", 4: "spell"}  # Step87 官網實證
 _TYPE_ALIASES = {
     "follower": "follower", "spell": "spell", "amulet": "amulet",

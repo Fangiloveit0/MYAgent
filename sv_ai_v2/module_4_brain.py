@@ -1867,7 +1867,6 @@ def targeted_pair_indices(episode: int, opponent_count: int):
 
 
 USER_DECK_NAME = "Nai 證據連携皇家"
-USER_DECK_PATH = None  # 預設 examples/nai_deck.txt（見 load_user_deck）
 
 
 def load_user_deck(db: CardDatabase, path: str = None):

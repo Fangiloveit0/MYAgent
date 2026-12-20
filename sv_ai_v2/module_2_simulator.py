@@ -15,6 +15,7 @@ from effect_overrides import (apply_override,
 from mulligan import mulligan_replace_indices
 from card_vocab import card_index as _card_vocab_index
 from effect_features import (board_category_channels,
+                             branches_fingerprint,
                              has_enhance, has_fusion)
 
 # Step111E/KI255：回合上限（訓練用人工上限，非官方規則——
@@ -12626,7 +12627,7 @@ class SVHeadlessEnv:
                 tuple((_get("effects") or {}).items()),
                 # Step331：類別特徵讀 branches/is_emblem/
                 # fusion_target，指紋須涵蓋，防 stale 向量。
-                hash(repr(_v2get("branches"))),
+                branches_fingerprint(_v2get("branches")),
                 bool(_v2get("is_emblem")),
                 bool(_v2get("fusion_target")),
                 tuple(_v2get("keywords") or ()),

@@ -551,7 +551,6 @@ BASE_FONT_SIZE = 15
 # 線KF255：控制項最小總高 = 行距(15*1.4=21)+垂直padding+border。
 # QSS min-height 為內容高（21），padding 另加；版面不得把按鈕/
 # 輸入框壓到此高度以下（Nai截圖藍條無字即被壓縮裁切）。
-CONTROL_TEXT_LINE_HEIGHT = 21
 CONTROL_MIN_TOTAL_HEIGHT = 43
 # Step64 沙盒展示尺寸：排行榜至少看得到約 11 列，其餘捲動
 SANDBOX_TABLE_MIN_HEIGHT = 440
@@ -10615,6 +10614,16 @@ class ControlPanel(QWidget):
             "已要求停止 B 臂子程序（A 臂不受影響）")
 
     def _on_arm_compare_eval(self):
+        # Step359 互斥守衛：評估在 UI 程序改全域 env 切
+        # 劑量，A 沙盒同程序動態讀 env，運行中評估會
+        # 污染 A 劑量——先停 A 沙盒再評估（B 子程序
+        # 不受 UI env 影響）。
+        if (getattr(self, "_sandbox_thread", None) is not None
+                and self._sandbox_thread.is_alive()):
+            self.sandbox_log_box.append(
+                "A 臂沙盒運行中：先停 A 沙盒再評估，"
+                "避免評估切 env 污染 A 劑量")
+            return
         if (getattr(self, "_arm_eval_thread", None) is not None
                 and self._arm_eval_thread.is_alive()):
             self.sandbox_log_box.append("對照評估進行中")
@@ -10724,7 +10733,8 @@ class ControlPanel(QWidget):
                 # 先後攻），失敗明示不吞、不影響勝率顯示
                 try:
                     _path, _rows = save_compare_eval_outcomes(
-                        self.base_dir, a_rec, b_rec, manifest)
+                        self.base_dir, a_rec, b_rec, manifest,
+                        b_masked_record=b_masked_rec)
                     if _rows:
                         text += (f"\n逐局 outcome 已落檔："
                                  f"data/parallel_eval_outcomes"
@@ -10744,6 +10754,16 @@ class ControlPanel(QWidget):
 
     def _on_arm_head_to_head(self):
         """Step350：A-vs-B 直接對打（灰區第三軸，停機時跑）。"""
+        # Step359 互斥守衛：評估在 UI 程序改全域 env 切
+        # 劑量，A 沙盒同程序動態讀 env，運行中評估會
+        # 污染 A 劑量——先停 A 沙盒再評估（B 子程序
+        # 不受 UI env 影響）。
+        if (getattr(self, "_sandbox_thread", None) is not None
+                and self._sandbox_thread.is_alive()):
+            self.sandbox_log_box.append(
+                "A 臂沙盒運行中：先停 A 沙盒再評估，"
+                "避免評估切 env 污染 A 劑量")
+            return
         if (getattr(self, "_arm_eval_thread", None) is not None
                 and self._arm_eval_thread.is_alive()):
             self.sandbox_log_box.append("對照評估進行中")
