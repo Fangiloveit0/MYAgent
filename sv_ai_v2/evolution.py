@@ -79,6 +79,43 @@ _W_BOARD_HP = 0.35
 _W_WARD = 0.4
 _W_HAND = 0.25
 _W_DECK = 0.02
+_FACE_BONUS = 0.35
+# 老師退場臂擾動考官（Nai 2026-12-20 核准）：處置是
+# B 不吃啟發式老師，判準啟發式軸若用同一老師，量到
+# 處置x考官交互。本臂評估軸換擾動版：六權重與打臉
+# 加分各乘 lognormal(0, sd=0.3) 因子，seed 定死、
+# 兩臂同考官同 seed 配對、局數不變。僅評估用
+# （model_progress 讀 SV_EVAL_HEURISTIC_PERTURBED），
+# 訓練端教師恆原版。冒煙：A 對擾動版勝率須在原版
+# +-10pp 內，超出以 SV_EVAL_HEURISTIC_SD 調 sd。
+PERTURBED_HEURISTIC_SEED = 20261220
+PERTURBED_HEURISTIC_SD = 0.3
+_HEURISTIC_WEIGHT_KEYS = ("hp", "board_atk", "board_hp",
+                          "ward", "hand", "deck", "face_bonus")
+_HEURISTIC_BASE_WEIGHTS = {
+    "hp": _W_HP, "board_atk": _W_BOARD_ATK,
+    "board_hp": _W_BOARD_HP, "ward": _W_WARD,
+    "hand": _W_HAND, "deck": _W_DECK,
+    "face_bonus": _FACE_BONUS}
+
+
+def perturbed_heuristic_weights(sd=PERTURBED_HEURISTIC_SD,
+                                seed=PERTURBED_HEURISTIC_SEED):
+    """擾動考官權重（純函式，確定性）：原權重逐項乘
+    lognormal(0, sd) 因子（固定順序抽樣）。sd<=0/壞值
+    回原權重。打臉加分同法擾動、預先定死。"""
+    try:
+        sd = float(sd)
+    except (TypeError, ValueError):
+        sd = PERTURBED_HEURISTIC_SD
+    if not (sd == sd) or sd in (float("inf"), float("-inf")):
+        sd = PERTURBED_HEURISTIC_SD
+    if sd <= 0:
+        return dict(_HEURISTIC_BASE_WEIGHTS)
+    rng = random.Random(int(seed))
+    return {k: _HEURISTIC_BASE_WEIGHTS[k]
+            * rng.lognormvariate(0.0, sd)
+            for k in _HEURISTIC_WEIGHT_KEYS}
 
 
 # ------------------------------------------------------------------
@@ -553,7 +590,7 @@ def load_meta_pool(db, archetypes_path: str = None):
 # 自我對局評估（simulator + 貪婪 / brain 策略）
 # ------------------------------------------------------------------
 
-def _evaluate_state(env, player: int) -> float:
+def _evaluate_state(env, player: int, weights=None) -> float:
     """貪婪策略的一步前瞻狀態分（player 視角，純讀取）。
 
     血量差為主、場面攻防與守護、手牌數為輔；勝負為極大值。
@@ -566,20 +603,21 @@ def _evaluate_state(env, player: int) -> float:
         if env.winner in (0, 1):
             return -1e6
         return 0.0
+    w = weights or _HEURISTIC_BASE_WEIGHTS
     opp = 1 - player
-    score = _W_HP * (env.hp[player] - env.hp[opp])
+    score = w["hp"] * (env.hp[player] - env.hp[opp])
     for sign, p in ((1, player), (-1, opp)):
         board = env.boards[p]
         score += sign * (
-            _W_BOARD_ATK * sum(f.atk for f in board)
-            + _W_BOARD_HP * sum(f.hp for f in board)
-            + _W_WARD * sum(1 for f in board if getattr(f, "ward", False))
-            + _W_HAND * len(env.hands[p])
-            + _W_DECK * len(env.decks[p]))
+            w["board_atk"] * sum(f.atk for f in board)
+            + w["board_hp"] * sum(f.hp for f in board)
+            + w["ward"] * sum(1 for f in board if getattr(f, "ward", False))
+            + w["hand"] * len(env.hands[p])
+            + w["deck"] * len(env.decks[p]))
     return score
 
 
-def make_heuristic_greedy_policy():
+def make_heuristic_greedy_policy(weights=None):
     """一步前瞻貪婪 policy：clone 後試每合法動作取最高分。
 
     policy(env, player) -> action，與 train_eval policy 介面
@@ -611,12 +649,13 @@ def make_heuristic_greedy_policy():
             child = env.clone()
             if not child.step(action):
                 continue
-            score = _evaluate_state(child, player)
+            score = _evaluate_state(child, player, weights)
             if action in _face:
                 _idx = (action - 127) // 6
                 _atk = (env.boards[player][_idx].atk
                         if _idx < len(env.boards[player]) else 0)
-                score += 0.35 * max(0, _atk)
+                score += (weights or _HEURISTIC_BASE_WEIGHTS)[
+                    "face_bonus"] * max(0, _atk)
             if 117 <= action <= 126:
                 # EP/SEP 資源價格：純身材進化（+2/+2 分
                 # 1.8、+3/+3 分 2.7）不值進化點；有效果、
@@ -659,6 +698,14 @@ def make_heuristic_greedy_policy():
                 best_action, best_score = action, score
         return best_action
     return policy
+
+
+def make_perturbed_heuristic_policy(
+        sd=PERTURBED_HEURISTIC_SD,
+        seed=PERTURBED_HEURISTIC_SEED):
+    """擾動考官 policy（僅老師退場臂評估軸）。"""
+    return make_heuristic_greedy_policy(
+        perturbed_heuristic_weights(sd=sd, seed=seed))
 
 
 def _resolve_policy(db, policy=None, evaluator=None):

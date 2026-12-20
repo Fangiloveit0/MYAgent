@@ -6883,7 +6883,7 @@ class ControlPanel(QWidget):
                 pass
         layout.addWidget(self.model_progress_table)
         self.model_progress_box = self._result_box(
-            "評估判讀（進步/停滯/退步、綜合分、模型指紋、"
+            "評估判讀（進步/停滯/退步、進度分、模型指紋、"
             "buffer 樣本）將顯示在這裡")
         try:
             self.model_progress_box.setMinimumHeight(200)
@@ -6986,7 +6986,7 @@ class ControlPanel(QWidget):
             }.get(verdict, "無法判定")
             label.setText(
                 f"最近評估 {record.get('time')}：判讀{verdict_text}，"
-                f"綜合分 {(record.get('composite') or 0) * 100:.1f}%"
+                f"進度分 {(record.get('composite') or 0) * 100:.1f}%"
                 f"（每對手 {record.get('games_per_opponent')} 局）")
 
     def _on_run_model_progress(self):
@@ -10317,6 +10317,21 @@ class ControlPanel(QWidget):
             self.sandbox_log_box.append(
                 "天梯沙盒進行中，請等它完成或按停止")
             return
+        # 共同底座 guard（2026-12-20 16:53 小修）：manifest
+        # 有 common_env（老師退場段）時，A 啟動核對 UI env，
+        # 缺失/不一致明示拒絕——段內重開 UI 沒帶 env 不得
+        # 靜默讓 A 單邊失效。無 manifest/舊段不擋。
+        try:
+            from parallel_arms import (check_common_env,
+                                       load_manifest)
+            _guard = check_common_env(
+                load_manifest(self.base_dir))
+        except Exception as _e:
+            _guard = {"ok": False,
+                      "message": f"共同底座 guard 檢查失敗：{_e}"}
+        if not _guard.get("ok"):
+            self.sandbox_log_box.append(_guard["message"])
+            return
         try:
             hours = float(
                 self.sandbox_hours_edit.text().strip() or "8")
@@ -10678,7 +10693,9 @@ class ControlPanel(QWidget):
                 _saved = {k: os.environ.get(k) for k in
                           ("SV_CLASS_IDENTITY",
                            "SV_CLASS_DROPOUT",
-                           "SV_CARD_ID", "SV_CARD_ID_MASKED")}
+                           "SV_CARD_ID", "SV_CARD_ID_MASKED",
+                           "SV_EVAL_HEURISTIC_PERTURBED",
+                           "SV_EVAL_HEURISTIC_SD")}
                 b_masked_rec = None
                 try:
                     os.environ["SV_CLASS_IDENTITY"] = "1"
@@ -10688,6 +10705,28 @@ class ControlPanel(QWidget):
                     # 投影 zero-init，ID 開關不影響錨函數。
                     os.environ["SV_CARD_ID"] = "0"
                     os.environ.pop("SV_CARD_ID_MASKED", None)
+                    # 老師退場臂擾動考官：manifest 明示才開，
+                    # 兩臂同考官（A/B 評估全程同設）。
+                    if _b_env.get(
+                            "SV_EVAL_HEURISTIC_PERTURBED") == "1":
+                        os.environ[
+                            "SV_EVAL_HEURISTIC_PERTURBED"] = "1"
+                        # sd 只讀 manifest（16:53 小修）：
+                        # ambient sd（重開 UI 殘留/遺失）不
+                        # 得改考官；舊 manifest 無 sd 明示
+                        # 清掉走預設 0.3。
+                        if _b_env.get("SV_EVAL_HEURISTIC_SD"):
+                            os.environ["SV_EVAL_HEURISTIC_SD"] \
+                                = str(_b_env[
+                                    "SV_EVAL_HEURISTIC_SD"])
+                        else:
+                            os.environ.pop(
+                                "SV_EVAL_HEURISTIC_SD", None)
+                    else:
+                        os.environ.pop(
+                            "SV_EVAL_HEURISTIC_PERTURBED", None)
+                        os.environ.pop(
+                            "SV_EVAL_HEURISTIC_SD", None)
                     a_rec = run_model_progress(
                         base_dir=self.base_dir, games=200,
                         model_path=a_weights,

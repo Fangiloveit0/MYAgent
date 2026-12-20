@@ -257,6 +257,25 @@ EVO_ORDER_RELABEL = _env_float(
 # 只計事件。標籤語意變更，開臂兩臂 buffer 同步隔離。
 ORDER_RELABEL = _env_float(
     "SV_ORDER_RELABEL", 1.0, 0.0, 1.0)
+# 老師退場臂（Nai 2026-12-20 核准備案，v2 判讀後開）：
+# 模型對啟發式已約 50.5%，一般蒸餾標籤複製老師短視
+# （信仰/護符權重零）成天花板。SV_TEACHER_EXIT=1 時
+# 一般抽查蒸餾率歸零；空過/打臉糾正通道保留（防呆
+# 非品味）；搜尋基率補上被移除的一般蒸餾率（以
+# exit_scale=1 的上限劑量計，標籤總量不塌，見
+# teacher_exit_doses）。預設 0，A 臂逐字不變；B 臂
+# 下拉設 1。標籤分布變更，開臂兩臂 buffer 同步隔離。
+TEACHER_EXIT_KNOB = _env_float(
+    "SV_TEACHER_EXIT", 0.0, 0.0, 1.0)
+# 補量池比縮放（Nai 2026-12-20 核准）：補量絕對量
+# =率x搜尋資格池；meaningful v2 併主線時池擴大約
+# 22%（queries 63.5->77.6），補量率乘池比
+# 63.5/77.6=0.8183 維持絕對校準（下拉
+# teacher_exit_v2pool）；v2 回退用 1.0（下拉
+# teacher_exit）。池比以判讀時 queries 實測重算後
+# 改下拉值，不寫死單一情境。
+TEACHER_EXIT_SUPPLEMENT_SCALE = _env_float(
+    "SV_TEACHER_EXIT_SUPPLEMENT_SCALE", 1.0, 0.0, 2.0)
 # Step357 card_id 訓練遮蔽：A 臂 SV_CARD_ID=0 全遮
 # unknown（buffer 存真值、讀取遮）；B 臂混合 dropout
 # 逐 item iid 0.05＋逐樣本 5% 整批遮。
@@ -383,9 +402,13 @@ def format_search_distill_monitor(metrics):
         f"(x{m.get('cb_expected_queries_ratio')},"
         f"cap_hit={m.get('cb_cap_hit')}),"
         f"教師糾正拆打臉{m.get('teacher_corrections_face') or 0}"
+        f"({m.get('teacher_corrections_face_rate')})"
         f"/空過{m.get('teacher_corrections_pass') or 0}"
+        f"({m.get('teacher_corrections_pass_rate')})"
         f"/一般{m.get('teacher_corrections_general') or 0}"
-        f"(exit={m.get('teacher_exit_scale')}),"
+        f"({m.get('teacher_corrections_general_rate')})"
+        f"(一般查詢={m.get('teacher_general_queries') or 0},"
+        f"exit終值={m.get('teacher_exit_scale')}),"
         f"信仰局{m.get('faith_games') or 0}"
         f"(峰均{m.get('faith_peak_avg')},"
         f">=5率{_pct('faith_peak_ge5_rate')},"
@@ -450,6 +473,12 @@ def format_search_distill_monitor(metrics):
         f"(門擋{m.get('search_distill_evo_gate_blocked')}/"
         f"{m.get('search_distill_evo_eligible')}),"
         f"基率={m.get('search_distill_rate')},"
+        f"teacher_exit={m.get('teacher_exit_knob')}"
+        f"(一般率={m.get('teacher_general_rate')},"
+        f"糾正率={m.get('teacher_correction_rate')},"
+        f"搜尋標籤率={m.get('teacher_search_label_rate')},"
+        f"補量={m.get('teacher_search_supplement')}"
+        f"x{m.get('teacher_supplement_scale')}),"
         f"標籤前4={top_s},{fail_s},{cb_s})")
 
 
@@ -571,6 +600,13 @@ def osfp_maybe_snapshot(base_dir=None, weights_path=None,
     pool = osfp_pool_paths(base_dir)
     info = {"snapshotted": False, "pool_size": len(pool),
             "path": None}
+    # 段內凍結（Nai 2026-12-20 核准，老師退場臂）：
+    # SV_OSFP_FREEZE_POOL=1 時不存新快照，兩臂抽樣池
+    # 維持共同起點組成；判讀後取消 env 即恢復存。
+    # 選不存（非存而不抽）：實作最簡、無血統檔殘留。
+    if os.environ.get("SV_OSFP_FREEZE_POOL") == "1":
+        info["frozen"] = True
+        return info
     if not os.path.isfile(src):
         info["error"] = "尚無權重可快照"
         return info
@@ -1893,6 +1929,53 @@ def teacher_pi_mix(exit_scale=1.0, agree=False) -> float:
         w = 1.0
     mix = TEACHER_PI_MIX * max(0.0, min(1.0, w))
     return mix * TEACHER_AGREE_MIX_FACTOR if agree else mix
+
+
+def teacher_exit_doses(total_steps=0, exit_scale=1.0,
+                       enabled=None,
+                       search_base_rate=None,
+                       supplement_scale=None) -> dict:
+    """老師退場劑量三數（純函式）。
+
+    回 {enabled, general_rate, correction_rate,
+    search_rate, search_supplement}：
+    - 未開：general=teacher_distill_rate(steps, exit_scale)、
+      search=search_base_rate（預設 SEARCH_DISTILL_RATE）、
+      supplement=0，行為與現行逐字一致。
+    - 開：general=0；correction 不變（空過/打臉保留）；
+      supplement=teacher_distill_rate(steps, 1.0)（被移除
+      一般標籤率的上限劑量，exit_scale 動態值只會更小，
+      補量不低估）；search=base+supplement。
+    劑量例（steps=77584）：general 上限約 1.12%、搜尋
+    基率 2.00%→3.12%（queries 約 +56%，cap 256 內；
+    兩率分母母體不同——一般為 meaningful>=2 非結束
+    決策、搜尋為資格門通過決策——為近似補量，實測
+    以 log 三數與 queries/cap_hit 為準）。
+    """
+    on = (TEACHER_EXIT_KNOB > 0 if enabled is None
+          else bool(enabled))
+    base = SEARCH_DISTILL_RATE if search_base_rate is None \
+        else search_base_rate
+    b = _strict_float(base)
+    if b is None or not math.isfinite(b) or b < 0:
+        b = SEARCH_DISTILL_RATE
+    general = teacher_distill_rate(total_steps, exit_scale)
+    scale = (TEACHER_EXIT_SUPPLEMENT_SCALE
+             if supplement_scale is None else supplement_scale)
+    scale = _strict_float(scale)
+    if scale is None or not math.isfinite(scale) or scale < 0:
+        scale = 1.0
+    supplement = (teacher_distill_rate(total_steps, 1.0) * scale
+                  if on else 0.0)
+    return {
+        "enabled": int(on),
+        "general_rate": 0.0 if on else general,
+        "correction_rate": teacher_correction_rate(
+            total_steps),
+        "search_rate": b + supplement,
+        "search_supplement": supplement,
+        "supplement_scale": scale if on else 1.0,
+    }
 
 
 def extra_pp_enables_play(env, actor, legal_mask=None) -> bool:
@@ -3275,8 +3358,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
             + (1.0 if m.get("weak_b") else 0.0)
             for m in matches) / (2.0 * len(matches))
         if matches else 0.0)
+    _teacher_doses = teacher_exit_doses(
+        total_steps, search_base_rate=search_distill_rate)
     _sd_weak_rate, _sd_strong_rate = search_distill_rates(
-        search_distill_rate, _weak_share_est)
+        _teacher_doses["search_rate"], _weak_share_est)
     if not matches:
         return {"results": results, "samples": samples,
                 "sample_weights": [],
@@ -3387,6 +3472,18 @@ def play_model_games_batched(matches, cards, db, evaluator,
             outcome = 0
         else:
             outcome = 1 if env.winner == game["a_player"] else -1
+        # OSFP 當前方 W/L（metrics-only）：歷史局中當前
+        # 模型方勝/敗/和，判讀看歷史對手強度漂移。
+        if game.get("hist_player") is not None:
+            if env.winner in (0, 1):
+                _cur = 1 - game["hist_player"]
+                _k = ("osfp_current_wins"
+                      if env.winner == _cur
+                      else "osfp_current_losses")
+                metrics[_k] = metrics.get(_k, 0) + 1
+            else:
+                metrics["osfp_current_draws"] = \
+                    metrics.get("osfp_current_draws", 0) + 1
         replay = game["replay"]
         if replay is not None:
             names = game.get("player_names") or ["玩家1", "玩家2"]
@@ -3845,7 +3942,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 metrics["teacher_general_disagreements"],
                 metrics["teacher_general_queries"])
             _general_query = (
-                action != END_TURN_ACTION
+                TEACHER_EXIT_KNOB <= 0
+                and action != END_TURN_ACTION
                 and len(_meaningful_acts) >= 2
                 and game["rng"].random()
                 < teacher_distill_rate(total_steps, _exit_scale))
@@ -4278,11 +4376,36 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "teacher_correction_rate": teacher_correction_rate(total_steps),
            "teacher_general_queries": metrics.get("teacher_general_queries",0),
            "teacher_disagreements": metrics.get("teacher_disagreements",0),
-           "teacher_distill_rate": teacher_distill_rate(
+           "teacher_distill_rate": teacher_exit_doses(
                total_steps,
                teacher_exit_scale(
                    metrics.get("teacher_general_disagreements", 0),
-                   metrics.get("teacher_general_queries", 0))),
+                   metrics.get("teacher_general_queries", 0)),
+               search_base_rate=search_distill_rate
+               )["general_rate"],
+           "teacher_exit_knob": int(TEACHER_EXIT_KNOB > 0),
+           "teacher_general_rate": round(teacher_exit_doses(
+               total_steps,
+               teacher_exit_scale(
+                   metrics.get("teacher_general_disagreements", 0),
+                   metrics.get("teacher_general_queries", 0)),
+               search_base_rate=search_distill_rate
+               )["general_rate"], 4),
+           "teacher_search_label_rate": round(
+               teacher_exit_doses(
+                   total_steps,
+                   search_base_rate=search_distill_rate
+               )["search_rate"], 4),
+           "teacher_search_supplement": round(
+               teacher_exit_doses(
+                   total_steps,
+                   search_base_rate=search_distill_rate
+               )["search_supplement"], 4),
+           "teacher_supplement_scale": round(
+               teacher_exit_doses(
+                   total_steps,
+                   search_base_rate=search_distill_rate
+               )["supplement_scale"], 4),
            "teacher_general_disagreements": metrics.get("teacher_general_disagreements",0),
            "teacher_disagreement_rate": (
                round(metrics["teacher_general_disagreements"]
@@ -4297,6 +4420,14 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "teacher_corrections_pass", 0),
            "teacher_corrections_general": metrics.get(
                "teacher_corrections_general", 0),
+           # 糾正三拆率（每決策，跨臂劑量比較口徑；
+           # 512 劑量檢查與 PP 浪費跨臂比較扣此差）
+           **{f"teacher_corrections_{_s}_rate": (
+               round(metrics.get(
+                   f"teacher_corrections_{_s}", 0)
+                   / metrics["decisions"], 5)
+               if metrics.get("decisions") else None)
+              for _s in ("face", "pass", "general")},
            "faith_games": metrics.get("faith_games",0),
            "faith_peak_avg": (round(metrics.get("faith_peak_sum",0)/metrics["faith_games"],2) if metrics.get("faith_games") else None),
            "faith_peak_ge5_rate": (round(metrics.get("faith_peak_ge5",0)/metrics["faith_games"],4) if metrics.get("faith_games") else None),
@@ -4357,7 +4488,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
                          "eval_states", "eval_batch_max")},
            "explore_temperature": EXPLORE_TEMPERATURE,
            "lethal_pi_eps": LETHAL_PI_EPS,
-           "search_distill_rate": round(SEARCH_DISTILL_RATE, 4),
+           "search_distill_rate": round(teacher_exit_doses(
+               total_steps,
+               search_base_rate=search_distill_rate
+           )["search_rate"], 4),
            "search_distill_applied": metrics.get("search_distill_applied",0),
            "search_distill_changed": metrics.get("search_distill_changed",0),
            "search_distill_failed": metrics.get("search_distill_failed",0),
@@ -4404,6 +4538,14 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "osfp_historical_decisions": metrics.get(
                "osfp_historical_decisions", 0),
            "osfp_pool_size": len(_opp_evals),
+           "osfp_current_wins": metrics.get(
+               "osfp_current_wins", 0),
+           "osfp_current_losses": metrics.get(
+               "osfp_current_losses", 0),
+           "osfp_current_draws": metrics.get(
+               "osfp_current_draws", 0),
+           "osfp_frozen": int(
+               os.environ.get("SV_OSFP_FREEZE_POOL") == "1"),
            "diag_threat_n": metrics.get("diag_threat_n",0),
            "value_mix_applied": metrics.get("value_mix_applied",0),
            "value_mix_root_abs_avg": (

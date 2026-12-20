@@ -145,16 +145,19 @@ class IsWeakDeckTest(unittest.TestCase):
              "winrate": 0.76, "games": 100}))
 
     def test_winrate_rule(self):
-        # 勝率<40% 且局數足夠才判弱（新變體不誤判）
+        # 相對分級：勝率<50% 且局數足夠判弱（新變體不誤判）
         self.assertTrue(cu.is_weak_deck(
             {"slug": "rabbit_havencraft",
              "winrate": 0.31, "games": 30}))
         self.assertFalse(cu.is_weak_deck(
             {"slug": "rabbit_havencraft",
              "winrate": 0.31, "games": 29}))
-        self.assertFalse(cu.is_weak_deck(
+        self.assertTrue(cu.is_weak_deck(
             {"slug": "rabbit_havencraft",
              "winrate": 0.40, "games": 100}))
+        self.assertFalse(cu.is_weak_deck(
+            {"slug": "rabbit_havencraft",
+             "winrate": 0.50, "games": 100}))
         # 門檻 0 停用勝率判定；壞值不判弱
         self.assertFalse(cu.is_weak_deck(
             {"winrate": 0.1, "games": 100},
@@ -288,10 +291,10 @@ class WiringTest(unittest.TestCase):
                     "sample_weight_a", "weak_deck_config"):
             self.assertIn(key, src)
         # 契約未動
-        self.assertEqual(sm.BUFFER_SCHEMA, 2)
+        self.assertEqual(sm.BUFFER_SCHEMA, 4)
         from config import ACTION_SIZE, GLOBAL_DIM, ITEM_DIM
         self.assertEqual(
-            (ACTION_SIZE, GLOBAL_DIM, ITEM_DIM), (246, 32, 24))
+            (ACTION_SIZE, GLOBAL_DIM, ITEM_DIM), (246, 47, 24))
 
 
 if __name__ == "__main__":

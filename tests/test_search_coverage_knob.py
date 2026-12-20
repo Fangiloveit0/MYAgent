@@ -86,9 +86,9 @@ class TestCoverageKnob(unittest.TestCase):
                          {"SV_SEARCH_DISTILL_MULT": "2.0"})
         # 排 pi mix 之後、職業身分回退對照之前
         # Step347：覆蓋率 ×2 升首選，pi mix 回退排第二。
-        self.assertEqual(KNOB_OPTIONS[4][0],
+        self.assertEqual(KNOB_OPTIONS[6][0],
                          "search_evo_x6")
-        self.assertEqual(KNOB_OPTIONS[11][0],
+        self.assertEqual(KNOB_OPTIONS[13][0],
                          "search_coverage_x2")
 
     def test_manifest_and_command_env(self):

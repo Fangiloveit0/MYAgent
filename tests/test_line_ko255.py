@@ -192,7 +192,7 @@ class TestRunPipeline(unittest.TestCase):
                           "cumulative_added": 65536},
                "train_total_steps": 12345, "elapsed_sec": 60.0,
                "verdict": {"verdict": "progress",
-                           "reason": "綜合分較上次 +4.0pp"},
+                           "reason": "進度分較上次 +4.0pp"},
                "opponents": {"random": {
                    "wins": 160, "losses": 40, "draws": 0,
                    "winrate": 0.8, "ci_low": 0.74, "ci_high": 0.85,
@@ -204,7 +204,7 @@ class TestRunPipeline(unittest.TestCase):
         self.assertIn("判讀：進步", text)
         self.assertIn("buffer 樣本：8192", text)
         hist = mp.format_progress_history([rec, rec])
-        self.assertIn("綜合分趨勢", hist)
+        self.assertIn("進度分趨勢", hist)
 
 
 class TestFreezeAndContext(unittest.TestCase):

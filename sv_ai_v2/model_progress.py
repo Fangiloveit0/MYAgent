@@ -20,11 +20,11 @@ Nai 要求建立驗證目前模型訓練進度的方法，不要只看沙盒 CR
   和局率、平均回合、先攻/後攻勝率。
 - 結果 append 至 data/model_progress_history.jsonl，含模型
   指紋/時間、buffer 樣本數、train_state 步數；與上次紀錄
-  比對綜合分（vs 隨機+vs 啟發式平均，vs 快照不入綜合分，
+  比對進度分（vs 隨機+vs 啟發式平均，vs 快照不入進度分，
   因快照本身會換）給判讀：進步/停滯/退步/首次基準。
 - 判讀優先序：模型指紋與上次相同 -> 停滯（模型未更新）；
   有 vs 快照且 95%CI 完全在 50% 上/下 -> 進步/退步；
-  否則看綜合分與上次差（>=+3pp 進步、<=-3pp 退步）。
+  否則看進度分與上次差（>=+3pp 進步、<=-3pp 退步）。
 
 後端與 UI 分離、policy 可注入：無 torch 環境可用假模型/
 隨機 policy 驗證管線（tests/test_line_ko255.py）。
@@ -55,7 +55,7 @@ OPPONENT_LABELS = {
     "heuristic": "啟發式貪婪",
     "snapshot": "凍結舊快照",
 }
-# 綜合分差判讀門檻（百分點）：200 局/對手時單項勝率
+# 進度分差判讀門檻（百分點）：200 局/對手時單項勝率
 # 95%CI 半寬約 7pp，綜合兩項半寬約 5pp；3pp 以下視為噪音。
 VERDICT_DELTA = 0.03
 
@@ -268,7 +268,7 @@ def run_matchup(decks, model_policy, opp_policy_factory,
 
 
 def composite_score(opponents):
-    """綜合分：vs 隨機與 vs 啟發式勝率平均（缺一用另一，
+    """進度分：vs 隨機與 vs 啟發式勝率平均（缺一用另一，
     皆缺回 None）。vs 快照不入分（快照會換、不可跨期比）。"""
     rates = []
     for key in ("random", "heuristic"):
@@ -321,12 +321,12 @@ def verdict_for(record, previous):
                           "確定弱於快照"}
     if delta >= VERDICT_DELTA:
         return {"verdict": "progress", "delta": delta,
-                "reason": f"綜合分較上次 +{delta * 100:.1f}pp"}
+                "reason": f"進度分較上次 +{delta * 100:.1f}pp"}
     if delta <= -VERDICT_DELTA:
         return {"verdict": "regress", "delta": delta,
-                "reason": f"綜合分較上次 {delta * 100:.1f}pp"}
+                "reason": f"進度分較上次 {delta * 100:.1f}pp"}
     return {"verdict": "stagnant", "delta": delta,
-            "reason": f"綜合分與上次差 {delta * 100:+.1f}pp，"
+            "reason": f"進度分與上次差 {delta * 100:+.1f}pp，"
                       "在噪音範圍內（門檻 ±3pp）"}
 
 
@@ -688,7 +688,33 @@ def _run_model_progress_impl(base_dir=None, games=DEFAULT_GAMES,
     if opponent_factories is None:
         from evolution import make_heuristic_greedy_policy
         from train_eval import make_random_policy
-        heuristic = make_heuristic_greedy_policy()
+        # 老師退場臂擾動考官（Nai 2026-12-20 核准）：
+        # SV_EVAL_HEURISTIC_PERTURBED=1 時啟發式軸換
+        # lognormal sd 擾動版（seed 定死、局數/配對
+        # seed 不變），兩臂同考官。僅評估讀此 env，
+        # 訓練端教師不受影響。sd 可由
+        # SV_EVAL_HEURISTIC_SD 覆寫（冒煙超 +-10pp 調）。
+        if os.environ.get(
+                "SV_EVAL_HEURISTIC_PERTURBED") == "1":
+            from evolution import (
+                make_perturbed_heuristic_policy,
+                perturbed_heuristic_weights)
+            try:
+                _sd = float(os.environ.get(
+                    "SV_EVAL_HEURISTIC_SD") or 0.3)
+            except ValueError:
+                _sd = 0.3
+            heuristic = make_perturbed_heuristic_policy(sd=_sd)
+            notes.append(
+                "啟發式軸為擾動考官版（lognormal sd="
+                f"{_sd}，權重 "
+                + ",".join(
+                    f"{k}={v:.3f}" for k, v in
+                    perturbed_heuristic_weights(sd=_sd).items())
+                + "）；與歷次原版啟發式軸不可直接比，"
+                "判準只用臂內差分。")
+        else:
+            heuristic = make_heuristic_greedy_policy()
         opponent_factories = {
             "random": lambda s: make_random_policy(
                 random.Random(s ^ 0x5EED)),
@@ -803,7 +829,7 @@ def format_progress_record(record):
     label = VERDICT_LABELS.get(verdict.get("verdict"), "無法判定")
     lines.append(f"判讀：{label}——{verdict.get('reason') or ''}")
     lines.append(
-        f"綜合分（vs 隨機+啟發式平均）：{_pct(record.get('composite'))}"
+        f"進度分（vs 隨機+啟發式平均，非判準複合）：{_pct(record.get('composite'))}"
         + (f"（上次 {_pct(record.get('previous_composite'))}，"
            f"{record.get('previous_time')}）"
            if record.get("previous_composite") is not None
@@ -852,7 +878,7 @@ def format_progress_record(record):
 
 
 def format_progress_history(history, recent=20):
-    """歷史曲線文字：綜合分與 vs 啟發式勝率趨勢（舊到新）。"""
+    """歷史曲線文字：進度分與 vs 啟發式勝率趨勢（舊到新）。"""
     records = [r for r in (history or []) if isinstance(r, dict)]
     if not records:
         return ("尚無模型進度評估紀錄：按「一鍵評估模型進度」"
@@ -879,6 +905,63 @@ def format_progress_history(history, recent=20):
             blocks[min(7, int((r - lo) / span * 8))]
             if isinstance(r, (int, float)) else "·"
             for r in rates)
-        lines.append(f"  綜合分趨勢：{spark}"
+        lines.append(f"  進度分趨勢：{spark}"
                      f"（{_pct(valid[0])} → {_pct(valid[-1])}）")
     return "\n".join(lines)
+
+
+def perturbed_examiner_smoke(games=DEFAULT_GAMES, sd=0.3,
+                             model_path=None, base_dir=None):
+    """擾動考官冒煙（本機一指令）：同一模型（預設現役
+    =開臂 A 起點）同 seed 同局數，分別對原版與擾動版
+    啟發式各打 games 局，只看 A 絕對勝率差是否在
+    +-10pp 內。回 dict，印 PASS/FAIL 由 CLI。"""
+    from evolution import (make_heuristic_greedy_policy,
+                           make_perturbed_heuristic_policy)
+    out = {"games": games, "sd": sd}
+    for tag, policy in (
+            ("orig", make_heuristic_greedy_policy()),
+            ("perturbed",
+             make_perturbed_heuristic_policy(sd=sd))):
+        rec = run_model_progress(
+            base_dir=base_dir, games=games, save=False,
+            model_path=model_path, snapshot_path="",
+            opponent_factories={
+                "heuristic": lambda s, _p=policy: _p})
+        if not rec.get("ok"):
+            out[tag] = None
+            out["error"] = rec.get("error")
+            return out
+        out[tag] = (rec.get("opponents") or {}).get(
+            "heuristic", {}).get("winrate")
+    if out.get("orig") is not None and \
+            out.get("perturbed") is not None:
+        out["diff_pp"] = round(
+            (out["perturbed"] - out["orig"]) * 100, 2)
+        out["pass"] = abs(out["diff_pp"]) <= 10.0
+    return out
+
+
+if __name__ == "__main__":
+    import argparse
+    _ap = argparse.ArgumentParser(
+        description="擾動考官冒煙檢查")
+    _ap.add_argument("--perturbed-smoke", action="store_true")
+    _ap.add_argument("--games", type=int, default=DEFAULT_GAMES)
+    _ap.add_argument("--sd", type=float, default=0.3)
+    _ap.add_argument("--model-path", default=None)
+    _args = _ap.parse_args()
+    if _args.perturbed_smoke:
+        _r = perturbed_examiner_smoke(
+            games=_args.games, sd=_args.sd,
+            model_path=_args.model_path)
+        print(f"冒煙結果：{_r}")
+        if _r.get("pass"):
+            print("PASS：擾動版在原版 +-10pp 內，sd 不用調")
+        elif "diff_pp" in _r:
+            print("FAIL：超出 +-10pp，調小 --sd 重跑，"
+                  "定版 sd 寫回開臂清單與評估 env")
+        else:
+            print(f"FAIL：評估未完成 {_r.get('error')}")
+    else:
+        _ap.print_help()

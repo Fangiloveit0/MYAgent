@@ -371,30 +371,99 @@ def normalize_weak_deck_config(config=None) -> dict:
     }
 
 
+# 弱套相對/分級加權（Nai 2026-12-20 核准共同底座）：
+# 舊 40% 絕對門檻使 46.8-48.9% 四套（Fusion/Earth/
+# Sephie/Ramp）吃不到樣本與搜尋加權，弱得不夠弱沒人
+# 救。改以 50% 為參照分級：勝率>=50% 不加權；50%→
+# winrate_threshold（預設 40%）線性升至全額 weight；
+# <=門檻全額。例 weight=2：48.5%→x1.15、46.8%→x1.32、
+# 40% 以下 x2.0。指定 slug 恆全額。thr=0 停用勝率判定
+# （只剩 slug，舊語意保留）；weight=1 全體 1.0 停用。
+WEAK_RELATIVE_REFERENCE = 0.50
+
+
 def is_weak_deck(entry, config=None) -> bool:
     """牌組是否弱套（純函式）：指定 slug，或勝率低於
-    門檻且局數達 min_games（樣本不足不誤判新變體）。
-    entry: {slug, winrate, games}，壞值不判弱。"""
+    50% 參照且局數達 min_games（搜尋弱標記用；樣本
+    加權量級由 weak_deck_boost 分級）。thr=0 停用
+    勝率判定。entry: {slug, winrate, games}，壞值不判弱。"""
     cfg = normalize_weak_deck_config(config)
     e = entry if isinstance(entry, dict) else {}
     slug = e.get("slug")
     if isinstance(slug, str) and slug in cfg["slugs"]:
         return True
-    thr = cfg["winrate_threshold"]
-    if thr <= 0:
+    if cfg["winrate_threshold"] <= 0:
         return False
     wr = _strict_num(e.get("winrate"))
     games = _strict_num(e.get("games"))
     return bool(wr is not None and games is not None
                 and games >= cfg["min_games"]
-                and 0.0 <= wr < thr)
+                and 0.0 <= wr < WEAK_RELATIVE_REFERENCE)
 
 
 def weak_deck_boost(entry, config=None) -> float:
-    """弱套樣本保留權重倍率：弱套回設定 weight，否則
-    1.0（weight=1 時全體 1.0，等同停用、行為不變）。"""
+    """弱套樣本保留權重倍率（分級，純函式）：
+    boost = 1 + (weight-1) * clip((0.50-wr)/(0.50-thr),0,1)
+    指定 slug 全額 weight；樣本不足/壞值/勝率>=50% 回
+    1.0；thr>=0.50 時低於 thr 即全額（退化舊行為）。"""
     cfg = normalize_weak_deck_config(config)
-    return cfg["weight"] if is_weak_deck(entry, cfg) else 1.0
+    e = entry if isinstance(entry, dict) else {}
+    slug = e.get("slug")
+    if isinstance(slug, str) and slug in cfg["slugs"]:
+        return cfg["weight"]
+    thr = cfg["winrate_threshold"]
+    if thr <= 0 or cfg["weight"] <= 1.0:
+        return 1.0
+    wr = _strict_num(e.get("winrate"))
+    games = _strict_num(e.get("games"))
+    if (wr is None or games is None
+            or games < cfg["min_games"]
+            or not (0.0 <= wr < WEAK_RELATIVE_REFERENCE)):
+        return 1.0
+    span = WEAK_RELATIVE_REFERENCE - thr
+    frac = 1.0 if span <= 0 else min(
+        1.0, max(0.0, (WEAK_RELATIVE_REFERENCE - wr) / span))
+    return 1.0 + (cfg["weight"] - 1.0) * frac
+
+
+def build_weak_table(entries, config=None) -> dict:
+    """弱套凍結表（純函式）：以共同起點勝率逐 slug 算
+    一次 {slug: {boost, weak}}。同 slug 多名取最大
+    boost／任一 weak。老師退場臂（Nai 2026-12-20
+    核准）兩臂整段共用此表，避免各臂以自己勝率重算
+    的負回饋壓縮 B-A；指定 slug 全額不變。"""
+    cfg = normalize_weak_deck_config(config)
+    table = {}
+    for e in entries or []:
+        if not isinstance(e, dict):
+            continue
+        slug = e.get("slug")
+        if not isinstance(slug, str) or not slug:
+            continue
+        boost = weak_deck_boost(e, cfg)
+        weak = is_weak_deck(e, cfg)
+        cur = table.get(slug)
+        if cur is None:
+            table[slug] = {"boost": boost, "weak": bool(weak)}
+        else:
+            cur["boost"] = max(cur["boost"], boost)
+            cur["weak"] = bool(cur["weak"] or weak)
+    return table
+
+
+def weak_table_lookup(table, slug, config=None):
+    """查凍結表回 (boost, weak)；表缺 slug 時指定 slug
+    仍全額弱標記，其餘 (1.0, False)（新 slug 不吃
+    未預登記的加權）。壞表同缺表。"""
+    cfg = normalize_weak_deck_config(config)
+    if isinstance(slug, str) and slug in cfg["slugs"]:
+        return cfg["weight"], True
+    row = (table or {}).get(slug) if isinstance(table, dict) else None
+    if not isinstance(row, dict):
+        return 1.0, False
+    boost = _strict_num(row.get("boost"))
+    return (boost if boost is not None and boost >= 1.0 else 1.0,
+            bool(row.get("weak")))
 
 
 def sandbox_curriculum_phase(total_steps=0) -> dict:
