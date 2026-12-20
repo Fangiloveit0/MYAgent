@@ -303,6 +303,44 @@ def filter_meta_pool(meta_pool, selected):
 # 2x；weight=1 停用）。格式 {weight, slugs,
 # winrate_threshold, min_games}，正規化見 curriculum。
 WEAK_DECK_CONFIG_REL = _data_rel("sandbox_weak_deck_weight.json")
+# 老師退場臂弱套表凍結（Nai 2026-12-20 核准）：
+# SV_WEAK_TABLE_FREEZE=1 時首輪以共同起點勝率算表
+# 落檔，之後整段（含重啟）讀表不重算；兩臂各一份
+# 同起點算出同表。開新段前須改名/刪除此檔（開臂
+# 清單 buffer 隔離同批），否則沿用舊段表。
+WEAK_TABLE_FROZEN_REL = _data_rel("weak_table_frozen.json")
+
+
+def weak_table_frozen_path(base_dir=None):
+    return os.path.join(base_dir or _CONFIG_BASE_DIR,
+                        WEAK_TABLE_FROZEN_REL)
+
+
+def load_or_build_weak_table(entries, config=None,
+                             base_dir=None):
+    """讀凍結表；缺檔以 entries 建表落檔。回 (table,
+    source) source=frozen_file/built。壞檔重建並覆寫
+    （明示於 log 由呼叫端印 source）。"""
+    from curriculum import build_weak_table
+    path = weak_table_frozen_path(base_dir)
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+        table = data.get("table") if isinstance(data, dict) else None
+        if isinstance(table, dict) and table:
+            return table, "frozen_file"
+    except Exception:
+        pass
+    table = build_weak_table(entries, config)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"table": table}, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    return table, "built"
 
 
 def weak_deck_config_path(base_dir=None):
@@ -2077,6 +2115,8 @@ def run_round(state, db, meta_pool=None,
                         f"{_info.get('fallback_reason')}）")
             log("[天梯沙盒] OSFP 歷史對手池："
                 f"{len(osfp_evaluators)} 張"
+                + ("（段內凍結，不存新快照）"
+                   if _snap.get("frozen") else "")
                 + ("（本輪新存快照）"
                    if _snap.get("snapshotted") else "")
                 + ("，35% 對局一方用歷史模型"
@@ -2133,31 +2173,58 @@ def run_round(state, db, meta_pool=None,
                  else load_weak_deck_config(base_dir))
     _weak_boost_by_id = {}
     _weak_by_id = {}
+    _weak_frozen_src = None
     try:
         from curriculum import is_weak_deck as _iwd
-        for a in state["agents"]:
-            _is_weak = _iwd({
-                "slug": a.get("slug"),
-                "winrate": agent_winrate(a),
-                "games": a.get("games")}, _weak_cfg)
+        from curriculum import weak_deck_boost as _wdb
+        _weak_boost_by_slug = {}
+        _entries = [{
+            "slug": a.get("slug"),
+            "winrate": agent_winrate(a),
+            "games": a.get("games")}
+            for a in state["agents"]]
+        _frozen_table = None
+        if os.environ.get("SV_WEAK_TABLE_FREEZE") == "1":
+            from curriculum import weak_table_lookup as _wtl
+            _frozen_table, _weak_frozen_src = \
+                load_or_build_weak_table(
+                    _entries, _weak_cfg, base_dir=base_dir)
+        for a, _entry in zip(state["agents"], _entries):
+            if _frozen_table is not None:
+                _boost, _is_weak = _wtl(
+                    _frozen_table, a.get("slug"), _weak_cfg)
+            else:
+                _is_weak = _iwd(_entry, _weak_cfg)
+                _boost = _wdb(_entry, _weak_cfg)
             _weak_by_id[a["id"]] = _is_weak
-            _weak_boost_by_id[a["id"]] = (
-                _weak_cfg["weight"] if _is_weak else 1.0)
+            _weak_boost_by_id[a["id"]] = _boost
+            _slug = a.get("slug")
+            if isinstance(_slug, str) and _boost > 1.0:
+                _weak_boost_by_slug[_slug] = max(
+                    _boost,
+                    _weak_boost_by_slug.get(_slug, 1.0))
     except Exception as _we:
         _weak_boost_by_id = {}
         _weak_by_id = {}
+        _weak_boost_by_slug = {}
         log(f"[天梯沙盒] 警告：弱套加權計算失敗（{_we}），"
             "本輪不加權")
     # weight=1 停用加權時弱套分布仍統計（供對照佔比）
     _weak_agents = sum(1 for v in _weak_by_id.values() if v)
-    log("[天梯沙盒] 弱套樣本加權："
-        f"x{_weak_cfg['weight']:.2f}（指定 "
-        f"{'/'.join(_weak_cfg['slugs']) or '無'}"
-        f" 或勝率<{_weak_cfg['winrate_threshold']:.0%}"
-        f"且>={_weak_cfg['min_games']}局；"
+    _boost_s = ",".join(
+        f"{_k}:x{_v:.2f}" for _k, _v in sorted(
+            _weak_boost_by_slug.items(),
+            key=lambda kv: (-kv[1], kv[0]))) or "無"
+    log("[天梯沙盒] 弱套樣本加權（相對分級）："
+        f"全額x{_weak_cfg['weight']:.2f}（指定 "
+        f"{'/'.join(_weak_cfg['slugs']) or '無'} 全額；"
+        f"勝率50%→{_weak_cfg['winrate_threshold']:.0%}"
+        f"線性分級且>={_weak_cfg['min_games']}局；"
         f"本輪弱套 AI {_weak_agents}/"
-        f"{len(state['agents'])} 名；設定檔 "
-        f"{WEAK_DECK_CONFIG_REL}，weight=1 停用）")
+        f"{len(state['agents'])} 名；各套權重 {_boost_s}；"
+        + (f"弱套表凍結={_weak_frozen_src}；"
+           if _weak_frozen_src else "")
+        + f"設定檔 {WEAK_DECK_CONFIG_REL}，weight=1 停用）")
     # Step66：先固定每局種子（順序同舊版逐局抽種子），
     # 平行分批打局後依賽程順序套用結果，CR 與單程序等價
     for match in schedule:
@@ -2308,7 +2375,7 @@ def run_round(state, db, meta_pool=None,
                     # 被斬/搜尋蒸餾/OSFP/融合欄位）
                     from shared_model import (
                         format_search_distill_monitor as _fsdm)
-                    log(f"[監控] 課程={_phase['phase']} 探索={_phase['explore']} entropy={_m.get('entropy')} 費用利用率={_m.get('pp_utilization')} 平均結束回合={_m.get('avg_end_turn')} 有牌空過率={_m.get('pass_with_play_rate')} 滿PP空過率={_m.get('full_pp_pass_rate')} 平均進攻獎勵={_m.get('avg_aggression')} 每局主戰者傷害={_m.get('face_damage_per_game')} guard={_m.get('guard')} 教師糾正={_m.get('teacher_corrections')}/{_m.get('teacher_queries')} 被斬機率={_m.get('opp_lethal_prob_avg')} 多回合被斬={_m.get('opp_lethal_curve_avg')} {_fsdm(_m)} 融合={_m.get('fusion_actions')} 浪費融合遮罩={_m.get('wasteful_fusions_masked')} 融合獎勵={_m.get('fusion_adjust_avg')} OSFP歷史局={_m.get('osfp_games')}(池{_m.get('osfp_pool_size')}) 訓練步數={_m.get('total_steps')} 對規則AI勝率=無對照局")
+                    log(f"[監控] 課程={_phase['phase']} 探索={_phase['explore']} entropy={_m.get('entropy')} 費用利用率={_m.get('pp_utilization')} 平均結束回合={_m.get('avg_end_turn')} 有牌空過率={_m.get('pass_with_play_rate')} 滿PP空過率={_m.get('full_pp_pass_rate')} 平均進攻獎勵={_m.get('avg_aggression')} 每局主戰者傷害={_m.get('face_damage_per_game')} guard={_m.get('guard')} 教師糾正={_m.get('teacher_corrections')}/{_m.get('teacher_queries')} 被斬機率={_m.get('opp_lethal_prob_avg')} 多回合被斬={_m.get('opp_lethal_curve_avg')} {_fsdm(_m)} 融合={_m.get('fusion_actions')} 浪費融合遮罩={_m.get('wasteful_fusions_masked')} 融合獎勵={_m.get('fusion_adjust_avg')} OSFP歷史局={_m.get('osfp_games')}(池{_m.get('osfp_pool_size')},凍結={_m.get('osfp_frozen')},當前W/L/D={_m.get('osfp_current_wins')}/{_m.get('osfp_current_losses')}/{_m.get('osfp_current_draws')}) 訓練步數={_m.get('total_steps')} 對規則AI勝率=無對照局")
                     from shared_model import training_health as _th
                     _health = _th(_m, sandbox_mode=mode)
                     if not _health["ok"]:

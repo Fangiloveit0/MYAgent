@@ -41,5 +41,5 @@ class T(unittest.TestCase):
         self.assertIn("teacher_general_disagreements",src)
         self.assertIn("teacher_exit_scale",src)
     def test_contract(self):
-        self.assertEqual(sm.BUFFER_SCHEMA,2);self.assertEqual(sm._ACTION_SIZE,246)
+        self.assertEqual(sm.BUFFER_SCHEMA,4);self.assertEqual(sm._ACTION_SIZE,246)
 if __name__=="__main__":unittest.main()

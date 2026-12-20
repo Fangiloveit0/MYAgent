@@ -30,6 +30,31 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
+    # 老師退場（Nai 2026-12-20 核准四件全照傾向）：
+    # 一般蒸餾歸零、空過/打臉糾正保留、搜尋基率補量；
+    # 評估啟發式軸換擾動考官、弱套表凍結、OSFP 池
+    # 段內凍結（後兩者共同底座，A 臂啟動 UI 時須同
+    # 設 SV_WEAK_TABLE_FREEZE/SV_OSFP_FREEZE_POOL=1，
+    # 見開臂清單）。兩情境一鍵切換：
+    # v2 回退選 teacher_exit（補量不縮放）；
+    # v2 併主線選 teacher_exit_v2pool（meaningful v2
+    # 兩臂同開＋補量乘池比 63.5/77.6=0.8183，判讀時
+    # queries 實測不同先改此值再建立 B 臂）。
+    ("teacher_exit",
+     "老師退場（一般蒸餾歸零+搜尋補量，v2回退用）",
+     {"SV_TEACHER_EXIT": "1",
+      "SV_TEACHER_EXIT_SUPPLEMENT_SCALE": "1.0",
+      "SV_EVAL_HEURISTIC_PERTURBED": "1",
+      "SV_WEAK_TABLE_FREEZE": "1",
+      "SV_OSFP_FREEZE_POOL": "1"}),
+    ("teacher_exit_v2pool",
+     "老師退場（v2併主線・補量池比縮放x0.8183）",
+     {"SV_TEACHER_EXIT": "1",
+      "SV_MEANINGFUL_V2": "1",
+      "SV_TEACHER_EXIT_SUPPLEMENT_SCALE": "0.8183",
+      "SV_EVAL_HEURISTIC_PERTURBED": "1",
+      "SV_WEAK_TABLE_FREEZE": "1",
+      "SV_OSFP_FREEZE_POOL": "1"}),
     # 翻盤能力第一刀（Nai 2026-12-19 劣勢不翻盤觀察，
     # card_id 判讀後候選首選）：僅搜尋資格門 meaningful
     # v2（法術/融合/進化計入），guard/教師定義不變；
@@ -112,6 +137,7 @@ _COPY_FILES = (
     "sandbox_selected_meta.json",
     "sandbox_selected_user_decks.json",
     "sandbox_weak_deck_weight.json",
+    "weak_table_frozen.json",
     "meta_archetypes.json",
     "cards.json",
     "sandbox_training_buffer.npz",
@@ -125,6 +151,70 @@ def knob_by_key(key):
         if k == key:
             return {"key": k, "label": label, "env": dict(env)}
     return None
+
+
+# 老師退場共同底座（2026-12-20 16:53 巡查小修）：
+# 弱套表凍結/OSFP 池凍結兩臂同吃，v2 併主線情境
+# meaningful v2 亦兩臂同開。B 側由 manifest env 帶，
+# A 側靠 UI 啟動 env——只活在啟動指令，段內重開 UI
+# 沒帶 env 就單邊靜默失效（失效方向只咬 A，看起來
+# 像 B 變強）。故 common_env 入 manifest，A 沙盒啟動
+# 時 guard 核對，缺失/不一致明示拒絕，不靜默續跑。
+# meaningful_v2 單獨成臂時是處置本身，不入 common。
+_COMMON_ENV_KEYS = ("SV_WEAK_TABLE_FREEZE",
+                    "SV_OSFP_FREEZE_POOL",
+                    "SV_MEANINGFUL_V2")
+
+
+def common_env_for_knob(knob):
+    """該旋鈕的共同底座 env（A 側應有值）。非老師
+    退場旋鈕回 {}，guard 不擋舊臂/其他臂。"""
+    if not str((knob or {}).get("key") or "").startswith(
+            "teacher_exit"):
+        return {}
+    env = (knob or {}).get("env") or {}
+    return {k: str(env[k]) for k in _COMMON_ENV_KEYS
+            if k in env}
+
+
+def check_common_env(manifest, environ=None):
+    """A 啟動 guard（純函式）：核對 manifest common_env
+    與當前 env。回 {ok, problems, message}；無 manifest
+    或無 common_env（舊段）ok=True 不擋。SV_MEANINGFUL_V2
+    是 import 時讀取，env 在但 shared_model 已以舊值
+    import 亦算不一致（事後補 env 救不回，須重啟 UI）。
+    """
+    common = (manifest or {}).get("common_env") or {}
+    if not common:
+        return {"ok": True, "problems": [], "message": ""}
+    env = os.environ if environ is None else environ
+    problems = []
+    for key, expected in sorted(common.items()):
+        actual = env.get(key)
+        if actual is None:
+            problems.append(f"{key} 缺失（應為 {expected}）")
+        elif str(actual) != str(expected):
+            problems.append(
+                f"{key}={actual}（應為 {expected}）")
+    if common.get("SV_MEANINGFUL_V2") == "1" \
+            and env.get("SV_MEANINGFUL_V2") == "1":
+        sm = sys.modules.get("shared_model")
+        loaded = getattr(sm, "SEARCH_MEANINGFUL_V2", None)
+        if loaded is not None and not loaded > 0:
+            problems.append(
+                "SV_MEANINGFUL_V2=1 但 shared_model import "
+                "時未生效（該旋鈕 import 時讀取，須帶 env "
+                "重啟 UI，段內補 env 無效）")
+    if not problems:
+        return {"ok": True, "problems": [], "message": ""}
+    return {
+        "ok": False, "problems": problems,
+        "message": (
+            "共同底座 env 不齊，拒絕啟動 A 沙盒（段內重開 "
+            "UI 沒帶 env 會使 A 單邊失效、污染雙臂判讀）："
+            + "；".join(problems)
+            + "。請照開臂清單第 4 步同一條 env 指令重啟 "
+              "UI（含調過的考官 sd），禁用 start_ui.bat。")}
 
 
 def arm_b_dir(base_dir=None) -> str:
@@ -161,6 +251,21 @@ def create_arm_b(base_dir=None, knob_key="search_coverage_x2",
         return {"ok": False,
                 "message": f"未知改動項目：{knob_key}",
                 "manifest": None}
+    # 擾動考官 sd 入 manifest（16:53 小修）：冒煙 FAIL
+    # 調過的 sd 原只活在 UI env，段內重開 UI 判讀時
+    # 默默回 0.3。建立 B 當下把定版 sd 寫死進 manifest
+    # env，評估只讀 manifest、不讀 ambient。
+    if knob["env"].get("SV_EVAL_HEURISTIC_PERTURBED") == "1":
+        _sd = os.environ.get("SV_EVAL_HEURISTIC_SD") or "0.3"
+        try:
+            if not float(_sd) > 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return {"ok": False,
+                    "message": "SV_EVAL_HEURISTIC_SD 無效："
+                               f"{_sd}（須為正數，冒煙定版值）",
+                    "manifest": None}
+        knob["env"]["SV_EVAL_HEURISTIC_SD"] = str(_sd)
     base = os.path.abspath(base_dir) if base_dir \
         else _CONFIG_BASE_DIR
     src_dir = arm_a_dir(base)
@@ -240,6 +345,7 @@ def create_arm_b(base_dir=None, knob_key="search_coverage_x2",
         "knob_key": knob["key"],
         "knob_label": knob["label"],
         "env": knob["env"],
+        "common_env": common_env_for_knob(knob),
         "model_source": model_src,
         "model_name": model_name,
         "a_start_steps": start_steps,
@@ -388,6 +494,42 @@ def build_arm_b_command(base_dir=None, hours=8.0, games=6,
     return cmd, env
 
 
+def judgement_composite_lines(a_record, b_record):
+    """判準複合（啟發式+錨)/2 配對差（純函式）。
+
+    與 UI 進度分（隨機+啟發式)/2 不同名不同義，
+    勿混抄。逐局 outcome 齊時以配對差平均計；
+    缺逐局明示無法算配對、只給勝率差參考。"""
+    stats = discordant_stats(a_record, b_record)
+    diffs = []
+    for key in ("heuristic", "snapshot"):
+        st = stats.get(key) or {}
+        if "paired_diff" in st:
+            diffs.append(st["paired_diff"])
+    def _wr(rec, key):
+        opp = ((rec or {}).get("opponents") or {}).get(key)
+        return opp.get("winrate") if opp else None
+    a_vals = [_wr(a_record, k)
+              for k in ("heuristic", "snapshot")]
+    b_vals = [_wr(b_record, k)
+              for k in ("heuristic", "snapshot")]
+    if None in a_vals or None in b_vals:
+        return ["判準複合（啟發式+錨)/2：缺軸無法計算"]
+    a_comp = sum(a_vals) / 2.0
+    b_comp = sum(b_vals) / 2.0
+    if len(diffs) == 2:
+        paired = sum(diffs) / 2.0
+        return [
+            f"判準複合（啟發式+錨)/2：A {a_comp*100:.1f}%／"
+            f"B {b_comp*100:.1f}%；配對差 B-A "
+            f"{paired*100:+.2f}pp（判準 >=+2pp 併／"
+            "<=-2pp 回退／單軸 -5pp 否決）"]
+    return [
+        f"判準複合（啟發式+錨)/2：A {a_comp*100:.1f}%／"
+        f"B {b_comp*100:.1f}%；逐局缺失無法算配對差，"
+        f"勝率差 {(b_comp-a_comp)*100:+.2f}pp 僅參考"]
+
+
 def format_compare_eval(a_record, b_record, manifest=None,
                         b_masked_record=None) -> str:
     """兩臂對照評估結果並排（純函式）。"""
@@ -485,6 +627,7 @@ def format_compare_eval(a_record, b_record, manifest=None,
     # Step346：配對差＋discordant m（同 seed/配對才算，
     # 缺逐局明示無法計算，不以總勝率反推）
     lines.extend(format_discordant_lines(a_record, b_record))
+    lines.extend(judgement_composite_lines(a_record, b_record))
     if b_masked_record is not None:
         # Step357 masked 三數：A / B / B-masked（遮 ID）
         # 同對手並排。Step359 讀法對齊預登記：以複合
