@@ -248,6 +248,15 @@ SEARCH_MEANINGFUL_V2 = _env_float(
 # SV_EVO_ORDER_RELABEL=0 可關（回退對照）。零 schema。
 EVO_ORDER_RELABEL = _env_float(
     "SV_EVO_ORDER_RELABEL", 1.0, 0.0, 1.0)
+# Step360 動作順序重標補齊（稽核 2026-12-19 窄版）：
+# 增益前攻擊＋護符/紋章/增幅先放再觸發，共用四條件
+# 框架（意圖後續證明/反事實當時合法/收益確定/其間
+# 無資訊揭露），只改 pi、執行與 AWR act 不變。Nai
+# 2026-12-20 定版共同底座兩臂都開（雙臂只驗
+# meaningful v2），預設 1，SV_ORDER_RELABEL=0 回退
+# 只計事件。標籤語意變更，開臂兩臂 buffer 同步隔離。
+ORDER_RELABEL = _env_float(
+    "SV_ORDER_RELABEL", 1.0, 0.0, 1.0)
 # Step357 card_id 訓練遮蔽：A 臂 SV_CARD_ID=0 全遮
 # unknown（buffer 存真值、讀取遮）；B 臂混合 dropout
 # 逐 item iid 0.05＋逐樣本 5% 整批遮。
@@ -376,7 +385,19 @@ def format_search_distill_monitor(metrics):
         f"教師糾正拆打臉{m.get('teacher_corrections_face') or 0}"
         f"/空過{m.get('teacher_corrections_pass') or 0}"
         f"/一般{m.get('teacher_corrections_general') or 0}"
-        f"(exit={m.get('teacher_exit_scale')})")
+        f"(exit={m.get('teacher_exit_scale')}),"
+        f"信仰局{m.get('faith_games') or 0}"
+        f"(峰均{m.get('faith_peak_avg')},"
+        f">=5率{_pct('faith_peak_ge5_rate')},"
+        f">=10率{_pct('faith_peak_ge10_rate')},"
+        f"完成{m.get('faith_completions') or 0}"
+        f"/局{m.get('faith_completions_per_game')},"
+        f"莉>=9打{m.get('faith_liantosi_plays_ge9') or 0}"
+        f"首指己符率{_pct('faith_liantosi_first_own_amulet_rate')}),"
+        f"PP浪費{m.get('pp_waste_end') or 0}"
+        f"/{m.get('pp_end_turns') or 0}"
+        f"({_pct('pp_waste_rate')},"
+        f"均{m.get('pp_waste_avg_pp')}PP)")
     return (
         f"搜尋蒸餾={m.get('search_distill_applied')}/"
         f"{m.get('search_distill_queries')}"
@@ -399,6 +420,15 @@ def format_search_distill_monitor(metrics):
         f"(事件{m.get('evo_order_events')},"
         f"重標{m.get('evo_order_relabeled')},"
         f"少傷{m.get('evo_order_lost_face')}),"
+        f"order_relabel={m.get('order_relabel')}"
+        f"(buff事件{m.get('order_buff_events')},"
+        f"重標{m.get('order_buff_relabeled')},"
+        f"增攻{m.get('order_buff_gain')};"
+        f"setup事件{m.get('order_setup_events')},"
+        f"重標{m.get('order_setup_relabeled')},"
+        f"護符{m.get('order_setup_amulet_events')},"
+        f"紋章{m.get('order_setup_emblem_events')},"
+        f"增幅{m.get('order_setup_spellboost_events')}),"
         f"card_id={m.get('card_id_enabled')}"
         f"(unknown率{m.get('card_id_unknown_rate')},"
         f"殘差norm中位{m.get('card_id_residual_median')}),"
@@ -411,6 +441,10 @@ def format_search_distill_monitor(metrics):
         f"maxN{m.get('search_root_max_n')},"
         f"argmaxVis{m.get('search_pi_argmax_visits')},"
         f"piH={m.get('search_pi_entropy')}),"
+        f"葉批={m.get('search_leaf_batch') or 0}"
+        f"(calls/q={m.get('search_eval_calls')},"
+        f"states/q={m.get('search_eval_states')},"
+        f"max批/q={m.get('search_eval_batch_max')}),"
         f"進化{m.get('search_distill_evo_applied')}/"
         f"{m.get('search_distill_evo_queries')}"
         f"(門擋{m.get('search_distill_evo_gate_blocked')}/"
@@ -720,6 +754,940 @@ def apply_evo_order_relabel(traj, pending, env, actor,
                 lethal_pi(rec.get("support"), old_action),
                 player, act)
     return (True, True, lost)
+# Step360 動作順序重標補齊：增益前攻擊＋護符/紋章/
+# 增幅先放再觸發，兩窄版共用四條件框架（稽核
+# action-ordering-audit-20261219）：
+# 1 意圖證明：同回合後續實際打出增益/setup 卡；
+# 2 反事實合法：較早樣本當下該出牌動作在 legal mask
+#   內（setup 另驗 PP 合計與場位合計，交換後觸發牌
+#   仍打得出）；
+# 3 收益確定：純身材增益增攻>0（打臉多傷確定；貿易
+#   僅增攻跨斬殺門檻且守方無謝幕/離場分支才算）、
+#   setup 觸發分支無條件/無 event filter/無 choose、
+#   動作全為確定非負且至少一項當下確定正收益；
+# 4 無資訊揭露：其間（含較早動作本身）抽牌/隨機/
+#   檢索/對手動作介入即不重標——以手牌新卡/牌庫
+#   張數變化（觀測）＋動作分支揭露分類（隨機等）
+#   雙重守衛。只改較早樣本 pi 教增益/setup 出牌
+#   （lethal_pi eps 平滑同進化重標），執行與 AWR act
+#   不變、不疊獎勵。enabled=False 只計事件（A 基線）。
+# 窄版排除（收益/合法不確定，留搜尋標籤）：增益牌
+# 帶抽牌/關鍵字/條件/choose/動態值、貿易非跨斬、
+# setup 帶 hand_* 觸發（在手受益）、證據/土之印合併
+# 護符、替代形態（結晶/激奏）、enhance 分支、需指定
+# 目標的 setup、融合/策動/進化作觸發動作。增幅窄版
+# 指「在場觸發給手牌增幅」的 setup 卡（spell_played/
+# card_played 分支含 spellboost_hand）；增幅 payoff
+# 牌先打後法術（方向相反）不在本窄版。
+_ORDER_REVEAL_TYPES = frozenset({
+    "draw", "draw_until", "draw_then_summon_drawn",
+    "tutor", "summon_from_deck", "summon_self_from_deck",
+    "copy_opp_deck_to_hand", "copy_opp_hand_to_hand",
+    "swap_hands", "shuffle_hand_to_deck",
+    "transform_hand_card", "transform_same_name_hand_deck",
+    "banish_deck_cards", "reanimate", "copy_from_destroyed",
+    "faith_random_split", "gain_random_keywords",
+    "distribute_damage", "discard_hand", "banish_hand"})
+_ORDER_SETUP_TRIGGERS = (
+    "spell_played", "card_played", "ally_follower_entered")
+_ORDER_CARD_CACHE = {}
+
+
+def _order_int(value, default=0):
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _order_branches(card):
+    if not isinstance(card, dict):
+        return []
+    v2 = card.get("effects_v2") or {}
+    br = v2.get("branches") if isinstance(v2, dict) else None
+    return [b for b in br if isinstance(b, dict)] \
+        if isinstance(br, list) else []
+
+
+def _order_card_type(card):
+    raw = (card or {}).get("type", "follower")
+    table = {"follower": "follower", "從者": "follower",
+             "amulet": "amulet", "護符": "amulet",
+             "countdown_amulet": "amulet",
+             "倒數護符": "amulet", "spell": "spell",
+             "法術": "spell"}
+    if isinstance(raw, str):
+        return table.get(raw.strip().lower(), "unknown")
+    return {1: "follower", 2: "amulet", 3: "amulet",
+            4: "spell"}.get(_order_int(raw, -1), "unknown")
+
+
+def _order_is_emblem(card):
+    if not isinstance(card, dict):
+        return False
+    v2 = card.get("effects_v2") or {}
+    return bool(card.get("is_emblem")
+                or (isinstance(v2, dict)
+                    and v2.get("is_emblem")))
+
+
+def _order_branch_clean(br):
+    """無條件/無 event filter/無 choose 的分支。"""
+    if br.get("condition_type") not in (None, "", "none"):
+        return False
+    if _order_int(br.get("choose_group", 0)) > 0:
+        return False
+    return not any(k.startswith("event_filter_") and v
+                   for k, v in br.items())
+
+
+def _order_action_reveals(act):
+    at = str(act.get("action_type") or "")
+    tgt = str(act.get("target") or "")
+    return (at in _ORDER_REVEAL_TYPES or "random" in at
+            or "random" in tgt)
+
+
+def _order_branch_reveals(br):
+    return any(isinstance(a, dict)
+               and _order_action_reveals(a)
+               for a in br.get("actions") or [])
+
+
+def _order_card_info(card):
+    """卡片順序重標解析（branches 身分快取，唯讀）。
+
+    回 dict：type/emblem/hand_trigger/spellboost_mech/
+    enhance/buff（None 或 (增攻, 是否指定我方從者)）/
+    setup（trigger -> 子類或 None，僅分支形狀；當下
+    收益確定性另以 context 驗）/fanfare_ok。
+    """
+    branches = _order_branches(card)
+    _v2 = card.get("effects_v2") or {} \
+        if isinstance(card, dict) else {}
+    _raw = _v2.get("branches") if isinstance(_v2, dict) \
+        else None
+    key = id(_raw) if isinstance(_raw, list) and _raw \
+        else None
+    if key is not None:
+        hit = _ORDER_CARD_CACHE.get(key)
+        if hit is not None and hit[0] is _raw:
+            if hit[1]["type"] == _order_card_type(card) \
+                    and hit[1]["emblem"] == \
+                    _order_is_emblem(card):
+                return hit[1]
+            info = dict(hit[1])
+            info["setup"] = dict(info["setup"])
+            info["setup_blocked"] = set(
+                info["setup_blocked"])
+            info["type"] = _order_card_type(card)
+            info["emblem"] = _order_is_emblem(card)
+            for _t, _sub in list(info["setup"].items()):
+                if _sub == "amulet" and info["emblem"]:
+                    info["setup"][_t] = "emblem"
+                elif _sub == "emblem" and not info["emblem"]:
+                    info["setup"][_t] = "amulet" \
+                        if info["type"] == "amulet" else _sub
+            return info
+    info = {"type": _order_card_type(card),
+            "emblem": _order_is_emblem(card),
+            "hand_trigger": False, "spellboost_mech": False,
+            "enhance": False, "buff": None, "setup": {},
+            "fanfare_ok": True, "fanfare_reveals": False,
+            "setup_blocked": set(),
+            "reveal_triggers": frozenset(
+                str(b.get("trigger") or "")
+                for b in branches
+                if _order_branch_reveals(b)),
+            "fanfare_summon": any(
+                a.get("action_type") == "summon_follower"
+                for b in branches
+                if b.get("trigger") == "fanfare"
+                for a in b.get("actions") or []
+                if isinstance(a, dict))}
+    fanfare = [b for b in branches
+               if b.get("trigger") == "fanfare"]
+    for br in branches:
+        trig = str(br.get("trigger") or "")
+        if trig.startswith("hand_"):
+            info["hand_trigger"] = True
+        if br.get("condition_type") in ("spellboost",
+                                        "enhance"):
+            info["spellboost_mech"] = \
+                info["spellboost_mech"] or \
+                br.get("condition_type") == "spellboost"
+            info["enhance"] = info["enhance"] or \
+                br.get("condition_type") == "enhance"
+        if "enhance" in trig:
+            info["enhance"] = True
+        for a in br.get("actions") or []:
+            if isinstance(a, dict) and a.get(
+                    "value_source") == "spellboost_count":
+                info["spellboost_mech"] = True
+    if any(_order_branch_reveals(b) for b in fanfare):
+        info["fanfare_reveals"] = True
+    # 純身材增益：fanfare 全乾淨且動作全為增益我方從者
+    if branches:
+        if fanfare and all(_order_branch_clean(b)
+                           for b in fanfare):
+            total, targeted, pure = 0, False, True
+            for br in fanfare:
+                acts = [a for a in br.get("actions") or []
+                        if isinstance(a, dict)]
+                if not acts:
+                    pure = False
+                    break
+                for a in acts:
+                    at = a.get("action_type")
+                    tgt = str(a.get("target") or "")
+                    if a.get("value_source") or \
+                            _order_int(a.get(
+                                "secondary_value", 0)) < 0:
+                        pure = False
+                        break
+                    if at == "buff_all_ally" or (
+                            at in ("buff_ally", "buff")
+                            and tgt == "all_my_followers"):
+                        total += max(0, _order_int(
+                            a.get("value", 0)))
+                    elif at in ("buff_ally", "buff") and tgt in (
+                            "chosen_my_follower",
+                            "chosen_any_follower", ""):
+                        total += max(0, _order_int(
+                            a.get("value", 0)))
+                        targeted = True
+                    else:
+                        pure = False
+                        break
+                if not pure:
+                    break
+            if pure and total > 0:
+                info["buff"] = (total, targeted)
+        # setup fanfare：乾淨、非負確定動作、無指定目標
+        # （指定結果隨交換前後場面變，收益不確定）
+        for br in fanfare:
+            if not _order_branch_clean(br):
+                info["fanfare_ok"] = False
+                break
+            for a in br.get("actions") or []:
+                if not isinstance(a, dict) or str(
+                        a.get("target") or "").startswith(
+                        "chosen_") or \
+                        _order_setup_action(a, None) is None:
+                    info["fanfare_ok"] = False
+                    break
+            if not info["fanfare_ok"]:
+                break
+        # setup 觸發分支形狀：同 trigger 全分支乾淨且
+        # 動作全非負確定，才列候選子類
+        for trig in _ORDER_SETUP_TRIGGERS:
+            matched = [b for b in branches
+                       if b.get("trigger") == trig]
+            if not matched:
+                continue
+            if not all(_order_branch_clean(b)
+                       for b in matched):
+                info["setup_blocked"].add(trig)
+                continue
+            acts = [a for b in matched
+                    for a in b.get("actions") or []
+                    if isinstance(a, dict)]
+            if not acts or any(
+                    _order_setup_action(a, None) is None
+                    for a in acts):
+                info["setup_blocked"].add(trig)
+                continue
+            if any(a.get("action_type") in (
+                    "spellboost_hand",
+                    "spellboost_hand_single") for a in acts):
+                info["setup"][trig] = "spellboost"
+            elif info["emblem"]:
+                info["setup"][trig] = "emblem"
+            elif info["type"] == "amulet":
+                info["setup"][trig] = "amulet"
+            # 從者 setup 僅增幅子類（上方已涵蓋），
+            # 法術非紋章不在場不觸發，皆不列候選
+    else:
+        eff = card.get("effects") or {}
+        if isinstance(eff, dict):
+            others = sum(abs(_order_int(eff.get(k, 0)))
+                         for k in ("draw", "dmg_face",
+                                   "dmg_follower", "heal",
+                                   "ramp", "sevo_face"))
+            if _order_int(eff.get("buff_atk", 0)) > 0 and \
+                    _order_int(eff.get("buff_hp", 0)) >= 0 \
+                    and others == 0:
+                info["buff"] = (_order_int(
+                    eff.get("buff_atk", 0)), True)
+            if _order_int(eff.get("draw", 0)) > 0:
+                info["fanfare_reveals"] = True
+    if key is not None:
+        if len(_ORDER_CARD_CACHE) >= 8192:
+            _ORDER_CARD_CACHE.clear()
+        _ORDER_CARD_CACHE[key] = (_raw, dict(info))
+    return info
+
+
+def _order_setup_action(act, ctx):
+    """setup 觸發動作判定：None=不確定/負面（排除），
+    False=確定非負但當下未必正收益，True=當下確定
+    正收益。ctx=None 只驗形狀（正收益以 True 計）。"""
+    at = str(act.get("action_type") or "")
+    tgt = str(act.get("target") or "")
+    if str(act.get("side") or "") in (
+            "opp", "enemy", "opponent"):
+        return None
+    if _order_action_reveals(act) and not (
+            at == "draw" and "random" not in tgt):
+        return None
+    if act.get("value_source"):
+        return None
+    val = _order_int(act.get("value", 0))
+    sec = _order_int(act.get("secondary_value", 0))
+    if ctx is None:
+        ctx = {}
+        shape_only = True
+    else:
+        shape_only = False
+
+    def certain(flag):
+        return True if shape_only or flag else False
+
+    if at == "adjust_countdown":
+        if val >= 0 or tgt not in ("self", ""):
+            return None
+        return certain(ctx.get("countdown", 0) > 0
+                       and ctx.get("last_words_ok", False))
+    if at in ("spellboost_hand", "spellboost_hand_single"):
+        if val <= 0:
+            return None
+        return certain(ctx.get("spellboost_targets", 0) > 0)
+    if at in ("buff_self", "buff_all_ally"):
+        if val < 0 or sec < 0 or val + sec <= 0:
+            return None
+        if at == "buff_self":
+            return certain(ctx.get("setup_follower", False))
+        return certain(ctx.get("board_follower", False))
+    if at == "dmg_face":
+        if val <= 0 or tgt not in (
+                "opp_leader", "enemy_leader", ""):
+            return None
+        return certain(not ctx.get("leader_barrier", False))
+    if at in ("dmg_follower", "dmg_all_opp",
+              "destroy_opp_follower"):
+        if at != "destroy_opp_follower" and val <= 0:
+            return None
+        if tgt.startswith(("chosen_my", "all_my",
+                           "my_", "self")):
+            return None
+        return certain(ctx.get("opp_board", 0) > 0)
+    if at == "heal":
+        if val <= 0 or tgt not in ("my_leader", ""):
+            return None
+        return certain(ctx.get("leader_hurt", False))
+    if at == "draw":
+        if val <= 0:
+            return None
+        return certain(ctx.get("deck", 1) > 0)
+    if at in ("gain_faith", "gain_evidence",
+              "add_earth_sigil", "gain_ep", "gain_combo",
+              "gain_rally", "add_to_hand"):
+        if at in ("add_earth_sigil", "add_to_hand"):
+            return certain(True)
+        if val <= 0:
+            return None
+        return certain(True)
+    if at == "ramp":
+        if val <= 0:
+            return None
+        return certain(ctx.get("max_pp", 0) < 10)
+    if at == "summon_follower":
+        return certain(ctx.get("board_space", False))
+    if at in ("gain_keyword", "restore_pp",
+              "cost_reduce_hand", "cost_reduce_self",
+              "set_cost_hand", "gain_emblem",
+              "buff_hand_follower",
+              "buff_hand_follower_single",
+              "gain_keyword_hand", "reduce_opp_pp",
+              "gain_max_hp"):
+        return False
+    return None
+
+
+def _order_watchers(env, side):
+    """場上監視來源卡 dict 清單（從者/護符/紋章）。"""
+    cards = []
+    try:
+        for f in list(env.boards[side]):
+            if isinstance(getattr(f, "card_data", None), dict):
+                cards.append(f.card_data)
+    except Exception:
+        pass
+    try:
+        for e in list(env.amulet_entities[side]):
+            card = e.get("card") if isinstance(e, dict) \
+                else None
+            if isinstance(card, dict):
+                cards.append(card)
+    except Exception:
+        pass
+    try:
+        for e in list(env.emblems[side]):
+            if isinstance(e, dict):
+                cards.append(e)
+    except Exception:
+        pass
+    return cards
+
+
+def _order_triggers_reveal(cards, triggers):
+    return any(_order_card_info(card)["reveal_triggers"]
+               & triggers for card in cards)
+
+
+def _order_action_reveals_info(env, actor, action):
+    """動作結算是否可能揭露資訊（抽牌/隨機/檢索等）。
+
+    保守判定：未知動作（融合/策動無實體/保留）視為
+    揭露；額外 PP 不揭露。只在有 pending 或登記候選
+    時呼叫，掃描範圍限相關觸發分支。
+    """
+    try:
+        a = int(action)
+        actor = int(actor)
+        hand = list(env.hands[actor])
+        board = list(env.boards[actor])
+        opp_board = list(env.boards[1 - actor])
+    except Exception:
+        return True
+    if a == 157:
+        return False
+    if 0 <= a <= 116:
+        slot = a // 13
+        if slot >= len(hand) or not isinstance(
+                hand[slot], dict):
+            return True
+        card = hand[slot]
+        info = _order_card_info(card)
+        if info["fanfare_reveals"]:
+            return True
+        trig = {"card_played", "opp_card_played"}
+        if info["type"] == "spell":
+            trig |= {"spell_played", "opp_spell_played"}
+        if info["type"] == "follower" or \
+                info["fanfare_summon"]:
+            trig |= {"ally_follower_entered",
+                     "opp_follower_entered"}
+        if _order_triggers_reveal(
+                _order_watchers(env, actor)
+                + _order_watchers(env, 1 - actor), trig):
+            return True
+        hand_trig = {"hand_card_played"}
+        if info["type"] == "spell":
+            hand_trig.add("hand_spellboost")
+        if info["type"] == "follower":
+            hand_trig.add("hand_ally_entered")
+        return _order_triggers_reveal(
+            [c for c in hand if isinstance(c, dict)],
+            hand_trig)
+    if 127 <= a <= 156:
+        idx, tgt = (a - 127) // 6, (a - 127) % 6
+        if idx >= len(board):
+            return True
+        atk_f = board[idx]
+        cards = [getattr(atk_f, "card_data", None)]
+        trig = {"strike", "clash", "follower_damaged"}
+        if tgt == 0:
+            if _order_triggers_reveal(
+                    _order_watchers(env, 1 - actor),
+                    {"leader_damaged"}):
+                return True
+        else:
+            if tgt - 1 >= len(opp_board):
+                return True
+            def_f = opp_board[tgt - 1]
+            cards.append(getattr(def_f, "card_data", None))
+            if _order_int(getattr(def_f, "hp", 0)) <= \
+                    _order_int(getattr(atk_f, "atk", 0)) or \
+                    _order_int(getattr(atk_f, "hp", 0)) <= \
+                    _order_int(getattr(def_f, "atk", 0)):
+                trig |= {"last_words", "left_field",
+                         "banished", "ally_follower_destroyed",
+                         "opp_follower_destroyed",
+                         "ally_follower_entered",
+                         "opp_follower_entered"}
+                cards += _order_watchers(env, actor)
+                cards += _order_watchers(env, 1 - actor)
+        return _order_triggers_reveal(
+            [c for c in cards if isinstance(c, dict)], trig)
+    if 117 <= a <= 126:
+        idx = a - 122 if a >= 122 else a - 117
+        if idx >= len(board):
+            return True
+        trig = {"evolve" if a < 122 else "super_evolve",
+                "ally_evolved", "ally_super_evolved",
+                "opp_evolved", "opp_super_evolved"}
+        cards = _order_watchers(env, actor) \
+            + _order_watchers(env, 1 - actor) \
+            + [c for c in hand if isinstance(c, dict)]
+        return _order_triggers_reveal(
+            cards, trig | {"hand_ally_evolved",
+                           "hand_ally_super_evolved"})
+    if 160 <= a <= 164:
+        ents = []
+        try:
+            ents = list(env._board_entities(actor))
+        except Exception:
+            return True
+        if a - 160 >= len(ents):
+            return True
+        kind, obj = ents[a - 160]
+        card = getattr(obj, "card_data", None) \
+            if kind == "follower" else (
+                obj.get("card") if isinstance(obj, dict)
+                else None)
+        if not isinstance(card, dict):
+            return True
+        return _order_triggers_reveal([card], {"act"})
+    return True
+
+
+def _order_card_key(card):
+    """手牌身分鍵：sim 增幅/減費會複製卡 dict，
+    id 對照失效；以卡名+card_id+類型認同一張卡
+    （同名複本互換不影響順序教訓）。"""
+    if not isinstance(card, dict):
+        return ("__id__", id(card))
+    name = str(card.get("name") or "")
+    cid = card.get("card_id", card.get("id", ""))
+    if not name and cid in (None, ""):
+        return ("__id__", id(card))
+    return (name, str(cid), _order_card_type(card))
+
+
+def _order_snapshot(env, actor):
+    try:
+        hand_ids = {}
+        for c in env.hands[actor]:
+            k = _order_card_key(c)
+            hand_ids[k] = hand_ids.get(k, 0) + 1
+    except Exception:
+        hand_ids = {}
+    try:
+        decks = tuple(len(env.decks[s]) for s in (0, 1))
+    except Exception:
+        decks = None
+    return hand_ids, decks
+
+
+def _order_contaminated(env, actor, rec):
+    """結算時觀測守衛：手牌出現登記時不存在的卡 id
+    （抽牌/入手/回手）或任一牌庫張數變化即污染。"""
+    hand_ids, decks = _order_snapshot(env, actor)
+    snap = rec.get("hand_ids", {})
+    if any(n > snap.get(k, 0) for k, n in hand_ids.items()):
+        return True
+    return decks is not None and rec.get("decks") is not None \
+        and decks != rec["decks"]
+
+
+def _order_cost(env, actor, card):
+    fn = getattr(env, "_play_cost_preview", None)
+    if callable(fn):
+        try:
+            return max(0, _order_int(fn(card, actor)))
+        except Exception:
+            pass
+    return max(0, _order_int(card.get("cost", 0)))
+
+
+def _order_alt_form(env, actor, card):
+    fn = getattr(env, "_alt_form", None)
+    if callable(fn):
+        try:
+            return fn(card, actor) is not None
+        except Exception:
+            return True
+    return False
+
+
+def _order_prune(pending, actor, turn):
+    for k in [k for k, v in pending.items()
+              if v.get("actor") != actor
+              or v.get("turn") != turn]:
+        pending.pop(k, None)
+
+
+def record_order_pending(pending, env, actor, action,
+                         legal_mask, traj_index):
+    """較早動作登記待重標候選，回登記數。
+
+    攻擊動作登記增益候選（手牌純增益牌當下合法）；
+    出牌動作登記 setup 候選（手牌護符/紋章/增幅
+    setup 當下合法且交換後觸發牌仍打得出）。同
+    setup 卡/同增益+從者只留最早候選。較早動作
+    本身揭露資訊者不登記。壞輸入回 0。
+    """
+    if not isinstance(pending, dict):
+        return 0
+    try:
+        a = int(action)
+        actor = int(actor)
+        hand = list(env.hands[actor])[:9]
+        board = list(env.boards[actor])
+        opp_board = list(env.boards[1 - actor])
+        mask = np.asarray(legal_mask).reshape(-1)
+        turn = int(getattr(env, "turn", 0) or 0)
+    except Exception:
+        return 0
+    if len(mask) < 246:
+        return 0
+    _order_prune(pending, actor, turn)
+    if not (127 <= a <= 156 or 0 <= a <= 116):
+        return 0
+    # 候選預檢（熱路徑）：手牌無增益/setup 形狀者
+    # 免揭露掃描直接回 0
+    if 127 <= a <= 156:
+        _idx = (a - 127) // 6
+        if _idx >= len(board) or not any(
+                isinstance(c, dict)
+                and _order_card_info(c)["buff"]
+                and mask[slot * 13 + (
+                    8 + _idx if _order_card_info(c)["buff"][1]
+                    else 0)] > 0
+                for slot, c in enumerate(hand)):
+            return 0
+    else:
+        _slot = a // 13
+        if _slot >= len(hand) or not isinstance(
+                hand[_slot], dict):
+            return 0
+        _tt = _order_card_info(hand[_slot])["type"]
+        _kinds = {"card_played"}
+        if _tt == "spell":
+            _kinds.add("spell_played")
+        elif _tt == "follower":
+            _kinds.add("ally_follower_entered")
+        elif _tt != "amulet":
+            return 0
+        if not any(
+                j != _slot and isinstance(c, dict)
+                and _kinds & set(
+                    _order_card_info(c)["setup"])
+                and mask[j * 13] > 0
+                for j, c in enumerate(hand)):
+            return 0
+    if _order_action_reveals_info(env, actor, a):
+        return 0
+    hand_ids, decks = _order_snapshot(env, actor)
+    base = {"traj_index": int(traj_index), "actor": actor,
+            "turn": turn, "support": (mask > 0).copy(),
+            "hand_ids": hand_ids, "decks": decks}
+    recorded = 0
+    if 127 <= a <= 156:
+        idx, tgt = (a - 127) // 6, (a - 127) % 6
+        if idx >= len(board):
+            return 0
+        follower = board[idx]
+        atk = _order_int(getattr(follower, "atk", 0))
+        for slot, card in enumerate(hand):
+            if not isinstance(card, dict):
+                continue
+            info = _order_card_info(card)
+            if not info["buff"] or info["enhance"] or \
+                    _order_alt_form(env, actor, card):
+                continue
+            gain_atk, targeted = info["buff"]
+            play = slot * 13 + (8 + idx if targeted else 0)
+            if mask[play] <= 0:
+                continue
+            if tgt == 0:
+                try:
+                    opp_hp = _order_int(env.hp[1 - actor])
+                    barrier = bool(
+                        env.leader_barrier[1 - actor])
+                except Exception:
+                    continue
+                if barrier or opp_hp <= atk:
+                    continue
+            else:
+                if tgt - 1 >= len(opp_board):
+                    continue
+                defender = opp_board[tgt - 1]
+                def_hp = _order_int(getattr(defender, "hp", 0))
+                def_atk = _order_int(
+                    getattr(defender, "atk", 0))
+                # 貿易窄版：增攻恰跨斬殺門檻、守方無
+                # 屏障/免傷/傷害上限/謝幕離場分支、
+                # 攻方實際貿易存活且無必殺先斬
+                if not (atk < def_hp <= atk + gain_atk) or \
+                        getattr(defender, "barrier", False) or \
+                        getattr(defender, "immune_damage",
+                                False) or \
+                        getattr(defender, "damage_cap", None) \
+                        or getattr(follower, "bane", False):
+                    continue
+                def_card = getattr(defender, "card_data", None)
+                if isinstance(def_card, dict) and any(
+                        br.get("trigger") in (
+                            "last_words", "left_field",
+                            "banished")
+                        for br in _order_branches(def_card)):
+                    continue
+                survives = _order_int(
+                    getattr(follower, "hp", 0)) > def_atk \
+                    or getattr(follower, "barrier", False) \
+                    or getattr(follower, "immune_damage",
+                               False) \
+                    or getattr(follower, "super_traits_active",
+                               False)
+                if not survives or (
+                        getattr(defender, "bane", False)
+                        and def_atk > 0
+                        and not getattr(follower, "barrier",
+                                        False)):
+                    continue
+            key = ("buff", _order_card_key(card),
+                   id(follower))
+            if key in pending:
+                continue
+            pending[key] = {**base, "kind": "buff",
+                            "card_key": _order_card_key(card),
+                            "follower_id": id(follower),
+                            "teach": play, "gain": gain_atk,
+                            "targeted": targeted}
+            recorded += 1
+        return recorded
+    if 0 <= a <= 116:
+        slot = a // 13
+        if slot >= len(hand) or not isinstance(
+                hand[slot], dict):
+            return 0
+        trigger_card = hand[slot]
+        tinfo = _order_card_info(trigger_card)
+        if tinfo["enhance"] or _order_alt_form(
+                env, actor, trigger_card):
+            return 0
+        trig_kinds = {"card_played"}
+        if tinfo["type"] == "spell":
+            trig_kinds.add("spell_played")
+        elif tinfo["type"] == "follower":
+            trig_kinds.add("ally_follower_entered")
+        elif tinfo["type"] != "amulet":
+            return 0
+        try:
+            cur_pp = _order_int(env.cur_pp[actor], -1)
+            max_pp = _order_int(env.max_pp[actor])
+            leader_hurt = _order_int(env.hp[actor]) < \
+                _order_int(getattr(env, "max_hp_leader",
+                                   [20, 20])[actor], 20)
+            leader_barrier = bool(
+                env.leader_barrier[1 - actor])
+        except Exception:
+            return 0
+        if cur_pp < 0:
+            return 0
+        trigger_cost = _order_cost(env, actor, trigger_card)
+        trigger_occupies = tinfo["type"] in (
+            "follower", "amulet") and not tinfo["emblem"]
+        try:
+            slots_used = len(board) + len(
+                env.amulet_entities[actor])
+        except Exception:
+            slots_used = len(board)
+        for sslot, card in enumerate(hand):
+            if sslot == slot or not isinstance(card, dict):
+                continue
+            info = _order_card_info(card)
+            subclass = next(
+                (info["setup"][t] for t in _ORDER_SETUP_TRIGGERS
+                 if t in trig_kinds and t in info["setup"]),
+                None)
+            if subclass is None or \
+                    trig_kinds & info["setup_blocked"] or \
+                    info["hand_trigger"] or \
+                    info["enhance"] or not info["fanfare_ok"] \
+                    or _order_alt_form(env, actor, card):
+                continue
+            if tinfo["type"] == "spell" and \
+                    info["spellboost_mech"]:
+                # 觸發法術先增幅 setup 本身，交換淨收益
+                # 不確定
+                continue
+            v2 = card.get("effects_v2") or {}
+            if isinstance(v2, dict) and v2.get(
+                    "is_earth_sigil"):
+                continue
+            if "證據" in str(card.get("name") or ""):
+                continue
+            play = sslot * 13
+            if mask[play] <= 0:
+                continue
+            if cur_pp < trigger_cost + _order_cost(
+                    env, actor, card):
+                continue
+            setup_occupies = info["type"] in (
+                "follower", "amulet") and not info["emblem"]
+            if slots_used + int(setup_occupies) + \
+                    int(trigger_occupies) > 5:
+                continue
+            if info["emblem"]:
+                try:
+                    emblems = list(env.emblems[actor])
+                except Exception:
+                    emblems = []
+                name = str(card.get("name") or "")
+                if len(emblems) >= 5 or (name and any(
+                        str(e.get("name") or "") == name
+                        for e in emblems
+                        if isinstance(e, dict))):
+                    continue
+            countdown = _order_int(
+                card.get("countdown",
+                         (v2.get("countdown")
+                          if isinstance(v2, dict) else 0)))
+            last_words = [b for b in _order_branches(card)
+                          if b.get("trigger") == "last_words"]
+            last_words_ok = bool(last_words) and all(
+                _order_branch_clean(b) and all(
+                    _order_setup_action(x, None) is not None
+                    for x in b.get("actions") or []
+                    if isinstance(x, dict))
+                for b in last_words)
+            ctx = {
+                "countdown": countdown,
+                "last_words_ok": last_words_ok,
+                "spellboost_targets": sum(
+                    1 for j, c in enumerate(hand)
+                    if j not in (slot, sslot)
+                    and isinstance(c, dict)
+                    and _order_card_info(c)["spellboost_mech"]),
+                "setup_follower": info["type"] == "follower",
+                "board_follower": bool(board)
+                or info["type"] == "follower"
+                or tinfo["type"] == "follower",
+                "leader_barrier": leader_barrier,
+                "opp_board": len(opp_board),
+                "leader_hurt": leader_hurt,
+                "deck": decks[actor] if decks else 1,
+                "max_pp": max_pp,
+                "board_space": slots_used
+                + int(setup_occupies)
+                + int(trigger_occupies) < 5}
+            matched = [b for b in _order_branches(card)
+                       if b.get("trigger") in trig_kinds
+                       and b.get("trigger")
+                       in info["setup"]]
+            if not any(_order_setup_action(x, ctx) is True
+                       for b in matched
+                       for x in b.get("actions") or []
+                       if isinstance(x, dict)):
+                continue
+            key = ("setup", _order_card_key(card))
+            if key in pending:
+                continue
+            pending[key] = {**base, "kind": "setup",
+                            "card_key": _order_card_key(card),
+                            "subclass": subclass,
+                            "teach": play, "gain": 1}
+            recorded += 1
+        return recorded
+    return 0
+
+
+def apply_order_relabel(traj, pending, env, actor, action,
+                        enabled=True):
+    """後續動作結算待重標，回計數 dict。
+
+    出牌動作與 pending 的增益/setup 卡身分對照（增益
+    另對照目標從者身分；全體增益結算全部候選）。
+    事件計數與 enabled 無關，enabled=False 不動 pi。
+    污染（手牌新卡/牌庫變化）或跨回合/換方不結算。
+    """
+    counts = {"buff_events": 0, "buff_relabeled": 0,
+              "buff_gain": 0, "setup_events": 0,
+              "setup_relabeled": 0, "setup_amulet": 0,
+              "setup_emblem": 0, "setup_spellboost": 0}
+    if not isinstance(pending, dict) or not pending:
+        return counts
+    try:
+        a = int(action)
+        actor = int(actor)
+        hand = list(env.hands[actor])
+        board = list(env.boards[actor])
+        turn = int(getattr(env, "turn", 0) or 0)
+    except Exception:
+        return counts
+    _order_prune(pending, actor, turn)
+    if not 0 <= a <= 116:
+        return counts
+    slot, tgt = a // 13, a % 13
+    if slot >= len(hand) or not isinstance(hand[slot], dict):
+        return counts
+    card = hand[slot]
+    if _order_alt_form(env, actor, card):
+        return counts
+    for key in list(pending):
+        rec = pending[key]
+        if rec.get("card_key") != _order_card_key(card):
+            continue
+        pending.pop(key, None)
+        if rec.get("kind") == "buff":
+            if rec.get("targeted"):
+                if not 8 <= tgt <= 12 or \
+                        tgt - 8 >= len(board) or \
+                        id(board[tgt - 8]) != rec.get(
+                            "follower_id"):
+                    continue
+            elif tgt != 0 or not any(
+                    id(f) == rec.get("follower_id")
+                    for f in board):
+                continue
+        elif rec.get("kind") == "setup":
+            if tgt != 0:
+                continue
+        else:
+            continue
+        if _order_contaminated(env, actor, rec):
+            continue
+        ti = _order_int(rec.get("traj_index", -1), -1)
+        if not 0 <= ti < len(traj):
+            continue
+        state_tuple, _pi, player, act = traj[ti]
+        if player != actor:
+            continue
+        if rec["kind"] == "buff":
+            counts["buff_events"] += 1
+            counts["buff_gain"] += _order_int(rec.get("gain"))
+        else:
+            counts["setup_events"] += 1
+            sub = rec.get("subclass")
+            if sub in ("amulet", "emblem", "spellboost"):
+                counts[f"setup_{sub}"] += 1
+        if enabled:
+            traj[ti] = (state_tuple,
+                        lethal_pi(rec.get("support"),
+                                  _order_int(rec.get("teach"))),
+                        player, act)
+            counts[f"{rec['kind']}_relabeled"] += 1
+    return counts
+
+
+def order_relabel_step(traj, pending, env, actor, action,
+                       legal_mask, traj_index, enabled=True):
+    """單決策統一入口：先結算、揭露動作清其餘
+    pending、再登記新候選。回 apply 計數 dict。"""
+    counts = apply_order_relabel(
+        traj, pending, env, actor, action, enabled=enabled)
+    if isinstance(pending, dict) and pending and \
+            _order_action_reveals_info(env, actor, action):
+        pending.clear()
+    record_order_pending(
+        pending, env, actor, action, legal_mask, traj_index)
+    return counts
+
 # 線KE255：buffer 抽樣新近加權半衰期（buffer 長度比例）。
 # buffer 依時間序保存（append 保留最新），均勻抽樣使最新
 # 一輪樣本只佔 batch 的 1/8（4096/32768），舊策略/舊牌效
@@ -1619,6 +2587,90 @@ def record_comeback_search(metrics, value, applied,
     return stratum
 
 
+def record_faith_pp_decision(metrics, env, actor, action,
+                             legal_mask=None):
+    """Step360 信仰/PP 浪費儀器逐決策計數（metrics-only）。
+
+    口徑：結束回合時剩 PP>0 且手上有合法出牌動作
+    （a<117 合法且有效費用<=剩PP，合法 mask 已含目標
+    合法性）計 pp_waste_end 一次、浪費 PP 計剩 PP；
+    分母 pp_end_turns 為全部結束回合。莉安托絲打出且
+    信仰>=9 計母體，第一指定槽 t=8..12 指向自己護符
+    實體計命中（模型直選，不含補位）。不抽 RNG、
+    不改訓練語意；壞輸入不計不捏造。"""
+    if not isinstance(metrics, dict):
+        return
+    def _inc(key, amt=1):
+        metrics[key] = metrics.get(key, 0) + amt
+    try:
+        actor = int(actor); action = int(action)
+        cur_pp = float(env.cur_pp[actor])
+        hand = list(env.hands[actor])[:9]
+    except Exception:
+        return
+    if action == END_TURN_ACTION:
+        _inc("pp_end_turns")
+        if cur_pp <= 0:
+            return
+        m = legal_mask
+        if m is None:
+            try:
+                m = env.get_legal_mask()
+            except Exception:
+                return
+        try:
+            m = np.asarray(m, dtype=np.float64).reshape(-1)
+        except Exception:
+            return
+        for slot, card in enumerate(hand):
+            if not isinstance(card, dict):
+                continue
+            base = slot * 13
+            if not any(base + t < len(m) and m[base + t] > 0
+                       for t in range(13)):
+                continue
+            try:
+                cost = env._effective_cost(card)
+            except Exception:
+                cost = card.get("cost", 99)
+            try:
+                if float(cost) <= cur_pp:
+                    _inc("pp_waste_end")
+                    _inc("pp_waste_pp_sum", cur_pp)
+                    return
+            except (TypeError, ValueError):
+                continue
+        return
+    if 0 <= action < 117:
+        slot, t = action // 13, action % 13
+        if slot >= len(hand) or not isinstance(hand[slot], dict):
+            return
+        card = hand[slot]
+        cid = card.get("card_id", card.get("id"))
+        try:
+            cid = int(cid)
+        except (TypeError, ValueError):
+            cid = None
+        if cid != 10664120 and "莉安托絲" not in str(
+                card.get("name") or ""):
+            return
+        try:
+            faith = int(env.faith_count[actor])
+        except Exception:
+            return
+        if faith < 9:
+            return
+        _inc("faith_liantosi_plays_ge9")
+        if 8 <= t <= 12:
+            try:
+                ents = env._board_entities(actor)
+            except Exception:
+                return
+            idx = t - 8
+            if idx < len(ents) and ents[idx][0] == "amulet":
+                _inc("faith_liantosi_first_own_amulet")
+
+
 def _card_type_name(card) -> str:
     raw = (card or {}).get("type", "follower") if isinstance(
         card, dict) else "unknown"
@@ -2202,6 +3254,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "search_root_max_n_sum":0.0,
                "search_pi_argmax_visits_sum":0.0,
                "search_pi_entropy_sum":0.0,
+               "search_leaf_batch":0,
+               "search_eval_calls_sum":0.0,
+               "search_eval_states_sum":0.0,
+               "search_eval_batch_max_sum":0.0,
                "search_instrument_n":0,
                "fusion_actions":0,"wasteful_fusions_masked":0,"wasteful_evolutions_masked":0,
                "fusion_adjust_sum":0.0,"fusion_adjust_n":0,
@@ -2209,7 +3265,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "wasteful_evolutions_masked":0,
                "evolution_adjust_sum":0.0,"evolution_adjust_n":0,
                "evolution_face_gain_sum":0,"evo_order_events":0,"evo_order_relabeled":0,"evo_order_lost_face":0,
+               "order_buff_events":0,"order_buff_relabeled":0,"order_buff_gain":0,"order_setup_events":0,"order_setup_relabeled":0,"order_setup_amulet_events":0,"order_setup_emblem_events":0,"order_setup_spellboost_events":0,
                "osfp_games":0,"osfp_historical_decisions":0,
+               "faith_games":0,"faith_peak_sum":0,"faith_peak_ge5":0,"faith_peak_ge10":0,"faith_completions":0,"faith_liantosi_plays_ge9":0,"faith_liantosi_first_own_amulet":0,"pp_end_turns":0,"pp_waste_end":0,"pp_waste_pp_sum":0.0,
                "decisions":0,"first_decisions":0,"second_decisions":0,"extra_pp_actions":0,"extra_pp_end_unused":0,"guard":guard,"total_steps":total_steps}
     # 第二波A：弱套決策佔比估計與弱/強抽樣率（預算中性）
     _weak_share_est = (
@@ -2340,6 +3398,21 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                if replay["steps"]
                                else replay["initial"])
         metrics["end_turns"].append(int(getattr(env,"turn",0) or 0))
+        # Step360 信仰儀器逐局彙總（metrics-only）：信仰套
+        # 方數、峰值分布（>=5/>=10）、完成次數。母體為
+        # 開局信仰實體方，峰值/完成讀 env 計數器。
+        for _fs in (0, 1):
+            if any(e.get("is_faith") for e in
+                   getattr(env, "emblems", [[], []])[_fs]):
+                metrics["faith_games"] += 1
+                _pk = int((getattr(env, "faith_peak",
+                                   [0, 0]) or [0, 0])[_fs] or 0)
+                metrics["faith_peak_sum"] += _pk
+                metrics["faith_peak_ge5"] += int(_pk >= 5)
+                metrics["faith_peak_ge10"] += int(_pk >= 10)
+                metrics["faith_completions"] += int(
+                    (getattr(env, "faith_completions",
+                             [0, 0]) or [0, 0])[_fs] or 0)
         results[game["index"]] = (outcome, replay)
         _completed_n[0] += 1
         # 模型A2：步數上限截斷局（env.done=False）無勝負，
@@ -2706,6 +3779,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                             _sinfo.get("elapsed_ms", 0.0))
                         metrics["search_sh_enabled"] = int(
                             _sinfo.get("sh_enabled") or 0)
+                        metrics["search_leaf_batch"] = int(
+                            _sinfo.get("leaf_batch") or 0)
                         metrics["search_instrument_n"] += 1
                         for _k, _mk in (
                                 ("sh_m", "search_sh_m_sum"),
@@ -2722,7 +3797,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                 ("pi_argmax_visits",
                                  "search_pi_argmax_visits_sum"),
                                 ("pi_entropy",
-                                 "search_pi_entropy_sum")):
+                                 "search_pi_entropy_sum"),
+                                ("eval_calls",
+                                 "search_eval_calls_sum"),
+                                ("eval_states",
+                                 "search_eval_states_sum"),
+                                ("eval_batch_max",
+                                 "search_eval_batch_max_sum")):
                             _v = _sinfo.get(_k)
                             if isinstance(_v, (int, float)):
                                 metrics[_mk] += float(_v)
@@ -2862,6 +3943,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 # 不貿易；與空過懲罰條件同口徑。
                 _mxf=float((getattr(env,'max_pp',[0,0]) or [0,0])[actor] or 0); _curf=float((getattr(env,'cur_pp',[0,0]) or [0,0])[actor] or 0)
                 if int(getattr(env,"turn",0) or 0)>=4 and _mxf>0 and _curf>=_mxf: metrics['full_pp_pass']+=1
+            record_faith_pp_decision(metrics, env, actor, action, mask)
             if action==END_TURN_ACTION:
                 _mx=float((getattr(env,'max_pp',[0,0]) or [0,0])[actor] or 0); _cur=float((getattr(env,'cur_pp',[0,0]) or [0,0])[actor] or 0)
                 if _mx>0: metrics['pp_util_sum']+=max(0.0,min(1.0,1.0-_cur/_mx)); metrics['pp_util_n']+=1
@@ -2937,8 +4019,35 @@ def play_model_games_batched(matches, cards, db, evaluator,
                         if _rel:
                             metrics[
                                 "evo_order_relabeled"] += 1
+                    # Step360 增益/setup 順序重標：結算+
+                    # 揭露清 pending+登記候選（同上，
+                    # 歷史/回放不記；A 臂只計數）。
+                    _opending = game.setdefault(
+                        "_order_relabel_pending", {})
+                    _oc = order_relabel_step(
+                        game["traj"], _opending, env, actor,
+                        action, mask,
+                        len(game["traj"]) - 1,
+                        enabled=ORDER_RELABEL > 0)
+                    metrics["order_buff_events"] += \
+                        _oc["buff_events"]
+                    metrics["order_buff_relabeled"] += \
+                        _oc["buff_relabeled"]
+                    metrics["order_buff_gain"] += \
+                        _oc["buff_gain"]
+                    metrics["order_setup_events"] += \
+                        _oc["setup_events"]
+                    metrics["order_setup_relabeled"] += \
+                        _oc["setup_relabeled"]
+                    metrics["order_setup_amulet_events"] += \
+                        _oc["setup_amulet"]
+                    metrics["order_setup_emblem_events"] += \
+                        _oc["setup_emblem"]
+                    metrics["order_setup_spellboost_events"] \
+                        += _oc["setup_spellboost"]
                     if action == END_TURN_ACTION:
                         _pending.clear()
+                        _opending.clear()
                 if _search_root_value is not None:
                     game.setdefault("root_values", {})[
                         len(game["traj"]) - 1] = _search_root_value
@@ -3188,6 +4297,18 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "teacher_corrections_pass", 0),
            "teacher_corrections_general": metrics.get(
                "teacher_corrections_general", 0),
+           "faith_games": metrics.get("faith_games",0),
+           "faith_peak_avg": (round(metrics.get("faith_peak_sum",0)/metrics["faith_games"],2) if metrics.get("faith_games") else None),
+           "faith_peak_ge5_rate": (round(metrics.get("faith_peak_ge5",0)/metrics["faith_games"],4) if metrics.get("faith_games") else None),
+           "faith_peak_ge10_rate": (round(metrics.get("faith_peak_ge10",0)/metrics["faith_games"],4) if metrics.get("faith_games") else None),
+           "faith_completions": metrics.get("faith_completions",0),
+           "faith_completions_per_game": (round(metrics.get("faith_completions",0)/metrics["faith_games"],3) if metrics.get("faith_games") else None),
+           "faith_liantosi_plays_ge9": metrics.get("faith_liantosi_plays_ge9",0),
+           "faith_liantosi_first_own_amulet_rate": (round(metrics.get("faith_liantosi_first_own_amulet",0)/metrics["faith_liantosi_plays_ge9"],4) if metrics.get("faith_liantosi_plays_ge9") else None),
+           "pp_end_turns": metrics.get("pp_end_turns",0),
+           "pp_waste_end": metrics.get("pp_waste_end",0),
+           "pp_waste_rate": (round(metrics.get("pp_waste_end",0)/metrics["pp_end_turns"],4) if metrics.get("pp_end_turns") else None),
+           "pp_waste_avg_pp": (round(metrics.get("pp_waste_pp_sum",0.0)/metrics["pp_waste_end"],2) if metrics.get("pp_waste_end") else None),
            **_cb_mon,
            "search_distill_queries": metrics.get("search_distill_queries",0),
            "search_distill_mix": SEARCH_DISTILL_MIX,
@@ -3197,6 +4318,15 @@ def play_model_games_batched(matches, cards, db, evaluator,
            "evo_order_events": metrics.get("evo_order_events",0),
            "evo_order_relabeled": metrics.get("evo_order_relabeled",0),
            "evo_order_lost_face": metrics.get("evo_order_lost_face",0),
+           "order_relabel": ORDER_RELABEL,
+           "order_buff_events": metrics.get("order_buff_events",0),
+           "order_buff_relabeled": metrics.get("order_buff_relabeled",0),
+           "order_buff_gain": metrics.get("order_buff_gain",0),
+           "order_setup_events": metrics.get("order_setup_events",0),
+           "order_setup_relabeled": metrics.get("order_setup_relabeled",0),
+           "order_setup_amulet_events": metrics.get("order_setup_amulet_events",0),
+           "order_setup_emblem_events": metrics.get("order_setup_emblem_events",0),
+           "order_setup_spellboost_events": metrics.get("order_setup_spellboost_events",0),
            "card_id_enabled": _card_enabled,
            "card_id_unknown_rate": _card_unknown,
            "card_id_residual_median": None,
@@ -3214,6 +4344,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                os.environ.get("SV_FPU_MODE") or "flat"),
            "search_sh_enabled": metrics.get(
                "search_sh_enabled", 0),
+           "search_leaf_batch": metrics.get(
+               "search_leaf_batch", 0),
            **{f"search_{_k}": (
                round(metrics.get(f"search_{_k}_sum", 0.0)
                      / metrics["search_instrument_n"], 3)
@@ -3221,7 +4353,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
               for _k in ("sh_m", "sh_overlap", "sh_top1_rate",
                          "root_legal", "root_distinct",
                          "root_max_n", "pi_argmax_visits",
-                         "pi_entropy")},
+                         "pi_entropy", "eval_calls",
+                         "eval_states", "eval_batch_max")},
            "explore_temperature": EXPLORE_TEMPERATURE,
            "lethal_pi_eps": LETHAL_PI_EPS,
            "search_distill_rate": round(SEARCH_DISTILL_RATE, 4),
@@ -4322,6 +5455,7 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                      "card_id_residual_median": round(
                          model.card_residual_norm_median(), 4),
                      "evo_order_relabel": EVO_ORDER_RELABEL,
+                     "order_relabel": ORDER_RELABEL,
                      "warning": _state_warn,
                      "fingerprint_after": weights_fingerprint(path)})
     except Exception as e:

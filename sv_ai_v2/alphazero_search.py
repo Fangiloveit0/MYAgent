@@ -41,6 +41,23 @@ logits/value，快取逐值等價；不同路徑/不同決定化樹
 Dirichlet 根噪聲仍逐節點照常計算/抽取，搜尋語意與
 rng 消耗逐值不變。快取僅存活於單次 search_policy
 呼叫（權重可能在呼叫間更新，不跨呼叫共用）。
+
+Step360 搜尋葉批次推論：同一 query 的多棵決定化樹
+lockstep 推進（同 module_4_brain 平行樹 request/apply
+形狀），每輪各樹 selection 到葉、合併成一次 evaluator
+批次 forward、再逐樹 apply/backprop。樹內 PUCT 順序、
+chance 重播種、Dirichlet 抽取順序（root 噪聲在 yield
+葉狀態前預抽，保「樹1種子->樹1噪聲->樹2種子->樹2
+噪聲」舊序）、標籤定義全不變，同種子 pi/visits 與逐葉
+單狀態版逐值相同（測試鎖定）；不做 virtual-loss 樹內
+平行（那會改 visit 分布=改標籤）。批次大小上限=樹數
+（生產 2 樹即 batch<=2，cache 命中/同輪重複再扣），
+evaluator 呼叫約減半；更大批次須跨 query 或 virtual
+loss，屬語意/架構項不在本步。SV_SEARCH_LEAF_BATCH
+預設開（等價已證、evaluator 本就是批次契約），設
+0/off/false/no 回退逐樹逐葉單狀態。info 含 leaf_batch/
+eval_calls/eval_states/eval_batch_max/eval_batch_mean
+明示實際批次，不假裝省下。
 """
 import math
 import os
@@ -110,6 +127,18 @@ def gumbel_sh_enabled():
     """SV_GUMBEL_SH 現值（純函式，壞值回退關）。"""
     return str(os.environ.get("SV_GUMBEL_SH") or "0") \
         .strip().lower() in ("1", "on", "true", "yes")
+
+
+def leaf_batch_enabled():
+    """SV_SEARCH_LEAF_BATCH 現值（純函式，預設開）。
+
+    Step360：跨樹 lockstep 葉批次與逐葉版同種子逐值
+    等價（見模組 docstring），故預設開；僅明示
+    0/off/false/no 回退逐樹逐葉，未設/壞值維持開。
+    """
+    return str(os.environ.get("SV_SEARCH_LEAF_BATCH")
+               or "1").strip().lower() not in (
+                   "0", "off", "false", "no")
 
 
 def sh_phase_quotas(sims, m):
@@ -366,7 +395,8 @@ class _Node:
         return self.value_sum / self.visits if self.visits else 0.0
 
 
-def _softmax_priors(logits, legal, rng=None, root=False):
+def _softmax_priors(logits, legal, rng=None, root=False,
+                    noise=None):
     vals = [float(logits[a]) for a in legal]
     finite = [v for v in vals if math.isfinite(v)]
     if not finite:
@@ -378,13 +408,17 @@ def _softmax_priors(logits, legal, rng=None, root=False):
         total = sum(exps)
         probs = [e / total for e in exps] if total > 0 else \
             [1.0 / len(legal)] * len(legal)
-    if root and rng is not None and len(probs) > 1:
+    if root and len(probs) > 1:
+        # Step360：noise 可由呼叫端在葉批次 yield 前預抽
+        # （保跨樹 rng 消耗順序）；未預抽且有 rng 時照舊抽。
         try:
-            noise = rng.dirichlet(
-                [DIRICHLET_ALPHA] * len(probs))
-            probs = [(1.0 - DIRICHLET_EPSILON) * p
-                     + DIRICHLET_EPSILON * float(n)
-                     for p, n in zip(probs, noise)]
+            if noise is None and rng is not None:
+                noise = rng.dirichlet(
+                    [DIRICHLET_ALPHA] * len(probs))
+            if noise is not None:
+                probs = [(1.0 - DIRICHLET_EPSILON) * p
+                         + DIRICHLET_EPSILON * float(n)
+                         for p, n in zip(probs, noise)]
         except Exception:
             pass
     total = sum(probs)
@@ -433,9 +467,90 @@ def encoded_state_key(state):
         return None
 
 
-def _run_tree(root_env, db, evaluator, sims, rng,
-              eval_cache=None, cache_stats=None,
-              sh_noise=None):
+def _evaluate_leaves(states, evaluator, eval_cache=None,
+                     cache_stats=None, eval_stats=None):
+    """一批葉狀態 -> [(logits_row, value)]（Step360）。
+
+    cache 命中/同批同 key 重複不進 evaluator（重複計
+    hit，與循序版第二棵樹命中同口徑）；其餘合併一次
+    evaluator(states) 批次 forward。value 清洗/夾值與
+    快取 copy 同舊逐葉路徑。eval_stats 累計實際呼叫
+    次數/送入狀態數/最大批次，明示不假裝。
+    """
+    results = [None] * len(states)
+    miss_states = []
+    miss_keys = []
+    miss_slots = []  # 每個 miss 對應的 results 索引清單
+    pending_by_key = {}
+    for idx, state in enumerate(states):
+        cache_key = encoded_state_key(state) \
+            if eval_cache is not None else None
+        hit = eval_cache.get(cache_key) \
+            if cache_key is not None else None
+        if hit is not None:
+            results[idx] = hit
+            if cache_stats is not None:
+                cache_stats["hits"] += 1
+        elif cache_key is not None \
+                and cache_key in pending_by_key:
+            miss_slots[pending_by_key[cache_key]].append(idx)
+            if cache_stats is not None:
+                cache_stats["hits"] += 1
+        else:
+            if cache_key is not None:
+                pending_by_key[cache_key] = len(miss_states)
+            miss_states.append(state)
+            miss_keys.append(cache_key)
+            miss_slots.append([idx])
+    if miss_states:
+        if eval_stats is not None:
+            eval_stats["calls"] += 1
+            eval_stats["states"] += len(miss_states)
+            eval_stats["batch_max"] = max(
+                eval_stats["batch_max"], len(miss_states))
+        logits, values = evaluator(miss_states)
+        logits = np.asarray(logits, dtype=np.float64)
+        values = np.asarray(
+            values, dtype=np.float64).reshape(-1)
+        if logits.ndim != 2 \
+                or logits.shape[0] < len(miss_states) \
+                or values.shape[0] < len(miss_states):
+            raise ValueError("evaluator 回傳形狀錯誤")
+        if cache_stats is not None:
+            # misses 成功後才計，同舊逐葉口徑
+            cache_stats["misses"] += sum(
+                1 for k in miss_keys if k is not None)
+        for row, cache_key, slots in zip(
+                range(len(miss_states)), miss_keys,
+                miss_slots):
+            value = float(values[row])
+            if not math.isfinite(value):
+                value = 0.0
+            value = max(-1.0, min(1.0, value))
+            logits_row = logits[row]
+            if cache_key is not None \
+                    and len(eval_cache) < EVAL_CACHE_MAX:
+                # copy：evaluator 可能重用輸出緩衝
+                # （make_torch_evaluator buffers），
+                # 存參照會被下一次前向覆寫。
+                eval_cache[cache_key] = (
+                    np.array(logits_row, copy=True), value)
+            for idx in slots:
+                results[idx] = (logits_row, value)
+    return results
+
+
+def _tree_leaf_requests(root_env, db, sims, rng,
+                        sh_noise=None):
+    """單樹 PUCT generator（Step360 拆分，語意不變）。
+
+    yield 待評估葉的編碼狀態，呼叫端以
+    send((logits_row, value)) 回填後繼續下一 sim；
+    return (root, sims_done, root_network_value)。
+    root Dirichlet 噪聲在 yield 前預抽：跨樹 lockstep
+    時 rng 消耗序與舊循序版逐值相同（樹種子->樹噪聲
+    ->下一樹種子->下一樹噪聲）。
+    """
     root = _Node(1.0)
     sims_done = 0
     _sh_on = gumbel_sh_enabled()
@@ -571,41 +686,21 @@ def _run_tree(root_env, db, evaluator, sims, rng,
                 sims_done += 1
                 continue
             state = sim.encode_structured_state(db)
-            # 線LU255：evaluator 快取。命中只省前向，
-            # 合法遮罩/Dirichlet 噪聲/backprop 照常，
-            # pi/value 與無快取逐值相同（evaluator 須為
-            # 編碼狀態純函式，make_torch_evaluator 即是）。
-            cache_key = encoded_state_key(state) \
-                if eval_cache is not None else None
-            hit = eval_cache.get(cache_key) \
-                if cache_key is not None else None
-            if hit is not None:
-                logits_row, value = hit
-                if cache_stats is not None:
-                    cache_stats["hits"] += 1
-            else:
-                logits, values = evaluator([state])
-                logits = np.asarray(logits, dtype=np.float64)
-                values = np.asarray(
-                    values, dtype=np.float64).reshape(-1)
-                if logits.ndim != 2 or logits.shape[0] < 1 \
-                        or values.shape[0] < 1:
-                    raise ValueError("evaluator 回傳形狀錯誤")
-                value = float(values[0])
-                if not math.isfinite(value):
-                    value = 0.0
-                value = max(-1.0, min(1.0, value))
-                logits_row = logits[0]
-                if cache_key is not None:
-                    if cache_stats is not None:
-                        cache_stats["misses"] += 1
-                    if len(eval_cache) < EVAL_CACHE_MAX:
-                        # copy：evaluator 可能重用輸出緩衝
-                        # （make_torch_evaluator buffers），
-                        # 存參照會被下一次前向覆寫。
-                        eval_cache[cache_key] = (
-                            np.array(logits_row, copy=True),
-                            value)
+            # Step360：root Dirichlet 噪聲 yield 前預抽
+            # （legal 已知、維度已定），保跨樹 rng 序；
+            # SH 時不抽（priors=clean，不雙重噪聲）。
+            _noise = None
+            if node is root and not _sh_on \
+                    and len(legal) > 1 and rng is not None:
+                try:
+                    _noise = rng.dirichlet(
+                        [DIRICHLET_ALPHA] * len(legal))
+                except Exception:
+                    _noise = None
+            # 線LU255 快取與批次 forward 在呼叫端
+            # _evaluate_leaves：命中只省前向，合法遮罩/
+            # 噪聲/backprop 照常，pi/value 逐值相同。
+            logits_row, value = yield state
             if node is root and root_network_value is None:
                 root_network_value = value
             clean = (_clean_priors(logits_row, legal)
@@ -614,8 +709,8 @@ def _run_tree(root_env, db, evaluator, sims, rng,
                 priors = clean  # SH 取代 Dirichlet，不雙重噪聲
             else:
                 priors = _softmax_priors(
-                    logits_row, legal, rng=rng,
-                    root=node is root)
+                    logits_row, legal, root=node is root,
+                    noise=_noise)
                 if clean is None:
                     clean = priors
             for act, prior, cp in zip(legal, priors, clean):
@@ -662,6 +757,24 @@ def _run_tree(root_env, db, evaluator, sims, rng,
         and _sh["top1"] in _sh["candidates"],
     }
     return root, sims_done, root_network_value
+
+
+def _run_tree(root_env, db, evaluator, sims, rng,
+              eval_cache=None, cache_stats=None,
+              sh_noise=None, eval_stats=None):
+    """單樹逐葉循序版（leaf_batch 關/舊呼叫端相容）。"""
+    gen = _tree_leaf_requests(
+        root_env, db, sims, rng, sh_noise=sh_noise)
+    try:
+        state = next(gen)
+        while True:
+            result = _evaluate_leaves(
+                [state], evaluator, eval_cache=eval_cache,
+                cache_stats=cache_stats,
+                eval_stats=eval_stats)[0]
+            state = gen.send(result)
+    except StopIteration as done:
+        return done.value
 
 
 def _gumbel_float(value):
@@ -732,7 +845,7 @@ def gumbel_improved_policy(priors, visits, q_values,
 def search_policy(env, db, evaluator, prior_cards=None,
                   sims=24, trees=2, rng=None,
                   action_size=246, deadline=None,
-                  eval_cache=True):
+                  eval_cache=True, leaf_batch=None):
     """決定化 PUCT 搜尋，回 (pi, value, info)。
 
     pi 為跨樹等權平均的 Gumbel completed-Q improved
@@ -743,6 +856,13 @@ def search_policy(env, db, evaluator, prior_cards=None,
     結果快取（key=編碼狀態精確 bytes，見模組 docstring）；
     evaluator 須為編碼狀態純函式。info 含 eval_cache_
     hits/misses 明示實際命中，不假裝省下。
+    leaf_batch=None（預設）依 SV_SEARCH_LEAF_BATCH
+    （預設開，Step360 跨樹 lockstep 葉批次，同種子與
+    逐葉版逐值等價）；False 逐樹逐葉單狀態。info 含
+    leaf_batch/eval_calls/eval_states/eval_batch_max/
+    eval_batch_mean 明示實際 evaluator 批次。deadline
+    在批次版於建樹前檢查（至少跑 1 樹），已建樹全跑
+    滿 sims 不中途砍（與舊版同為軟預算）。
     """
     started = time.perf_counter()
     try:
@@ -780,16 +900,13 @@ def search_policy(env, db, evaluator, prior_cards=None,
             _u = min(1.0 - 1e-12, max(1e-12, rng.random()))
             _sh_noise.append(-math.log(-math.log(_u)))
     _tree_infos = []
-    for _ in range(trees):
-        if deadline is not None and trees_done >= 1 \
-                and time.perf_counter() >= deadline:
-            deadline_hit = True
-            break
-        det_env = _determinize(env, actor, prior_cards, rng)
-        root, done, root_network_value = _run_tree(
-            det_env, db, evaluator, sims, np_rng,
-            eval_cache=shared_cache, cache_stats=cache_stats,
-            sh_noise=_sh_noise)
+    _leaf_batch = leaf_batch_enabled() \
+        if leaf_batch is None else bool(leaf_batch)
+    eval_stats = {"calls": 0, "states": 0, "batch_max": 0}
+
+    def _aggregate(root, done, root_network_value):
+        nonlocal sims_done, trees_done
+        nonlocal value_sum, value_weight
         if getattr(root, "sh_info", None):
             _tree_infos.append(root.sh_info)
         sims_done += done
@@ -820,6 +937,62 @@ def search_policy(env, db, evaluator, prior_cards=None,
                         gumbel_pi[_a] += float(_p)
             except Exception:
                 pass  # 匯入失敗退回 visit 分布，不假裝啟用
+
+    if _leaf_batch:
+        # Step360 跨樹 lockstep：逐樹 determinize+prime
+        # （chance 種子與 root 噪聲消耗序同舊循序版），
+        # 之後每輪各樹葉合併一次 evaluator 批次 forward，
+        # 逐樹 send 回填推進。樹內 selection/backprop
+        # 順序不變，同種子 pi/visits 逐值等價。
+        _gens = []
+        _pending = []
+        _finished = {}
+        for _i in range(trees):
+            if deadline is not None and _i >= 1 \
+                    and time.perf_counter() >= deadline:
+                deadline_hit = True
+                break
+            det_env = _determinize(
+                env, actor, prior_cards, rng)
+            gen = _tree_leaf_requests(
+                det_env, db, sims, np_rng,
+                sh_noise=_sh_noise)
+            _gens.append(gen)
+            try:
+                _pending.append(next(gen))
+            except StopIteration as _done:
+                _pending.append(None)
+                _finished[len(_gens) - 1] = _done.value
+        while any(state is not None for state in _pending):
+            _idx = [i for i, state in enumerate(_pending)
+                    if state is not None]
+            _results = _evaluate_leaves(
+                [_pending[i] for i in _idx], evaluator,
+                eval_cache=shared_cache,
+                cache_stats=cache_stats,
+                eval_stats=eval_stats)
+            for i, result in zip(_idx, _results):
+                try:
+                    _pending[i] = _gens[i].send(result)
+                except StopIteration as _done:
+                    _pending[i] = None
+                    _finished[i] = _done.value
+        # 聚合依樹序（非完成序），浮點加總序同舊版逐值。
+        for _i in range(len(_gens)):
+            _aggregate(*_finished[_i])
+    else:
+        for _ in range(trees):
+            if deadline is not None and trees_done >= 1 \
+                    and time.perf_counter() >= deadline:
+                deadline_hit = True
+                break
+            det_env = _determinize(
+                env, actor, prior_cards, rng)
+            _aggregate(*_run_tree(
+                det_env, db, evaluator, sims, np_rng,
+                eval_cache=shared_cache,
+                cache_stats=cache_stats,
+                sh_noise=_sh_noise, eval_stats=eval_stats))
     pi = (gumbel_pi if gumbel_pi.sum() > 0
           else visits if visits.sum() > 0 else priors)
     if pi.sum() <= 0:
@@ -863,6 +1036,14 @@ def search_policy(env, db, evaluator, prior_cards=None,
             "deadline_hit": deadline_hit,
             "eval_cache_hits": cache_stats["hits"],
             "eval_cache_misses": cache_stats["misses"],
+            "leaf_batch": 1 if _leaf_batch else 0,
+            "eval_calls": eval_stats["calls"],
+            "eval_states": eval_stats["states"],
+            "eval_batch_max": eval_stats["batch_max"],
+            "eval_batch_mean": (
+                round(eval_stats["states"]
+                      / eval_stats["calls"], 3)
+                if eval_stats["calls"] else 0),
             "elapsed_ms": round(
                 (time.perf_counter() - started) * 1000.0, 2)}
     return pi, float(value), info

@@ -96,6 +96,11 @@ KNOB_OPTIONS = (
      {"SV_REPLAY_RATIO": "1"}),
     ("dropout01", "dropout 0 → 0.10（回退對照）",
      {"SV_DROPOUT": "0.10"}),
+    # Step360 動作順序重標補齊：共同底座兩臂預設開，
+    # 保留回退對照（B 關、只計事件）。
+    ("order_relabel_off",
+     "動作順序重標 buff/setup 1 → 0（回退對照）",
+     {"SV_ORDER_RELABEL": "0"}),
 )
 
 # 建立 B 臂時自 A 臂複製的檔案（同起點真克隆，含 buffer：

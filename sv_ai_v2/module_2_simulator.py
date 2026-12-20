@@ -1803,7 +1803,8 @@ class SVHeadlessEnv:
         # Step23 Gemini 修正欄位（Step25E 自 step23 移植）
         "pp_lock_next", "rally_this_turn", "drawn_this_turn",
         # Step70 信仰/護符計數/墓地身分/進化次數
-        "faith_count", "amulet_count", "graveyard_cards",
+        "faith_count", "faith_peak", "faith_completions",
+        "amulet_count", "graveyard_cards",
         # Step136：本局已被破壞的從者池（亡者召還專用；
         # 與 graveyard_cards 墓地身分分開，捨棄/融合/燒牌
         # 進墓地者不在此池）
@@ -1905,6 +1906,9 @@ class SVHeadlessEnv:
         self.fusion_cost_sum = [0, 0]
         self.pp_lock_next = [0, 0]
         self.faith_count = [0, 0]
+        # Step360 信仰儀器（metrics-only）：峰值/完成次數
+        self.faith_peak = [0, 0]
+        self.faith_completions = [0, 0]
         self.amulet_count = [0, 0]
         self.graveyard_cards = [[], []]
         self.destroyed_followers = [[], []]
@@ -2246,6 +2250,9 @@ class SVHeadlessEnv:
         env.rally_this_turn = list(getattr(self, "rally_this_turn", _z))
         env.drawn_this_turn = list(getattr(self, "drawn_this_turn", _z))
         env.faith_count = list(getattr(self, "faith_count", _z))
+        env.faith_peak = list(getattr(self, "faith_peak", _z))
+        env.faith_completions = list(getattr(
+            self, "faith_completions", _z))
         env.amulet_count = list(getattr(self, "amulet_count", _z))
         # 線CG255：墓地/已破壞/燒牌池只複製 list、卡 dict
         # 與本體共享（後期池逾百張，逐張深複製約佔 clone
@@ -2369,6 +2376,8 @@ class SVHeadlessEnv:
                 ("pp_lock_next", [0, 0]),
                 ("pending_act", [[], []]),
                 ("faith_count", [0, 0]),
+                ("faith_peak", [0, 0]),
+                ("faith_completions", [0, 0]),
                 ("amulet_count", [0, 0]),
                 ("graveyard_cards", [[], []]),
                 ("destroyed_followers", [[], []]),
@@ -5653,6 +5662,44 @@ class SVHeadlessEnv:
                     ents.sort(key=lambda x: _value(*x),
                               reverse=(side == opp))
                     pool += [(side, o) for _, o in ents]
+                # Step360 多指定信仰補位（Nai 核准，修 sim
+                # 代打玩家選擇）：信仰差 1 達門檻、且自己
+                # 護符被破壞可加信仰（莉安托絲門檻10）時，
+                # 補位名額優先排 1 張最便宜自己護符（僅
+                # 需要的張數，不無條件拆）。已選含自己護符、
+                # 必指限制擋護符、非破壞動作皆不觸發。
+                _faith_need = 0
+                if act.get("action_type") in (
+                        "destroy_follower",
+                        "destroy_opp_follower") and not _must_all:
+                    _src = [e.get("faith_source_id")
+                            for e in getattr(
+                                self, "emblems", [[], []])[p]
+                            if e.get("is_faith")]
+                    _thr = {10664120: 10}
+                    _fc_now = int(getattr(
+                        self, "faith_count", [0, 0])[p] or 0)
+                    if any(_fc_now == _thr.get(_i, -1) - 1
+                           for _i in _src):
+                        _got_amu = any(
+                            _s == p and any(
+                                _o is _e for _k, _e in
+                                self._board_entities(p)
+                                if _k == "amulet")
+                            for _s, _o in got)
+                        _faith_need = 0 if _got_amu else 1
+                if _faith_need:
+                    _own = [(p, o) for _s, o in pool
+                            if _s == p and any(
+                                o is _e for _k, _e in
+                                self._board_entities(p)
+                                if _k == "amulet")]
+                    if _own:
+                        _pick = min(
+                            _own, key=lambda x: _value(
+                                "amulet", x[1]))
+                        pool = [_pick] + [
+                            x for x in pool if x is not _pick]
                 return got + pool[:count - len(got)]
 
             # 明確索引：出牌時 step() 已由 t_idx 轉出
@@ -8462,6 +8509,10 @@ class SVHeadlessEnv:
                     # 消耗只夾下限0，不封頂。
                     self.faith_count[p] = max(
                         0, self.faith_count[p] - thresh)
+                    # Step360 信仰儀器：faith 條件分支執行=完成1次
+                    _fc = getattr(self, "faith_completions", None)
+                    if _fc is not None:
+                        _fc[p] += 1
                     if _grp_key:
                         _group_cond_paid.add(_grp_key)
                 # 線B8：條件已消耗者抵扣同分支 gain_faith
@@ -10817,6 +10868,17 @@ class SVHeadlessEnv:
                     _fs = opp if act.get("side") == "opp" else p
                     self.faith_count[_fs] = max(
                         0, self.faith_count[_fs] + val)
+                    # Step360 信仰儀器：峰值＋負值付費完成
+                    # （天槍-10/天劍-5；不足時上方已 break 不計）
+                    _fp = getattr(self, "faith_peak", None)
+                    if _fp is not None:
+                        _fp[_fs] = max(_fp[_fs],
+                                       self.faith_count[_fs])
+                    if val < 0:
+                        _fc = getattr(
+                            self, "faith_completions", None)
+                        if _fc is not None:
+                            _fc[_fs] += 1
                 elif atype == "faith_random_split":
                     # Step99B：天晶的深淵（90034330）：將當前
                     # faith_count 隨機拆為 X+Y+Z。均勻隨機組合
