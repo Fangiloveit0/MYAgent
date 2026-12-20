@@ -159,19 +159,22 @@ class CacheSearchTest(unittest.TestCase):
         # evaluator 重用同一輸出陣列（torch buffers 模式）：
         # 快取存參照會被下一次前向覆寫，須存 copy。
         env, pool = _env()
-        buf = np.zeros((1, 246))
-        val_buf = np.zeros(1)
+        # Step360 葉批次後 evaluator 依批次契約回 len(states)
+        # 列；緩衝仍重用同一陣列，快取 copy 意圖不變。
+        buf = np.zeros((2, 246))
+        val_buf = np.zeros(2)
 
         def evaluator(states):
-            key = b"".join(
-                np.ascontiguousarray(x).tobytes()
-                for x in states[0])
-            h = int.from_bytes(
-                hashlib.sha256(key).digest()[:8], "little")
-            rng = np.random.default_rng(h % (2 ** 31))
-            buf[0] = rng.normal(0, 1, 246)
-            val_buf[0] = rng.normal(0, 0.5)
-            return buf, val_buf
+            for row, st in enumerate(states):
+                key = b"".join(
+                    np.ascontiguousarray(x).tobytes()
+                    for x in st)
+                h = int.from_bytes(
+                    hashlib.sha256(key).digest()[:8], "little")
+                rng = np.random.default_rng(h % (2 ** 31))
+                buf[row] = rng.normal(0, 1, 246)
+                val_buf[row] = rng.normal(0, 0.5)
+            return buf[:len(states)], val_buf[:len(states)]
 
         pi_off, val_off, _ = az.search_policy(
             env, _db(), evaluator, prior_cards=list(pool),

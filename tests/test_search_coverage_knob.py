@@ -139,7 +139,7 @@ class TestCoverageKnob(unittest.TestCase):
             "search_distill_failed": 0,
             "search_distill_empty_pi": 0,
         })
-        self.assertIn("mult=2.0,fpu=flat,temp=None,eps=None,evo_mult=None,evo_order=None(事件None,重標None,少傷None),card_id=None(unknown率None,殘差norm中位None),sh=0(m=None,重疊None,top1=None,合法None,distinctNone,maxNNone,argmaxVisNone,piH=None),進化None/None(門擋None/None),基率=0.04", text)
+        self.assertIn("mult=2.0,fpu=flat,temp=None,eps=None,evo_mult=None,evo_order=None(事件None,重標None,少傷None),order_relabel=None(buff事件None,重標None,增攻None;setup事件None,重標None,護符None,紋章None,增幅None),card_id=None(unknown率None,殘差norm中位None),sh=0(m=None,重疊None,top1=None,合法None,distinctNone,maxNNone,argmaxVisNone,piH=None),葉批=0(calls/q=None,states/q=None,max批/q=None),進化None/None(門擋None/None),基率=0.04", text)
         self.assertIn("弱率=0.12", text)
 
 
