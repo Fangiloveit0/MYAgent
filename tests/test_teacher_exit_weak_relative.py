@@ -67,7 +67,9 @@ class TeacherExit(unittest.TestCase):
             "1.0")
         self.assertEqual(
             knob["env"]["SV_EVAL_HEURISTIC_PERTURBED"], "1")
-        self.assertEqual(pa.KNOB_OPTIONS[0][0], "teacher_exit")
+        # Step362 自我 CE 歸零置首選，老師退場退居第二
+        self.assertEqual(pa.KNOB_OPTIONS[0][0], "self_ce_zero")
+        self.assertEqual(pa.KNOB_OPTIONS[1][0], "teacher_exit")
         knob2 = pa.knob_by_key("teacher_exit_v2pool")
         self.assertEqual(knob2["env"]["SV_MEANINGFUL_V2"], "1")
         self.assertAlmostEqual(

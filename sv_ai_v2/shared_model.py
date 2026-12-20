@@ -479,6 +479,9 @@ def format_search_distill_monitor(metrics):
         f"搜尋標籤率={m.get('teacher_search_label_rate')},"
         f"補量={m.get('teacher_search_supplement')}"
         f"x{m.get('teacher_supplement_scale')}),"
+        f"self_ce={m.get('self_ce_coef')}"
+        f"(外部片率={m.get('pi_src_ext_rate')},"
+        f"ext_coef={m.get('ext_ce_coef')}),"
         f"標籤前4={top_s},{fail_s},{cb_s})")
 
 
@@ -515,6 +518,39 @@ OSFP_SNAPSHOT_MIN_STEPS = 512
 # 下溢）遮罩 logp，AWR 與 pi 蒸餾 CE（係數 0.15，
 # 多數 pi 為自身行為分布防凍結）共用。
 PI_DISTILL_COEF = 0.15
+# Step362 自我 CE 歸零臂（Nai 2026-12-20 選）：pi CE
+# 拆自我片/外部片。自我片=自身行為 pi（克隆錨，劑量
+# 約外部片 70-100 倍）；外部片=搜尋/教師/斬殺/順序重標
+# 改寫過的 pi（唯一能教未執行招的 CE 通道，係數維持
+# PI_DISTILL_COEF 不動，與外部差別係數擇一不可同開）。
+# SV_SELF_CE_COEF 預設 0.15 與舊行為逐字相同；B 臂=0
+# 只刪自我克隆錨，AWR 舊 act 探索質量與 KL anchor
+# 0.01/entropy 0.005 不變（判讀邊界：非去陳舊臂）。
+# 來源以 pi_src 旗標入 buffer（0 自我/1 外部，int8
+# 可選欄位不 bump schema；舊 buffer 缺欄全視為自我，
+# 開臂須兩臂 buffer 同步隔離使旗標全覆蓋）。
+SELF_CE_COEF = _env_float("SV_SELF_CE_COEF", 0.15, 0.0, 0.5)
+
+
+def pi_ce_coef_weights(pi_src, self_coef=None,
+                       ext_coef=PI_DISTILL_COEF):
+    """逐樣本 pi CE 係數（純函式）：外部=ext、自我=self。
+    pi_src 缺失/壞值全視為自我（舊 buffer 相容）；係數
+    壞值回退預設、夾 [0,0.5]。回 float64 陣列。"""
+    sc = SELF_CE_COEF if self_coef is None else _strict_float(self_coef)
+    if sc is None or not math.isfinite(sc):
+        sc = SELF_CE_COEF
+    ec = _strict_float(ext_coef)
+    if ec is None or not math.isfinite(ec):
+        ec = PI_DISTILL_COEF
+    sc = min(0.5, max(0.0, sc)); ec = min(0.5, max(0.0, ec))
+    try:
+        src = np.asarray(pi_src).reshape(-1)
+        if src.dtype.kind not in "iuf":
+            raise ValueError
+    except Exception:
+        return np.full(0, sc, dtype=np.float64)
+    return np.where(src > 0, ec, sc).astype(np.float64)
 # 第二波B value 混 root search value（MuZero bootstrap 形狀）：
 # 搜尋蒸餾狀態的 root value（search_policy 回傳、原丟棄）
 # 以 alpha 混入該樣本 value target，降 outcome 標籤方差。
@@ -746,7 +782,8 @@ def record_evo_order_pending(pending, env, actor, action,
 
 
 def apply_evo_order_relabel(traj, pending, env, actor,
-                            action, enabled=True):
+                            action, enabled=True,
+                            traj_src=None):
     """進化/超進化時結算待重標：同回合同一從者先
     打臉後進化，把打臉樣本 pi 改教當時同型進化
     動作。回 (事件成立, 是否重標, 少傷估計)；事件
@@ -789,6 +826,8 @@ def apply_evo_order_relabel(traj, pending, env, actor,
     traj[ti] = (state_tuple,
                 lethal_pi(rec.get("support"), old_action),
                 player, act)
+    if isinstance(traj_src, list) and ti < len(traj_src):
+        traj_src[ti] = 1
     return (True, True, lost)
 # Step360 動作順序重標補齊：增益前攻擊＋護符/紋章/
 # 增幅先放再觸發，兩窄版共用四條件框架（稽核
@@ -1634,7 +1673,7 @@ def record_order_pending(pending, env, actor, action,
 
 
 def apply_order_relabel(traj, pending, env, actor, action,
-                        enabled=True):
+                        enabled=True, traj_src=None):
     """後續動作結算待重標，回計數 dict。
 
     出牌動作與 pending 的增益/setup 卡身分對照（增益
@@ -1707,16 +1746,21 @@ def apply_order_relabel(traj, pending, env, actor, action,
                         lethal_pi(rec.get("support"),
                                   _order_int(rec.get("teach"))),
                         player, act)
+            if isinstance(traj_src, list) \
+                    and ti < len(traj_src):
+                traj_src[ti] = 1
             counts[f"{rec['kind']}_relabeled"] += 1
     return counts
 
 
 def order_relabel_step(traj, pending, env, actor, action,
-                       legal_mask, traj_index, enabled=True):
+                       legal_mask, traj_index, enabled=True,
+                       traj_src=None):
     """單決策統一入口：先結算、揭露動作清其餘
     pending、再登記新候選。回 apply 計數 dict。"""
     counts = apply_order_relabel(
-        traj, pending, env, actor, action, enabled=enabled)
+        traj, pending, env, actor, action, enabled=enabled,
+        traj_src=traj_src)
     if isinstance(pending, dict) and pending and \
             _order_action_reveals_info(env, actor, action):
         pending.clear()
@@ -3412,7 +3456,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 "hist_evaluator": (
                     _opp_evals[_pool_idx]
                     if _pool_idx >= 0 else None),
-                "steps": 0, "traj": [], "replay": None,
+                "steps": 0, "traj": [], "traj_src": [], "replay": None,
                 # 第二波B：traj index -> root search value
                 # （不動 traj tuple 欄位，避免索引漂移）
                 "root_values": {},
@@ -3525,6 +3569,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 # agg/lethal/phi/prior/bonus/fusion 死欄位
                 # 已移除（target Step326 起 outcome-only）。
                 state_tuple, pi, player, _act = _t
+                _srcs = game.get("traj_src") or []
+                _src = int(_srcs[_ti]) if _ti < len(_srcs) else 0
                 # 線LQ255 OSFP：歷史方決策不入 buffer，
                 # 只訓當前模型面對歷史對手的樣本
                 if player == game.get("hist_player"):
@@ -3544,7 +3590,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     metrics["value_mix_shift_sum"] += abs(
                         _target - _outcome)
                 samples.append((
-                    state_tuple, pi, _target, int(_act)))
+                    state_tuple, pi, _target, int(_act),
+                    int(_src)))
                 # 線KW255-A：權重/弱套標記依決策方歸屬
                 # （player 為 env 玩家索引，a_player 對照）
                 _is_a = (player == game["a_player"])
@@ -3676,9 +3723,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 _line = maybe_lethal_line(env, side=actor)
             except Exception:
                 _line = None
+            _pi_src = 0
             if _line:
                 metrics["lethal_opportunities"] += 1
                 pi = lethal_pi(mask, _line[0])
+                _pi_src = 1
                 if game["replay"] is not None:
                     action = _line[0]
                 if collect_training:
@@ -3858,6 +3907,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                 ] += 1
                         action = _new_action
                         pi = _blended_pi
+                        _pi_src = 1
                         _search_applied = True
                         _search_root_value = _sval
                         metrics["search_distill_applied"] += 1
@@ -3986,6 +4036,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                             mix=(teacher_pi_mix(_exit_scale)
                                  if _general_query
                                  else TEACHER_PI_MIX))
+                        _pi_src = 1
                         metrics["teacher_corrections"] += 1
                         # 翻盤儀器：糾正三拆（漏打臉強制／
                         # 其他空過／一般抽查；三者互斥、和
@@ -4005,6 +4056,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                             pi, _ta,
                             mix=teacher_pi_mix(_exit_scale,
                                                agree=True))
+                        _pi_src = 1
                 except Exception:
                     pass
             # 進化收益診斷（Nai 攻擊完才超進化）：浪費進化
@@ -4097,6 +4149,11 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 # 不再每步算 state_shaping 存入後丟棄。
                 game["traj"].append((
                     state_tuple, pi, actor, int(action)))
+                game.setdefault("traj_src", []).append(
+                    int(_pi_src))
+                if _pi_src:
+                    metrics["pi_src_ext_n"] = metrics.get(
+                        "pi_src_ext_n", 0) + 1
                 # 進化排序事後重標：打臉登記候選、進化
                 # 結算（同回合同一從者）。歷史/回放不記。
                 if game["replay"] is None and not _is_hist:
@@ -4110,7 +4167,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                         apply_evo_order_relabel(
                             game["traj"], _pending, env, actor,
                             action,
-                            enabled=EVO_ORDER_RELABEL > 0)
+                            enabled=EVO_ORDER_RELABEL > 0,
+                            traj_src=game.get("traj_src"))
                     if _ev:
                         metrics["evo_order_events"] += 1
                         metrics["evo_order_lost_face"] += _lost
@@ -4126,7 +4184,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                         game["traj"], _opending, env, actor,
                         action, mask,
                         len(game["traj"]) - 1,
-                        enabled=ORDER_RELABEL > 0)
+                        enabled=ORDER_RELABEL > 0,
+                        traj_src=game.get("traj_src"))
                     metrics["order_buff_events"] += \
                         _oc["buff_events"]
                     metrics["order_buff_relabeled"] += \
@@ -4384,6 +4443,12 @@ def play_model_games_batched(matches, cards, db, evaluator,
                search_base_rate=search_distill_rate
                )["general_rate"],
            "teacher_exit_knob": int(TEACHER_EXIT_KNOB > 0),
+           "self_ce_coef": SELF_CE_COEF,
+           "ext_ce_coef": PI_DISTILL_COEF,
+           "pi_src_ext_rate": round(
+               metrics.get("pi_src_ext_n", 0)
+               / metrics["decisions"], 4)
+           if metrics.get("decisions") else None,
            "teacher_general_rate": round(teacher_exit_doses(
                total_steps,
                teacher_exit_scale(
@@ -4710,7 +4775,7 @@ def _samples_to_arrays(samples):
             raise ValueError(f"訓練樣本 {label} 形狀/型別不符")
         return arr
     for s in samples:
-        if not isinstance(s, (tuple, list)) or len(s) not in (3, 4) \
+        if not isinstance(s, (tuple, list)) or len(s) not in (3, 4, 5) \
                 or not isinstance(s[0], (tuple, list)) \
                 or len(s[0]) not in (4, 5):
             raise ValueError("訓練樣本結構不符")
@@ -4728,6 +4793,11 @@ def _samples_to_arrays(samples):
                            or not isinstance(
                                s[3], (int, np.integer))):
             raise ValueError("訓練樣本 act 須為整數動作索引")
+        if len(s) > 4 and (isinstance(s[4], bool)
+                           or not isinstance(
+                               s[4], (int, np.integer))
+                           or int(s[4]) not in (0, 1)):
+            raise ValueError("訓練樣本 pi_src 須為 0/1")
     g = np.asarray([s[0][0] for s in samples], dtype=np.float16)
     hand = np.asarray([s[0][1] for s in samples], dtype=np.float16)
     my_b = np.asarray([s[0][2] for s in samples], dtype=np.float16)
@@ -4753,9 +4823,12 @@ def _samples_to_arrays(samples):
         return ids
     card_ids = np.asarray([_ids_of(s) for s in samples],
                           dtype=np.int16)
+    pi_src = np.asarray([
+        int(s[4]) if len(s) > 4 else 0
+        for s in samples], dtype=np.int8)
     return {"g": g, "hand": hand, "my_b": my_b, "opp_b": opp_b,
             "pi": pi, "target": target, "act": act,
-            "card_ids": card_ids}
+            "card_ids": card_ids, "pi_src": pi_src}
 
 
 def _validate_arrays(arrays) -> bool:
@@ -4795,6 +4868,11 @@ def _validate_arrays(arrays) -> bool:
         if "act" in arrays and np.asarray(
                 arrays["act"]).dtype.kind not in "iuf":
             return False
+        if "pi_src" in arrays:
+            _src = np.asarray(arrays["pi_src"])
+            if _src.shape != (n,) or _src.dtype.kind not in "iu" \
+                    or ((_src != 0) & (_src != 1)).any():
+                return False
         # 線LS255：原全陣列 astype(float32) 複製（65536
         # 筆約 192MB、實測 validate 539ms/次，append/load
         # 每輪多次）。檢查皆可在原 dtype 進行：有限性/
@@ -4859,6 +4937,8 @@ def load_buffer_arrays(base_dir=None, path=None):
                        "target", "card_ids")}
             if "act" in data.files:
                 arrays["act"] = data["act"]
+            if "pi_src" in data.files:
+                arrays["pi_src"] = data["pi_src"]
             _meta_raw = str(data["meta"].item())
             if len(_meta_raw) > 1048576:
                 return None
@@ -4876,9 +4956,15 @@ def load_buffer_arrays(base_dir=None, path=None):
         # append concat 後整檔永久膨脹約 4 倍）；值域已驗證，
         # 轉 float16 不溢位。
         arrays = {k: arrays[k].astype(
+            np.int8 if k == "pi_src" else
             np.int16 if k in ("act", "card_ids") else
             np.float32 if k == "target" else np.float16)
             for k in arrays}
+        if "pi_src" not in arrays:
+            # 舊 buffer 無來源旗標：全視為自我片（開臂
+            # 隔離後新樣本全帶旗標，見 SELF_CE_COEF 註）
+            arrays["pi_src"] = np.zeros(
+                len(arrays["target"]), dtype=np.int8)
         # 線B28：舊 buffer 無 act，以 argmax(pi) 合成，
         # append 後新舊樣本皆有實際/推定動作欄位。
         if "act" not in arrays:
@@ -5103,7 +5189,8 @@ def load_training_samples(base_dir=None, path=None, limit=None,
         samples.append((state,
                         arrays["pi"][i].astype(np.float32),
                         float(arrays["target"][i]),
-                        int(arrays["act"][i])))
+                        int(arrays["act"][i]),
+                        int(arrays["pi_src"][i])))
     info["loaded"] = len(samples)
     return samples, info
 
@@ -5464,10 +5551,17 @@ def train_on_sandbox_buffer(base_dir=None, weights_path=None,
                 logits.masked_fill(~_support, -1e9), dim=-1)
             _pi_norm = pi / pi.sum(
                 dim=-1, keepdim=True).clamp(min=1e-9)
-            _pi_ce = -(_pi_norm * logp).sum(-1).mean()
+            _pi_ce_vec = -(_pi_norm * logp).sum(-1)
+            _coef_w = torch.tensor(
+                pi_ce_coef_weights(
+                    arrays.get("pi_src", np.zeros(
+                        len(arrays["target"]),
+                        dtype=np.int8))[idx]).astype(np.float32),
+                device=device)
+            _pi_ce = (_coef_w * _pi_ce_vec).mean()
             policy_loss = (-(w * logp.gather(
                 1, act.unsqueeze(1)).squeeze(1)).mean()
-                + PI_DISTILL_COEF * _pi_ce)
+                + _pi_ce)
             # 線LH255 unlikelihood：有攻擊可打卻空過的樣本
             # 直接壓低 end 機率（AWR 正權重永不反向學習）。
             _ul_loss = logits.new_zeros(())
