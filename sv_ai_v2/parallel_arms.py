@@ -30,6 +30,14 @@ MANIFEST_NAME = "parallel_arm.json"
 # A 臂維持預設（dropout 0/replay 2.0/beta 0.5，Step338）。
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
+    # 自我 CE 歸零（Nai 2026-12-20 選，Step362）：B 只
+    # 刪自我 pi 克隆錨（0.15->0），外部片（搜尋/教師/
+    # 斬殺/重標）CE 維持 0.15；老師退場已判回退故
+    # teacher_exit 不開、弱套/OSFP 不凍結（取消凍結）。
+    # pi_src 旗標新欄位，開臂兩臂 buffer 同步隔離。
+    ("self_ce_zero",
+     "自我 CE 歸零（自我克隆錨 0.15→0，外部片不變）",
+     {"SV_SELF_CE_COEF": "0"}),
     # 老師退場（Nai 2026-12-20 核准四件全照傾向）：
     # 一般蒸餾歸零、空過/打臉糾正保留、搜尋基率補量；
     # 評估啟發式軸換擾動考官、弱套表凍結、OSFP 池
