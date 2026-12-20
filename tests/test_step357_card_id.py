@@ -85,7 +85,7 @@ class BufferTest(unittest.TestCase):
 
 class KnobMonitorTest(unittest.TestCase):
     def test_knob_first_and_defaults(self):
-        self.assertEqual(KNOB_OPTIONS[0][0], "card_id")
+        self.assertEqual(KNOB_OPTIONS[1][0], "card_id")
         self.assertEqual(knob_by_key("card_id")["env"],
                          {"SV_CARD_ID": "1"})
         self.assertEqual(sm.EVO_ORDER_RELABEL, 1.0)

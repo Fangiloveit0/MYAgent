@@ -118,7 +118,6 @@ MAX_AGENTS_PER_CLASS = 100
 # 平均分給該職業套牌，單套職業如夢魘拿滿20副本、3套
 # 職業每套僅約7副本，訓練樣本量差近3倍致偏科）。
 # 下拉選項；預設10副本x14套=140名，與舊20名/職業同量級。
-COPIES_PER_DECK_OPTIONS = (1, 2, 5, 10, 15, 20, 25, 50)
 DEFAULT_COPIES_PER_DECK = 10
 MIN_COPIES_PER_DECK = 1
 MAX_COPIES_PER_DECK = 50

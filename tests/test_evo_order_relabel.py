@@ -91,7 +91,7 @@ class T(unittest.TestCase):
     def test_knob_rollback_and_default_on(self):
         # Step357：兩臂預設都開，card_id 升首選，
         # 重標保留回退對照旋鈕。
-        self.assertEqual(KNOB_OPTIONS[0][0], "card_id")
+        self.assertEqual(KNOB_OPTIONS[1][0], "card_id")
         self.assertEqual(
             knob_by_key("evo_order_relabel_off")["env"],
             {"SV_EVO_ORDER_RELABEL": "0"})

@@ -53,7 +53,6 @@ from module_1_database import (
 # 舊版以 __file__ 推導，frozen 後指向 _internal，與 examples/
 # 的解析基準不一致。
 META_DECKS_DIR = resource_path("meta_decks")
-DRAFT_PATH = os.path.join(META_DECKS_DIR, "meta_archetypes_draft.json")
 
 
 def default_draft_path(base=None, meipass=None) -> str:

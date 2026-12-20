@@ -14,7 +14,8 @@ from PIL import Image
 import imagehash
 from config import CARDS_DB_PATH, DATA_DIR, META_ARCHETYPES_PATH, ITEM_DIM
 from io_utils import atomic_write_json, read_json_with_backup
-from effect_features import hand_category_channels
+from effect_features import (branches_fingerprint,
+                             hand_category_channels)
 
 KEYWORD_MAP = {
     "疾馳": "storm",
@@ -2346,7 +2347,7 @@ class CardDatabase:
                          card.get("type"), tuple(sorted(kw)), flags,
                          tuple(sorted((card.get("effects") or {}).items())),
                          # Step331：類別特徵讀 branches，入快取鍵
-                         hash(repr(v2.get("branches"))),
+                         branches_fingerprint(v2.get("branches")),
                          bool(v2.get("is_emblem")),
                          bool(v2.get("fusion_target")))
             cache = getattr(self, "_feature_cache", None)

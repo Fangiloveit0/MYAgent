@@ -467,10 +467,6 @@ def build_model_rows(options, base_dir=None, protected_paths=()):
 # Step343：批量刪除備份（Nai 要求）。清單/勾選/彙總/刪除
 # 全抽純函式，UI 對話框只負責顯示與收集勾選；保護沿用
 # delete_model_backup（現役/protected/穿越逐檔把關）。
-def format_size_bytes(size_bytes):
-    return _format_size(max(0, int(size_bytes or 0)))
-
-
 def list_backup_entries(base_dir=None, protected_paths=(),
                         protected_reasons=None):
     """data/model_backups/ 直屬 .pt 備份清單（新到舊）。

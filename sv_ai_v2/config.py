@@ -25,7 +25,6 @@ def base_dir() -> str:
 BASE_DIR = base_dir()
 # 平行雙臂：SV_DATA_DIR 指定本臂 data 目錄（B 臂子程序），
 # 未設＝原 data/ 向後相容。SV_ARM 為臂別標籤（QSettings 隔離）。
-ARM_NAME = (os.environ.get("SV_ARM") or "").strip()
 _env_data = (os.environ.get("SV_DATA_DIR") or "").strip()
 DATA_DIR = (os.path.abspath(_env_data) if _env_data
             else os.path.join(BASE_DIR, "data"))
@@ -166,9 +165,7 @@ MAX_BOARD = 5
 # 一般對戰血量 20 / 牌庫 40 僅為基準，不是合理值上限；偵測與
 # OCR clamp 放寬至 30 / 60，超過基準時標示特殊模式（見
 # tracker_panel.detect_special_mode），記牌仍以 40 張牌組計。
-LEADER_HP_NORMAL = 20
 LEADER_HP_MAX = 30
-DECK_SIZE_NORMAL = 40
 DECK_COUNT_MAX = 60
 
 # 1920x1080 無邊框視窗標準化座標 (x1, y1, x2, y2)

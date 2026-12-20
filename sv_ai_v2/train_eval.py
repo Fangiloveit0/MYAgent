@@ -58,7 +58,6 @@ REGRESSION_WINRATE = 0.45        # 第一階段通過門檻（30 局 >=14 勝）
 REGRESSION_STAGE1_GAMES = 30     # 第一階段局數（預設 --eval-games）
 REGRESSION_FINAL_WINRATE = 0.43  # 第二階段退步門檻（累計 120 局 <=51 勝）
 REGRESSION_FINAL_GAMES = 120     # 第二階段累計局數
-REGRESSION_MIN_GAMES = 10        # 舊常數保留（相容引用）
 MAX_EVAL_STEPS = 600
 
 

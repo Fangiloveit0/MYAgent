@@ -169,18 +169,71 @@ class RunHeadToHeadTest(unittest.TestCase):
             save=False)
         self.assertFalse(missing["ok"])
 
-    def test_identity_off_arm_refused(self):
+    def test_per_side_env_card_id_and_identity(self):
+        # card_id/identity 逐邊劑量：B 吃 manifest、A 吃
+        # 預設，MASKED 兩邊清；舊版 identity=0 拒跑與
+        # card_id 未設（B 全遮）皆由逐邊切換取代。
+        import model_progress as mp
         from parallel_arms import run_head_to_head
         with open(os.path.join(
                 self.base, "data_arm_b",
                 "parallel_arm.json"), "w",
                 encoding="utf-8") as f:
-            json.dump({"env": {"SV_CLASS_IDENTITY": "0"},
+            json.dump({"env": {"SV_CLASS_IDENTITY": "0",
+                               "SV_CARD_ID": "1"},
                        "model_name": "021_anchor.pt"}, f)
-        result = run_head_to_head(
-            base_dir=self.base, a_weights=self.a, save=False)
-        self.assertFalse(result["ok"])
-        self.assertIn("identity", result["error"])
+        captured = {}
+
+        def fake_run(**kwargs):
+            captured.update(kwargs)
+            return {"ok": True, "seed": kwargs["seed"],
+                    "deck_names": ["護符主教"] * 14,
+                    "opponents": {"snapshot": {
+                        "outcomes": _outcomes(
+                            ["win", "lose"])}}}
+
+        with mock.patch.object(
+                mp, "run_model_progress", fake_run):
+            result = run_head_to_head(
+                base_dir=self.base, games=2,
+                a_weights=self.a, save=False)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(captured["model_policy_env"], {
+            "SV_CARD_ID": "1", "SV_CARD_ID_MASKED": None,
+            "SV_CLASS_IDENTITY": "0"})
+        self.assertEqual(captured["snapshot_policy_env"], {
+            "SV_CARD_ID": "0", "SV_CARD_ID_MASKED": None,
+            "SV_CLASS_IDENTITY": "1"})
+        self.assertIn("劑量（逐邊切換）", result["text"])
+
+    def test_wrap_policy_env_sets_and_restores(self):
+        from model_progress import wrap_policy_env
+        seen = []
+
+        def policy(env, player):
+            seen.append((os.environ.get("SV_CARD_ID"),
+                         os.environ.get("SV_CARD_ID_MASKED")))
+            return 158
+
+        wrapped = wrap_policy_env(policy, {
+            "SV_CARD_ID": "1", "SV_CARD_ID_MASKED": None})
+        with mock.patch.dict(os.environ, {
+                "SV_CARD_ID": "0", "SV_CARD_ID_MASKED": "1"}):
+            self.assertEqual(wrapped(None, 0), 158)
+            self.assertEqual(seen, [("1", None)])
+            self.assertEqual(os.environ["SV_CARD_ID"], "0")
+            self.assertEqual(
+                os.environ["SV_CARD_ID_MASKED"], "1")
+
+        def boom(env, player):
+            raise RuntimeError("x")
+
+        with mock.patch.dict(os.environ, {"SV_CARD_ID": "0"}):
+            with self.assertRaises(RuntimeError):
+                wrap_policy_env(
+                    boom, {"SV_CARD_ID": "1"})(None, 0)
+            self.assertEqual(os.environ["SV_CARD_ID"], "0")
+        self.assertIs(wrap_policy_env(policy, None), policy)
 
 
 class SnapshotAnchorProtectTest(unittest.TestCase):
