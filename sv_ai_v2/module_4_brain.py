@@ -158,6 +158,88 @@ class EntityAttentionAdapter(nn.Module):
                 opp_items + residual[:, n_hand + n_my:])
 
 
+def cross_attn_enabled_env() -> bool:
+    """Step363 旋鈕：SV_CROSS_ATTN=1 開 hand×board 支路，
+    預設關，A 行為逐字不變。"""
+    return os.environ.get("SV_CROSS_ATTN", "0") == "1"
+
+
+_CROSS_ATTN_MODEL = [None]
+
+
+def _register_cross_attn_model(model):
+    _CROSS_ATTN_MODEL[0] = model
+
+
+def cross_attn_monitor_stats():
+    m = _CROSS_ATTN_MODEL[0]
+    if m is None or getattr(m, "cross_attn", None) is None:
+        return {"cross_attn": int(cross_attn_enabled_env()),
+                "cross_attn_wo_norm": None,
+                "cross_attn_entropy": None}
+    st = m.cross_attn.stats()
+    return {"cross_attn": int(bool(m.cross_attn_enabled)),
+            "cross_attn_wo_norm": st["wo_norm"],
+            "cross_attn_entropy": st["attn_entropy"]}
+
+
+class HandBoardCrossAttention(nn.Module):
+    """Step363 hand(9,64) query 對 board(我5+敵5,64) key
+    一層 cross-attention（4 heads）＋殘差＋FFN。輸出投影
+    Wo 與 FFN 第二層 zero-init：identity start，B 初始函數
+    與 A 逐字相同。既有 EntityAttentionAdapter 已做 19
+    token 自注意力，本支路增量是 hand 專屬 query＋FFN。
+    參數約 33.5k（Nai 2026-12-20 核准）。"""
+
+    def __init__(self, dim: int = 64, heads: int = 4):
+        super().__init__()
+        self.dim, self.heads = dim, heads
+        self.q = nn.Linear(dim, dim)
+        self.k = nn.Linear(dim, dim)
+        self.v = nn.Linear(dim, dim)
+        self.out = nn.Linear(dim, dim)
+        self.norm1 = nn.LayerNorm(dim)
+        self.ffn1 = nn.Linear(dim, dim * 2)
+        self.ffn2 = nn.Linear(dim * 2, dim)
+        self.norm2 = nn.LayerNorm(dim)
+        self.last_attn_entropy = 0.0
+        with torch.no_grad():
+            self.out.weight.zero_(); self.out.bias.zero_()
+            self.ffn2.weight.zero_(); self.ffn2.bias.zero_()
+
+    def forward(self, hand_items, board_items,
+                hand_mask, board_mask):
+        b = hand_items.shape[0]
+        hd = self.dim // self.heads
+        q = self.q(self.norm1(hand_items)).reshape(
+            b, -1, self.heads, hd).transpose(1, 2)
+        k = self.k(board_items).reshape(
+            b, -1, self.heads, hd).transpose(1, 2)
+        v = self.v(board_items).reshape(
+            b, -1, self.heads, hd).transpose(1, 2)
+        attn = torch.matmul(q, k.transpose(-1, -2)) / math.sqrt(hd)
+        key_mask = board_mask.squeeze(-1).unsqueeze(1).unsqueeze(2)
+        attn = attn.masked_fill(key_mask <= 0, -1e9)
+        w = F.softmax(attn, dim=-1) * key_mask
+        w = w / w.sum(dim=-1, keepdim=True).clamp(min=1e-9)
+        with torch.no_grad():
+            ent = -(w.clamp(min=1e-9).log() * w).sum(-1)
+            valid = hand_mask.squeeze(-1) > 0
+            self.last_attn_entropy = float(
+                ent.mean(dim=1)[valid].mean()) if valid.any() else 0.0
+        ctx = torch.matmul(w, v).transpose(1, 2).reshape(
+            b, -1, self.dim)
+        x = hand_items + self.out(ctx) * hand_mask
+        x = x + self.ffn2(F.gelu(self.ffn1(self.norm2(x)))) * hand_mask
+        return x
+
+    def stats(self):
+        with torch.no_grad():
+            return {"wo_norm": round(float(self.out.weight.norm()), 6),
+                    "attn_entropy": round(self.last_attn_entropy, 4)}
+
+
+
 class ActionFeatureAdapter(nn.Module):
     """線LQ255 DouZero/MTG action-encoding 殘差頭。
 
@@ -294,6 +376,9 @@ class SVAlphaNetV2(nn.Module):
             self.card_proj.weight.zero_()
             self.card_proj.bias.zero_()
         self.entity_adapter = EntityAttentionAdapter(64)
+        self.cross_attn = HandBoardCrossAttention(64)
+        self.cross_attn_enabled = cross_attn_enabled_env()
+        _register_cross_attn_model(self)
         self.action_adapter = ActionFeatureAdapter()
         self.hand_enc = SetEncoder(ITEM_DIM, 64)
         self.my_board_enc = SetEncoder(ITEM_DIM, 64)
@@ -381,6 +466,12 @@ class SVAlphaNetV2(nn.Module):
         hand_items, my_items, opp_items = self.entity_adapter(
             hand_items, my_items, opp_items,
             hand_mask, my_mask, opp_mask)
+        if self.cross_attn_enabled:
+            hand_items = self.cross_attn(
+                hand_items,
+                torch.cat([my_items, opp_items], dim=1),
+                hand_mask,
+                torch.cat([my_mask, opp_mask], dim=1))
         # 線LI255：池化 adapter 後逐項向量（zero-init 時
         # 與舊池化恆等，舊權重函數不變；學起來後 trunk/
         # value/結束回合 logit 同享跨實體關係）
@@ -2064,7 +2155,8 @@ def _state_dict_mismatch(model, state) -> str | None:
         if not k.startswith(("entity_adapter.",
                              "action_adapter.",
                              "card_embedding.",
-                             "card_proj.")))
+                             "card_proj.",
+                             "cross_attn.")))
     unexpected = sorted(set(state) - set(current))
     common = set(current) & set(state)
     def _pad_ok(k):
@@ -2344,7 +2436,8 @@ def _load_weights(model, path, device) -> bool:
             if _k.startswith(("entity_adapter.",
                               "action_adapter.",
                               "card_embedding.",
-                              "card_proj.")) \
+                              "card_proj.",
+                              "cross_attn.")) \
                     and _k not in state:
                 state = dict(state)
                 state[_k] = copy.deepcopy(_v)
@@ -2362,6 +2455,9 @@ def _load_weights(model, path, device) -> bool:
             state["stem.0.weight"] = _padded
         try:
             model.load_state_dict(state)
+            _wo = state.get("cross_attn.out.weight")
+            if _wo is not None and float(_wo.norm()) > 1e-12:
+                model.cross_attn_enabled = True
         except Exception:
             try:
                 model.load_state_dict(backup)
@@ -2575,7 +2671,8 @@ def load_checkpoint(model, optimizer, weights_path: str = None) -> int:
             if _k.startswith(("entity_adapter.",
                               "action_adapter.",
                               "card_embedding.",
-                              "card_proj.")) \
+                              "card_proj.",
+                              "cross_attn.")) \
                     and _k not in _model_state:
                 _model_state[_k] = copy.deepcopy(_v)
         try:
