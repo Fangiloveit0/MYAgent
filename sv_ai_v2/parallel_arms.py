@@ -511,6 +511,62 @@ def build_arm_b_command(base_dir=None, hours=8.0, games=6,
     return cmd, env
 
 
+def compare_eval_anchor_block_reason(a_weights, b_weights,
+                                     snapshot_path,
+                                     fingerprint_fn=None):
+    """對照評估開跑前鏡像攔截（純函式，2026-12-21 實測教訓）。
+
+    起始備份檔同時是 A 臂訓練原地覆寫的主體檔時，下拉
+    預選的「起始 checkpoint」早已被訓練覆寫、不是凍結錨；
+    事後警告擋不住已跑完的 600 局。開跑前先比路徑與
+    fingerprint，錨與任一臂主體同檔/同權重就回攔截理由
+    （含改選指示），否則回 None。fingerprint 讀不到
+    （缺檔）不攔截——缺檔由評估本身明示失敗，不在此猜。
+    fingerprint_fn 可注入供測試，預設 shared_model 版。
+    """
+    if not snapshot_path:
+        return None
+    snap = os.path.normcase(os.path.abspath(str(snapshot_path)))
+    arms = (("A", a_weights), ("B", b_weights))
+    for tag, weights in arms:
+        if weights and os.path.normcase(
+                os.path.abspath(str(weights))) == snap:
+            return (
+                f"對照評估未啟動：快照錨與 {tag} 臂主體是"
+                f"同一個檔（{os.path.basename(snap)}），"
+                "該檔已被訓練原地覆寫、不是凍結錨，"
+                "跑下去快照軸只是鏡像/直接對打。"
+                "請在「對照評估快照」下拉改選起始備份的"
+                "前一個備份再跑。")
+    if fingerprint_fn is None:
+        try:
+            from shared_model import weights_fingerprint
+            fingerprint_fn = weights_fingerprint
+        except Exception:
+            return None
+    try:
+        snap_fp = fingerprint_fn(str(snapshot_path))
+    except Exception:
+        return None
+    if not snap_fp:
+        return None
+    for tag, weights in arms:
+        if not weights:
+            continue
+        try:
+            fp = fingerprint_fn(str(weights))
+        except Exception:
+            fp = None
+        if fp and fp == snap_fp:
+            return (
+                f"對照評估未啟動：快照錨與 {tag} 臂主體"
+                f"同權重（鏡像，fp {str(snap_fp)[:12]}），"
+                "快照軸量不到對凍結錨的進步。"
+                "請在「對照評估快照」下拉改選起始備份的"
+                "前一個備份再跑。")
+    return None
+
+
 def judgement_composite_lines(a_record, b_record):
     """判準複合（啟發式+錨)/2 配對差（純函式）。
 
@@ -604,8 +660,18 @@ def format_compare_eval(a_record, b_record, manifest=None,
         return (f"{tag}（步數 {steps if steps is not None else '—'}）："
                 + "；".join(rows))
     knob = (manifest or {}).get("knob_label") or "B 臂"
+    # Step364：實際 seed 入判讀截圖（SV_BENCH_SEED 旋鈕，
+    # 新 seed 複驗須能核對不是固定考卷重跑）；兩臂 seed
+    # 不一致明示警告，配對前提不成立。
+    _seed_a = (a_record or {}).get("seed")
+    _seed_b = (b_record or {}).get("seed")
+    _seed_line = f"bench seed={_seed_a}"
+    if _seed_b != _seed_a:
+        _seed_line += (f"（警告：B 臂 seed={_seed_b} 與 A 不一致，"
+                       "非配對設計）")
     lines = [
         "平行雙臂對照評估（每對手 200 局，步數對齊判讀）",
+        _seed_line,
         _side("A 臂（對照）", a_record),
         _side(f"B 臂（{knob}）", b_record),
     ]
@@ -1163,8 +1229,8 @@ def run_head_to_head(base_dir=None, games=200, seed=None,
     }
     a_env = {"SV_CARD_ID": "0", "SV_CARD_ID_MASKED": None,
              "SV_CLASS_IDENTITY": "1"}
-    from model_progress import BENCH_SEED, run_model_progress
-    seed = BENCH_SEED if seed is None else seed
+    from model_progress import bench_seed, run_model_progress
+    seed = bench_seed() if seed is None else seed
     record = run_model_progress(
         base_dir=base, games=games, seed=seed,
         model_path=b_path, snapshot_path=a_path,
