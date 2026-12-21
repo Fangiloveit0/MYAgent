@@ -385,6 +385,31 @@ def format_search_distill_monitor(metrics):
             f"/v2={_pct(f'cb_gate_v2_rate_{tag}')}"
             f"(n={m.get(f'cb_decisions_{tag}') or 0},"
             f"guard遮={_pct(f'cb_guard_rate_{tag}')})")
+    # 進化盛行率儀器段（2026-12-21，metrics-only）：
+    # 劣/均/優合法率、raw/最終進化率、門擋率（合法分母）、
+    # 搜尋套用數與 spi 進化質量差均值、遮後攻佔比、老師
+    # 進化率。判讀預登記見 evo-prevalence-instrument 文件。
+    def _evo_stratum(tag, label):
+        _diff = m.get(f"evo_inst_spi_diff_avg_{tag}")
+        _diff_s = (f"{float(_diff):+.3f}"
+                   if isinstance(_diff, (int, float))
+                   and not isinstance(_diff, bool)
+                   and _diff == _diff else "無")
+        return (
+            f"{label}合法={_pct(f'evo_inst_legal_rate_{tag}')}"
+            f"(n={m.get(f'evo_inst_legal_{tag}') or 0},"
+            f"raw進化={_pct(f'evo_inst_taken_raw_rate_{tag}')}"
+            f"/最終={_pct(f'evo_inst_taken_final_rate_{tag}')},"
+            f"門擋={_pct(f'evo_inst_gate_blocked_rate_{tag}')},"
+            f"搜尋套用={m.get(f'evo_inst_search_applied_{tag}') or 0},"
+            f"spi差={_diff_s},"
+            f"遮後攻={_pct(f'evo_inst_masked_after_attack_rate_{tag}')},"
+            f"老師進化={_pct(f'evo_inst_teacher_evo_rate_{tag}')}"
+            f"(n={m.get(f'evo_inst_teacher_queries_{tag}') or 0}))")
+    evo_s = ("進化儀器" + ",".join((
+        _evo_stratum("lo", "劣"),
+        _evo_stratum("mid", "均"),
+        _evo_stratum("hi", "優"))))
     cb_s = (
         f"翻盤門v2={m.get('comeback_gate_v2')},"
         + ",".join((
@@ -420,7 +445,7 @@ def format_search_distill_monitor(metrics):
         f"PP浪費{m.get('pp_waste_end') or 0}"
         f"/{m.get('pp_end_turns') or 0}"
         f"({_pct('pp_waste_rate')},"
-        f"均{m.get('pp_waste_avg_pp')}PP)")
+        f"均{m.get('pp_waste_avg_pp')}PP),{evo_s}")
     return (
         f"搜尋蒸餾={m.get('search_distill_applied')}/"
         f"{m.get('search_distill_queries')}"
@@ -2719,6 +2744,125 @@ def record_comeback_search(metrics, value, applied,
     return stratum
 
 
+# 進化盛行率儀器（2026-12-21 Nai 核准停機批次）：
+# 劣勢不進化解場根因量測，零語意純計數。母體與翻盤
+# 儀器相同（訓練決策/非回放/非歷史/turn>=3/非斬殺，
+# 呼叫端限定）；進化合法＝浪費遮罩後 mask[117:127]
+# 任一 >0。判讀預登記：lo 門擋率（合法分母）>50% 且
+# lo 最終進化率低 hi >10pp（兩層 legal>=200）→ 開
+# 窄版資格門豁免臂；門沒擋多少但 taken 低 → 轉老師
+# 計價/組成。設計見 proactivity 設計文件。
+_EVO_INST_KEYS = (
+    "decisions", "legal", "taken_raw", "taken_final",
+    "gate_blocked", "search_applied", "masked",
+    "masked_after_attack", "teacher_queries",
+    "teacher_evo")
+
+
+def record_evolution_instrument_decision(
+        metrics, value, evo_legal, gate_count,
+        raw_action, final_action, masked=0,
+        masked_after_attack=0):
+    """進化儀器逐決策計數（metrics-only）。回分層或 None。"""
+    stratum = value_stratum(value)
+    if stratum is None or not isinstance(metrics, dict):
+        return None
+    def _inc(key, amt=1):
+        metrics[key] = int(metrics.get(key) or 0) + int(amt)
+    _inc(f"evo_inst_decisions_{stratum}")
+    try:
+        _inc(f"evo_inst_masked_{stratum}", max(0, int(masked)))
+        _inc(f"evo_inst_masked_after_attack_{stratum}",
+             max(0, int(masked_after_attack)))
+    except (TypeError, ValueError):
+        pass
+    if evo_legal:
+        _inc(f"evo_inst_legal_{stratum}")
+        try:
+            if int(gate_count) < 3:
+                _inc(f"evo_inst_gate_blocked_{stratum}")
+        except (TypeError, ValueError):
+            pass
+        for _tag, _act in (("raw", raw_action),
+                           ("final", final_action)):
+            try:
+                if 117 <= int(_act) <= 126:
+                    _inc(f"evo_inst_taken_{_tag}_{stratum}")
+            except (TypeError, ValueError):
+                pass
+    return stratum
+
+
+def record_evolution_instrument_search(
+        metrics, value, spi_evo_mass, pi_evo_mass):
+    """搜尋套用時進化質量差計數（合法局面才呼叫）。"""
+    stratum = value_stratum(value)
+    if stratum is None or not isinstance(metrics, dict):
+        return None
+    _k = f"evo_inst_search_applied_{stratum}"
+    metrics[_k] = int(metrics.get(_k) or 0) + 1
+    _spi = _strict_float(spi_evo_mass)
+    _pi = _strict_float(pi_evo_mass)
+    if _spi is not None and _pi is not None \
+            and math.isfinite(_spi) and math.isfinite(_pi):
+        _dk = f"evo_inst_spi_diff_sum_{stratum}"
+        metrics[_dk] = float(metrics.get(_dk) or 0.0) \
+            + (_spi - _pi)
+    return stratum
+
+
+def record_evolution_instrument_teacher(
+        metrics, value, teacher_action):
+    """老師查詢計數：原選招（打臉覆寫前）是否進化。"""
+    stratum = value_stratum(value)
+    if stratum is None or not isinstance(metrics, dict):
+        return None
+    _k = f"evo_inst_teacher_queries_{stratum}"
+    metrics[_k] = int(metrics.get(_k) or 0) + 1
+    try:
+        if 117 <= int(teacher_action) <= 126:
+            _ek = f"evo_inst_teacher_evo_{stratum}"
+            metrics[_ek] = int(metrics.get(_ek) or 0) + 1
+    except (TypeError, ValueError):
+        pass
+    return stratum
+
+
+def aggregate_evolution_instrument(metrics):
+    """進化儀器彙總：原始計數＋率（無母體回 None）。"""
+    out = {}
+    for _s in ("lo", "mid", "hi"):
+        for _k in _EVO_INST_KEYS:
+            out[f"evo_inst_{_k}_{_s}"] = int(
+                metrics.get(f"evo_inst_{_k}_{_s}") or 0)
+        _dec = out[f"evo_inst_decisions_{_s}"]
+        _legal = out[f"evo_inst_legal_{_s}"]
+        _masked = out[f"evo_inst_masked_{_s}"]
+        _tq = out[f"evo_inst_teacher_queries_{_s}"]
+        _applied = out[f"evo_inst_search_applied_{_s}"]
+        def _rate(num, den):
+            return round(num / den, 4) if den else None
+        out[f"evo_inst_legal_rate_{_s}"] = _rate(_legal, _dec)
+        out[f"evo_inst_taken_raw_rate_{_s}"] = _rate(
+            out[f"evo_inst_taken_raw_{_s}"], _legal)
+        out[f"evo_inst_taken_final_rate_{_s}"] = _rate(
+            out[f"evo_inst_taken_final_{_s}"], _legal)
+        out[f"evo_inst_gate_blocked_rate_{_s}"] = _rate(
+            out[f"evo_inst_gate_blocked_{_s}"], _legal)
+        out[f"evo_inst_masked_after_attack_rate_{_s}"] = \
+            _rate(out[f"evo_inst_masked_after_attack_{_s}"],
+                  _masked)
+        out[f"evo_inst_teacher_evo_rate_{_s}"] = _rate(
+            out[f"evo_inst_teacher_evo_{_s}"], _tq)
+        out[f"evo_inst_spi_diff_avg_{_s}"] = (
+            round(float(metrics.get(
+                f"evo_inst_spi_diff_sum_{_s}") or 0.0)
+                / _applied, 4) if _applied else None)
+    return out
+
+
+
+
 def record_faith_pp_decision(metrics, env, actor, action,
                              legal_mask=None):
     """Step360 信仰/PP 浪費儀器逐決策計數（metrics-only）。
@@ -3358,6 +3502,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                # V 分層 lo/mid/hi 決策/門通過/guard 遮/搜尋
                **{f"cb_{_k}_{_s}":0 for _s in ("lo","mid","hi") for _k in ("decisions","gate_v1_pass","gate_v2_pass","guard_masked","search_queries","search_applied","search_root_distinct_n")},
                **{f"cb_search_root_distinct_sum_{_s}":0.0 for _s in ("lo","mid","hi")},
+               **{f"evo_inst_{_k}_{_s}":0 for _s in ("lo","mid","hi") for _k in _EVO_INST_KEYS},
+               **{f"evo_inst_spi_diff_sum_{_s}":0.0 for _s in ("lo","mid","hi")},
                "value_mix_applied":0,
                "value_mix_root_abs_sum":0.0,
                "value_mix_shift_sum":0.0,
@@ -3683,6 +3829,19 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     "wasteful_fusions_masked", 0) + len(_wasteful)
             _wasteful_evo = wasteful_evolution_actions(
                 env, actor, mask)
+            # 進化儀器：遮罩數與其中本回合已攻擊數（序列
+            # 交互量級），母體判定後才入計數。
+            _evo_masked_n = len(_wasteful_evo)
+            _evo_masked_after_attack_n = 0
+            for _ma in _wasteful_evo:
+                try:
+                    _mi = _ma - 117 if _ma < 122 else _ma - 122
+                    if int(getattr(
+                            env.boards[actor][_mi],
+                            "attacks_used", 0) or 0) > 0:
+                        _evo_masked_after_attack_n += 1
+                except Exception:
+                    pass
             if _wasteful_evo:
                 mask = mask.copy()
                 mask[_wasteful_evo] = 0.0
@@ -3713,6 +3872,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                           total_steps=total_steps,
                                           idle_pass=_idle,
                                           hand_types=_hand_types))
+            _raw_action = action
             # 線LE255 算斬殺：估計閘門通過才跑精確搜尋。
             # 有斬殺線時 pi 一熱教首招；回放/推演局直接
             # 選斬殺首招，訓練局保留採樣動作並以把握/
@@ -3822,10 +3982,12 @@ def play_model_games_batched(matches, cards, db, evaluator,
             _gate_acts = (search_gate_actions(mask, _hand_types)
                           if collect_training
                           else _meaningful_acts)
+            _evo_pop = False
             if (collect_training and game["replay"] is None
                     and not _is_hist and not _line
                     and int(getattr(env, "turn", 0) or 0)
                     >= SEARCH_DISTILL_MIN_TURN):
+                _evo_pop = True
                 record_comeback_decision(
                     metrics, _value, len(_meaningful_acts),
                     len(_gate_acts)
@@ -3904,6 +4066,15 @@ def play_model_games_batched(matches, cards, db, evaluator,
                         _blended_pi = blend_search_pi(
                             pi, _masked_spi, mask,
                             mix=SEARCH_DISTILL_MIX)
+                        if _evo_legal:
+                            record_evolution_instrument_search(
+                                metrics, _value,
+                                float(np.sum(
+                                    _masked_spi[117:127])),
+                                float(np.sum(
+                                    np.asarray(
+                                        pi, dtype=np.float64
+                                    )[117:127])))
                         if _new_action != action:
                             metrics["search_distill_changed"] += 1
                             if _evo_legal:
@@ -4016,6 +4187,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     if _general_query:
                         metrics["teacher_general_queries"] += 1
                     _ta = int(_teacher_policy[0](env, actor))
+                    if int(getattr(env, "turn", 0) or 0) \
+                            >= SEARCH_DISTILL_MIN_TURN:
+                        record_evolution_instrument_teacher(
+                            metrics, _value, _ta)
                     if _ta != action:
                         metrics["teacher_disagreements"] += 1
                     if _general_query:
@@ -4098,6 +4273,13 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 # 不貿易；與空過懲罰條件同口徑。
                 _mxf=float((getattr(env,'max_pp',[0,0]) or [0,0])[actor] or 0); _curf=float((getattr(env,'cur_pp',[0,0]) or [0,0])[actor] or 0)
                 if int(getattr(env,"turn",0) or 0)>=4 and _mxf>0 and _curf>=_mxf: metrics['full_pp_pass']+=1
+            if _evo_pop:
+                record_evolution_instrument_decision(
+                    metrics, _value, _evo_legal,
+                    len(_gate_acts), _raw_action, action,
+                    masked=_evo_masked_n,
+                    masked_after_attack=
+                    _evo_masked_after_attack_n)
             record_faith_pp_decision(metrics, env, actor, action, mask)
             if action==END_TURN_ACTION:
                 _mx=float((getattr(env,'max_pp',[0,0]) or [0,0])[actor] or 0); _cur=float((getattr(env,'cur_pp',[0,0]) or [0,0])[actor] or 0)
@@ -4414,6 +4596,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
     _cb_mon["cb_value_boundary_share"] = (
         round(int(metrics.get("cb_value_boundary_n") or 0)
               / _vn, 4) if _vn else None)
+    _cb_mon.update(aggregate_evolution_instrument(metrics))
     mon = {"entropy": round(metrics["entropy_sum"]/metrics["entropy_n"],4) if metrics["entropy_n"] else None,
            "pp_utilization": round(metrics["pp_util_sum"]/metrics["pp_util_n"],4) if metrics["pp_util_n"] else None,
            "avg_end_turn": round(sum(metrics["end_turns"])/len(metrics["end_turns"]),2) if metrics["end_turns"] else None,
