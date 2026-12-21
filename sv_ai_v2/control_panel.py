@@ -10648,6 +10648,39 @@ class ControlPanel(QWidget):
         if combo is not None and callable(
                 getattr(combo, "currentData", None)):
             snapshot = combo.currentData()
+        # 2026-12-21 鏡像錨教訓：起始備份同時是 A 臂
+        # 訓練原地覆寫的主體檔，下拉預選它當錨等於拿
+        # 現役 A 當凍結錨，600 局跑完才跳警告。開跑前
+        # 先攔（同檔/同 fingerprint），理由直接寫進
+        # log 與結果標籤，不啟動評估執行緒。
+        try:
+            from parallel_arms import (
+                arm_b_dir, compare_eval_anchor_block_reason,
+                load_manifest)
+            _manifest = load_manifest(self.base_dir)
+            _getter = getattr(
+                self, "_selected_sandbox_weights", None)
+            _a_weights = _getter() if callable(_getter) else None
+            if not _a_weights:
+                from shared_model import weights_path_for
+                _a_weights = weights_path_for(
+                    base_dir=self.base_dir)
+            _b_name = (_manifest or {}).get("model_name")
+            _b_weights = os.path.join(
+                arm_b_dir(self.base_dir), "model_backups",
+                _b_name) if _b_name else os.path.join(
+                    arm_b_dir(self.base_dir),
+                    "sv_eval_model_v2.pt")
+            _block = compare_eval_anchor_block_reason(
+                _a_weights, _b_weights, snapshot)
+        except Exception:
+            _block = None
+        if _block:
+            self.sandbox_log_box.append(_block)
+            _lbl = getattr(self, "arm_eval_label", None)
+            if _lbl is not None:
+                _lbl.setText(_block)
+            return
         self.arm_eval_btn.setEnabled(False)
         if getattr(self, "arm_h2h_btn", None) is not None:
             self.arm_h2h_btn.setEnabled(False)

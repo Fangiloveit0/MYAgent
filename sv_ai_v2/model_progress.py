@@ -46,6 +46,23 @@ except Exception:
 
 BENCH_SEED = 20261215
 DEFAULT_GAMES = 200
+
+
+def bench_seed():
+    """實際 bench seed（Step364 旋鈕 SV_BENCH_SEED）。
+
+    固定考卷跨臂重用有 winner's curse，贏家確認須換
+    新 seed 區塊重跑評估。env 未設/壞值（非整數、負數）
+    回退 BENCH_SEED，預設行為與舊版逐字相同；顯式傳入
+    seed 的呼叫端不受 env 影響。"""
+    raw = os.environ.get("SV_BENCH_SEED")
+    if raw is None or not str(raw).strip():
+        return BENCH_SEED
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return BENCH_SEED
+    return value if value >= 0 else BENCH_SEED
 MAX_BENCH_STEPS = 1000
 HISTORY_REL = _data_rel("model_progress_history.jsonl")
 HISTORY_MAX_LINES = 1000
@@ -176,7 +193,7 @@ def _play_one(deck_model, deck_opp, model_first, model_policy,
 
 
 def run_matchup(decks, model_policy, opp_policy_factory,
-                games=DEFAULT_GAMES, seed=BENCH_SEED,
+                games=DEFAULT_GAMES, seed=None,
                 progress_callback=None, collect_outcomes=False):
     """模型 vs 單一對手 games 局（固定 seed、14 套輪替）。
 
@@ -184,6 +201,8 @@ def run_matchup(decks, model_policy, opp_policy_factory,
     對手逐局播種可重現；model_policy 為共用 callable。
     回傳指標 dict（勝率和計 0.5，附 Wilson CI 與先後攻拆分）。
     """
+    if seed is None:
+        seed = bench_seed()
     decks = [list(d) for d in (decks or []) if d]
     games = int(games) if isinstance(games, int) \
         and not isinstance(games, bool) else DEFAULT_GAMES
@@ -581,7 +600,7 @@ def run_model_progress(*args, **kwargs):
 
 
 def _run_model_progress_impl(base_dir=None, games=DEFAULT_GAMES,
-                       seed=BENCH_SEED, decks=None, deck_names=None,
+                       seed=None, decks=None, deck_names=None,
                        model_policy=None, opponent_factories=None,
                        snapshot_policy=None, db=None,
                        progress_callback=None, save=True, now=None,
@@ -601,6 +620,8 @@ def _run_model_progress_impl(base_dir=None, games=DEFAULT_GAMES,
     progress_callback(done, total, label)。
     """
     base = _base(base_dir)
+    if seed is None:
+        seed = bench_seed()
     games = games if isinstance(games, int) \
         and not isinstance(games, bool) and games > 0 \
         else DEFAULT_GAMES
