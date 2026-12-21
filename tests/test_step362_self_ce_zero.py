@@ -9,7 +9,7 @@ def test_coef_weights():
     assert list(w) == [0.0, 0.15, 0.0, 0.15]
     w = sm.pi_ce_coef_weights(np.array([0,1],dtype=np.int8))
     assert list(w) == [sm.SELF_CE_COEF, 0.15]
-    assert sm.SELF_CE_COEF == 0.15  # 預設不變
+    assert sm.SELF_CE_COEF == 0.0  # Step365 預設歸零
 
 def _sample(src):
     state = tuple(np.zeros(sh, dtype=np.float32) for sh in sm._STATE_SHAPES) + (np.zeros(19,dtype=np.int16),)
@@ -37,10 +37,11 @@ def test_old_buffer_no_src():
     arrays, _ = sm.load_buffer_arrays(path=path)
     assert list(arrays["pi_src"]) == [0]
 
-def test_knob_first():
-    k = pa.KNOB_OPTIONS[0]
-    assert k[0] == "self_ce_zero" and k[2] == {"SV_SELF_CE_COEF": "0"}
-    assert pa.common_env_for_knob(pa.knob_by_key("self_ce_zero")) == {}
+def test_knob_restore():
+    # Step365：預設已 0，選項改回退對照 0.15
+    k = pa.knob_by_key("self_ce_restore")
+    assert k["env"] == {"SV_SELF_CE_COEF": "0.15"}
+    assert pa.common_env_for_knob(k) == {}
 
 def test_monitor():
     line = sm.format_search_distill_monitor({"self_ce_coef":0.0,"ext_ce_coef":0.15,"pi_src_ext_rate":0.02})

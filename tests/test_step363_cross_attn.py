@@ -8,7 +8,7 @@ SHARED = (ROOT/"sv_ai_v2/shared_model.py").read_text(encoding="utf-8")
 def test_knob_default_off_and_first_option():
     assert 'os.environ.get("SV_CROSS_ATTN", "0") == "1"' in BRAIN
     first = ARMS.split("KNOB_OPTIONS = (",1)[1]
-    assert first.index('"cross_attn"') < first.index('"self_ce_zero"')
+    assert first.index('"cross_attn"') < first.index('"self_ce_restore"')
     assert '"SV_CROSS_ATTN": "1"' in ARMS
 
 def test_identity_zero_init():

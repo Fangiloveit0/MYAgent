@@ -31,20 +31,18 @@ MANIFEST_NAME = "parallel_arm.json"
 # beta 臂兩臂同 ratio，判讀以同段步數對齊即可。
 KNOB_OPTIONS = (
     # Step363 Cross-Attention 新架構（Nai 2026-12-20
-    # 核准 +33.5k）：hand×board 支路 identity start，
-    # 自我 CE 判讀後開；判併則兩臂同 SV_SELF_CE_COEF=0
-    # （A 啟動 env 同設），判退不帶。
+    # 核准 +33.5k）：hand×board 支路 identity start。
+    # Step365 起 self_ce 預設 0，兩臂皆不需設 env。
     ("cross_attn",
      "Cross-Attention 新架構（hand×board，identity start）",
      {"SV_CROSS_ATTN": "1"}),
-    # 自我 CE 歸零（Nai 2026-12-20 選，Step362）：B 只
-    # 刪自我 pi 克隆錨（0.15->0），外部片（搜尋/教師/
-    # 斬殺/重標）CE 維持 0.15；老師退場已判回退故
-    # teacher_exit 不開、弱套/OSFP 不凍結（取消凍結）。
-    # pi_src 旗標新欄位，開臂兩臂 buffer 同步隔離。
-    ("self_ce_zero",
-     "自我 CE 歸零（自我克隆錨 0.15→0，外部片不變）",
-     {"SV_SELF_CE_COEF": "0"}),
+    # Step365：self_ce=0 已併主線為預設（雙臂長段複合
+    # +3.50pp、新 seed 複驗 +1.25pp）。原 self_ce_zero
+    # 選項改為回退對照臂：B 恢復克隆錨 0.15、A 維持
+    # 預設 0，劑量方向勿搞反；外部片 CE 兩臂皆 0.15。
+    ("self_ce_restore",
+     "自我 CE 回退對照（克隆錨 0→0.15，外部片不變）",
+     {"SV_SELF_CE_COEF": "0.15"}),
     # 老師退場（Nai 2026-12-20 核准四件全照傾向）：
     # 一般蒸餾歸零、空過/打臉糾正保留、搜尋基率補量；
     # 評估啟發式軸換擾動考官、弱套表凍結、OSFP 池

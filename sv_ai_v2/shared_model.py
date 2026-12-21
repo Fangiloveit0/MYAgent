@@ -526,13 +526,15 @@ PI_DISTILL_COEF = 0.15
 # 約外部片 70-100 倍）；外部片=搜尋/教師/斬殺/順序重標
 # 改寫過的 pi（唯一能教未執行招的 CE 通道，係數維持
 # PI_DISTILL_COEF 不動，與外部差別係數擇一不可同開）。
-# SV_SELF_CE_COEF 預設 0.15 與舊行為逐字相同；B 臂=0
-# 只刪自我克隆錨，AWR 舊 act 探索質量與 KL anchor
+# SV_SELF_CE_COEF 預設 0（Step365 併主線：雙臂長段
+# 複合 +3.50pp、新 seed 複驗 +1.25pp>0，checkpoint 級
+# 證據）；env 可覆寫回 0.15 作回退對照。只刪自我
+# 克隆錨，AWR 舊 act 探索質量與 KL anchor
 # 0.01/entropy 0.005 不變（判讀邊界：非去陳舊臂）。
 # 來源以 pi_src 旗標入 buffer（0 自我/1 外部，int8
 # 可選欄位不 bump schema；舊 buffer 缺欄全視為自我，
 # 開臂須兩臂 buffer 同步隔離使旗標全覆蓋）。
-SELF_CE_COEF = _env_float("SV_SELF_CE_COEF", 0.15, 0.0, 0.5)
+SELF_CE_COEF = _env_float("SV_SELF_CE_COEF", 0.0, 0.0, 0.5)
 
 
 def pi_ce_coef_weights(pi_src, self_coef=None,
