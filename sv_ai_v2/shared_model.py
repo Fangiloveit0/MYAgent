@@ -431,6 +431,29 @@ def format_search_distill_monitor(metrics):
             f"/>=45={_pct('cap_ge45_rate')}"
             f"/>=58={_pct('cap_ge58_rate')}"
             f"(n={mm.get('cap_decisions') or 0})")
+    def _alias_s(mm):
+        # 別名探針段：盛行率/分層加權超額Brier/null超額/
+        # 分數（盛行率x超額）。護符為對照通道。判準預登記
+        # 見 aggregate_alias_probe 上方註解。
+        def _ch(tag, label):
+            _ex = mm.get(f"alias_{tag}_excess_brier")
+            _nu = mm.get(f"alias_{tag}_null_excess_brier")
+            _sc = mm.get(f"alias_{tag}_score")
+            def _f(x):
+                return (f"{float(x):+.4f}" if isinstance(
+                    x, (int, float)) and x == x else "無")
+            return (
+                f"{label}盛行={_pct(f'alias_{tag}_prevalence')}"
+                f"(超額={_f(_ex)},null={_f(_nu)},"
+                f"分={_f(_sc)})")
+        return (
+            f"別名探針n={mm.get('alias_total_n') or 0}("
+            + ",".join((
+                _ch("entered", "入場"),
+                _ch("faith", "信仰"),
+                _ch("emblem", "紋章"),
+                _ch("amulet", "護符對照"),
+                _ch("any", "任一"))) + ")")
     evo_s = ("進化儀器" + ",".join((
         _evo_stratum("lo", "劣"),
         _evo_stratum("mid", "均"),
@@ -471,7 +494,7 @@ def format_search_distill_monitor(metrics):
         f"/{m.get('pp_end_turns') or 0}"
         f"({_pct('pp_waste_rate')},"
         f"均{m.get('pp_waste_avg_pp')}PP),{evo_s},"
-        + _evo_q_s(m))
+        + _evo_q_s(m) + "," + _alias_s(m))
     return (
         f"搜尋蒸餾={m.get('search_distill_applied')}/"
         f"{m.get('search_distill_queries')}"
@@ -3069,6 +3092,174 @@ def aggregate_evo_quality(metrics):
     return out
 
 
+# 輸入別名探針（2026-12-21 Nai 核准照傾向：先量測
+# 證明瓶頸在輸入，成立才停機打包加格）。零契約改動
+# metrics-only：不改 246/47/24+ID19、不擴參數、不抽
+# RNG（null 用決策序號雜湊）。量盛行率 x Q 分歧：
+# Q 分歧以 V 對最終 outcome 的 Brier 超額代理（別名
+# 局面模型看不見隱藏狀態，V 應系統性較不準），V
+# 分層內比較再以 active 分佈加權，避開局面難度混雜。
+# 通道：entered（同名進場組成不在 encode，rally 總量
+# 可見）、faith（信仰身分/門檻不在 encode，信仰值
+# 純量可見）、emblem（非信仰紋章身分不在 encode，
+# 數量可見）、amulet 對照（身分雜湊已編碼 KW255，
+# 超額應近零，驗儀器本身）。null：雜湊隨機標籤，
+# 超額期望零。預登記判準：累積決策 >=20000（雙臂
+# 合併、臂間異質性先查）且任一真別名通道盛行率
+# >=5%、分層加權超額 Brier >=0.010、>2 倍 null 超額
+# 絕對值、盛行率x超額 >=0.0005，非貼線 -> 打包加格
+# B 臂（entered+信仰/紋章身分一次打包）；三真通道
+# 超額皆 <0.003 -> 不加格，轉 cross-attention/hid384；
+# 中間帶累積樣本再判，不貼線開臂。probe 可解碼不
+# 構成否決，否決票只歸本探針。
+_ALIAS_CHANNELS = ("entered", "faith", "emblem",
+                   "amulet", "any")
+
+
+def alias_probe_flags(env, actor):
+    """當下別名通道旗標 dict；損壞輸入回全 False。"""
+    flags = {c: False for c in _ALIAS_CHANNELS}
+    try:
+        actor = int(actor)
+        counts = (getattr(env, "entered_name_counts",
+                          [{}, {}])[actor] or {})
+        vals = [int(v or 0) for v in counts.values()]
+        flags["entered"] = bool(
+            vals and (max(vals) >= 2 or len(vals) >= 5))
+        emblems = getattr(env, "emblems", [[], []])
+        for side in (0, 1):
+            for e in list(emblems[side] or []):
+                if isinstance(e, dict) and e.get("is_faith"):
+                    flags["faith"] = True
+                elif isinstance(e, dict):
+                    flags["emblem"] = True
+        amulets = getattr(env, "amulet_entities", [[], []])
+        flags["amulet"] = bool(
+            list(amulets[0] or []) or list(amulets[1] or []))
+    except Exception:
+        return {c: False for c in _ALIAS_CHANNELS}
+    flags["any"] = bool(flags["entered"] or flags["faith"]
+                        or flags["emblem"])
+    return flags
+
+
+def record_alias_probe_decision(pending, env, actor, value):
+    """逐決策暫存 (actor, V, 旗標)；局末 flush 對 outcome。
+
+    pending 為該局 list（呼叫端持有）。母體與進化儀器
+    相同（訓練決策/非回放/非歷史/turn>=3/非斬殺，
+    呼叫端把關）。metrics-only。"""
+    if not isinstance(pending, list):
+        return None
+    v = _strict_float(value)
+    if v is None or not math.isfinite(v):
+        return None
+    try:
+        actor = int(actor)
+    except (TypeError, ValueError):
+        return None
+    flags = alias_probe_flags(env, actor)
+    pending.append((actor, max(-1.0, min(1.0, v)),
+                    tuple(flags[c]
+                          for c in _ALIAS_CHANNELS)))
+    return flags
+
+
+def _alias_null_active(seq, channel_idx):
+    """決策序號雜湊隨機標籤（不抽 RNG，期望超額零）。"""
+    h = hashlib.md5(
+        f"alias-null:{seq}:{channel_idx}".encode()).digest()
+    return (h[0] & 1) == 0
+
+
+def flush_alias_probe(metrics, pending, winner):
+    """局末把暫存決策對最終 outcome 入帳 Brier 分桶。
+
+    winner 0/1 勝方、-1 和局（y=0.5）；截斷局
+    （winner 其他值）整局不入帳不捏造。"""
+    if not isinstance(metrics, dict) \
+            or not isinstance(pending, list) or not pending:
+        return 0
+    try:
+        winner = int(winner)
+    except (TypeError, ValueError):
+        return 0
+    if winner not in (0, 1, -1):
+        return 0
+    seq0 = int(metrics.get("alias_seq") or 0)
+    n = 0
+    for i, rec in enumerate(pending):
+        try:
+            actor, v, flags = rec
+            actor = int(actor)
+        except Exception:
+            continue
+        stratum = value_stratum(v)
+        if stratum is None:
+            continue
+        y = 0.5 if winner == -1 else float(winner == actor)
+        brier = ((v + 1.0) / 2.0 - y) ** 2
+        metrics["alias_total_n"] = int(
+            metrics.get("alias_total_n") or 0) + 1
+        n += 1
+        for ci, ch in enumerate(_ALIAS_CHANNELS):
+            for kind, active in (
+                    ("", bool(flags[ci])),
+                    ("_null",
+                     _alias_null_active(seq0 + i, ci))):
+                side = "on" if active else "off"
+                nk = f"alias_{ch}{kind}_{side}_n_{stratum}"
+                bk = f"alias_{ch}{kind}_{side}_brier_{stratum}"
+                metrics[nk] = int(metrics.get(nk) or 0) + 1
+                metrics[bk] = float(
+                    metrics.get(bk) or 0.0) + brier
+    metrics["alias_seq"] = seq0 + len(pending)
+    return n
+
+
+def aggregate_alias_probe(metrics):
+    """彙總：盛行率、分層加權超額 Brier、null 超額、
+
+    分數=盛行率x超額（EVI 形狀，判準見上方預登記）。"""
+    out = {"alias_total_n": int(
+        metrics.get("alias_total_n") or 0)}
+    total = out["alias_total_n"]
+    for ch in _ALIAS_CHANNELS:
+        for kind in ("", "_null"):
+            on_n = sum(int(metrics.get(
+                f"alias_{ch}{kind}_on_n_{s}") or 0)
+                for s in ("lo", "mid", "hi"))
+            excess = None
+            if on_n:
+                acc = 0.0
+                for s in ("lo", "mid", "hi"):
+                    s_on = int(metrics.get(
+                        f"alias_{ch}{kind}_on_n_{s}") or 0)
+                    s_off = int(metrics.get(
+                        f"alias_{ch}{kind}_off_n_{s}") or 0)
+                    if not s_on or not s_off:
+                        continue
+                    b_on = float(metrics.get(
+                        f"alias_{ch}{kind}_on_brier_{s}")
+                        or 0.0) / s_on
+                    b_off = float(metrics.get(
+                        f"alias_{ch}{kind}_off_brier_{s}")
+                        or 0.0) / s_off
+                    acc += (s_on / on_n) * (b_on - b_off)
+                excess = round(acc, 5)
+            if not kind:
+                out[f"alias_{ch}_n"] = on_n
+                out[f"alias_{ch}_prevalence"] = (
+                    round(on_n / total, 4) if total else None)
+                out[f"alias_{ch}_excess_brier"] = excess
+                out[f"alias_{ch}_score"] = (
+                    round(on_n / total * excess, 6)
+                    if total and excess is not None else None)
+            else:
+                out[f"alias_{ch}_null_excess_brier"] = excess
+    return out
+
+
 def record_faith_pp_decision(metrics, env, actor, action,
                              legal_mask=None):
     """Step360 信仰/PP 浪費儀器逐決策計數（metrics-only）。
@@ -3911,6 +4102,10 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 metrics["faith_completions"] += int(
                     (getattr(env, "faith_completions",
                              [0, 0]) or [0, 0])[_fs] or 0)
+        if env.done:
+            flush_alias_probe(
+                metrics, game.get("alias_probe") or [],
+                env.winner)
         results[game["index"]] = (outcome, replay)
         _completed_n[0] += 1
         # 模型A2：步數上限截斷局（env.done=False）無勝負，
@@ -4512,6 +4707,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                     masked=_evo_masked_n,
                     masked_after_attack=
                     _evo_masked_after_attack_n)
+                record_alias_probe_decision(
+                    game.setdefault("alias_probe", []),
+                    env, actor, _value)
             record_faith_pp_decision(metrics, env, actor, action, mask)
             if action==END_TURN_ACTION:
                 _mx=float((getattr(env,'max_pp',[0,0]) or [0,0])[actor] or 0); _cur=float((getattr(env,'cur_pp',[0,0]) or [0,0])[actor] or 0)
@@ -4830,6 +5028,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
               / _vn, 4) if _vn else None)
     _cb_mon.update(aggregate_evolution_instrument(metrics))
     _cb_mon.update(aggregate_evo_quality(metrics))
+    _cb_mon.update(aggregate_alias_probe(metrics))
     mon = {"entropy": round(metrics["entropy_sum"]/metrics["entropy_n"],4) if metrics["entropy_n"] else None,
            "pp_utilization": round(metrics["pp_util_sum"]/metrics["pp_util_n"],4) if metrics["pp_util_n"] else None,
            "avg_end_turn": round(sum(metrics["end_turns"])/len(metrics["end_turns"]),2) if metrics["end_turns"] else None,
