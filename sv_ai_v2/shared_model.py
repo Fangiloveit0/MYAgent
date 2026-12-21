@@ -406,6 +406,31 @@ def format_search_distill_monitor(metrics):
             f"遮後攻={_pct(f'evo_inst_masked_after_attack_rate_{tag}')},"
             f"老師進化={_pct(f'evo_inst_teacher_evo_rate_{tag}')}"
             f"(n={m.get(f'evo_inst_teacher_queries_{tag}') or 0}))")
+    def _evo_q_s(mm):
+        def _qs(tag, label):
+            _pm = mm.get(f"evo_q_pi_evo_mass_avg_{tag}")
+            _pm_s = (f"{float(_pm):.3f}" if isinstance(
+                _pm, (int, float)) and _pm == _pm else "無")
+            return (
+                f"{label}opp={mm.get(f'evo_q_opp_{tag}') or 0}"
+                f"(全遮={_pct(f'evo_q_fully_masked_rate_{tag}')},"
+                f"進化={_pct(f'evo_q_evolved_final_rate_{tag}')},"
+                f"貿易可={_pct(f'evo_q_trade_available_rate_{tag}')},"
+                f"漏貿易={_pct(f'evo_q_missed_trade_rate_{tag}')},"
+                f"貿易成={_pct(f'evo_q_trade_taken_rate_{tag}')},"
+                f"進化打臉={_pct(f'evo_q_face_after_evolve_rate_{tag}')},"
+                f"進化未攻={_pct(f'evo_q_evolved_no_attack_rate_{tag}')},"
+                f"先攻後進={_pct(f'evo_q_attack_before_evolve_rate_{tag}')},"
+                f"pi進化質量={_pm_s})")
+        return ("進化品質" + ",".join((
+            _qs("lo", "劣"), _qs("mid", "均"),
+            _qs("hi", "優")))
+            + f",V均={mm.get('cb_value_mean')}"
+            f",V邊界佔={_pct('cb_value_boundary_share')}"
+            f",cap尾>=26={_pct('cap_ge26_rate')}"
+            f"/>=45={_pct('cap_ge45_rate')}"
+            f"/>=58={_pct('cap_ge58_rate')}"
+            f"(n={mm.get('cap_decisions') or 0})")
     evo_s = ("進化儀器" + ",".join((
         _evo_stratum("lo", "劣"),
         _evo_stratum("mid", "均"),
@@ -445,7 +470,8 @@ def format_search_distill_monitor(metrics):
         f"PP浪費{m.get('pp_waste_end') or 0}"
         f"/{m.get('pp_end_turns') or 0}"
         f"({_pct('pp_waste_rate')},"
-        f"均{m.get('pp_waste_avg_pp')}PP),{evo_s}")
+        f"均{m.get('pp_waste_avg_pp')}PP),{evo_s},"
+        + _evo_q_s(m))
     return (
         f"搜尋蒸餾={m.get('search_distill_applied')}/"
         f"{m.get('search_distill_queries')}"
@@ -2862,6 +2888,186 @@ def aggregate_evolution_instrument(metrics):
 
 
 
+# 進化品質儀器（2026-12-21 Nai 核准停機批次）：盛行率
+# 已判不開 V-lo 豁免（劣層進化率反高於優層），改查
+# 時機/對象/貿易完成。逐回合 opportunity 分母（同回合
+# 重複 legal 不重複計，避免假差），遮罩前/後 legal 分
+# 開報＋fully_masked，零語意 metrics-only。預登記：
+# lo missed_trade 率高 hi >10pp（非貼線）→ 貿易存在
+# 才給搜尋資格窄門；evolved 高但 trade_taken 低 →
+# 順序重標/老師計價；不疊進化獎勵。
+_EVO_Q_KEYS = (
+    "opp", "opp_pre", "fully_masked", "evolved_raw",
+    "evolved_final", "trade_available", "trade_taken",
+    "face_after_evolve", "evolved_no_attack",
+    "missed_trade", "attack_before_evolve",
+    "evolve_before_attack")
+
+
+def evo_trade_available(env, actor, legal_mask):
+    """機會當下靜態判定：合法進化後可攻擊擊破敵從者。
+
+    進化 +2/+2、超進化 +3/+3；已攻擊完者進化後不能
+    再攻，不算貿易。損壞輸入回 False 不捏造。"""
+    try:
+        actor = int(actor)
+        m = np.asarray(legal_mask, dtype=np.float64).reshape(-1)
+        board = list(env.boards[actor])[:5]
+        foes = [f for f in list(env.boards[1 - actor])[:5]
+                if int(getattr(f, "hp", 0) or 0) > 0]
+    except Exception:
+        return False
+    if not foes:
+        return False
+    for base, bonus in ((117, 2), (122, 3)):
+        for i, f in enumerate(board):
+            a = base + i
+            if a >= len(m) or m[a] <= 0:
+                continue
+            try:
+                if int(getattr(f, "attacks_used", 0) or 0) >= \
+                        int(getattr(f, "attack_count", 1) or 1):
+                    continue
+                atk = int(getattr(f, "atk", 0) or 0) + bonus
+            except Exception:
+                continue
+            if any(atk >= int(getattr(e, "hp", 0) or 0)
+                   for e in foes):
+                return True
+    return False
+
+
+def _evo_q_flush(metrics, st, ep_left):
+    if not st or not st.get("opp"):
+        return
+    tag = st["stratum"]
+    def _inc(k):
+        key = f"evo_q_{k}_{tag}"
+        metrics[key] = int(metrics.get(key) or 0) + 1
+    _inc("opp")
+    if st.get("pre"):
+        _inc("opp_pre")
+    if st.get("fully_masked"):
+        _inc("fully_masked")
+    if st.get("evolved_raw"):
+        _inc("evolved_raw")
+    if st.get("evolved_final"):
+        _inc("evolved_final")
+        if st.get("trade_taken"):
+            _inc("trade_taken")
+        elif st.get("face_after"):
+            _inc("face_after_evolve")
+        else:
+            _inc("evolved_no_attack")
+    if st.get("trade_available"):
+        _inc("trade_available")
+        if not st.get("evolved_final") and ep_left:
+            _inc("missed_trade")
+    if st.get("attack_before_evolve"):
+        _inc("attack_before_evolve")
+    if st.get("evolve_before_attack"):
+        _inc("evolve_before_attack")
+    _pm = st.get("pi_evo_mass")
+    if _pm is not None:
+        _k = f"evo_q_pi_evo_mass_sum_{tag}"
+        metrics[_k] = float(metrics.get(_k) or 0.0) + _pm
+
+
+def record_evo_quality_decision(
+        metrics, state, turn, value, pre_legal, post_legal,
+        trade_available, pi_evo_mass, raw_action,
+        final_action, ep_left=True):
+    """逐回合追蹤：state 為該局該方 dict（呼叫端持有）。
+
+    回合切換或結束回合（158）時 flush 上一回合。
+    metrics-only，不抽 RNG、不改語意。"""
+    if not isinstance(metrics, dict) or not isinstance(state, dict):
+        return None
+    try:
+        turn = int(turn); final_action = int(final_action)
+        raw_action = int(raw_action)
+    except (TypeError, ValueError):
+        return None
+    st = state.get("cur")
+    if st is not None and st.get("turn") != turn:
+        _evo_q_flush(metrics, st, st.get("ep_left", True))
+        state["cur"] = st = None
+    if st is None:
+        stratum = value_stratum(value)
+        if stratum is None:
+            return None
+        st = {"turn": turn, "stratum": stratum, "opp": False}
+        state["cur"] = st
+    st["ep_left"] = bool(ep_left)
+    if (pre_legal or post_legal) and not st["opp"]:
+        st["opp"] = True
+        st["pre"] = bool(pre_legal)
+        st["fully_masked"] = bool(pre_legal and not post_legal)
+        st["trade_available"] = bool(trade_available)
+        _pm = _strict_float(pi_evo_mass)
+        st["pi_evo_mass"] = (_pm if _pm is not None
+                             and math.isfinite(_pm) else None)
+    if 117 <= raw_action <= 126:
+        st["evolved_raw"] = True
+    if 117 <= final_action <= 126:
+        if st.get("attacked"):
+            st["attack_before_evolve"] = True
+        st["evolved_final"] = True
+        st["evolved_idx"] = (final_action - 117
+                             if final_action < 122
+                             else final_action - 122)
+    elif 127 <= final_action <= 156:
+        idx, tgt = (final_action - 127) // 6, \
+            (final_action - 127) % 6
+        if st.get("evolved_final") and \
+                idx == st.get("evolved_idx"):
+            st["evolve_before_attack"] = True
+            if tgt <= 4:
+                st["trade_taken"] = True
+            else:
+                st["face_after"] = True
+        st["attacked"] = True
+    if final_action == END_TURN_ACTION:
+        _evo_q_flush(metrics, st, ep_left)
+        state["cur"] = None
+    return st["stratum"]
+
+
+def aggregate_evo_quality(metrics):
+    """進化品質彙總：計數＋率（分母 opportunity）。"""
+    out = {}
+    for _s in ("lo", "mid", "hi"):
+        for _k in _EVO_Q_KEYS:
+            out[f"evo_q_{_k}_{_s}"] = int(
+                metrics.get(f"evo_q_{_k}_{_s}") or 0)
+        _opp = out[f"evo_q_opp_{_s}"]
+        def _rate(num, den):
+            return round(num / den, 4) if den else None
+        for _k in ("fully_masked", "evolved_raw",
+                   "evolved_final", "trade_available",
+                   "missed_trade", "attack_before_evolve",
+                   "evolve_before_attack"):
+            out[f"evo_q_{_k}_rate_{_s}"] = _rate(
+                out[f"evo_q_{_k}_{_s}"], _opp)
+        _ev = out[f"evo_q_evolved_final_{_s}"]
+        for _k in ("trade_taken", "face_after_evolve",
+                   "evolved_no_attack"):
+            out[f"evo_q_{_k}_rate_{_s}"] = _rate(
+                out[f"evo_q_{_k}_{_s}"], _ev)
+        out[f"evo_q_pi_evo_mass_avg_{_s}"] = (
+            round(float(metrics.get(
+                f"evo_q_pi_evo_mass_sum_{_s}") or 0.0)
+                / _opp, 4) if _opp else None)
+    # cap 尾巴分桶（19:23 登記）：決策回合分佈
+    for _k in ("cap_decisions", "cap_ge26", "cap_ge45",
+               "cap_ge58"):
+        out[_k] = int(metrics.get(_k) or 0)
+    _cd = out["cap_decisions"]
+    for _k in ("cap_ge26", "cap_ge45", "cap_ge58"):
+        out[f"{_k}_rate"] = (round(out[_k] / _cd, 4)
+                             if _cd else None)
+    return out
+
 
 def record_faith_pp_decision(metrics, env, actor, action,
                              legal_mask=None):
@@ -3872,6 +4078,9 @@ def play_model_games_batched(matches, cards, db, evaluator,
                                           total_steps=total_steps,
                                           idle_pass=_idle,
                                           hand_types=_hand_types))
+            _model_pi_evo_mass = float(
+                np.sum(np.asarray(pi, dtype=np.float64)[117:127])) \
+                if len(pi) > 126 else None
             _raw_action = action
             # 線LE255 算斬殺：估計閘門通過才跑精確搜尋。
             # 有斬殺線時 pi 一熱教首招；回放/推演局直接
@@ -4273,7 +4482,30 @@ def play_model_games_batched(matches, cards, db, evaluator,
                 # 不貿易；與空過懲罰條件同口徑。
                 _mxf=float((getattr(env,'max_pp',[0,0]) or [0,0])[actor] or 0); _curf=float((getattr(env,'cur_pp',[0,0]) or [0,0])[actor] or 0)
                 if int(getattr(env,"turn",0) or 0)>=4 and _mxf>0 and _curf>=_mxf: metrics['full_pp_pass']+=1
+            _turn_now = int(getattr(env, "turn", 0) or 0)
+            metrics["cap_decisions"] = int(
+                metrics.get("cap_decisions") or 0) + 1
+            for _thr in (26, 45, 58):
+                if _turn_now >= _thr:
+                    _ck = f"cap_ge{_thr}"
+                    metrics[_ck] = int(
+                        metrics.get(_ck) or 0) + 1
             if _evo_pop:
+                record_evo_quality_decision(
+                    metrics,
+                    game.setdefault(
+                        "evo_q_state", {}).setdefault(
+                            actor, {}),
+                    _turn_now, _value,
+                    bool(_evo_legal or _evo_masked_n > 0),
+                    _evo_legal,
+                    evo_trade_available(env, actor, mask),
+                    _model_pi_evo_mass, _raw_action, action,
+                    ep_left=bool(
+                        (getattr(env, "ep", [0, 0])[actor]
+                         or 0) > 0
+                        or (getattr(env, "sep", [0, 0])[actor]
+                            or 0) > 0))
                 record_evolution_instrument_decision(
                     metrics, _value, _evo_legal,
                     len(_gate_acts), _raw_action, action,
@@ -4597,6 +4829,7 @@ def play_model_games_batched(matches, cards, db, evaluator,
         round(int(metrics.get("cb_value_boundary_n") or 0)
               / _vn, 4) if _vn else None)
     _cb_mon.update(aggregate_evolution_instrument(metrics))
+    _cb_mon.update(aggregate_evo_quality(metrics))
     mon = {"entropy": round(metrics["entropy_sum"]/metrics["entropy_n"],4) if metrics["entropy_n"] else None,
            "pp_utilization": round(metrics["pp_util_sum"]/metrics["pp_util_n"],4) if metrics["pp_util_n"] else None,
            "avg_end_turn": round(sum(metrics["end_turns"])/len(metrics["end_turns"]),2) if metrics["end_turns"] else None,
