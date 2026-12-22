@@ -442,10 +442,18 @@ def format_search_distill_monitor(metrics):
             def _f(x):
                 return (f"{float(x):+.4f}" if isinstance(
                     x, (int, float)) and x == x else "無")
+            _cov = mm.get(f"alias_{tag}_coverage")
+            _cov_s = (f"{100.0 * float(_cov):.0f}%"
+                      if isinstance(_cov, (int, float))
+                      else "無")
+            _idr = mm.get(f"alias_{tag}_id_resid_max")
             return (
                 f"{label}盛行={_pct(f'alias_{tag}_prevalence')}"
                 f"(超額={_f(_ex)},null={_f(_nu)},"
-                f"分={_f(_sc)})")
+                f"分={_f(_sc)},cov={_cov_s},"
+                f"身分resid={_f(_idr)}"
+                f"[{mm.get(f'alias_{tag}_id_resid_label') or '-'}"
+                f" n={mm.get(f'alias_{tag}_id_resid_n') or 0}])")
         return (
             f"別名探針n={mm.get('alias_total_n') or 0}("
             + ",".join((
@@ -3112,6 +3120,18 @@ def aggregate_evo_quality(metrics):
 # 超額皆 <0.003 -> 不加格，轉 cross-attention/hid384；
 # 中間帶累積樣本再判，不貼線開臂。probe 可解碼不
 # 構成否決，否決票只歸本探針。
+# v2（2026-12-22 首讀後修儀器）：首讀護符對照超額與
+# 真通道同量級、兩臂反號，坐實組成混雜（累積型旗標
+# on 組系統性較晚、牌組組成不同），舊三層 V 分層擋
+# 不住。v2 改 V 細桶（寬 0.25 八桶）x 回合桶
+# （<=5/6-8/9-11/12+）標準化：超額只在有 off 對照
+# 的格子內算並以 covered on 分佈重正規化，缺格不
+# 再默默算零，coverage=covered/on 明印，coverage
+# 低時超額只代表 covered 子母體、不得判閘。另記
+# 身分分組 residual（y-p，身分x側別，n>=30 才報
+# 最大絕對均值）防正負抵銷；residual 只作歸因、
+# 不入判閘。v2 計數用 alias2_ 前綴，舊口徑累積不
+# 混入，裝版重啟後 n 自零累積（舊 n 已混雜作廢）。
 _ALIAS_CHANNELS = ("entered", "faith", "emblem",
                    "amulet", "any")
 
@@ -3143,6 +3163,74 @@ def alias_probe_flags(env, actor):
     return flags
 
 
+def alias_probe_identities(env, actor):
+    """各通道在場身分標籤（側別:名稱），供 residual 分組。
+
+    損壞輸入回空 dict；名稱缺失以 id/unknown 代，不捏造。
+    """
+    out = {c: () for c in _ALIAS_CHANNELS}
+    try:
+        actor = int(actor)
+        counts = (getattr(env, "entered_name_counts",
+                          [{}, {}])[actor] or {})
+        names = sorted(str(k) for k, v in counts.items()
+                       if int(v or 0) >= 2)
+        if not names and len(counts) >= 5:
+            names = ["distinct>=5"]
+        out["entered"] = tuple(names)
+        faith, emblem = [], []
+        emblems = getattr(env, "emblems", [[], []])
+        for side in (0, 1):
+            rel = "own" if side == actor else "opp"
+            for e in list(emblems[side] or []):
+                if not isinstance(e, dict):
+                    continue
+                label = str(e.get("name")
+                            or e.get("faith_source_id")
+                            or "unknown")
+                (faith if e.get("is_faith")
+                 else emblem).append(f"{rel}:{label}")
+        out["faith"] = tuple(sorted(set(faith)))
+        out["emblem"] = tuple(sorted(set(emblem)))
+        amulet = []
+        amulets = getattr(env, "amulet_entities", [[], []])
+        for side in (0, 1):
+            rel = "own" if side == actor else "opp"
+            for e in list(amulets[side] or []):
+                card = e.get("card") if isinstance(
+                    e, dict) else None
+                label = "unknown"
+                if isinstance(card, dict):
+                    label = str(card.get("name")
+                                or card.get("card_id")
+                                or card.get("id")
+                                or "unknown")
+                amulet.append(f"{rel}:{label}")
+        out["amulet"] = tuple(sorted(set(amulet)))
+    except Exception:
+        return {c: () for c in _ALIAS_CHANNELS}
+    out["any"] = tuple(
+        f"{c}:{label}" for c in ("entered", "faith", "emblem")
+        for label in out[c])
+    return out
+
+
+def _alias_cell(value, turn):
+    """標準化格子 (V 細桶 0-7, 回合桶)；回合未知回 na。"""
+    vbin = max(0, min(7, int((value + 1.0) / 0.25)))
+    try:
+        t = int(turn)
+    except (TypeError, ValueError):
+        return vbin, "na"
+    if t <= 5:
+        return vbin, "t0"
+    if t <= 8:
+        return vbin, "t1"
+    if t <= 11:
+        return vbin, "t2"
+    return vbin, "t3"
+
+
 def record_alias_probe_decision(pending, env, actor, value):
     """逐決策暫存 (actor, V, 旗標)；局末 flush 對 outcome。
 
@@ -3159,8 +3247,12 @@ def record_alias_probe_decision(pending, env, actor, value):
     except (TypeError, ValueError):
         return None
     flags = alias_probe_flags(env, actor)
+    identities = alias_probe_identities(env, actor)
     pending.append((actor, max(-1.0, min(1.0, v)),
                     tuple(flags[c]
+                          for c in _ALIAS_CHANNELS),
+                    getattr(env, "turn", None),
+                    tuple(identities[c]
                           for c in _ALIAS_CHANNELS)))
     return flags
 
@@ -3173,10 +3265,11 @@ def _alias_null_active(seq, channel_idx):
 
 
 def flush_alias_probe(metrics, pending, winner):
-    """局末把暫存決策對最終 outcome 入帳 Brier 分桶。
+    """局末把暫存決策對最終 outcome 入帳 v2 分桶。
 
-    winner 0/1 勝方、-1 和局（y=0.5）；截斷局
-    （winner 其他值）整局不入帳不捏造。"""
+    winner 0/1 勝方、-1 和局（y=0.5）；截斷局整局不
+    入帳。舊三元 pending（無回合/身分）回合桶 na、
+    無身分 residual，仍可入帳不捏造。"""
     if not isinstance(metrics, dict) \
             or not isinstance(pending, list) or not pending:
         return 0
@@ -3186,21 +3279,24 @@ def flush_alias_probe(metrics, pending, winner):
         return 0
     if winner not in (0, 1, -1):
         return 0
-    seq0 = int(metrics.get("alias_seq") or 0)
+    seq0 = int(metrics.get("alias2_seq") or 0)
     n = 0
     for i, rec in enumerate(pending):
         try:
-            actor, v, flags = rec
-            actor = int(actor)
+            actor, v = int(rec[0]), float(rec[1])
+            flags = rec[2]
+            turn = rec[3] if len(rec) > 3 else None
+            identities = rec[4] if len(rec) > 4 else ()
         except Exception:
             continue
-        stratum = value_stratum(v)
-        if stratum is None:
+        if value_stratum(v) is None:
             continue
         y = 0.5 if winner == -1 else float(winner == actor)
-        brier = ((v + 1.0) / 2.0 - y) ** 2
-        metrics["alias_total_n"] = int(
-            metrics.get("alias_total_n") or 0) + 1
+        p = (max(-1.0, min(1.0, v)) + 1.0) / 2.0
+        brier = (p - y) ** 2
+        vbin, tbucket = _alias_cell(v, turn)
+        metrics["alias2_total_n"] = int(
+            metrics.get("alias2_total_n") or 0) + 1
         n += 1
         for ci, ch in enumerate(_ALIAS_CHANNELS):
             for kind, active in (
@@ -3208,53 +3304,98 @@ def flush_alias_probe(metrics, pending, winner):
                     ("_null",
                      _alias_null_active(seq0 + i, ci))):
                 side = "on" if active else "off"
-                nk = f"alias_{ch}{kind}_{side}_n_{stratum}"
-                bk = f"alias_{ch}{kind}_{side}_brier_{stratum}"
+                nk = (f"alias2_{ch}{kind}_{side}_n_"
+                      f"{vbin}_{tbucket}")
+                bk = (f"alias2_{ch}{kind}_{side}_brier_"
+                      f"{vbin}_{tbucket}")
                 metrics[nk] = int(metrics.get(nk) or 0) + 1
                 metrics[bk] = float(
                     metrics.get(bk) or 0.0) + brier
-    metrics["alias_seq"] = seq0 + len(pending)
+            if flags[ci] and ci < len(identities):
+                for label in identities[ci]:
+                    h = hashlib.md5(
+                        f"{ch}:{label}".encode()
+                    ).hexdigest()[:8]
+                    nk = f"alias2_id_{ch}_{h}_n"
+                    metrics[nk] = int(
+                        metrics.get(nk) or 0) + 1
+                    rk = f"alias2_id_{ch}_{h}_resid"
+                    metrics[rk] = float(
+                        metrics.get(rk) or 0.0) + (y - p)
+                    metrics[f"alias2_id_{ch}_{h}_label"] = label
+    metrics["alias2_seq"] = seq0 + len(pending)
     return n
 
 
 def aggregate_alias_probe(metrics):
-    """彙總：盛行率、分層加權超額 Brier、null 超額、
+    """彙總 v2：盛行率、V細桶x回合桶標準化超額、
 
-    分數=盛行率x超額（EVI 形狀，判準見上方預登記）。"""
+    coverage、null 超額、身分 residual 最大組（n>=30）。
+    超額以 covered on 分佈重正規化；coverage<1 時只
+    代表 covered 子母體。分數=盛行率x超額。"""
+    if not isinstance(metrics, dict):
+        metrics = {}
     out = {"alias_total_n": int(
-        metrics.get("alias_total_n") or 0)}
+        metrics.get("alias2_total_n") or 0)}
     total = out["alias_total_n"]
+    cells = [(vb, tb) for vb in range(8)
+             for tb in ("t0", "t1", "t2", "t3", "na")]
     for ch in _ALIAS_CHANNELS:
         for kind in ("", "_null"):
-            on_n = sum(int(metrics.get(
-                f"alias_{ch}{kind}_on_n_{s}") or 0)
-                for s in ("lo", "mid", "hi"))
-            excess = None
-            if on_n:
-                acc = 0.0
-                for s in ("lo", "mid", "hi"):
-                    s_on = int(metrics.get(
-                        f"alias_{ch}{kind}_on_n_{s}") or 0)
-                    s_off = int(metrics.get(
-                        f"alias_{ch}{kind}_off_n_{s}") or 0)
-                    if not s_on or not s_off:
-                        continue
-                    b_on = float(metrics.get(
-                        f"alias_{ch}{kind}_on_brier_{s}")
-                        or 0.0) / s_on
-                    b_off = float(metrics.get(
-                        f"alias_{ch}{kind}_off_brier_{s}")
-                        or 0.0) / s_off
-                    acc += (s_on / on_n) * (b_on - b_off)
-                excess = round(acc, 5)
+            on_n = covered = 0
+            acc = 0.0
+            for vb, tb in cells:
+                s_on = int(metrics.get(
+                    f"alias2_{ch}{kind}_on_n_{vb}_{tb}")
+                    or 0)
+                s_off = int(metrics.get(
+                    f"alias2_{ch}{kind}_off_n_{vb}_{tb}")
+                    or 0)
+                on_n += s_on
+                if not s_on or not s_off:
+                    continue
+                covered += s_on
+                b_on = float(metrics.get(
+                    f"alias2_{ch}{kind}_on_brier_{vb}_{tb}")
+                    or 0.0) / s_on
+                b_off = float(metrics.get(
+                    f"alias2_{ch}{kind}_off_brier_{vb}_{tb}")
+                    or 0.0) / s_off
+                acc += s_on * (b_on - b_off)
+            excess = (round(acc / covered, 5)
+                      if covered else None)
             if not kind:
                 out[f"alias_{ch}_n"] = on_n
                 out[f"alias_{ch}_prevalence"] = (
                     round(on_n / total, 4) if total else None)
                 out[f"alias_{ch}_excess_brier"] = excess
+                out[f"alias_{ch}_coverage"] = (
+                    round(covered / on_n, 4)
+                    if on_n else None)
                 out[f"alias_{ch}_score"] = (
                     round(on_n / total * excess, 6)
                     if total and excess is not None else None)
+                best = None
+                prefix = f"alias2_id_{ch}_"
+                for k, gn in metrics.items():
+                    if not (k.startswith(prefix)
+                            and k.endswith("_n")):
+                        continue
+                    gn = int(gn or 0)
+                    if gn < 30:
+                        continue
+                    mean = float(metrics.get(
+                        k[:-2] + "_resid") or 0.0) / gn
+                    if best is None or abs(mean) > abs(
+                            best[0]):
+                        best = (mean, gn, metrics.get(
+                            k[:-2] + "_label"))
+                out[f"alias_{ch}_id_resid_max"] = (
+                    round(best[0], 4) if best else None)
+                out[f"alias_{ch}_id_resid_n"] = (
+                    best[1] if best else 0)
+                out[f"alias_{ch}_id_resid_label"] = (
+                    best[2] if best else None)
             else:
                 out[f"alias_{ch}_null_excess_brier"] = excess
     return out
