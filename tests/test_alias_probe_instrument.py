@@ -92,3 +92,74 @@ def test_truncated_and_monitor_string():
     assert "別名探針n=1" in mon
     assert "入場盛行=100.0%" in mon
     assert "護符對照盛行=無" not in mon  # 0% 正常印
+
+
+def _env_turn(turn, **kw):
+    e = _env(**kw)
+    e.turn = turn
+    return e
+
+
+def test_turn_composition_confound_standardized_away():
+    # 回合混雜玩具：V=0 恆定，晚回合局全敗、早回合全勝
+    # （brier 同為 .25 其實無差）改用 V=0.6：勝 brier .04
+    # 敗 .64。on 組多晚回合、off 多早回合，格內 on/off
+    # 勝負相同 -> 標準化超額應 0；舊口徑（只分 V）會
+    # 讀出正超額冒充別名代價。
+    m = {}
+    faith = dict(emblems=[[{"is_faith": True,
+                             "name": "信仰：甲"}], []])
+    # on: 晚 30 敗 + 早 10 勝；off: 晚 10 敗 + 早 30 勝
+    for env, winner, cnt in (
+            (_env_turn(12, **faith), 1, 30),
+            (_env_turn(4, **faith), 0, 10),
+            (_env_turn(12), 1, 10),
+            (_env_turn(4), 0, 30)):
+        pending = []
+        for _ in range(cnt):
+            record_alias_probe_decision(pending, env, 0, 0.6)
+        flush_alias_probe(m, pending, winner)
+    agg = aggregate_alias_probe(m)
+    assert agg["alias_faith_excess_brier"] == 0.0
+    assert agg["alias_faith_coverage"] == 1.0
+
+
+def test_missing_cell_coverage_not_silent_zero():
+    # on 全在無 off 對照的格子：超額 None、cov=0，
+    # 不得默默算零冒充「無代價」。
+    m, pending = {}, []
+    for _ in range(10):
+        record_alias_probe_decision(
+            pending,
+            _env_turn(12, emblems=[[{"is_faith": True}], []]),
+            0, 0.6)
+    flush_alias_probe(m, pending, 1)
+    pending = []
+    for _ in range(10):
+        record_alias_probe_decision(
+            pending, _env_turn(4), 0, 0.6)
+    flush_alias_probe(m, pending, 0)
+    agg = aggregate_alias_probe(m)
+    assert agg["alias_faith_excess_brier"] is None
+    assert agg["alias_faith_coverage"] == 0.0
+    assert agg["alias_faith_score"] is None
+
+
+def test_identity_residual_cancellation_visible():
+    # 兩信仰身分 residual 正負抵銷：甲全勝（y-p=+.2）、
+    # 乙全敗（-.8）V=0.6。聚合超額可近零，但身分
+    # residual 最大組須把乙挑出來（n>=30）。
+    m = {}
+    for name, winner in (("信仰：甲", 0), ("信仰：乙", 1)):
+        pending = []
+        env = _env_turn(8, emblems=[[{"is_faith": True,
+                                       "name": name}], []])
+        for _ in range(40):
+            record_alias_probe_decision(pending, env, 0, 0.6)
+        flush_alias_probe(m, pending, winner)
+    agg = aggregate_alias_probe(m)
+    assert agg["alias_faith_id_resid_label"] == "own:信仰：乙"
+    assert abs(agg["alias_faith_id_resid_max"] + 0.8) < 1e-9
+    assert agg["alias_faith_id_resid_n"] == 40
+    mon = format_search_distill_monitor(agg)
+    assert "cov=" in mon and "身分resid=" in mon
