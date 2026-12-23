@@ -431,37 +431,47 @@ def format_search_distill_monitor(metrics):
             f"/>=45={_pct('cap_ge45_rate')}"
             f"/>=58={_pct('cap_ge58_rate')}"
             f"(n={mm.get('cap_decisions') or 0})")
-    def _alias_s(mm):
+    def _alias_s(mm, prefix="alias_", title="別名探針n"):
         # 別名探針段：盛行率/分層加權超額Brier/null超額/
         # 分數（盛行率x超額）。護符為對照通道。判準預登記
-        # 見 aggregate_alias_probe 上方註解。
+        # 見 aggregate_alias_probe 上方註解。block 與跨
+        # block 累計分開印，判閘只看累計段。
         def _ch(tag, label):
-            _ex = mm.get(f"alias_{tag}_excess_brier")
-            _nu = mm.get(f"alias_{tag}_null_excess_brier")
-            _sc = mm.get(f"alias_{tag}_score")
+            _ex = mm.get(f"{prefix}{tag}_excess_brier")
+            _nu = mm.get(f"{prefix}{tag}_null_excess_brier")
+            _sc = mm.get(f"{prefix}{tag}_score")
             def _f(x):
                 return (f"{float(x):+.4f}" if isinstance(
                     x, (int, float)) and x == x else "無")
-            _cov = mm.get(f"alias_{tag}_coverage")
+            _cov = mm.get(f"{prefix}{tag}_coverage")
             _cov_s = (f"{100.0 * float(_cov):.0f}%"
                       if isinstance(_cov, (int, float))
                       else "無")
-            _idr = mm.get(f"alias_{tag}_id_resid_max")
+            _idr = mm.get(f"{prefix}{tag}_id_resid_max")
             return (
-                f"{label}盛行={_pct(f'alias_{tag}_prevalence')}"
+                f"{label}盛行={_pct(f'{prefix}{tag}_prevalence')}"
                 f"(超額={_f(_ex)},null={_f(_nu)},"
                 f"分={_f(_sc)},cov={_cov_s},"
                 f"身分resid={_f(_idr)}"
-                f"[{mm.get(f'alias_{tag}_id_resid_label') or '-'}"
-                f" n={mm.get(f'alias_{tag}_id_resid_n') or 0}])")
+                f"[{mm.get(f'{prefix}{tag}_id_resid_label') or '-'}"
+                f" n={mm.get(f'{prefix}{tag}_id_resid_n') or 0}])")
         return (
-            f"別名探針n={mm.get('alias_total_n') or 0}("
+            f"{title}={mm.get(f'{prefix}total_n') or 0}("
             + ",".join((
                 _ch("entered", "入場"),
                 _ch("faith", "信仰"),
                 _ch("emblem", "紋章"),
                 _ch("amulet", "護符對照"),
                 _ch("any", "任一"))) + ")")
+    def _alias_all_s(mm):
+        out = _alias_s(mm)
+        if "alias_cum_total_n" in mm:
+            out += "," + _alias_s(
+                mm, prefix="alias_cum_",
+                title="別名探針累計n")
+        if mm.get("alias_cum_error"):
+            out += f",別名探針累計錯誤={mm['alias_cum_error']}"
+        return out
     evo_s = ("進化儀器" + ",".join((
         _evo_stratum("lo", "劣"),
         _evo_stratum("mid", "均"),
@@ -502,7 +512,7 @@ def format_search_distill_monitor(metrics):
         f"/{m.get('pp_end_turns') or 0}"
         f"({_pct('pp_waste_rate')},"
         f"均{m.get('pp_waste_avg_pp')}PP),{evo_s},"
-        + _evo_q_s(m) + "," + _alias_s(m))
+        + _evo_q_s(m) + "," + _alias_all_s(m))
     return (
         f"搜尋蒸餾={m.get('search_distill_applied')}/"
         f"{m.get('search_distill_queries')}"
@@ -3401,6 +3411,200 @@ def aggregate_alias_probe(metrics):
     return out
 
 
+ALIAS_PROBE_CUM_REL = _data_rel(
+    "alias_probe_cumulative.json")
+
+
+def alias_probe_cumulative_path(base_dir=None) -> str:
+    base = str(base_dir) if base_dir else _CONFIG_BASE_DIR
+    return os.path.join(base, ALIAS_PROBE_CUM_REL)
+
+
+def _clean_alias_probe_metrics(raw) -> dict:
+    """驗證累計檔 metrics；壞值拋 ValueError 不捏造。"""
+    if not isinstance(raw, dict):
+        raise ValueError("metrics 不是 dict")
+    out = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) \
+                or not key.startswith("alias2_"):
+            raise ValueError(f"未知 key {key!r}")
+        if key.endswith("_label"):
+            if not isinstance(value, str):
+                raise ValueError(f"{key} 不是字串")
+            out[key] = value
+            continue
+        if isinstance(value, bool) \
+                or not isinstance(value, Real):
+            raise ValueError(f"{key} 不是數字")
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f"{key} 不是有限數字")
+        if (key.endswith("_n") or key == "alias2_seq") \
+                and number < 0:
+            raise ValueError(f"{key} 為負數")
+        out[key] = (int(number) if number.is_integer()
+                    and (key.endswith("_n")
+                         or key == "alias2_seq")
+                    else number)
+    return out
+
+
+def _quarantine_alias_probe_file(path, reason, kind="corrupt"):
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    quarantined = f"{path}.{kind}-{stamp}"
+    suffix = 2
+    while os.path.exists(quarantined):
+        quarantined = f"{path}.{kind}-{stamp}-{suffix}"
+        suffix += 1
+    try:
+        os.replace(path, quarantined)
+        return (f"{reason}，已隔離為 "
+                f"{os.path.basename(quarantined)}")
+    except OSError as e:
+        return f"{reason}，且隔離失敗：{e}"
+
+
+def _clean_alias_probe_meta(raw) -> dict:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("meta 不是 dict")
+    out = {}
+    for key in ("created_at", "updated_at"):
+        if raw.get(key) is not None:
+            if not isinstance(raw[key], str):
+                raise ValueError(f"meta.{key} 不是字串")
+            out[key] = raw[key]
+    for key in ("first_total_steps", "last_total_steps"):
+        if raw.get(key) is not None:
+            value = raw[key]
+            if isinstance(value, bool) \
+                    or not isinstance(value, Real) \
+                    or not math.isfinite(float(value)) \
+                    or float(value) < 0:
+                raise ValueError(f"meta.{key} 不是非負數字")
+            out[key] = int(value)
+    return out
+
+
+def _load_alias_probe_cumulative_payload(base_dir=None):
+    path = alias_probe_cumulative_path(base_dir)
+    if not os.path.exists(path):
+        return {}, None, {}
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            payload = json.load(f)
+        if not isinstance(payload, dict) \
+                or payload.get("version") != 2:
+            raise ValueError("version 不是 2")
+        return (_clean_alias_probe_metrics(
+                    payload.get("metrics")),
+                None,
+                _clean_alias_probe_meta(payload.get("meta")))
+    except Exception as e:
+        note = _quarantine_alias_probe_file(
+            path, f"累計檔損壞：{e}")
+        return {}, note, {}
+
+
+def load_alias_probe_cumulative(base_dir=None):
+    """讀跨 block 累計；回 (metrics, error)。
+
+    缺檔回 ({}, None)。壞檔改名隔離保留證據、回空累計
+    與錯誤說明，不靜默覆寫、也不讓長跑因儀器檔壞掉停下。
+    """
+    metrics, error, _meta = \
+        _load_alias_probe_cumulative_payload(base_dir)
+    return metrics, error
+
+
+def merge_alias_probe_metrics(cumulative, block) -> dict:
+    """把單一 block 原始 alias2 計數併入累計（純函式）。
+
+    seq 是 block 啟動時以累計 seq 播種後的終值，取大不
+    相加，避免 null 標籤序號重複或倒退；其餘數字相加，
+    身分 label 保留最新。判閘用合併後原始 cell 計數重算
+    aggregate，不平均各 block 的超額。
+    """
+    out = _clean_alias_probe_metrics(cumulative or {})
+    for key, value in _clean_alias_probe_metrics(
+            block or {}).items():
+        if key.endswith("_label"):
+            out[key] = value
+        elif key == "alias2_seq":
+            out[key] = max(int(out.get(key) or 0), int(value))
+        else:
+            out[key] = out.get(key, 0) + value
+    return out
+
+
+def save_alias_probe_cumulative(metrics, base_dir=None,
+                                meta=None):
+    path = alias_probe_cumulative_path(base_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + f".tmp{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(
+                {"version": 2,
+                 "meta": _clean_alias_probe_meta(meta),
+                 "metrics": _clean_alias_probe_metrics(metrics)},
+                f, ensure_ascii=False, allow_nan=False,
+                sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return path
+
+
+def update_alias_probe_cumulative(block, base_dir=None,
+                                  total_steps=None):
+    """重讀累計檔、併入 block、原子寫回。
+
+    回 (累計 metrics, error, meta)。total_steps 倒退代表
+    換段/重置，舊累計隔離封存後自零重開，不混段。寫入
+    失敗仍回記憶體合併值供 log 明示，但 error 非空代表
+    未持久化，不得當成已累積成功。
+    """
+    cumulative, error, meta = \
+        _load_alias_probe_cumulative_payload(base_dir)
+    steps = None
+    if isinstance(total_steps, Real) \
+            and not isinstance(total_steps, bool) \
+            and math.isfinite(float(total_steps)) \
+            and float(total_steps) >= 0:
+        steps = int(total_steps)
+    last_steps = meta.get("last_total_steps")
+    if steps is not None and last_steps is not None \
+            and steps < last_steps:
+        note = _quarantine_alias_probe_file(
+            alias_probe_cumulative_path(base_dir),
+            f"total_steps 由 {last_steps} 倒退至 {steps}，"
+            "判定換段，舊累計封存",
+            kind="segment")
+        error = f"{error}；{note}" if error else note
+        cumulative, meta = {}, {}
+    merged = merge_alias_probe_metrics(cumulative, block)
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    meta = dict(meta)
+    meta.setdefault("created_at", now)
+    meta["updated_at"] = now
+    if steps is not None:
+        meta.setdefault("first_total_steps", steps)
+        meta["last_total_steps"] = max(
+            int(meta.get("last_total_steps") or 0), steps)
+    try:
+        save_alias_probe_cumulative(merged, base_dir, meta=meta)
+    except Exception as e:
+        note = f"累計檔寫入失敗（本 block 未持久化）：{e}"
+        error = f"{error}；{note}" if error else note
+    return merged, error, meta
+
+
 def record_faith_pp_decision(metrics, env, actor, action,
                              legal_mask=None):
     """Step360 信仰/PP 浪費儀器逐決策計數（metrics-only）。
@@ -3956,7 +4160,8 @@ def play_model_games_batched(matches, cards, db, evaluator,
                              opponent_evaluators=None,
                              osfp_rate=OSFP_HISTORICAL_RATE,
                              should_stop=None,
-                             progress_callback=None) -> dict:
+                             progress_callback=None,
+                             alias_probe_persist=False) -> dict:
     """多局 lockstep 批次推論打完 matches（順序對齊回傳）。
 
     matches: [{deck_ids_a, deck_ids_b, a_is_first, seed,
@@ -4085,6 +4290,18 @@ def play_model_games_batched(matches, cards, db, evaluator,
                "osfp_games":0,"osfp_historical_decisions":0,
                "faith_games":0,"faith_peak_sum":0,"faith_peak_ge5":0,"faith_peak_ge10":0,"faith_completions":0,"faith_liantosi_plays_ge9":0,"faith_liantosi_first_own_amulet":0,"pp_end_turns":0,"pp_waste_end":0,"pp_waste_pp_sum":0.0,
                "decisions":0,"first_decisions":0,"second_decisions":0,"extra_pp_actions":0,"extra_pp_end_unused":0,"guard":guard,"total_steps":total_steps}
+    # 別名探針 metrics 原本只活在單一 block，log 最新一行
+    # 不是累計、且賽程依 CR 排序使 block 是任意切片。
+    # production 沙盒開啟 persist 後，原始 cell 計數跨
+    # block/輪/重啟累加到本臂 data 目錄；seq 先以累計值
+    # 播種，null 標籤序號不每 block 重演。測試預設關，
+    # 不寫真 data 目錄。
+    _alias_cum_error = None
+    if alias_probe_persist and collect_training:
+        _alias_cum, _alias_cum_error = \
+            load_alias_probe_cumulative(base_dir)
+        metrics["alias2_seq"] = int(
+            _alias_cum.get("alias2_seq") or 0)
     # 第二波A：弱套決策佔比估計與弱/強抽樣率（預算中性）
     _weak_share_est = (
         sum((1.0 if m.get("weak_a") else 0.0)
@@ -5170,6 +5387,25 @@ def play_model_games_batched(matches, cards, db, evaluator,
     _cb_mon.update(aggregate_evolution_instrument(metrics))
     _cb_mon.update(aggregate_evo_quality(metrics))
     _cb_mon.update(aggregate_alias_probe(metrics))
+    if alias_probe_persist and collect_training:
+        _alias_block = {
+            k: v for k, v in metrics.items()
+            if k.startswith("alias2_")}
+        _alias_cum, _update_error, _alias_meta = \
+            update_alias_probe_cumulative(
+                _alias_block, base_dir=base_dir,
+                total_steps=total_steps)
+        _cb_mon["alias_cum_first_total_steps"] = \
+            _alias_meta.get("first_total_steps")
+        _cb_mon["alias_cum_last_total_steps"] = \
+            _alias_meta.get("last_total_steps")
+        for _k, _v in aggregate_alias_probe(
+                _alias_cum).items():
+            _cb_mon["alias_cum_" + _k[len("alias_"):]] = _v
+        _errors = [e for e in (
+            _alias_cum_error, _update_error) if e]
+        if _errors:
+            _cb_mon["alias_cum_error"] = "；".join(_errors)
     mon = {"entropy": round(metrics["entropy_sum"]/metrics["entropy_n"],4) if metrics["entropy_n"] else None,
            "pp_utilization": round(metrics["pp_util_sum"]/metrics["pp_util_n"],4) if metrics["pp_util_n"] else None,
            "avg_end_turn": round(sum(metrics["end_turns"])/len(metrics["end_turns"]),2) if metrics["end_turns"] else None,

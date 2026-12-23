@@ -672,7 +672,8 @@ if __name__ == "__main__":
             sandbox_mode=args.sandbox_mode,
             copies_per_deck=args.sandbox_copies,
             weights_path=args.sandbox_weights,
-            model_batch_size=args.sandbox_batch_size)
+            model_batch_size=args.sandbox_batch_size,
+            alias_probe_persist=True)
         print(format_sandbox_summary(result))
         sys.exit(0 if result["ok"] else 1)
     elif args.mode == "calibrate":
