@@ -1,15 +1,21 @@
 """輸入別名探針純函式測試（盛行率 x 超額 Brier）。"""
+import glob
+import json
 import os
 import sys
+import tempfile
 from types import SimpleNamespace as NS
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(__file__), "..", "sv_ai_v2"))
 
 from shared_model import (
-    aggregate_alias_probe, alias_probe_flags,
-    flush_alias_probe, format_search_distill_monitor,
-    record_alias_probe_decision)
+    aggregate_alias_probe, alias_probe_cumulative_path,
+    alias_probe_flags, flush_alias_probe,
+    format_search_distill_monitor,
+    load_alias_probe_cumulative, merge_alias_probe_metrics,
+    record_alias_probe_decision,
+    update_alias_probe_cumulative)
 
 
 def _env(entered=None, emblems=None, amulets=None):
@@ -163,3 +169,107 @@ def test_identity_residual_cancellation_visible():
     assert agg["alias_faith_id_resid_n"] == 40
     mon = format_search_distill_monitor(agg)
     assert "cov=" in mon and "身分resid=" in mon
+
+
+def _faith_block(on_turn, off_turn, count=10):
+    m = {}
+    faith = dict(emblems=[[{"is_faith": True,
+                             "name": "信仰：甲"}], []])
+    for env, winner in ((_env_turn(on_turn, **faith), 1),
+                        (_env_turn(off_turn), 0)):
+        pending = []
+        for _ in range(count):
+            record_alias_probe_decision(pending, env, 0, 0.6)
+        flush_alias_probe(m, pending, winner)
+    return m
+
+
+def test_cumulative_merge_recomputes_from_raw_cells():
+    # 兩 block 各自只有一半 on 有 off 對照；合併原始
+    # cell 後 coverage 應回到 1.0，超額以合併計數重算
+    # （on 全敗 brier .64、off 全勝 .04 -> +.60），
+    # 不是平均兩 block 的超額或只看最新 block。
+    first = _faith_block(12, 4)
+    second = _faith_block(4, 12)
+    assert aggregate_alias_probe(first)[
+        "alias_faith_coverage"] == 0.0
+    merged = merge_alias_probe_metrics(first, second)
+    agg = aggregate_alias_probe(merged)
+    assert agg["alias_total_n"] == 40
+    assert agg["alias_faith_coverage"] == 1.0
+    assert abs(agg["alias_faith_excess_brier"] - 0.6) < 1e-9
+    # seq 是播種後終值，合併取大不相加
+    assert merged["alias2_seq"] == max(
+        first["alias2_seq"], second["alias2_seq"])
+
+
+def test_cumulative_persistence_roundtrip_and_format():
+    with tempfile.TemporaryDirectory() as tmp:
+        merged, error, meta = update_alias_probe_cumulative(
+            _faith_block(12, 4), base_dir=tmp)
+        assert error is None
+        assert merged["alias2_total_n"] == 20
+        merged, error, meta = update_alias_probe_cumulative(
+            _faith_block(4, 12), base_dir=tmp)
+        assert error is None
+        loaded, error = load_alias_probe_cumulative(tmp)
+        assert error is None
+        assert loaded["alias2_total_n"] == 40
+        agg = aggregate_alias_probe(loaded)
+        mon_input = dict(agg)
+        for key, value in agg.items():
+            mon_input["alias_cum_" + key[len("alias_"):]] = value
+        mon = format_search_distill_monitor(mon_input)
+        assert "別名探針n=40" in mon
+        assert "別名探針累計n=40" in mon
+
+
+def test_cumulative_corrupt_file_quarantined_not_overwritten():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = alias_probe_cumulative_path(tmp)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{壞掉")
+        loaded, error = load_alias_probe_cumulative(tmp)
+        assert loaded == {}
+        assert "隔離" in error
+        assert glob.glob(path + ".corrupt-*")
+        # 隔離後可重新累積，壞檔證據仍保留
+        merged, error, meta = update_alias_probe_cumulative(
+            _faith_block(12, 4), base_dir=tmp)
+        assert error is None
+        assert merged["alias2_total_n"] == 20
+        with open(path, encoding="utf-8") as f:
+            assert json.load(f)["version"] == 2
+
+
+def test_production_entrypoints_enable_cumulative_probe():
+    root = os.path.join(os.path.dirname(__file__), "..",
+                        "sv_ai_v2")
+    for name in ("control_panel.py", "main.py",
+                 "ladder_sandbox.py"):
+        text = open(os.path.join(root, name),
+                    encoding="utf-8").read()
+        assert "alias_probe_persist" in text, name
+    for name in ("control_panel.py", "main.py"):
+        text = open(os.path.join(root, name),
+                    encoding="utf-8").read()
+        assert "alias_probe_persist=True" in text, name
+
+
+def test_cumulative_segment_reset_quarantines_old():
+    with tempfile.TemporaryDirectory() as tmp:
+        merged, error, meta = update_alias_probe_cumulative(
+            _faith_block(12, 4), base_dir=tmp,
+            total_steps=101136)
+        assert error is None
+        assert meta["first_total_steps"] == 101136
+        # 步數倒退=換段/重置：舊累計封存、自零重開不混段
+        merged, error, meta = update_alias_probe_cumulative(
+            _faith_block(4, 12), base_dir=tmp,
+            total_steps=1000)
+        assert merged["alias2_total_n"] == 20
+        assert meta["first_total_steps"] == 1000
+        assert "換段" in error
+        path = alias_probe_cumulative_path(tmp)
+        assert glob.glob(path + ".segment-*")

@@ -2322,7 +2322,8 @@ def start_ladder_sandbox(manager=None, hours=8.0, max_rounds=None,
         model_batch_size=model_batch_size,
         progress_callback=progress_callback,
         weights_path=weights_path, sandbox_mode=sandbox_mode,
-        copies_per_deck=copies_per_deck)
+        copies_per_deck=copies_per_deck,
+        alias_probe_persist=True)
 
 def run_sandbox_showcase(manager=None, base_dir=None,
                          seed=None, policy_mode="model",

@@ -1991,7 +1991,8 @@ def run_round(state, db, meta_pool=None,
               weights_path=None, sandbox_mode=None,
               weak_deck_config=None,
               progress_callback=None,
-              copies_per_deck=None) -> dict:
+              copies_per_deck=None,
+              alias_probe_persist=False) -> dict:
     """跑一輪天梯：補滿名單 -> CR 配對對局 -> 淘汰填補。
 
     線KQ255：sandbox_mode=meta_only 只有主流代表對打，
@@ -2364,7 +2365,8 @@ def run_round(state, db, meta_pool=None,
                     progress_callback=_batch_progress,
                     # 線LW255：批次內逐決策看停止旗標，
                     # 不再整批 128 局打完才停
-                    should_stop=should_stop)
+                    should_stop=should_stop,
+                    alias_probe_persist=alias_probe_persist)
                 results = played_batch["results"]
                 if played_batch.get("metrics"):
                     _m=played_batch["metrics"]
@@ -3728,7 +3730,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 training_samples_per_round=8192,
                 sandbox_mode="general",
                 weak_deck_config=None,
-                copies_per_deck=None) -> dict:
+                copies_per_deck=None,
+                alias_probe_persist=False) -> dict:
     """天梯沙盒整夜推演（同步，UI 放背景執行緒）。
 
     hours 為時長上限（預設 8 小時，睡覺運行）；max_rounds
@@ -4068,7 +4071,8 @@ def run_sandbox(db=None, meta_pool=None, hours=DEFAULT_HOURS,
                 sandbox_mode=sandbox_mode,
                 weak_deck_config=weak_deck_config,
                 progress_callback=report_in_progress,
-                copies_per_deck=copies_per_deck)
+                copies_per_deck=copies_per_deck,
+                alias_probe_persist=alias_probe_persist)
         except Exception as e:
             summary = {"ok": False,
                        "error": f"{type(e).__name__}: {e}",
